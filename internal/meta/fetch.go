@@ -295,10 +295,21 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	}
 	// A running count is mapped to the provider's seasons by counting
 	// (section 6.5 there): new counts build its folder again, which maps
-	// its episodes into seasons, and those seasons are then fetched.
-	if changed, err := f.db.SetSeasonCounts(ctx, id, s.Counts()); err != nil {
+	// its episodes into seasons, and those seasons are then fetched. So do
+	// new counts that a series numbered by season runs past: without
+	// season folders it is one running count (section 5 there).
+	counts := s.Counts()
+	changed, err := f.db.SetSeasonCounts(ctx, id, counts)
+	if err != nil {
 		return err
-	} else if changed && target.Numbering == "absolute" && f.Remap != nil {
+	}
+	remap := changed && target.Numbering == "absolute"
+	if changed && !remap {
+		if remap, err = f.db.RunsPast(ctx, id, counts); err != nil {
+			return err
+		}
+	}
+	if remap && f.Remap != nil {
 		if err := f.Remap(ctx, target.LibraryID, id); err != nil {
 			return err
 		}

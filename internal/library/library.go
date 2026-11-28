@@ -310,6 +310,20 @@ func (p *planned) addSeries(files []db.LibraryFile, t *title, eps []parse.Episod
 			s.Absolute = true
 		}
 	}
+	// A series with no season folder, the specials' aside, can be found to
+	// be a running count once the provider's counts are known.
+	s.Loose = true
+	for i := range t.at {
+		if eps[i].Class == parse.None {
+			continue
+		}
+		if dirs := strings.Split(t.inner[i], "/"); len(dirs) > 2 {
+			if season, ok := parse.SeasonFolder(dirs[1]); ok && season >= 1 {
+				s.Loose = false
+				break
+			}
+		}
+	}
 	// An episode without a number is its file alone (D51).
 	type ekey struct {
 		season, episode, absolute int
