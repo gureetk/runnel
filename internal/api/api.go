@@ -77,6 +77,9 @@ type Config struct {
 	// Matches searches the provider for an item's candidates. Nil
 	// searches for none.
 	Matches Matches
+	// Anime downloads the anime profile's files once an admin agrees.
+	// Nil downloads none.
+	Anime AnimeFiles
 	// StartedAt is when the server started; the API's own start when zero.
 	StartedAt time.Time
 }
@@ -100,6 +103,7 @@ type Server struct {
 	metadata   Metadata
 	fetches    Fetches
 	matches    Matches
+	anime      AnimeFiles
 	envKey     string
 	startedAt  time.Time
 	mux        *http.ServeMux
@@ -154,6 +158,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		metadata:      c.Metadata,
 		fetches:       c.Fetches,
 		matches:       c.Matches,
+		anime:         c.Anime,
 		envKey:        c.TMDBKey,
 		streams:       transcodeStreams{running: map[*transcodeStream]bool{}, last: map[sessionKey]*transcodeStream{}},
 		startedAt:     c.StartedAt,

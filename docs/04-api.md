@@ -791,18 +791,27 @@ All of these need a token whose user is an admin. Anyone else gets `403`. The lo
 
 ### 8.1 Settings
 
-Two settings can be changed while the server runs, and are kept in the database. Everything the server needs in order to start stays a flag or an environment variable (D17, D34).
+Three settings can be changed while the server runs, and are kept in the database. Everything the server needs in order to start stays a flag or an environment variable (D17, D34, D54).
 
 `GET /admin/settings`:
 
 ```json
 {
   "server_name": {"value": "Upstairs", "locked": false},
-  "tmdb_key": {"set": true, "hint": "c41f", "ok": true, "checked_at": 1795200000000, "locked": false}
+  "tmdb_key": {"set": true, "hint": "c41f", "ok": true, "checked_at": 1795200000000, "locked": false},
+  "anime_files": {"enabled": false, "files": [
+    {"name": "anime-offline-database.jsonl", "url": "https://github.com/manami-project/anime-offline-database/releases/latest/download/anime-offline-database.jsonl",
+     "source": "https://github.com/manami-project/anime-offline-database",
+     "licence": "Open Database License 1.0 (ODbL); its contents under the Database Contents License 1.0 (DbCL)",
+     "every_days": 7, "version": null, "entries": 0, "fetched_at": null, "error": null},
+    {"name": "anime-list-master.xml", "url": "https://raw.githubusercontent.com/Anime-Lists/anime-lists/master/anime-list-master.xml",
+     "source": "https://github.com/Anime-Lists/anime-lists", "licence": null,
+     "every_days": 1, "version": null, "entries": 0, "fetched_at": null, "error": null}
+  ]}
 }
 ```
 
-`PATCH /admin/settings` takes one or both, `{"server_name": "Upstairs", "tmdb_key": "…"}`, and returns the same body as the `GET`.
+`PATCH /admin/settings` takes any of them, `{"server_name": "Upstairs", "tmdb_key": "…", "anime_files": true}`, and returns the same body as the `GET`.
 
 - `locked` is true when the server's environment sets the value. The environment wins, and changing a locked value here is `409` with code `locked`.
 - The key is never sent back. `hint` is its last four characters, and null for a key shorter than 12 characters, of which four would give away too much.
@@ -810,6 +819,7 @@ Two settings can be changed while the server runs, and are kept in the database.
 - A new key is checked against TMDB before it is stored, with one request. `400` with code `bad_key` when TMDB refuses it, or when it is not of that form. `502` with code `upstream` when TMDB cannot be reached, answers with something else, or has asked the server to wait. Neither stores it. `"tmdb_key": null` removes the key. A key is sent nowhere but to TMDB, and never back.
 - `ok` and `checked_at` come from the last request the server made with the key: of the key stored here, or of the environment's. `ok` is null, and `checked_at` too, before any request. Without a key, `set` is false and `hint`, `ok` and `checked_at` are null.
 - A server name has 1 to 40 characters, no control characters and no space at either end. `"server_name": null` removes it, and the host name is shown again. Any other field is `400`.
+- **`anime_files`** is an admin's agreement to the download of the anime profile's two files (D54; `06-library-and-metadata.md`, sections 6.4 and 6.5). It is off until it is set. Each file is named with where it is downloaded from, the project that publishes it, its licence (null when it names none), and how often it is fetched at most; and with what the server holds of it: the release or the version read (`version`), how many entries it kept, when it was last read whole or found unchanged, and the last failure's message. `true` queues their download (`GET /admin/tasks`, kind `anime`); `false` stops it and drops everything read from them. Anything but `true` or `false` is `400`.
 
 ### 8.2 Libraries, folders and scans
 

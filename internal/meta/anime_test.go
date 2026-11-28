@@ -1,0 +1,172 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package meta
+
+import (
+	"context"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/tasks"
+)
+
+// animeServer stands in for GitHub: the titles' file behind a "latest"
+// address that redirects to a release's tag, and the mapping with an
+// ETag. It counts the bodies it sends.
+type animeServer struct {
+	mu     sync.Mutex
+	tag    string
+	titles string
+	xml    string
+	etag   string
+	bodies map[string]int
+}
+
+func (s *animeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	switch {
+	case r.URL.Path == "/releases/latest/download/aod.jsonl":
+		http.Redirect(w, r, "/releases/download/"+s.tag+"/aod.jsonl", http.StatusFound)
+	case strings.HasPrefix(r.URL.Path, "/releases/download/"):
+		s.bodies["titles"]++
+		io.WriteString(w, s.titles)
+	case r.URL.Path == "/master/anime-list-master.xml":
+		if r.Header.Get("If-None-Match") == s.etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		w.Header().Set("ETag", s.etag)
+		s.bodies["map"]++
+		io.WriteString(w, s.xml)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+// Invented anime, in anime-offline-database's shape: one that AniDB has
+// with two synonyms, one AniDB has not, a line that cannot be read, and
+// one more of AniDB's.
+const animeTitles = `{"$schema":"x","license":{"name":"ODbL"},"repository":"x","lastUpdate":"2099-01-01"}
+{"sources":["https://anidb.net/anime/101","https://myanimelist.net/anime/9"],"title":"Hoshi no Tsuri","type":"TV","episodes":24,"status":"FINISHED","animeSeason":{"season":"SPRING","year":2010},"synonyms":["Star Fishing","Hoshi no Tsuri!"]}
+{"sources":["https://myanimelist.net/anime/10"],"title":"Not On AniDB","type":"TV","animeSeason":{"year":2011},"synonyms":[]}
+{"sources":["https://anidb.net/anime/
+{"sources":["https://anidb.net/anime/202"],"title":"Kaze Ressha","type":"MOVIE","animeSeason":{"season":"UNDEFINED","year":null},"synonyms":["Wind Train"]}
+`
+
+const animeXML = `<?xml version="1.0" encoding="utf-8"?>
+<anime-list>
+  <anime anidbid="101" tvdbid="1" defaulttvdbseason="1" episodeoffset="" tmdbtv="5001" tmdbseason="2" tmdboffset="12" tmdbid="" imdbid="">
+    <name>Hoshi no Tsuri</name>
+    <mapping-list><mapping anidbseason="0" tmdbseason="0">;1-2;</mapping></mapping-list>
+  </anime>
+  <anime anidbid="202" tvdbid="movie" defaulttvdbseason="1" episodeoffset="" tmdbtv="" tmdbseason="" tmdboffset="" tmdbid="7001" imdbid="">
+    <name>Kaze Ressha</name>
+  </anime>
+  <anime anidbid="303" tvdbid="" defaulttvdbseason="" episodeoffset="" tmdbtv="" tmdbseason="" tmdboffset="" tmdbid="" imdbid=""><name>Nothing Known</name></anime>
+</anime-list>
+`
+
+// TestAnimeFiles: nothing is downloaded until an admin agrees; then each
+// file is read into the database, as a stream, keeping the titles of what
+// AniDB has and the mapping to TMDB; a release whose tag has not changed,
+// or a mapping that answers 304, is not read again, and a new release
+// replaces the old rows; withdrawing the agreement drops them (D54; 06
+// §6.4, §6.5).
+func TestAnimeFiles(t *testing.T) {
+	ctx := context.Background()
+	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "runnel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	srv := &animeServer{tag: "2099-01", titles: animeTitles, xml: animeXML, etag: `"one"`, bodies: map[string]int{}}
+	ts := httptest.NewServer(srv)
+	t.Cleanup(ts.Close)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	a := NewAnime(d, log)
+	a.SetURL("anime-offline-database.jsonl", ts.URL+"/releases/latest/download/aod.jsonl")
+	a.SetURL("anime-list-master.xml", ts.URL+"/master/anime-list-master.xml")
+	clock := time.UnixMilli(1_800_000_000_000)
+	a.now = func() time.Time { return clock }
+	q := tasks.New(d, tasks.NewGate(), log)
+	a.Queued = q.Wake
+	q.Register(a.Kind())
+	round := func() int {
+		t.Helper()
+		n, err := a.Queue(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := q.Drain(ctx); err != nil {
+			t.Fatal(err)
+		}
+		return n
+	}
+
+	if n := round(); n != 0 || len(srv.bodies) != 0 {
+		t.Fatalf("downloaded without an agreement: %d %v", n, srv.bodies)
+	}
+	on := "on"
+	if err := d.SetSetting(ctx, AnimeSetting, &on); err != nil {
+		t.Fatal(err)
+	}
+	if n := round(); n != 2 {
+		t.Fatalf("queued %d", n)
+	}
+	have, _ := d.AnimeSources(ctx)
+	if s := have["anime-offline-database.jsonl"]; s.Entries != 2 || s.Version != "tag:2099-01" || s.FetchedAt != clock.UnixMilli() {
+		t.Errorf("the titles: %+v", s)
+	}
+	if s := have["anime-list-master.xml"]; s.Entries != 2 || s.Version != `"one"` {
+		t.Errorf("the mapping: %+v", s)
+	}
+	if titles, maps, _ := d.AnimeRows(ctx); titles != 4 || maps != 2 {
+		t.Errorf("rows: %d titles, %d entries; want 4 (two of each: a synonym that normalises as the title is one) and 2", titles, maps)
+	}
+
+	// Within a week and a day nothing is due.
+	clock = clock.Add(23 * time.Hour)
+	if n := round(); n != 0 {
+		t.Errorf("queued %d within a day", n)
+	}
+	// A day later the mapping answers 304; a week later the release has
+	// the same tag: neither is read again.
+	clock = clock.Add(8 * 24 * time.Hour)
+	if n := round(); n != 2 || srv.bodies["titles"] != 1 || srv.bodies["map"] != 1 {
+		t.Errorf("unchanged files: queued %d, bodies %v", n, srv.bodies)
+	}
+	// A new release replaces the rows.
+	srv.mu.Lock()
+	srv.tag = "2099-02"
+	srv.titles = strings.Replace(animeTitles, `"Star Fishing",`, "", 1)
+	srv.mu.Unlock()
+	clock = clock.Add(8 * 24 * time.Hour)
+	round()
+	if titles, _, _ := d.AnimeRows(ctx); titles != 3 || srv.bodies["titles"] != 2 {
+		t.Errorf("after a new release: %d titles, bodies %v", titles, srv.bodies)
+	}
+
+	// Withdrawn: nothing is downloaded, and a queued download does nothing.
+	if err := d.SetSetting(ctx, AnimeSetting, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.DropAnime(ctx); err != nil {
+		t.Fatal(err)
+	}
+	clock = clock.Add(30 * 24 * time.Hour)
+	if n := round(); n != 0 {
+		t.Errorf("queued %d after the agreement was withdrawn", n)
+	}
+	if titles, maps, _ := d.AnimeRows(ctx); titles != 0 || maps != 0 {
+		t.Errorf("rows after dropping: %d %d", titles, maps)
+	}
+}

@@ -471,6 +471,42 @@ Migration `0006_season_counts.sql`, for how many episodes each of a series' seas
 ALTER TABLE items ADD COLUMN season_counts TEXT;  -- series: JSON [[season, episodes], ...] for seasons 1 and up, in order; NULL until fetched
 ```
 
+Migration `0007_anime.sql`, for the two files of the anime profile, which the server downloads only after an admin agrees (D54; `06-library-and-metadata.md`, sections 6.4 and 6.5): anime-offline-database's titles and synonyms of the titles AniDB has, and Anime-Lists' mapping from AniDB to TMDB. A file's rows are written under a new generation, which replaces the old one only once the whole file is read (section 4). New tables only, so the migration rebuilds nothing:
+
+```sql
+CREATE TABLE IF NOT EXISTS anime_sources (
+  name       TEXT PRIMARY KEY,        -- the file's name, such as 'anime-list-master.xml'
+  version    TEXT,                    -- what says the file is unchanged: a release's tag, or an ETag
+  generation INTEGER NOT NULL DEFAULT 0,  -- the rows of this file that are read
+  entries    INTEGER NOT NULL DEFAULT 0,  -- how many it holds
+  fetched_at INTEGER,                 -- the last download that was read whole, or found the file unchanged
+  tried_at   INTEGER,                 -- the last download that failed
+  error      TEXT
+);
+
+-- One row for each title and synonym of an anime that AniDB has,
+-- normalised as matching compares titles.
+CREATE TABLE IF NOT EXISTS anime_titles (
+  generation INTEGER NOT NULL,
+  title      TEXT NOT NULL,
+  anidb_id   INTEGER NOT NULL,
+  type       TEXT,                    -- TV, MOVIE, OVA, ONA, SPECIAL or UNKNOWN
+  year       INTEGER,                 -- of its first release, when known
+  PRIMARY KEY (generation, title, anidb_id)
+) WITHOUT ROWID;
+
+-- Anime-Lists' mapping of an AniDB entry to TMDB.
+CREATE TABLE IF NOT EXISTS anime_map (
+  generation  INTEGER NOT NULL,
+  anidb_id    INTEGER NOT NULL,
+  tmdb_tv     INTEGER,                -- TMDB's series
+  tmdb_season INTEGER,                -- the series' season the entry is
+  tmdb_offset INTEGER,                -- added to the entry's episode numbers in that season
+  tmdb_movie  TEXT,                   -- TMDB's films, comma-separated, for a film
+  PRIMARY KEY (generation, anidb_id)
+) WITHOUT ROWID;
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -562,6 +598,13 @@ ALTER TABLE items ADD COLUMN season_counts TEXT;  -- series: JSON [[season, epis
 - `season_counts` on a series holds, as JSON `[[season, episodes], …]`, how many episodes each of its seasons 1 and up has at the provider, from its details. It is written by the fetch, which builds a series numbered in one running count again when it changed, and cleared by D53's drop.
 - A build maps each episode of a running count by counting (`06-library-and-metadata.md`, section 6.5), with the offsets of its folder's `overrides` row: `season_number` and `episode_number` are the provider's, `absolute_number` stays the key. An episode that does not map keeps its season folder's season, or 1, and its running number. A matched series with episodes that do not map has `match_note` `{"reason": "unmapped", "files": N}`, written and cleared by builds, and is on the review list.
 - A season's metadata goes onto a running count's episode only where its running number maps to that season and number.
+
+**The anime profile's files**
+
+- `anime_sources` holds one row for each of the two files once it was asked for: the generation of its rows in use, what says it is unchanged (`version`: a release's tag as `tag:2026-27`, or an ETag), how many entries were kept, and when it was last read whole, or tried and failed, with why.
+- A download writes its rows under the next generation, 1,000 to a transaction, and, once the whole file is read, makes that generation the one in use and deletes the rows of every other in one transaction. A download cut short leaves its rows behind, and the next one deletes them before it writes.
+- `anime_titles` holds each normalised title and synonym of an anime AniDB has, with its AniDB id, type and year; `anime_map` each Anime-Lists entry that names a TMDB series or film. Only the rows of the generation in use are read.
+- Withdrawing the admin's agreement (D54) deletes every row of the three tables.
 
 **Manual matches**
 
@@ -917,4 +960,5 @@ DELETE FROM play_log WHERE id <= (SELECT MAX(id) FROM play_log) - 1000;
 - A prototype with 10,741 items, 10,491 files and 52,455 stream rows was 9.6 MB.
 - People and credits, on synthetic rows: 30,000 people and 78,360 credits (3,300 films and 240 series with 22 to 24 credits each) added 9.2 MB to the file. Reading one item's credits took 0.04 ms. How many different people a real library credits is not known, so the 30,000 is an assumption.
 - The provider cache, on generated answers in TMDB's shape, gzip-compressed: the 2,400 answers for 2,000 films and 100 series with 300 seasons, beside 5,000 files and their items, made a database of 15.8 MB (development sandbox, 27 November 2026); with their credits stored, about 84,000 rows, 20.3 MiB (28 November 2026). How large real answers are is not measured.
+- The anime profile's two files, read into an empty database: 146,020 titles and 8,475 mapping entries, from the files as published on 28 November 2026, made 7.6 MiB; files of the same size with invented titles, 174,180 titles and 7,104 entries, 8.2 MiB (development sandbox).
 - The image cache and the sidecar cache are files on disk, not rows. See `02-architecture.md`.

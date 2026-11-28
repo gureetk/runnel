@@ -4,11 +4,15 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
+	"time"
 
 	"github.com/gureetk/runnel/internal/auth"
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/meta"
 	"github.com/gureetk/runnel/internal/model"
 )
 
@@ -132,9 +136,15 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	anime, err := s.animeSetting(r.Context())
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"server_name": settingBody{Value: name, Locked: s.info.NameFromEnv},
 		"tmdb_key":    key,
+		"anime_files": anime,
 	})
 }
 
@@ -146,15 +156,28 @@ func (s *Server) handleSettings(w http.ResponseWriter, r *http.Request) { s.sett
 // provider before it is kept, or with null none. Everything asked is
 // checked before anything is written.
 func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
-	var req map[string]*string
-	if !s.decode(w, r, &req) {
+	var raw map[string]json.RawMessage
+	if !s.decode(w, r, &raw) {
 		return
 	}
-	for k := range req {
+	req := map[string]*string{}
+	var anime *bool
+	for k, v := range raw {
 		switch k {
 		case "server_name", "tmdb_key":
+			var sv *string
+			if json.Unmarshal(v, &sv) != nil {
+				s.fail(w, r, http.StatusBadRequest, "bad_request", k+" is a string, or null")
+				return
+			}
+			req[k] = sv
+		case "anime_files":
+			if json.Unmarshal(v, &anime) != nil || anime == nil {
+				s.fail(w, r, http.StatusBadRequest, "bad_request", "anime_files is true or false")
+				return
+			}
 		default:
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "the settings are server_name and tmdb_key")
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "the settings are server_name, tmdb_key and anime_files")
 			return
 		}
 	}
@@ -202,5 +225,101 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			s.log.Info("the metadata key was removed")
 		}
 	}
+	if anime != nil && !s.setAnime(w, r, *anime) {
+		return
+	}
 	s.settings(w, r)
+}
+
+// AnimeFiles downloads the anime profile's files, once an admin agrees
+// (D54).
+type AnimeFiles interface {
+	Files() []meta.AnimeFile
+	Queue(ctx context.Context) (int, error)
+}
+
+type animeFileBody struct {
+	meta.AnimeFile
+	Licence   *string `json:"licence"`
+	EveryDays int     `json:"every_days"`
+	Version   *string `json:"version"`
+	Entries   int     `json:"entries"`
+	FetchedAt *int64  `json:"fetched_at"`
+	Error     *string `json:"error"`
+}
+
+type animeBody struct {
+	Enabled bool            `json:"enabled"`
+	Files   []animeFileBody `json:"files"`
+}
+
+// animeSetting is whether an admin agreed to the anime files' download,
+// and what each file is, where it comes from, its licence, and what the
+// server holds of it (docs/04-api.md, section 8.1).
+func (s *Server) animeSetting(ctx context.Context) (animeBody, error) {
+	b := animeBody{Files: []animeFileBody{}}
+	v, _, err := s.db.Setting(ctx, meta.AnimeSetting)
+	if err != nil {
+		return b, err
+	}
+	b.Enabled = v == "on"
+	have, err := s.db.AnimeSources(ctx)
+	if err != nil {
+		return b, err
+	}
+	for _, f := range meta.AnimeFiles {
+		fb := animeFileBody{AnimeFile: f, EveryDays: int(f.Every / (24 * time.Hour))}
+		if f.Licence != "" {
+			fb.Licence = &fb.AnimeFile.Licence
+		}
+		if h, ok := have[f.Name]; ok {
+			if v := strings.TrimPrefix(h.Version, "tag:"); v != "" {
+				fb.Version = &v
+			}
+			fb.Entries = h.Entries
+			if h.FetchedAt > 0 {
+				fb.FetchedAt = &h.FetchedAt
+			}
+			if h.Error != "" {
+				fb.Error = &h.Error
+			}
+		}
+		b.Files = append(b.Files, fb)
+	}
+	return b, nil
+}
+
+// setAnime records an admin's agreement to the anime files' download, and
+// queues it; or its withdrawal, which drops what was read from them.
+func (s *Server) setAnime(w http.ResponseWriter, r *http.Request, on bool) bool {
+	ctx := r.Context()
+	if on {
+		v := "on"
+		if err := s.db.SetSetting(ctx, meta.AnimeSetting, &v); err != nil {
+			s.internal(w, r, err)
+			return false
+		}
+		s.log.Info("an admin agreed to the anime files' download")
+		if s.anime != nil {
+			if _, err := s.anime.Queue(context.WithoutCancel(ctx)); err != nil {
+				s.internal(w, r, err)
+				return false
+			}
+		}
+		return true
+	}
+	if err := s.db.SetSetting(ctx, meta.AnimeSetting, nil); err != nil {
+		s.internal(w, r, err)
+		return false
+	}
+	if _, err := s.db.CancelWork(ctx, "anime", 0); err != nil {
+		s.internal(w, r, err)
+		return false
+	}
+	if err := s.db.DropAnime(ctx); err != nil {
+		s.internal(w, r, err)
+		return false
+	}
+	s.log.Info("the anime files' download was turned off, and what was read from them dropped")
+	return true
 }
