@@ -165,6 +165,10 @@ func titlesOf(files []db.LibraryFile) []*title {
 // by its folder (docs/06-library-and-metadata.md, section 4.10).
 func plan(lib model.Library, files []db.LibraryFile) planned {
 	p := planned{read: make([]reading, len(files))}
+	if lib.Kind == "videos" {
+		p.addVideos(files)
+		return p
+	}
 	for _, t := range titlesOf(files) {
 		var eps []parse.Episode
 		if lib.Kind != "movies" {
@@ -253,6 +257,32 @@ func (p *planned) addFilm(files []db.LibraryFile, t *title, eps []parse.Episode)
 			p.read[n].note = joinNotes(p.read[n].note, filmLooksLikeEpisodes)
 		}
 	}
+}
+
+// addVideos makes every file of a home-videos library one item of its
+// own, keyed by its path below the root, titled from its name and dated
+// by its file (D49; docs/06-library-and-metadata.md, section 4.11).
+// Nothing is parsed from its name: its class is explicit, since it makes
+// its item for certain.
+func (p *planned) addVideos(files []db.LibraryFile) {
+	for i, f := range files {
+		title := VideoTitle(f.RelPath)
+		date, year := db.VideoDate(f.CreatedAt, f.MtimeNS)
+		p.films = append(p.films, db.DesiredFilm{RootID: f.RootID, Key: f.RelPath, Title: title, Year: year,
+			Video: true, Date: date, RuntimeMS: f.DurationMS, Files: []db.DesiredFile{{ID: f.ID}}})
+		p.groups = append(p.groups, group{files: []int{i}, what: "the video"})
+		p.read[i] = reading{class: parse.Explicit, title: title, year: year}
+	}
+}
+
+// VideoTitle is a home video's title: its file's name without the
+// extension, or the whole name when nothing else is left.
+func VideoTitle(rel string) string {
+	name := path.Base(rel)
+	if t := strings.TrimSpace(strings.TrimSuffix(name, path.Ext(name))); t != "" {
+		return t
+	}
+	return name
 }
 
 // filmIDs are the providers' ids that a film's names carry: its folder's

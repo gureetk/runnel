@@ -34,8 +34,11 @@ type Probe struct {
 	DurationMS       int64
 	BitRate          int64
 	AttachmentsBytes int64
-	Streams          []Stream
-	Chapters         []Chapter
+	// CreatedAt is when the video was recorded, as its container's
+	// creation_time tag says, in ms since 1970 UTC; 0 when it gives none.
+	CreatedAt int64
+	Streams   []Stream
+	Chapters  []Chapter
 }
 
 // Stream is one stream of a file. Which fields mean something depends on
@@ -83,7 +86,7 @@ type Chapter struct {
 type Library struct {
 	ID         int64
 	Name       string
-	Kind       string // "movies", "shows" or "mixed"
+	Kind       string // "movies", "shows", "mixed" or "videos"
 	Profile    string // "default" or "anime"
 	Roots      []Root
 	UpdatedSeq int64

@@ -18,6 +18,26 @@ type LibraryFile struct {
 	ID      int64
 	RootID  int64
 	RelPath string
+	// What dates a home video and gives its runtime (VideoDate): the
+	// container's creation_time in ms or 0, the file's modification time,
+	// and its duration in ms or 0, until it is probed.
+	CreatedAt, MtimeNS, DurationMS int64
+}
+
+// libraryFileColumns are what LibraryFile is read from, for the alias f.
+const libraryFileColumns = `f.id, f.root_id, f.rel_path, COALESCE(f.created_at, 0), f.mtime_ns, COALESCE(f.duration_ms, 0)`
+
+func scanLibraryFiles(rows *sql.Rows) ([]LibraryFile, error) {
+	defer rows.Close()
+	var out []LibraryFile
+	for rows.Next() {
+		var f LibraryFile
+		if err := rows.Scan(&f.ID, &f.RootID, &f.RelPath, &f.CreatedAt, &f.MtimeNS, &f.DurationMS); err != nil {
+			return nil, fmt.Errorf("db: read files: %w", err)
+		}
+		out = append(out, f)
+	}
+	return out, rows.Err()
 }
 
 // LibraryFiles lists the video files of a library, extras left out,
@@ -25,21 +45,12 @@ type LibraryFile struct {
 // unavailable, until its row goes.
 func (d *DB) LibraryFiles(ctx context.Context, libraryID int64) ([]LibraryFile, error) {
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT f.id, f.root_id, f.rel_path FROM files f JOIN roots r ON r.id = f.root_id
+		`SELECT `+libraryFileColumns+` FROM files f JOIN roots r ON r.id = f.root_id
 		 WHERE r.library_id = ? AND f.kind = 'video' ORDER BY f.id`, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("db: read files: %w", err)
 	}
-	defer rows.Close()
-	var out []LibraryFile
-	for rows.Next() {
-		var f LibraryFile
-		if err := rows.Scan(&f.ID, &f.RootID, &f.RelPath); err != nil {
-			return nil, fmt.Errorf("db: read files: %w", err)
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
+	return scanLibraryFiles(rows)
 }
 
 // DesiredFile is a file of an item, and how it plays the item.
@@ -49,12 +60,18 @@ type DesiredFile struct {
 	Part  int    // 0 for the whole item; 1 to n for the parts, in order
 }
 
-// DesiredFilm is a film item as its files say it should be.
+// DesiredFilm is a film item as its files say it should be, or a home
+// video (Video), which its one file makes, keyed by its path.
 type DesiredFilm struct {
 	RootID int64
 	Key    string // path_key: the folder, or the lone file
 	Title  string
 	Year   int
+	// A home video (D49) is dated by its file, and runs as long as it:
+	// Date is YYYY-MM-DD, as VideoDate gives it.
+	Video     bool
+	Date      string
+	RuntimeMS int64
 	// IDs are the providers' ids that its folder's or its files' names
 	// carry (docs/06-library-and-metadata.md, section 4.5).
 	IDs   map[string]string
@@ -123,6 +140,8 @@ type existing struct {
 	year                 int
 	addedAt              int64
 	refreshed            bool           // metadata was written onto it: the build leaves its title
+	date                 string         // a home video's release_date
+	runtime              int64          // a home video's runtime_ms
 	links                map[int64]link // file id -> how it plays the item
 	lowest               int64          // the lowest file id the item plays; for a series, of its episodes
 	matched              bool           // a desired item has it, or it was removed
@@ -141,6 +160,8 @@ type fields struct {
 	numbering            string  // series
 	title, sort          string
 	year                 int
+	date                 string // home videos: release_date and runtime_ms
+	runtime              int64
 	addedAt              int64
 	links                map[int64]link
 }
@@ -250,10 +271,10 @@ func (b *builder) load() error {
 	// episode by its series'.
 	query := `SELECT i.id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
 		   i.episode_number_end, i.absolute_number, i.numbering, i.title, i.sort_title, i.year, i.added_at, i.episode_order,
-		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, '')
+		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, ''), COALESCE(i.release_date, ''), COALESCE(i.runtime_ms, 0)
 		 FROM items i`
 	args := []any{b.lib}
-	where := ` WHERE i.library_id = ? AND i.type IN ('movie', 'series', 'season', 'episode')`
+	where := ` WHERE i.library_id = ? AND i.type IN ('movie', 'series', 'season', 'episode', 'video')`
 	if b.scope != nil {
 		cond, more := b.scope.where("o.root_id", "o.path_key")
 		query += ` JOIN items o ON o.id = COALESCE(i.series_id, i.id)`
@@ -270,7 +291,7 @@ func (b *builder) load() error {
 		var key, numbering sql.NullString
 		var order sql.NullFloat64
 		if err := rows.Scan(&e.id, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
-			&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts); err != nil {
+			&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime); err != nil {
 			rows.Close()
 			return err
 		}
@@ -286,7 +307,7 @@ func (b *builder) load() error {
 	}
 	for _, e := range b.items {
 		switch e.typ {
-		case "movie", "series":
+		case "movie", "series", "video":
 			b.byKey[keyOf(e.typ, e.rootID, e.key)] = e
 		case "season":
 			if b.seasons[e.seriesID] == nil {
@@ -430,13 +451,13 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 	// episode can follow its files to another series.
 	wantedFilm := map[string]bool{}
 	for _, f := range films {
-		wantedFilm[keyOf("movie", f.RootID, f.Key)] = true
+		wantedFilm[keyOf(f.typ(), f.RootID, f.Key)] = true
 	}
 	filmItems := make([]*existing, len(films))
 	for i, f := range films {
-		e := b.byKey[keyOf("movie", f.RootID, f.Key)]
+		e := b.byKey[keyOf(f.typ(), f.RootID, f.Key)]
 		if e == nil || e.matched {
-			e = b.successor("movie", idsOf(f.Files), func(o *existing) bool { return !wantedFilm[keyOf(o.typ, o.rootID, o.key)] })
+			e = b.successor(f.typ(), idsOf(f.Files), func(o *existing) bool { return !wantedFilm[keyOf(o.typ, o.rootID, o.key)] })
 		}
 		if e != nil {
 			e.matched = true
@@ -512,10 +533,15 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 	}
 
 	for i, f := range films {
-		id, err := b.put(filmItems[i], fields{typ: "movie", rootID: f.RootID, key: f.Key, title: f.Title,
-			sort: b.sortTitle(f.Title), year: f.Year, addedAt: b.addedAt(f.Files), links: linksOf(f.Files)})
+		id, err := b.put(filmItems[i], fields{typ: f.typ(), rootID: f.RootID, key: f.Key, title: f.Title,
+			sort: b.sortTitle(f.Title), year: f.Year, date: f.Date, runtime: f.RuntimeMS, addedAt: b.addedAt(f.Files),
+			links: linksOf(f.Files)})
 		if err != nil {
 			return err
+		}
+		if f.Video {
+			// A home video is never matched (D49).
+			continue
 		}
 		if err := b.override(id, f.RootID, f.Key); err != nil {
 			return err
@@ -596,7 +622,7 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 
 	// What no file makes any more goes, children before their parents, so
 	// that nothing is deleted by a cascade without its tombstone.
-	for _, typ := range []string{"episode", "season", "series", "movie"} {
+	for _, typ := range []string{"episode", "season", "series", "movie", "video"} {
 		for _, id := range slices.Sorted(maps.Keys(b.items)) {
 			if e := b.items[id]; e.typ == typ && !e.matched {
 				if typ == "episode" {
@@ -842,6 +868,9 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		if err := b.link(id, nil, f.links); err != nil {
 			return 0, err
 		}
+		if err := b.dated(id, f); err != nil {
+			return 0, err
+		}
 		b.written[id] = true
 		b.res.Added++
 		return id, nil
@@ -865,7 +894,8 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		e.season == f.season && e.episode == f.episode && e.end == f.end && e.absolute == f.absolute &&
 		e.unnumbered == f.unnumbered && e.order == f.order &&
 		e.numbering == f.numbering && e.title == f.title && e.sort == f.sort && e.year == f.year &&
-		e.addedAt == f.addedAt && maps.Equal(e.links, f.links)
+		e.addedAt == f.addedAt && maps.Equal(e.links, f.links) &&
+		(f.typ != "video" || (e.date == f.date && e.runtime == f.runtime))
 	if same {
 		return e.id, nil
 	}
@@ -895,9 +925,29 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	if err := b.link(e.id, e.links, f.links); err != nil {
 		return 0, err
 	}
+	if err := b.dated(e.id, f); err != nil {
+		return 0, err
+	}
 	b.written[e.id] = true
 	b.res.Changed++
 	return e.id, nil
+}
+
+// dated writes a home video's date and runtime, which its file gives.
+func (b *builder) dated(id int64, f fields) error {
+	if f.typ != "video" {
+		return nil
+	}
+	_, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET release_date = ?, runtime_ms = ? WHERE id = ?`,
+		nullString(f.date), nullInt(f.runtime), id)
+	return err
+}
+
+func (f DesiredFilm) typ() string {
+	if f.Video {
+		return "video"
+	}
+	return "movie"
 }
 
 // seasonOf is the season number of a season or an episode, where 0 is the

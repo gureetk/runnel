@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -15,9 +16,10 @@ import (
 // output is the part of ffprobe's JSON that is read.
 type output struct {
 	Format *struct {
-		FormatName flex `json:"format_name"`
-		Duration   flex `json:"duration"`
-		BitRate    flex `json:"bit_rate"`
+		FormatName flex              `json:"format_name"`
+		Duration   flex              `json:"duration"`
+		BitRate    flex              `json:"bit_rate"`
+		Tags       map[string]string `json:"tags"`
 	} `json:"format"`
 	Streams  []stream  `json:"streams"`
 	Chapters []chapter `json:"chapters"`
@@ -192,6 +194,14 @@ func mapOutput(raw output, path string, depths map[string]int) model.Probe {
 	p.Container = Container(raw.Format.FormatName.String(), path)
 	p.DurationMS, _ = raw.Format.Duration.Millis()
 	p.BitRate = raw.Format.BitRate.int64()
+	// When the video was recorded: the container's creation_time, or else
+	// its first video stream's, which phones and cameras write too.
+	p.CreatedAt = createdAt(tag(raw.Format.Tags, "creation_time"))
+	for _, s := range raw.Streams {
+		if p.CreatedAt == 0 && s.CodecType.String() == "video" {
+			p.CreatedAt = createdAt(tag(s.Tags, "creation_time"))
+		}
+	}
 
 	for _, s := range raw.Streams {
 		kind := s.CodecType.String()
@@ -254,4 +264,25 @@ func mapOutput(raw output, path string, depths map[string]int) model.Probe {
 		p.Chapters = append(p.Chapters, ch)
 	}
 	return p
+}
+
+// createdAt reads a creation_time tag, as ffprobe prints it
+// ("2019-07-04T12:34:56.000000Z"), into milliseconds since 1970 UTC. A
+// tag that cannot be read, or that says 1970-01-01 or earlier, as a file
+// whose writer left the field at zero does in MP4's epoch of 1904 or in
+// 1970's, is 0: not known.
+func createdAt(v string) int64 {
+	if v == "" {
+		return 0
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	if err != nil {
+		if t, err = time.Parse("2006-01-02 15:04:05", v); err != nil {
+			return 0
+		}
+	}
+	if ms := t.UnixMilli(); ms >= 24*60*60*1000 {
+		return ms
+	}
+	return 0
 }

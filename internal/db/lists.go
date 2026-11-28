@@ -18,13 +18,16 @@ import (
 type ListQuery struct {
 	UserID    int64
 	LibraryID int64    // 0: every library
-	Types     []string // "movie", "series", or both
+	Types     []string // "movie", "series", "video", or all three
 	Genre     string
 	Listed    bool // only what the user has on My list
 	// Collection, when set, is a collection whose films are listed.
 	Collection int64
 	// Person, when set, is a person whose films and series are listed.
 	Person int64
+	// Folder, when set, keeps a list of home videos to those directly in
+	// one folder below their roots, "" being the top (D49).
+	Folder *string
 	Played int // -1: either; 0: films not played and series with an episode not played; 1: the others
 	Sort   string
 	Desc   bool
@@ -50,9 +53,9 @@ func (q ListQuery) sortExpr() (expr string, nullable bool) {
 	return `i.sort_title`, false
 }
 
-// playedSQL is true for a film the user played, or a series with no
+// playedSQL is true for a film or a home video the user played, or a series with no
 // episode outside the specials that the user has not played.
-const playedSQL = `((i.type = 'movie' AND EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = i.id AND s.played = 1))
+const playedSQL = `((i.type IN ('movie', 'video') AND EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = i.id AND s.played = 1))
 	OR (i.type = 'series' AND NOT EXISTS (SELECT 1 FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0
 	    AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1))))`
 
@@ -67,7 +70,7 @@ func (q ListQuery) from() (string, []any) {
 	}
 	types := q.Types
 	if len(types) == 0 {
-		types = []string{"movie", "series"}
+		types = []string{"movie", "series", "video"}
 	}
 	b.WriteString(` WHERE i.type IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(types)), ", ") + `)`)
 	for _, t := range types {
@@ -88,6 +91,10 @@ func (q ListQuery) from() (string, []any) {
 	if q.Genre != "" {
 		b.WriteString(` AND EXISTS (SELECT 1 FROM item_genres g WHERE g.item_id = i.id AND g.genre = ?)`)
 		args = append(args, q.Genre)
+	}
+	if q.Folder != nil {
+		b.WriteString(` AND ` + inFolder)
+		args = append(args, *q.Folder, *q.Folder, *q.Folder, *q.Folder)
 	}
 	switch q.Played {
 	case 1:
@@ -362,7 +369,7 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 		// on (library, type, added).
 		rows, err = d.r.QueryContext(ctx, `WITH libs(id) AS (SELECT id FROM libraries WHERE ?2 = 0 OR id = ?2),
 			r(id, t, n) AS (
-			  SELECT id, added_at, 0 FROM items WHERE type = 'movie' AND added_at > ?1 AND library_id IN (SELECT id FROM libs)
+			  SELECT id, added_at, 0 FROM items WHERE type IN ('movie', 'video') AND added_at > ?1 AND library_id IN (SELECT id FROM libs)
 			  UNION ALL
 			  SELECT series_id, max(added_at), count(*) FROM items
 			  WHERE type = 'episode' AND added_at > ?1 AND library_id IN (SELECT id FROM libs) GROUP BY series_id),
@@ -390,4 +397,59 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 		return Home{}, fmt.Errorf("db: read Home: %w", err)
 	}
 	return h, nil
+}
+
+// inFolder is true for a home video directly in a folder below its root,
+// given four times, "" being the top.
+const inFolder = `i.type = 'video' AND (CASE WHEN ? = '' THEN instr(i.path_key, '/') = 0
+	ELSE substr(i.path_key, 1, length(?) + 1) = ? || '/' AND instr(substr(i.path_key, length(?) + 2), '/') = 0 END)`
+
+// Folder is a folder of a home-videos library, as a view by folder shows
+// it: its name, its path below the library's roots, and how many videos
+// it holds at any depth.
+type Folder struct {
+	Name, Path string
+	Videos     int
+}
+
+// FoldersIn lists the folders directly in a folder of a home-videos
+// library, "" being the top, by name, with the number of videos directly
+// in that folder. Folders of the same path below different roots are one.
+// ErrNotFound: no video is in the folder, at any depth, other than the top.
+func (d *DB) FoldersIn(ctx context.Context, libraryID int64, folder string) ([]Folder, int, error) {
+	rows, err := d.r.QueryContext(ctx, `WITH v(rest) AS (
+		  SELECT CASE WHEN ?1 = '' THEN path_key ELSE substr(path_key, length(?1) + 2) END FROM items
+		  WHERE library_id = ?2 AND type = 'video' AND (?1 = '' OR substr(path_key, 1, length(?1) + 1) = ?1 || '/'))
+		SELECT CASE WHEN instr(rest, '/') > 0 THEN substr(rest, 1, instr(rest, '/') - 1) END AS name, count(*) FROM v
+		GROUP BY name ORDER BY name IS NOT NULL, lower(name), name`, folder, libraryID)
+	if err != nil {
+		return nil, 0, fmt.Errorf("db: read the folders of a library: %w", err)
+	}
+	defer rows.Close()
+	out := []Folder{}
+	direct, found := 0, false
+	for rows.Next() {
+		var name sql.NullString
+		var n int
+		if err := rows.Scan(&name, &n); err != nil {
+			return nil, 0, err
+		}
+		found = true
+		if !name.Valid {
+			direct = n
+			continue
+		}
+		p := name.String
+		if folder != "" {
+			p = folder + "/" + p
+		}
+		out = append(out, Folder{Name: name.String, Path: p, Videos: n})
+	}
+	if err := rows.Err(); err != nil {
+		return nil, 0, err
+	}
+	if !found && folder != "" {
+		return nil, 0, ErrNotFound
+	}
+	return out, direct, nil
 }

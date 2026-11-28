@@ -142,7 +142,7 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (bool, 
 		if err != nil {
 			return err
 		}
-		if typ != "movie" && typ != "episode" {
+		if typ != "movie" && typ != "episode" && typ != "video" {
 			return ErrNoState
 		}
 		var label sql.NullString
@@ -265,7 +265,7 @@ func (t *Tx) reach(ctx context.Context, ids []int64) ([]int64, error) {
 	rows, err := t.tx.QueryContext(ctx, `
 		WITH asked(ord, id) AS (SELECT key, value FROM json_each(?)),
 		reached(ord, id) AS (
-		  SELECT a.ord, i.id FROM asked a JOIN items i ON i.id = a.id WHERE i.type IN ('movie', 'episode')
+		  SELECT a.ord, i.id FROM asked a JOIN items i ON i.id = a.id WHERE i.type IN ('movie', 'episode', 'video')
 		  UNION ALL
 		  SELECT a.ord, i.id FROM asked a JOIN items c ON c.id = a.id AND c.type = 'season'
 		    JOIN items i ON i.parent_id = c.id AND i.type = 'episode'
@@ -326,7 +326,7 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) er
 			if !ok {
 				continue
 			}
-			if typ != "movie" && typ != "episode" {
+			if typ != "movie" && typ != "episode" && typ != "video" {
 				return ErrNoState
 			}
 			if s := states[last[id]]; s != stateOr(cur, id) {
@@ -403,13 +403,13 @@ func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64
 	return out, nil
 }
 
-// UnplayedByLibrary counts, for each library, the films a user has not
-// played and the series with an episode the user has not played outside
+// UnplayedByLibrary counts, for each library, the films and home videos
+// a user has not played and the series with an episode the user has not played outside
 // the specials (docs/04-api.md, section 4.1).
 func (d *DB) UnplayedByLibrary(ctx context.Context, userID int64) (map[int64]int, error) {
 	out := map[int64]int{}
 	err := d.countInto(ctx, out, `SELECT i.library_id, count(*) FROM items i
-		WHERE (i.type = 'movie'
+		WHERE (i.type IN ('movie', 'video')
 		       AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ?1 AND s.item_id = i.id AND s.played = 1))
 		   OR (i.type = 'series'
 		       AND EXISTS (SELECT 1 FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0

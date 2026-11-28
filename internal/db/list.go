@@ -29,7 +29,7 @@ func (d *DB) SetListed(ctx context.Context, userID, itemID int64, listed bool, a
 		if err != nil {
 			return err
 		}
-		if typ != "movie" && typ != "series" {
+		if typ != "movie" && typ != "series" && typ != "video" {
 			return ErrNotListable
 		}
 		var cur sql.NullInt64

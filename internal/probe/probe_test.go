@@ -349,3 +349,30 @@ func TestDepthTableFromFFprobe(t *testing.T) {
 		}
 	}
 }
+
+// TestCreatedAt: when a video was recorded, from its container's
+// creation_time, else its first video stream's; a time at zero in MP4's
+// epoch or 1970's is not known (D49).
+func TestCreatedAt(t *testing.T) {
+	for _, c := range []struct {
+		format, stream string
+		want           int64
+	}{
+		{`"creation_time": "2019-07-04T12:34:56.000000Z"`, ``, 1562243696000},
+		{``, `"creation_time": "2019-07-04T12:34:56.000000Z"`, 1562243696000},
+		{`"CREATION_TIME": "2019-07-04 12:34:56"`, ``, 1562243696000},
+		{`"creation_time": "1904-01-01T00:00:00.000000Z"`, `"creation_time": "1970-01-01T00:00:00.000000Z"`, 0},
+		{`"creation_time": "not a time"`, ``, 0},
+		{``, ``, 0},
+	} {
+		raw := `{"streams": [{"index": 0, "codec_type": "video", "codec_name": "h264", "tags": {` + c.stream + `}}],
+		  "format": {"format_name": "mov,mp4,m4a,3gp,3g2,mj2", "duration": "1.0", "tags": {` + c.format + `}}}`
+		var out output
+		if err := json.Unmarshal([]byte(raw), &out); err != nil {
+			t.Fatal(err)
+		}
+		if got := mapOutput(out, "/x/clip.mp4", nil).CreatedAt; got != c.want {
+			t.Errorf("format {%s} stream {%s}: %d, want %d", c.format, c.stream, got, c.want)
+		}
+	}
+}

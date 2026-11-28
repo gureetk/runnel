@@ -25,7 +25,7 @@ Commands:
   setup-code                   Print the setup code the first run asks for.
   pair approve <code> --user <name>
                                Sign in the device that shows the code.
-  library add --name <name> --kind movies|shows|mixed [--profile anime] --root <folder>...
+  library add --name <name> --kind movies|shows|mixed|videos [--profile anime] --root <folder>...
                                Add a library to the running server.
   library list                 Print the libraries and their folders' last scans.
   library change <id> [--name <name>] [--profile default|anime] [--kind mixed] [--yes]

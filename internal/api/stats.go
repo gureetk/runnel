@@ -120,7 +120,7 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		"started_at": s.startedAt.UnixMilli(),
 		"memory":     map[string]int64{"rss": residentBytes()},
 		"database":   map[string]int64{"size": st.Size, "seq": st.Seq},
-		"counts": map[string]int{"libraries": st.Libraries, "movies": st.Movies, "series": st.Series, "episodes": st.Episodes,
+		"counts": map[string]int{"libraries": st.Libraries, "movies": st.Movies, "series": st.Series, "episodes": st.Episodes, "videos": st.Videos,
 			"files": st.Files, "users": st.Users},
 		"limits": map[string]int64{"slots": int64(s.slots), "warmups": 1, "child_memory": childMemory},
 		"in_use": map[string]int{"slots": slots, "warmups": warmups},

@@ -18,7 +18,7 @@ import (
 func (e *env) scanFolders(folders ...string) model.ScanResult {
 	e.t.Helper()
 	lib, _ := e.db.Library(context.Background(), e.lib.ID)
-	r, err := e.s.scanRoot(context.Background(), lib.Roots[0], folders)
+	r, err := e.s.scanRoot(context.Background(), lib.Roots[0], lib.Kind, folders)
 	if err != nil {
 		e.t.Fatal(err)
 	}

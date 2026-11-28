@@ -91,21 +91,12 @@ func (d *DB) LibraryFilesIn(ctx context.Context, libraryID int64, scope Scope) (
 	}
 	cond, args := scope.where("f.root_id", "f.rel_path")
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT f.id, f.root_id, f.rel_path FROM files f JOIN roots r ON r.id = f.root_id
+		`SELECT `+libraryFileColumns+` FROM files f JOIN roots r ON r.id = f.root_id
 		 WHERE r.library_id = ? AND f.kind = 'video' AND `+cond+` ORDER BY f.id`, append([]any{libraryID}, args...)...)
 	if err != nil {
 		return nil, fmt.Errorf("db: read files: %w", err)
 	}
-	defer rows.Close()
-	var out []LibraryFile
-	for rows.Next() {
-		var f LibraryFile
-		if err := rows.Scan(&f.ID, &f.RootID, &f.RelPath); err != nil {
-			return nil, fmt.Errorf("db: read files: %w", err)
-		}
-		out = append(out, f)
-	}
-	return out, rows.Err()
+	return scanLibraryFiles(rows)
 }
 
 // ItemsPlaying gives the roots and top names of the films and series whose

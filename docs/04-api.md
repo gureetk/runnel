@@ -98,17 +98,18 @@ A film's card, to show the fields an episode does not have:
 
 | Field | Notes |
 |---|---|
-| `type` | `movie`, `series`, `season`, `episode` or `collection` (2.3). |
-| `overview`, `date`, `runtime_ms`, `rating`, `content_rating` | The same values as on the detail. Absent until metadata has arrived (`06-library-and-metadata.md`, section 6.3), and absent again when it is dropped after 180 days without a refresh (D53). `rating` is the provider's average of its users' votes, out of 10. `content_rating` is the certification of one country (6.3 there). |
+| `type` | `movie`, `series`, `season`, `episode`, `collection` (2.3) or `video`, a home video (D49). |
+| `overview`, `date`, `runtime_ms`, `rating`, `content_rating` | The same values as on the detail. Absent until metadata has arrived (`06-library-and-metadata.md`, section 6.3), and absent again when it is dropped after 180 days without a refresh (D53). A home video's `date` and `runtime_ms` come from its file instead: the day it was recorded, which its container says, or else the day its file was last modified, in UTC, and its duration once it is probed (6 there, section 4.11). `rating` is the provider's average of its users' votes, out of 10. `content_rating` is the certification of one country (6.3 there). |
 | `genres` | Films and series only, by name. Absent until metadata has arrived. |
 | `series_id`, `series_title`, `season`, `episode`, `episode_end`, `absolute` | Seasons and episodes only. `episode_end` is set when one file holds several episodes. `absolute` is set for series numbered in one running count. `episode` is null for an episode without a number (D51): a file whose name gives none, or only a decimal such as `08.5`, titled from its name. |
-| `root_id` | Films and series only: the library folder the item was built from. Seasons and episodes are in their series' folder. |
+| `root_id` | Films, series and home videos: the library folder the item was built from. Seasons and episodes are in their series' folder. |
+| `folder` | Home videos only: the folder the video is in, below its library folder, such as `"2019/Summer"`, or `""` at the top. A client with a local copy builds a view by folder from it (4.3). |
 | `available` | False when none of the item's own files is there. For a series or a season: none of its episodes' files. A folder that is away does not change it: that is said once, for the folder, in `GET /libraries` and `/changes`. A client shows an item as unavailable when either says so. |
 | `collection_id` | Films only: the collection the film belongs to, when the library shows one (2.3). |
 | `images` | By kind: `poster`, `backdrop`, `thumb`, `logo`. Each has a `key`, the widths stored, the aspect ratio and a placeholder colour. The URL is `/img/{key}/{w}`. A kind that is missing is absent. |
-| `state` | The signed-in user's, on films and episodes, also before they are played: `position_ms` 0, `played` false, `play_count` 0, `last_played_at` null. `position_ms` is from the start of the item, across its parts (7.6). Absent on seasons and collections. On a series it is replaced by `counts`. |
+| `state` | The signed-in user's, on films, episodes and home videos, also before they are played: `position_ms` 0, `played` false, `play_count` 0, `last_played_at` null. `position_ms` is from the start of the item, across its parts (7.6). Absent on seasons and collections. On a series it is replaced by `counts`. |
 | `counts` | Series and seasons: `{"episodes": 24, "unplayed": 20, "seasons": 2}`. Collections: `{"films": 2}`. A series counts its episodes and seasons without the specials. The specials' season counts its own episodes. `unplayed` is the signed-in user's: the episodes counted that are not played. |
-| `listed_at` | Films and series only: when the signed-in user put the item on My list (4.7). Absent when it is not on it. |
+| `listed_at` | Films, series and home videos: when the signed-in user put the item on My list (4.7). Absent when it is not on it. |
 | `seq` | The change sequence at which this card last changed. |
 
 `state`, `listed_at` and the `unplayed` count belong to the signed-in user. Everything else on a card is the same for everyone.
@@ -431,9 +432,9 @@ Proposed (P6). Not researched yet, and not final.
 ]}
 ```
 
-- `kind` is `movies`, `shows` or `mixed` (`06-library-and-metadata.md`, section 4.10).
-- `items` counts films and series, not episodes.
-- `unplayed` is the signed-in user's: films not played, or series with an episode not played outside the specials.
+- `kind` is `movies`, `shows`, `mixed` (`06-library-and-metadata.md`, section 4.10) or `videos`, home videos (4.11 there).
+- `items` counts films, series and home videos, not episodes.
+- `unplayed` is the signed-in user's: films and home videos not played, or series with an episode not played outside the specials.
 - `roots` are the library's folders. `available` is false while a folder is away, for example a disk that is not mounted. Every item built from that folder (`root_id` on its card) is then unavailable, whatever its own `available` says. Paths are not shown here: they are for admins (8.2).
 
 ### 4.2 `GET /home`
@@ -451,7 +452,7 @@ The first screen in one response. Parameters: `limit` (each row, default 20, at 
 
 - `continue`: started and not finished, most recent first.
 - `next_up`: for each series, the first unplayed and unstarted episode after the one played most recently, as `03-data-model.md`, section 6, finds it. The series played most recently comes first. Episodes without a number (D51) are neither where it counts from nor what it offers.
-- `recent`: what was added in the 30 days before the start of today (P7), newest first. Films are as they are. Episodes are folded into their series, which is placed at the time of its newest episode, and `new_episodes` counts the episodes added in those days. Nothing in that time leaves the row empty.
+- `recent`: what was added in the 30 days before the start of today (P7), newest first. Films and home videos are as they are. Episodes are folded into their series, which is placed at the time of its newest episode, and `new_episodes` counts the episodes added in those days. Nothing in that time leaves the row empty.
 - `list`: My list, newest first (4.7).
 - `library` keeps every row to one library. `404` for a library that does not exist.
 - Home's `ETag` also carries the day, so that it moves when Recently added does.
@@ -463,13 +464,14 @@ The cards are shortened here. They are whole cards, so `recent` carries the `ove
 | Parameter | Meaning |
 |---|---|
 | `library` | Library id. Required unless `parent`, `series`, `ids`, `genre`, `list`, `collection` or `person` is given. |
-| `type` | `movie` or `series` at the top of a library; left out, the library's own kind: films in a films library, series in a shows library, both in a mixed one. `season` or `episode` below a parent. With `genre`, `list` or `person` and no `library`: `movie` or `series` to narrow it, both when left out. |
+| `type` | `movie`, `series` or `video` at the top of a library; left out, the library's own kind: films in a films library, series in a shows library, both in a mixed one, home videos in a home-videos library. `season` or `episode` below a parent. With `genre`, `list` or `person` and no `library`: `movie`, `series` or `video` to narrow it, all of them when left out. |
 | `parent` | Children of an item: the seasons of a series, the specials last, or the episodes of a season, in order. |
 | `series` | With `type=episode`: every episode of a series in one list. |
 | `ids` | Comma-separated ids, at most 200. For refreshing a few cards. It goes alone. The cards come in the order asked for, once each, and an id that no item has is left out. |
 | `genre` | One genre name. Without `library`: the films and series of every library. |
 | `list` | `1`: what the signed-in user has on My list (4.7). Unavailable items are included. It does not go with `library`, `parent` or `series`. |
 | `collection` | A collection's id: its films. It needs no `library`, and `type` can only be `movie`. `404` for an id that is not a collection's. |
+| `folder` | In a home-videos library only: the videos directly in one folder below the library's folders, such as `2019/Summer`; empty for those at the top. A slash at either end is ignored. Folders of the same path in two of the library's folders are one. `400` with another kind of library or another `type`. |
 | `person` | A person's id: the films and series that credit them, newest first unless `sort` says otherwise. Each card gains `credit`, the credit of theirs the title shows first, such as `{"kind": "cast", "role": "Edda", "episodes": 12}`; `episodes` only on a series. It needs no `library`. `404` for an id that is not a person's. |
 | `played` | `0` or `1`. For series, `0` means some episode outside the specials is unplayed. |
 | `sort` | `title` (default), `added`, `date`, `rating`. Episodes default to season and episode order. With `list` there is also `listed`, its default. With `collection` and `person` the default is `date`. A series was `added` when its newest episode was. `date` is the release date, or the year where that is not known. Items without a date or a rating come last, in either order. Items that sort the same go by title. |
@@ -486,7 +488,7 @@ The cards are shortened here. They are whole cards, so `recent` carries the `ove
 
 `parent` and `series` take `type`, `limit` and `cursor` only.
 
-**Letters.** A client with a local copy jumps to a letter by itself. One without, such as a browser, asks `GET /items/letters`, with the same `library`, `type`, `genre`, `played` and `list` as the list it shows. The answer is for that list sorted by title:
+**Letters.** A client with a local copy jumps to a letter by itself. One without, such as a browser, asks `GET /items/letters`, with the same `library`, `type`, `genre`, `played`, `list` and `folder` as the list it shows. The answer is for that list sorted by title:
 
 ```json
 {"total": 3120, "letters": [{"letter": "#", "offset": 0, "count": 12}, {"letter": "A", "offset": 12, "count": 240}, {"letter": "B", "offset": 252, "count": 198}]}
@@ -495,13 +497,23 @@ The cards are shortened here. They are whole cards, so `recent` carries the `ove
 - `letter` is `A` to `Z`, `#` for titles that sort before A (digits and signs), and `~` for titles that sort after Z (other scripts). A letter without titles is left out.
 - `offset` is where the letter begins. The client asks `GET /items` with that `offset` and draws from there.
 
+**Folders.** A home-videos library is browsed by folder, and folders are not items (D49). A client with a local copy finds the folders in its cards' `folder`. One without asks `GET /items/folders`, with `library` and `folder` (empty or left out for the top), and then `GET /items` with the same `folder` for the videos in it:
+
+```json
+{"folder": "2019", "videos": 1, "folders": [{"name": "Summer", "path": "2019/Summer", "videos": 4}]}
+```
+
+- `videos` at the top counts the videos directly in the folder asked for. Each folder in it counts the videos it holds at any depth.
+- Folders come by name, whatever the case. Folders of the same path in two of the library's folders are one.
+- `400` for a library of another kind. `404` for a folder that holds no video at any depth.
+
 ### 4.4 `GET /items/{id}`
 
 The detail object of section 2.2, or of 2.3 for a collection. `404` for an id that does not exist.
 
 ### 4.5 `GET /search`
 
-Parameters: `q` (required), `types` (default `movie,series`; also `season`, `episode` and `collection`), `limit` (default 30, at most 100). Returns `{"items": [card, …]}` in relevance order, titles that rank the same by title. Matching is by substring, on titles, original titles and alternative titles, whatever the case. A query shorter than three characters matches the start of a title, or of its sort title, which leaves out a leading "The", "A" or "An".
+Parameters: `q` (required), `types` (default `movie,series,video`; also `season`, `episode` and `collection`), `limit` (default 30, at most 100). Returns `{"items": [card, …]}` in relevance order, titles that rank the same by title. Matching is by substring, on titles, original titles and alternative titles, whatever the case. A query shorter than three characters matches the start of a title, or of its sort title, which leaves out a leading "The", "A" or "An".
 
 ### 4.6 `GET /genres`
 
@@ -509,10 +521,10 @@ Parameter: `library`, optional. Returns `{"genres": [{"name": "Drama", "items": 
 
 ### 4.7 My list
 
-A person's own list of films and series to watch.
+A person's own list of films, series and home videos to watch.
 
 - `PUT /items/{id}/list` puts an item on the signed-in user's list, with the time of the request as its `listed_at`. `DELETE /items/{id}/list` takes it off. Both return `204`, and repeating either changes nothing: an item already on the list keeps its `listed_at`. One taken off and put back is listed anew.
-- Only films and series can be listed. Anything else is `400`, and an id that no item has is `404`.
+- Only films, series and home videos can be listed. Anything else is `400`, and an id that no item has is `404`.
 - The list is read with `GET /items?list=1`. Its newest entries are the `list` row of `GET /home`. A listed item's card says `listed_at`.
 - The list travels in `/changes` as watch state does (section 5), so every device of a person shows the same list.
 
@@ -686,14 +698,14 @@ Sent every 10 seconds while playing, and at once on pause, resume, seek and stop
 | Field | Notes |
 |---|---|
 | `session` | Made by the client for each playback. At most 64 characters. |
-| `item_id`, `file_id` | The film or the episode, and the file playing: one of the item's `files`. |
+| `item_id`, `file_id` | The film, the episode or the home video, and the file playing: one of the item's `files`. |
 | `position_ms` | From the start of the item. For an item in parts, that is the durations of the parts before the one playing, plus the position in it. |
 | `state` | `playing`, `paused` or `stopped`. |
 | `mode` | `direct`, `transcode`, `sidecar` (a transcode with audio from the sidecar) or `remux` (a browser playing copied video, 7.9). |
 | `audio_idx`, `sub_idx` | Optional. The tracks playing. Not stored. |
 | `timings`, `stats` | Optional. Sent once, with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row. For a transcode the row also gets the server's side, from the session's last stream: its first byte, its encoder and whether it claimed a warm-up (7.3). |
 
-Returns `204`. `400` when a field is missing or malformed, the item is not a film or an episode, or the file is not one of its files. `404` when there is no such item. What the server does with it:
+Returns `204`. `400` when a field is missing or malformed, the item is not a film, an episode or a home video, or the file is not one of its files. `404` when there is no such item. What the server does with it:
 
 - Saves the position. While `playing` it writes at most once every 10 seconds per session. `paused` and `stopped` always write.
 - A position below 30 seconds is not kept, whatever the state: the item counts as not started. A report there clears a position kept before, and changes nothing else.
@@ -848,7 +860,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 ]}
 ```
 
-- Creating a library: `kind` is `movies`, `shows` or `mixed`, `profile` is `default` (when left out) or `anime`. A library has 1 to 32 folders, each an absolute path to a folder the server can open, stored without a trailing slash. A folder that is, contains or lies inside one that a library already scans is `409` with code `conflict`, and so is a name that is taken. Library names are compared with their case.
+- Creating a library: `kind` is `movies`, `shows`, `mixed` or `videos`, `profile` is `default` (when left out) or `anime`. A home-videos library matches nothing, so it has the default profile only: `anime` is `400`, when it is created and when it is changed. A library has 1 to 32 folders, each an absolute path to a folder the server can open, stored without a trailing slash. A folder that is, contains or lies inside one that a library already scans is `409` with code `conflict`, and so is a name that is taken. Library names are compared with their case.
 - Changing a library: `PATCH` changes everything it is given or nothing. `add_roots` are folders as when creating, and `remove_roots` the ids of the library's own folders. The library keeps 1 to 32 folders. `kind` is `mixed`, for a films or a shows library, or the library's own kind, which changes nothing: no other change of kind is allowed (D49), and a mixed library stays mixed. Any other kind is `400` with code `bad_request`, and so is any other field. Folders added are scanned at once, and so is a library made mixed: its folders are read again as a mixed library's, every folder that reads as it did keeps its items, their ids and everyone's watch state, and a folder that reads as the other kind now is a new item, its old one going to clients in `deleted` with the watch state on it (`06-library-and-metadata.md`, section 5). It cannot be undone. A folder removed takes what was built from it: its items go, with everyone's watch state for them, and reach clients in `deleted` (section 5).
 - Removing a library: clients learn of it from `library_ids` (section 5). A removed library's id is never given to another, nor a removed item's (`03-data-model.md`, section 4).
 - `items` counts the library's films and series.
@@ -1058,7 +1070,7 @@ A target that has no row, such as AV1, is one this version of the server does no
   "started_at": 1794700000000,
   "memory": {"rss": 25165824},
   "database": {"size": 10066329, "seq": 1259},
-  "counts": {"libraries": 2, "movies": 3120, "series": 241, "episodes": 7480, "files": 10705, "users": 3},
+  "counts": {"libraries": 2, "movies": 3120, "series": 241, "episodes": 7480, "videos": 0, "files": 10705, "users": 3},
   "limits": {"slots": 1, "warmups": 1, "child_memory": 1073741824},
   "in_use": {"slots": 1, "warmups": 0}
 }

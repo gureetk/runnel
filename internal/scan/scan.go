@@ -285,7 +285,7 @@ func (s *Scanner) ScanFolders(ctx context.Context, lib model.Library, folders ma
 		if !ok {
 			continue
 		}
-		if _, err := s.scanRoot(ctx, root, list); err != nil {
+		if _, err := s.scanRoot(ctx, root, lib.Kind, list); err != nil {
 			if ctx.Err() == nil {
 				s.log.Error("scan failed", "root", root.Path, "err", err)
 			}
@@ -367,7 +367,7 @@ type foundImages struct {
 func (s *Scanner) ScanLibrary(ctx context.Context, lib model.Library) ([]model.ScanResult, error) {
 	var results []model.ScanResult
 	for _, root := range lib.Roots {
-		r, err := s.scanRoot(ctx, root, nil)
+		r, err := s.scanRoot(ctx, root, lib.Kind, nil)
 		if err != nil {
 			return results, err
 		}
@@ -405,7 +405,9 @@ func (s *Scanner) built(ctx context.Context, lib model.Library, scope db.Scope) 
 // scanRoot is one scan of one root (docs/06-library-and-metadata.md,
 // section 2.1): of all of it, or only of the given folders below it and
 // what they hold.
-func (s *Scanner) scanRoot(ctx context.Context, root model.Root, folders []string) (model.ScanResult, error) {
+// scanRoot scans one root of a library of the given kind: in a
+// home-videos library no file is an extra (D49).
+func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, folders []string) (model.ScanResult, error) {
 	start := time.Now()
 	now := s.now()
 	known, err := s.db.KnownFiles(ctx, root.ID)
@@ -448,7 +450,7 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, folders []strin
 
 	// 2 and 3. Walk the tree, or the folders, and compare it with what is
 	// known.
-	w := s.walkAll(ctx, root.Path, folders, known, now)
+	w := s.walkAll(ctx, root.Path, folders, known, now, kind == "videos")
 	if w.err != nil {
 		return model.ScanResult{}, w.err
 	}
@@ -556,12 +558,15 @@ type walkResult struct {
 	tracks map[string][]db.ExternalTrack
 	images []db.LocalSource // image files, outside extras folders
 	err    error
+	// noExtras: every video is a video, wherever it is and whatever its
+	// name, as in a home-videos library.
+	noExtras bool
 }
 
 // walkAll walks the whole root, or each of the folders.
-func (s *Scanner) walkAll(ctx context.Context, rootPath string, folders []string, known map[string]db.KnownFile, now time.Time) walkResult {
+func (s *Scanner) walkAll(ctx context.Context, rootPath string, folders []string, known map[string]db.KnownFile, now time.Time, noExtras bool) walkResult {
 	w := walkResult{seen: map[string]bool{}, young: map[string]int64{}, under: folders,
-		videos: map[string][]string{}, tracks: map[string][]db.ExternalTrack{}}
+		videos: map[string][]string{}, tracks: map[string][]db.ExternalTrack{}, noExtras: noExtras}
 	if folders == nil {
 		w.err = s.walk(ctx, &w, rootPath, "", known, now)
 		return w
@@ -695,7 +700,7 @@ func (s *Scanner) walk(ctx context.Context, w *walkResult, rootPath, from string
 		}
 
 		f := db.SeenFile{RelPath: rel, Kind: "video", Size: info.Size(), MtimeNS: info.ModTime().UnixNano()}
-		if isExtra(rel) {
+		if !w.noExtras && isExtra(rel) {
 			f.Kind = "extra"
 		}
 		k, ok := known[rel]

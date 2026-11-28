@@ -20,7 +20,7 @@ import (
 	"github.com/gureetk/runnel/internal/config"
 )
 
-const libraryUsage = `Usage: runnel library add --name <name> --kind movies|shows|mixed [--profile anime] --root <folder>...
+const libraryUsage = `Usage: runnel library add --name <name> --kind movies|shows|mixed|videos [--profile anime] --root <folder>...
        runnel library list
        runnel library change <id> [--name <name>] [--profile default|anime] [--kind mixed] [--yes]
        runnel library remove <id> [--yes]
@@ -125,7 +125,7 @@ func libraryCmd(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runnel library add", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	name := fs.String("name", "", "the library's name")
-	kind := fs.String("kind", "", "movies, shows or mixed")
+	kind := fs.String("kind", "", "movies, shows, mixed or videos")
 	profile := fs.String("profile", "", "anime, for a library of anime series")
 	var roots []string
 	fs.Func("root", "a folder the library scans; give it once for each", func(v string) error {

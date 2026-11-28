@@ -53,14 +53,14 @@ func (s *Server) personalOf(ctx context.Context, cards []db.Card) (personal, err
 	var items, series, seasons, listable []int64
 	for _, c := range cards {
 		switch c.Type {
-		case "movie", "episode":
+		case "movie", "episode", "video":
 			items = append(items, c.ID)
 		case "series":
 			series = append(series, c.ID)
 		case "season":
 			seasons = append(seasons, c.ID)
 		}
-		if c.Type == "movie" || c.Type == "series" {
+		if c.Type == "movie" || c.Type == "series" || c.Type == "video" {
 			listable = append(listable, c.ID)
 		}
 	}
