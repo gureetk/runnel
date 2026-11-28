@@ -236,6 +236,8 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 type AnimeFiles interface {
 	Files() []meta.AnimeFile
 	Queue(ctx context.Context) (int, error)
+	// Drop removes what was read from them, when an admin withdraws.
+	Drop(ctx context.Context) error
 }
 
 type animeFileBody struct {
@@ -316,7 +318,11 @@ func (s *Server) setAnime(w http.ResponseWriter, r *http.Request, on bool) bool 
 		s.internal(w, r, err)
 		return false
 	}
-	if err := s.db.DropAnime(ctx); err != nil {
+	drop := s.db.DropAnime
+	if s.anime != nil {
+		drop = s.anime.Drop
+	}
+	if err := drop(ctx); err != nil {
 		s.internal(w, r, err)
 		return false
 	}

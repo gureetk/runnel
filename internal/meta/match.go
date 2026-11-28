@@ -22,8 +22,9 @@ import (
 
 // Matcher searches the provider for the films and series that have no
 // match, by the title and year their names give, and takes the best
-// candidate when it is clearly the best: the background work of kind
-// match (docs/06-library-and-metadata.md, sections 6.2 and 9).
+// candidate when it is clearly the best; in a library with the anime
+// profile it asks the anime files first: the background work of kind
+// match (docs/06-library-and-metadata.md, sections 6.2, 6.5 and 9).
 type Matcher struct {
 	db       *db.DB
 	provider Provider
@@ -57,6 +58,21 @@ func (m *Matcher) Queue(ctx context.Context, libraryID int64, again bool) (int, 
 		return 0, err
 	}
 	n, err := m.db.QueueMatches(ctx, libraryID, again, Every.Milliseconds(), m.now().UnixMilli())
+	if err == nil && n > 0 && m.Queued != nil {
+		m.Queued()
+	}
+	return n, err
+}
+
+// QueueAnime queues a search for every film and series of a library with
+// the anime profile that may be searched for, whatever was searched for
+// before (db.QueueAnimeMatches): after the anime files were read anew.
+// Without a key it queues nothing, as Queue. It returns how many it queued.
+func (m *Matcher) QueueAnime(ctx context.Context) (int, error) {
+	if key, err := m.key(ctx); err != nil || key == "" {
+		return 0, err
+	}
+	n, err := m.db.QueueAnimeMatches(ctx, m.now().UnixMilli())
 	if err == nil && n > 0 && m.Queued != nil {
 		m.Queued()
 	}
@@ -126,6 +142,20 @@ func (m *Matcher) match(ctx context.Context, id int64, force bool) error {
 		return nil
 	}
 	if err != nil || !t.Searchable {
+		return err
+	}
+	if a, ok, err := m.byAnimeFiles(ctx, t); err != nil || ok {
+		if err != nil {
+			return err
+		}
+		so := db.SearchOutcome{Provider: "tmdb", Value: a.tmdb, AniDB: strconv.Itoa(a.anidb)}
+		matched, err := m.db.ApplySearch(ctx, id, t.Title, t.Year, so)
+		if err == nil && matched {
+			m.log.Info("matched by the anime files", "item", id, "tmdb", a.tmdb, "anidb", a.anidb)
+			if m.Matched != nil {
+				m.Matched(ctx, id, t.LibraryID)
+			}
+		}
 		return err
 	}
 	age := Every

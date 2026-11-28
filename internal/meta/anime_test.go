@@ -28,6 +28,7 @@ type animeServer struct {
 	xml    string
 	etag   string
 	bodies map[string]int
+	during func() // called while the mapping is sent, when set
 }
 
 func (s *animeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -46,6 +47,9 @@ func (s *animeServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("ETag", s.etag)
 		s.bodies["map"]++
+		if s.during != nil {
+			s.during()
+		}
 		io.WriteString(w, s.xml)
 	default:
 		http.NotFound(w, r)
@@ -100,6 +104,8 @@ func TestAnimeFiles(t *testing.T) {
 	q := tasks.New(d, tasks.NewGate(), log)
 	a.Queued = q.Wake
 	q.Register(a.Kind())
+	changed := 0
+	a.Changed = func(context.Context) error { changed++; return nil }
 	round := func() int {
 		t.Helper()
 		n, err := a.Queue(ctx)
@@ -132,6 +138,9 @@ func TestAnimeFiles(t *testing.T) {
 	if titles, maps, _ := d.AnimeRows(ctx); titles != 4 || maps != 2 {
 		t.Errorf("rows: %d titles, %d entries; want 4 (two of each: a synonym that normalises as the title is one) and 2", titles, maps)
 	}
+	if changed != 1 {
+		t.Errorf("told of a change %d times, want once, when both were held", changed)
+	}
 
 	// Within a week and a day nothing is due.
 	clock = clock.Add(23 * time.Hour)
@@ -151,8 +160,28 @@ func TestAnimeFiles(t *testing.T) {
 	srv.mu.Unlock()
 	clock = clock.Add(8 * 24 * time.Hour)
 	round()
-	if titles, _, _ := d.AnimeRows(ctx); titles != 3 || srv.bodies["titles"] != 2 {
-		t.Errorf("after a new release: %d titles, bodies %v", titles, srv.bodies)
+	if titles, _, _ := d.AnimeRows(ctx); titles != 3 || srv.bodies["titles"] != 2 || changed != 2 {
+		t.Errorf("after a new release: %d titles, bodies %v, told of %d changes", titles, srv.bodies, changed)
+	}
+
+	// Withdrawn while a file is read: what it read is dropped with the
+	// rest.
+	srv.mu.Lock()
+	srv.etag = `"two"`
+	srv.during = func() { d.SetSetting(ctx, AnimeSetting, nil) }
+	srv.mu.Unlock()
+	clock = clock.Add(2 * 24 * time.Hour)
+	if n := round(); n != 1 || srv.bodies["map"] != 2 {
+		t.Fatalf("the mapping's download: queued %d, bodies %v", n, srv.bodies)
+	}
+	if titles, maps, _ := d.AnimeRows(ctx); titles != 0 || maps != 0 || changed != 2 {
+		t.Errorf("withdrawn during a download: %d titles, %d entries, told of %d changes", titles, maps, changed)
+	}
+	if have, _ := d.AnimeSources(ctx); len(have) != 0 {
+		t.Errorf("sources kept: %+v", have)
+	}
+	if err := d.SetSetting(ctx, AnimeSetting, &on); err != nil {
+		t.Fatal(err)
 	}
 
 	// Withdrawn: nothing is downloaded, and a queued download does nothing.

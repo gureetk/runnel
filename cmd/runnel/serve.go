@@ -172,9 +172,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	fetcher.Images = artwork
 	artwork.Lost = fetcher.Again
 	// The anime profile's two files, downloaded only once an admin agrees
-	// (D54), each night when due.
+	// (D54), each night when due. When they change, the anime libraries
+	// are matched by them again, and their running counts mapped anew
+	// (section 6.5 there).
 	anime := meta.NewAnime(database, log)
 	anime.Queued = queue.Wake
+	anime.Changed = meta.AnimeChanged(database, matcher, fetcher.Remap)
 	queue.Register(anime.Kind())
 	// People's photos are fetched when a client first asks for one, and
 	// never by matching (section 8 there; D33).

@@ -81,6 +81,10 @@ type DesiredEpisode struct {
 	// one running count, and then the episode's key. Season and Episode say
 	// where it is shown until the count is mapped to the provider's seasons.
 	Absolute int
+	// Counted is an episode whose number its name gives without a season
+	// token, outside the specials: in a running count, its number is the
+	// running number.
+	Counted bool
 	// Unnumbered is an episode without a number (D51), made of its one
 	// file, which is its key. Order is the decimal its name gives, or 0;
 	// Title is its name.
@@ -193,6 +197,7 @@ type builder struct {
 	written   map[int64]bool                 // items stamped in this build
 	touched   map[int64]bool                 // seasons and series whose episodes changed
 	overrides map[string]Override            // "root|key" -> the manual match kept for that folder; nil until read
+	profile   string                         // the library's profile; "" until read
 }
 
 func keyOf(typ string, root int64, key string) string {

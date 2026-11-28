@@ -333,7 +333,7 @@ func (p *planned) addSeries(files []db.LibraryFile, t *title, eps []parse.Episod
 	for _, k := range eorder {
 		members := byEp[k]
 		first := members[0].p
-		de := db.DesiredEpisode{Season: first.Season, Episode: first.Episode, Absolute: k.absolute}
+		de := db.DesiredEpisode{Season: first.Season, Episode: first.Episode, Absolute: k.absolute, Counted: counted(first)}
 		if first.Class == parse.Unnumbered {
 			de.Unnumbered, de.Order, de.Title = true, first.Decimal, first.Title
 		}

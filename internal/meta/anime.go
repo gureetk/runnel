@@ -72,7 +72,15 @@ type Anime struct {
 	urls map[string]string // a file's address, other than its own in tests
 	// Queued, when set, is called after downloads were queued.
 	Queued func()
+	// Changed, when set, is called after a file was read anew while both
+	// are held, and after what was read from them was dropped: libraries
+	// with the anime profile are matched and mapped again by it
+	// (AnimeChanged).
+	Changed func(ctx context.Context) error
 }
+
+// changedKey is the task that tells Changed of the files dropped.
+const changedKey = "changed"
 
 // NewAnime makes the downloader.
 func NewAnime(d *db.DB, log *slog.Logger) *Anime {
@@ -128,6 +136,12 @@ func (a *Anime) Queue(ctx context.Context) (int, error) {
 
 // run downloads one file, unless no admin agrees any more.
 func (a *Anime) run(ctx context.Context, t db.Task) error {
+	if t.Key == changedKey {
+		if a.Changed == nil {
+			return nil
+		}
+		return a.Changed(ctx)
+	}
 	if ok, err := a.Enabled(ctx); err != nil || !ok {
 		return err
 	}
@@ -218,11 +232,75 @@ func (a *Anime) fetch(ctx context.Context, f AnimeFile) error {
 	if err != nil {
 		return fmt.Errorf("anime: %s: %w", f.Name, err)
 	}
+	// An admin who withdrew meanwhile had what was read dropped: so is
+	// what this download read.
+	if ok, err := a.Enabled(ctx); err != nil || !ok {
+		if err == nil {
+			err = a.db.DropAnime(ctx)
+		}
+		return err
+	}
 	if err := a.db.FinishAnimeImport(ctx, f.Name, f.table, gen, version, entries, a.now().UnixMilli()); err != nil {
 		return err
 	}
 	a.log.Info("anime file read", "file", f.Name, "version", strings.TrimPrefix(version, "tag:"), "entries", entries)
+	if held, err := a.db.AnimeHeld(ctx); err != nil || !held || a.Changed == nil {
+		return err
+	}
+	if err := a.Changed(ctx); err != nil && ctx.Err() == nil {
+		a.log.Error("cannot match and map the anime libraries again", "err", err)
+	}
 	return nil
+}
+
+// Drop removes what was read from the files, as when an admin no longer
+// agrees to their download, and queues Changed, which numbers the anime
+// libraries' series again without Anime-Lists.
+func (a *Anime) Drop(ctx context.Context) error {
+	if err := a.db.DropAnime(ctx); err != nil {
+		return err
+	}
+	if a.Changed == nil {
+		return nil
+	}
+	if err := a.db.AddTask(ctx, "anime", changedKey, 0, "", a.now().UnixMilli()); err != nil {
+		return err
+	}
+	if a.Queued != nil {
+		a.Queued()
+	}
+	return nil
+}
+
+// AnimeChanged is what follows a change of the anime files
+// (docs/06-library-and-metadata.md, section 6.5): with both files held,
+// every film and series of a library with the anime profile that may be
+// searched for is matched again, the files first (Matcher.QueueAnime);
+// and every series of such a library that has an AniDB id is built again
+// by remap, which numbers it by Anime-Lists' entry as it now is.
+func AnimeChanged(d *db.DB, m *Matcher, remap func(ctx context.Context, libraryID, seriesID int64) error) func(ctx context.Context) error {
+	return func(ctx context.Context) error {
+		if held, err := d.AnimeHeld(ctx); err != nil {
+			return err
+		} else if held {
+			if _, err := m.QueueAnime(ctx); err != nil {
+				return err
+			}
+		}
+		if remap == nil {
+			return nil
+		}
+		series, err := d.AnimeSeries(ctx)
+		if err != nil {
+			return err
+		}
+		for _, r := range series {
+			if err := remap(ctx, r[0], r[1]); err != nil && !errors.Is(err, db.ErrNotFound) {
+				return err
+			}
+		}
+		return nil
+	}
 }
 
 // anidbOf is an AniDB entry's id in a source's address, or 0.

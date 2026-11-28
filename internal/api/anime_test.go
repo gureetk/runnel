@@ -11,7 +11,10 @@ import (
 	"github.com/gureetk/runnel/internal/meta"
 )
 
-type fakeAnime struct{ queued int }
+type fakeAnime struct {
+	queued, dropped int
+	db              *db.DB
+}
 
 func (f *fakeAnime) Files() []meta.AnimeFile { return meta.AnimeFiles }
 
@@ -20,13 +23,18 @@ func (f *fakeAnime) Queue(ctx context.Context) (int, error) {
 	return 2, nil
 }
 
+func (f *fakeAnime) Drop(ctx context.Context) error {
+	f.dropped++
+	return f.db.DropAnime(ctx)
+}
+
 // TestAnimeSetting: GET /admin/settings names each of the anime profile's
 // files, its source and its licence before an admin agrees to their
 // download; PATCH turns it on, which queues the download, and off, which
 // drops what was read (docs/04-api.md, section 8.1; D54).
 func TestAnimeSetting(t *testing.T) {
 	ts := newTestServer(t)
-	f := &fakeAnime{}
+	f := &fakeAnime{db: ts.db}
 	ts.Server.anime = f
 	ctx := context.Background()
 	type body struct {
@@ -76,8 +84,8 @@ func TestAnimeSetting(t *testing.T) {
 		b.AnimeFiles.Enabled || b.AnimeFiles.Files[1].Entries != 0 {
 		t.Fatalf("off: %d %+v", rec.Code, b.AnimeFiles)
 	}
-	if _, maps, _ := ts.db.AnimeRows(ctx); maps != 0 {
-		t.Errorf("rows kept after turning off: %d", maps)
+	if _, maps, _ := ts.db.AnimeRows(ctx); maps != 0 || f.dropped != 1 {
+		t.Errorf("rows kept after turning off: %d, dropped %d times", maps, f.dropped)
 	}
 	for _, bad := range []string{`{"anime_files":"yes"}`, `{"anime_files":null}`, `{"other":1}`, `{"server_name":5}`} {
 		if rec := ts.call(t, "PATCH", "/api/v1/admin/settings", ts.adminToken, local, json.RawMessage(bad), nil); rec.Code != 400 {

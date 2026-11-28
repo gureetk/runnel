@@ -108,7 +108,10 @@ func (d *DB) ReviewCounts(ctx context.Context) (unmatched, review int, err error
 type Override struct {
 	Provider, Value             string
 	SeasonOffset, EpisodeOffset int
-	Numbering                   string // "", seasons or absolute
+	// Numbering is a manual match's: "", seasons or absolute. Anime-Lists'
+	// offsets come with counted, which is never stored: the episodes whose
+	// numbers carry no season token are one running count.
+	Numbering string
 }
 
 // ErrNotMatchable is an item that takes no match: an episode with a
