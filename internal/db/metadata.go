@@ -273,12 +273,11 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 		} else if changed {
 			stamp = append(stamp, seasonID)
 		}
-		var numbering sql.NullString
-		if err := tx.tx.QueryRowContext(ctx, `SELECT numbering FROM items WHERE id = ?`, seriesID).Scan(&numbering); err != nil {
+		// A running count's episode takes the provider's episode it maps
+		// to; one that does not map, or is not mapped yet, keeps its title.
+		counts, seasonOffset, episodeOffset, err := runningOf(ctx, tx, seriesID)
+		if err != nil {
 			return err
-		}
-		if numbering.String == "absolute" {
-			return tx.stampItems(ctx, stamp)
 		}
 		byNumber := map[int]EpisodeMetadata{}
 		for _, e := range m.Episodes {
@@ -289,9 +288,10 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 		type ep struct {
 			id         int64
 			first, end int
+			absolute   int
 		}
 		var eps []ep
-		rows, err := tx.tx.QueryContext(ctx, `SELECT id, episode_number, episode_number_end FROM items
+		rows, err := tx.tx.QueryContext(ctx, `SELECT id, episode_number, episode_number_end, COALESCE(absolute_number, 0) FROM items
 			WHERE parent_id = ? AND type = 'episode' AND episode_number IS NOT NULL ORDER BY episode_number, id`, seasonID)
 		if err != nil {
 			return err
@@ -299,7 +299,7 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 		for rows.Next() {
 			var e ep
 			var end sql.NullInt64
-			if err := rows.Scan(&e.id, &e.first, &end); err != nil {
+			if err := rows.Scan(&e.id, &e.first, &end, &e.absolute); err != nil {
 				rows.Close()
 				return err
 			}
@@ -311,6 +311,15 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 			return err
 		}
 		for _, e := range eps {
+			if e.absolute > 0 {
+				season, episode, ok := MapRunning(counts, e.absolute, seasonOffset, episodeOffset)
+				if !ok || season != m.Number || episode != e.first {
+					if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET refreshed_at = ? WHERE id = ?`, now, e.id); err != nil {
+						return err
+					}
+					continue
+				}
+			}
 			var titles []string
 			var got []EpisodeMetadata
 			for n := e.first; n <= e.end; n++ {
@@ -437,7 +446,8 @@ func dropStaleItems(ctx context.Context, tx *Tx, all []staleItem) error {
 			}
 		}
 		if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET original_title = NULL, overview = NULL, release_date = NULL,
-			runtime_ms = NULL, rating = NULL, content_rating = NULL, airing = NULL, refreshed_at = NULL WHERE id = ?`, s.id); err != nil {
+			runtime_ms = NULL, rating = NULL, content_rating = NULL, airing = NULL, season_counts = NULL, refreshed_at = NULL
+			WHERE id = ?`, s.id); err != nil {
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM item_genres WHERE item_id = ?`, s.id); err != nil {

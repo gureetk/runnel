@@ -37,6 +37,25 @@ func (f *fakeMatches) Search(ctx context.Context, typ, title string, year int, a
 	return f.cands, nil
 }
 
+// SeasonCounts: series 700 has four seasons of 26, 26, 30 and 30
+// episodes; every other id is unknown.
+func (f *fakeMatches) SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error) {
+	f.asked = append(f.asked, "counts "+tmdbID)
+	if tmdbID != "700" {
+		return nil, false, nil
+	}
+	return db.SeasonCounts{{1, 26}, {2, 26}, {3, 30}, {4, 30}}, true, nil
+}
+
+func (f *fakeMatches) EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error) {
+	f.asked = append(f.asked, "season "+idStr(int64(season)))
+	out := map[int]string{}
+	for e := 1; e <= 30; e++ {
+		out[e] = "Invented S" + idStr(int64(season)) + "E" + idStr(int64(e))
+	}
+	return out, nil
+}
+
 func (b *browse) review(t *testing.T, query string) reviewPage {
 	t.Helper()
 	var p reviewPage
@@ -246,5 +265,63 @@ func TestCandidates(t *testing.T) {
 		if rec := b.call(t, "GET", bad, b.token, "", nil, nil); rec.Code != 400 {
 			t.Errorf("%s: %d", bad, rec.Code)
 		}
+	}
+}
+
+// TestMatchPreview: PUT /admin/items/{id}/match?dry_run=1 says how a
+// series' files would map with the match given, its offsets and its
+// numbering, and writes nothing: the first file, the first of each later
+// season, and the last, with the provider's titles (docs/04-api.md,
+// section 8.4; 06 §6.7).
+func TestMatchPreview(t *testing.T) {
+	b := newBrowseWith(t,
+		"Salt Road (2010)/[Grp] Salt Road - 001 [1080p].mkv", "Salt Road (2010)/[Grp] Salt Road - 002 [1080p].mkv",
+		"Salt Road (2010)/[Grp] Salt Road - 027 [1080p].mkv", "Salt Road (2010)/[Grp] Salt Road - 053 [1080p].mkv",
+		"Salt Road (2010)/[Grp] Salt Road - 112 [1080p].mkv", "Salt Road (2010)/[Grp] Salt Road - 113 [1080p].mkv")
+	b.fetches = &fakeFetches{}
+	fm := &fakeMatches{}
+	b.matches = fm
+	key := "0000invented0000key0000"
+	if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+		t.Fatal(err)
+	}
+	series := b.series(t)
+	path := "/api/v1/admin/items/" + idStr(series.ID) + "/match?dry_run=1"
+	raw := b.call(t, "PUT", path, b.token, "", json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil).Body.String()
+	want := `{"files":6,"mapped":5,"unmapped":1,"samples":[` +
+		`{"n":1,"file":"[Grp] Salt Road - 001 [1080p].mkv","season":1,"episode":1,"title":"Invented S1E1"},` +
+		`{"n":27,"file":"[Grp] Salt Road - 027 [1080p].mkv","season":2,"episode":1,"title":"Invented S2E1"},` +
+		`{"n":53,"file":"[Grp] Salt Road - 053 [1080p].mkv","season":3,"episode":1,"title":"Invented S3E1"},` +
+		`{"n":112,"file":"[Grp] Salt Road - 112 [1080p].mkv","season":4,"episode":30,"title":"Invented S4E30"},` +
+		`{"n":113,"file":"[Grp] Salt Road - 113 [1080p].mkv","season":null,"episode":null,"title":null}]}`
+	if strings.TrimSpace(raw) != want {
+		t.Errorf("the preview:\n%s\nwant\n%s", raw, want)
+	}
+	var p struct {
+		Mapped  int             `json:"mapped"`
+		Samples []previewSample `json:"samples"`
+	}
+	b.call(t, "PUT", path, b.token, "", json.RawMessage(`{"provider":"tmdb","value":"700","episode_offset":1}`), &p)
+	if p.Mapped != 4 || *p.Samples[0].Episode != 2 || *p.Samples[1].Season != 2 || *p.Samples[1].Episode != 2 {
+		t.Errorf("with an episode offset: %+v", p)
+	}
+	if m, _ := b.db.MatchOf(context.Background(), series.ID); m.State != "unmatched" || len(m.ExternalIDs) != 0 {
+		t.Errorf("a preview wrote the match: %+v", m)
+	}
+	for _, c := range []struct {
+		body string
+		code int
+	}{
+		{`{"provider":"tmdb","value":"999"}`, 400},
+		{`{"provider":"none"}`, 400},
+	} {
+		if rec := b.call(t, "PUT", path, b.token, "", json.RawMessage(c.body), nil); rec.Code != c.code {
+			t.Errorf("%s: %d, want %d", c.body, rec.Code, c.code)
+		}
+	}
+	film := b.film(t, "Paper Comets")
+	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(film.ID)+"/match?dry_run=1", b.token, "",
+		json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 400 {
+		t.Errorf("a film's preview: %d", rec.Code)
 	}
 }

@@ -444,3 +444,31 @@ func joinNotes(a, b string) string {
 	}
 	return a + "; " + b
 }
+
+// AsNamed is a series as its files' names make it, before a manual match's
+// numbering and offsets or a running count's mapping apply, with each of
+// its files' paths below the root: what the preview of a series' match
+// maps (docs/04-api.md, section 8.4). db.ErrNotFound: the folder makes no
+// series now.
+func AsNamed(ctx context.Context, d *db.DB, libraryID, rootID int64, key string) (db.DesiredSeries, map[int64]string, error) {
+	lib, err := d.Library(ctx, libraryID)
+	if err != nil {
+		return db.DesiredSeries{}, nil, err
+	}
+	scope := db.Scope{}
+	scope.Add(rootID, db.Top(key))
+	files, err := d.LibraryFilesIn(ctx, libraryID, scope)
+	if err != nil {
+		return db.DesiredSeries{}, nil, err
+	}
+	paths := map[int64]string{}
+	for _, f := range files {
+		paths[f.ID] = f.RelPath
+	}
+	for _, s := range plan(lib, files).series {
+		if s.RootID == rootID && s.Key == key {
+			return s, paths, nil
+		}
+	}
+	return db.DesiredSeries{}, nil, db.ErrNotFound
+}

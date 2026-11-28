@@ -3,22 +3,29 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
+	"path"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/library"
 	"github.com/gureetk/runnel/internal/meta"
 	"github.com/gureetk/runnel/internal/meta/tmdb"
 )
 
 // Matches searches the provider for an item's candidates
-// (docs/06-library-and-metadata.md, section 6.2).
+// (docs/06-library-and-metadata.md, section 6.2), and reads a series'
+// seasons for the preview of its match (section 6.7 there).
 type Matches interface {
 	Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]meta.Candidate, error)
+	SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error)
+	EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error)
 }
 
 // candidatesAge is how old a search's answer may be for the dialog: as
@@ -266,10 +273,6 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if r.URL.Query().Get("dry_run") != "" {
-		s.fail(w, r, http.StatusBadRequest, "bad_request", "the preview of a series' match is not built yet")
-		return
-	}
 	var req matchRequest
 	if !s.decode(w, r, &req) {
 		return
@@ -309,8 +312,18 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "an offset is out of range")
 		return
 	}
-	err = s.db.SetOverride(r.Context(), id, db.Override{Provider: req.Provider, Value: req.Value, SeasonOffset: req.SeasonOffset,
-		EpisodeOffset: req.EpisodeOffset, Numbering: req.Numbering}, s.now().UnixMilli())
+	o := db.Override{Provider: req.Provider, Value: req.Value, SeasonOffset: req.SeasonOffset,
+		EpisodeOffset: req.EpisodeOffset, Numbering: req.Numbering}
+	switch r.URL.Query().Get("dry_run") {
+	case "":
+	case "1":
+		s.preview(w, r, c, o)
+		return
+	default:
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "dry_run is 1")
+		return
+	}
+	err = s.db.SetOverride(r.Context(), id, o, s.now().UnixMilli())
 	s.matchDone(w, r, id, c.LibraryID, err, req.Provider == "none", req.Provider == "tmdb")
 }
 
@@ -372,4 +385,142 @@ func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID
 		Match       matchBody         `json:"match"`
 		ExternalIDs map[string]string `json:"external_ids"`
 	}{body, m.ExternalIDs})
+}
+
+// previewSamples is the most samples a preview gives.
+const previewSamples = 10
+
+type previewSample struct {
+	N       int     `json:"n"`
+	File    string  `json:"file"`
+	Season  *int    `json:"season"`
+	Episode *int    `json:"episode"`
+	Title   *string `json:"title"`
+}
+
+// preview answers PUT /admin/items/{id}/match?dry_run=1 (docs/04-api.md,
+// section 8.4; docs/06-library-and-metadata.md, section 6.7): how the
+// series' files would map with the match given, writing nothing. It waits
+// for the provider, as the search for candidates does: for the series'
+// details and the seasons its samples fall in, which go into the cache.
+func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db.Override) {
+	if c.Type != "series" || o.Provider != "tmdb" {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "a preview is of a series' match to a TMDB id")
+		return
+	}
+	if !s.hasKey(w, r) {
+		return
+	}
+	if s.matches == nil {
+		s.fail(w, r, http.StatusBadGateway, "upstream", "this server has no metadata provider")
+		return
+	}
+	root, key, err := s.db.FolderOf(r.Context(), c.ID)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	named, paths, err := library.AsNamed(r.Context(), s.db, c.LibraryID, root, key)
+	if errors.Is(err, db.ErrNotFound) {
+		s.fail(w, r, http.StatusNotFound, "not_found", "the series' folder makes no series now")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	counts, found, err := s.matches.SeasonCounts(r.Context(), o.Value)
+	if err != nil {
+		s.providerFailed(w, r, err)
+		return
+	}
+	if !found {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "TMDB has no series of that id")
+		return
+	}
+	mapped := named
+	mapped.Episodes = slices.Clone(named.Episodes)
+	db.NumberSeries(&mapped, o, counts)
+	held := map[int]int{}
+	for _, c := range counts {
+		held[c[0]] = c[1]
+	}
+
+	type row struct {
+		n, season, episode int
+		order              [2]int
+		file               string
+		mapped             bool
+	}
+	var rows []row
+	for i, ep := range mapped.Episodes {
+		was := named.Episodes[i]
+		if was.Season == 0 || was.Unnumbered || len(ep.Files) == 0 {
+			continue // specials and episodes without a number are not mapped by number
+		}
+		rw := row{n: ep.Absolute, season: ep.Season, episode: ep.Episode, file: path.Base(paths[ep.Files[0].ID]),
+			order: [2]int{was.Season, was.Episode}}
+		if ep.Absolute > 0 {
+			rw.order = [2]int{0, ep.Absolute}
+			_, _, rw.mapped = db.MapRunning(counts, ep.Absolute, o.SeasonOffset, o.EpisodeOffset)
+		} else {
+			rw.mapped = held[ep.Season] >= max(ep.Episode, ep.EpisodeEnd) && ep.Episode >= 1
+		}
+		rows = append(rows, rw)
+	}
+	slices.SortFunc(rows, func(a, b row) int {
+		return cmp.Or(cmp.Compare(a.order[0], b.order[0]), cmp.Compare(a.order[1], b.order[1]))
+	})
+	body := struct {
+		Files    int             `json:"files"`
+		Mapped   int             `json:"mapped"`
+		Unmapped int             `json:"unmapped"`
+		Samples  []previewSample `json:"samples"`
+	}{Files: len(rows), Samples: []previewSample{}}
+	// The first file, the first of each later season, the last.
+	var picked []int
+	seen := map[int]bool{}
+	for i, rw := range rows {
+		if rw.mapped {
+			body.Mapped++
+		}
+		if i == 0 || (rw.mapped && !seen[rw.season]) {
+			picked = append(picked, i)
+		}
+		if rw.mapped {
+			seen[rw.season] = true
+		}
+	}
+	body.Unmapped = body.Files - body.Mapped
+	if n := len(rows); n > 0 && picked[len(picked)-1] != n-1 {
+		picked = append(picked, n-1)
+	}
+	if len(picked) > previewSamples {
+		picked = append(picked[:previewSamples-1], picked[len(picked)-1])
+	}
+	titles := map[int]map[int]string{}
+	for _, i := range picked {
+		rw := rows[i]
+		sample := previewSample{N: rw.n, File: rw.file}
+		if sample.N == 0 {
+			sample.N = i + 1
+		}
+		if rw.mapped {
+			season, episode := rw.season, rw.episode
+			sample.Season, sample.Episode = &season, &episode
+			if _, ok := titles[season]; !ok {
+				t, err := s.matches.EpisodeTitles(r.Context(), o.Value, season)
+				if err != nil {
+					s.providerFailed(w, r, err)
+					return
+				}
+				titles[season] = t
+			}
+			if t, ok := titles[season][episode]; ok && t != "" {
+				sample.Title = &t
+			}
+		}
+		body.Samples = append(body.Samples, sample)
+	}
+	writeJSON(w, http.StatusOK, body)
 }

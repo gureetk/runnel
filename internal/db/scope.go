@@ -4,7 +4,9 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -156,4 +158,37 @@ func (d *DB) MissingBefore(ctx context.Context, rootID, before int64) ([]string,
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// ScopeOfItem is the scope that holds a film's or a series' folder: its
+// top folder, which a build of it reads. ErrNotFound: no such item, or one
+// without a folder.
+func (d *DB) ScopeOfItem(ctx context.Context, id int64) (Scope, error) {
+	var root int64
+	var key string
+	err := d.r.QueryRowContext(ctx, `SELECT root_id, path_key FROM items WHERE id = ? AND path_key IS NOT NULL`, id).Scan(&root, &key)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, ErrNotFound
+		}
+		return nil, fmt.Errorf("db: read the folder of item %d: %w", id, err)
+	}
+	s := Scope{}
+	s.Add(root, Top(key))
+	return s, nil
+}
+
+// FolderOf is a film's or a series' root and key. ErrNotFound: no such
+// item, or one without a folder.
+func (d *DB) FolderOf(ctx context.Context, id int64) (int64, string, error) {
+	var root int64
+	var key string
+	err := d.r.QueryRowContext(ctx, `SELECT root_id, path_key FROM items WHERE id = ? AND path_key IS NOT NULL`, id).Scan(&root, &key)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, "", ErrNotFound
+	}
+	if err != nil {
+		return 0, "", fmt.Errorf("db: read the folder of item %d: %w", id, err)
+	}
+	return root, key, nil
 }

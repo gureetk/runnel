@@ -63,6 +63,9 @@ type Fetcher struct {
 	// fetches queues searches too, and an item's refresh searches again
 	// for an item that has no match (section 6.2 there).
 	Match *Matcher
+	// Remap, when set, builds a series' folder again, after the season
+	// counts that map its running count changed.
+	Remap func(ctx context.Context, libraryID, seriesID int64) error
 }
 
 // want asks for an item's provider image of a kind.
@@ -290,9 +293,18 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo()); err != nil {
 		return err
 	}
-	// A running count waits for its mapping to seasons (section 6.5 there).
-	if target.Numbering == "absolute" {
-		return nil
+	// A running count is mapped to the provider's seasons by counting
+	// (section 6.5 there): new counts build its folder again, which maps
+	// its episodes into seasons, and those seasons are then fetched.
+	if changed, err := f.db.SetSeasonCounts(ctx, id, s.Counts()); err != nil {
+		return err
+	} else if changed && target.Numbering == "absolute" && f.Remap != nil {
+		if err := f.Remap(ctx, target.LibraryID, id); err != nil {
+			return err
+		}
+		if target, err = f.db.FetchTargetOf(ctx, id); err != nil {
+			return err
+		}
 	}
 	last := 0
 	if s.LastEpisode != nil {

@@ -254,3 +254,37 @@ func (m *Matcher) ask(ctx context.Context, path string, q url.Values, title stri
 	})
 	return cands, nil
 }
+
+// SeasonCounts reads how many episodes each season of a TMDB series holds,
+// specials left out, from the cache while younger than 30 days: what the
+// preview of a series' match maps by. found is false for an id TMDB does
+// not have.
+func (m *Matcher) SeasonCounts(ctx context.Context, tmdbID string) (counts db.SeasonCounts, found bool, err error) {
+	ans, err := m.provider.Get(ctx, tmdb.SeriesPath(tmdbID), tmdb.SeriesQuery(), Every)
+	if err != nil || ans.Status == http.StatusNotFound {
+		return nil, false, err
+	}
+	var s tmdb.Series
+	if err := json.Unmarshal(ans.Body, &s); err != nil {
+		return nil, false, fmt.Errorf("match: TMDB's details of series %s: %w", tmdbID, err)
+	}
+	return s.Counts(), true, nil
+}
+
+// EpisodeTitles reads the titles of a TMDB series' season's episodes, by
+// number, from the cache while younger than 30 days.
+func (m *Matcher) EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error) {
+	ans, err := m.provider.Get(ctx, tmdb.SeasonPath(tmdbID, season), tmdb.SeasonQuery(), Every)
+	if err != nil || ans.Status != http.StatusOK {
+		return nil, err
+	}
+	var se tmdb.Season
+	if err := json.Unmarshal(ans.Body, &se); err != nil {
+		return nil, fmt.Errorf("match: TMDB's season %d of series %s: %w", season, tmdbID, err)
+	}
+	out := map[int]string{}
+	for _, e := range se.Episodes {
+		out[e.Number] = e.Name
+	}
+	return out, nil
+}

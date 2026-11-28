@@ -465,6 +465,12 @@ Migration `0005_airing.sql`, for whether a series still airs, which its provider
 ALTER TABLE items ADD COLUMN airing INTEGER;  -- series: 1 while the provider says it still airs; NULL otherwise
 ```
 
+Migration `0006_season_counts.sql`, for how many episodes each of a series' seasons holds at the provider, which its details say, so that a series numbered in one running count is mapped to the provider's seasons by counting (`06-library-and-metadata.md`, section 6.5). A column without a constraint is added in place, so the migration rebuilds nothing:
+
+```sql
+ALTER TABLE items ADD COLUMN season_counts TEXT;  -- series: JSON [[season, episodes], ...] for seasons 1 and up, in order; NULL until fetched
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -550,6 +556,12 @@ ALTER TABLE items ADD COLUMN airing INTEGER;  -- series: 1 while the provider sa
 - A search's outcome is written only while the item may still be searched for under the same title and year: a manual match, or a rename, that comes meanwhile wins.
 - A match from the import, or from ids in names, clears `match_confidence` and `match_note`.
 - A `match` task is keyed `item:<id>`, as a fetch is; its `payload` is `{"force":true}` for an item's refresh.
+
+**A running count's mapping**
+
+- `season_counts` on a series holds, as JSON `[[season, episodes], …]`, how many episodes each of its seasons 1 and up has at the provider, from its details. It is written by the fetch, which builds a series numbered in one running count again when it changed, and cleared by D53's drop.
+- A build maps each episode of a running count by counting (`06-library-and-metadata.md`, section 6.5), with the offsets of its folder's `overrides` row: `season_number` and `episode_number` are the provider's, `absolute_number` stays the key. An episode that does not map keeps its season folder's season, or 1, and its running number. A matched series with episodes that do not map has `match_note` `{"reason": "unmapped", "files": N}`, written and cleared by builds, and is on the review list.
+- A season's metadata goes onto a running count's episode only where its running number maps to that season and number.
 
 **Manual matches**
 

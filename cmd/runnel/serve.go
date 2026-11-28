@@ -151,6 +151,21 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	matcher.Matched = fetcher.Fetch
 	queue.Register(matcher.Kind())
 	fetcher.Match = matcher
+	// A running count whose seasons' counts changed is built again, which
+	// maps it to the provider's seasons (section 6.5 there).
+	fetcher.Remap = func(ctx context.Context, libraryID, seriesID int64) error {
+		scope, err := database.ScopeOfItem(ctx, seriesID)
+		if err != nil {
+			return err
+		}
+		start := time.Now()
+		res, err := library.BuildIn(ctx, database, libraryID, scope, time.Now().UnixMilli())
+		if err == nil {
+			log.Info("items built", "library", libraryID, "ms", time.Since(start).Milliseconds(),
+				"added", res.Added, "changed", res.Changed, "removed", res.Removed, "folders", 1)
+		}
+		return err
+	}
 	// What is fetched asks for its images; an item whose local image went
 	// is fetched again from the cache, so that the provider's takes its
 	// place (section 8 there).
