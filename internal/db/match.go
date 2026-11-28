@@ -118,12 +118,16 @@ type SearchOutcome struct {
 	Score           float64 // the best candidate's score; 0 without one
 	Candidates      int
 	Note            string // match_note: JSON with why, the title, the year and when
+	// AniDB is the AniDB id of a match taken by the anime files, written
+	// with the match, which has no confidence then; "" for a search's.
+	AniDB string
 }
 
 // ApplySearch writes a search's outcome onto the item searched for as
 // title and year, unless it may no longer be searched for, or its title
 // or year changed meanwhile. A match makes it matched with its score as
-// the confidence, the provider's id written; otherwise it is on the review
+// the confidence, the provider's id written (with the AniDB id and no
+// confidence, for a match by the anime files); otherwise it is on the review
 // list with candidates, or unmatched without, and the note says why. The
 // item is stamped when its state or confidence changed. It reports
 // whether the item was matched.
@@ -142,12 +146,19 @@ func (d *DB) ApplySearch(ctx context.Context, id int64, title string, year int, 
 			return err
 		}
 		if out.Value != "" {
-			if _, err := tx.tx.ExecContext(ctx, `INSERT INTO external_ids (item_id, provider, value) VALUES (?, ?, ?)
-				ON CONFLICT (item_id, provider) DO UPDATE SET value = excluded.value`, id, out.Provider, out.Value); err != nil {
-				return err
+			ids := [][2]string{{out.Provider, out.Value}}
+			var score any = out.Score
+			if out.AniDB != "" {
+				ids, score = append(ids, [2]string{"anidb", out.AniDB}), nil
+			}
+			for _, x := range ids {
+				if _, err := tx.tx.ExecContext(ctx, `INSERT INTO external_ids (item_id, provider, value) VALUES (?, ?, ?)
+					ON CONFLICT (item_id, provider) DO UPDATE SET value = excluded.value`, id, x[0], x[1]); err != nil {
+					return err
+				}
 			}
 			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'matched', match_confidence = ?, match_note = NULL,
-				refreshed_at = NULL WHERE id = ?`, out.Score, id); err != nil {
+				refreshed_at = NULL WHERE id = ?`, score, id); err != nil {
 				return err
 			}
 			matched = true

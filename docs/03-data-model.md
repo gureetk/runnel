@@ -591,12 +591,13 @@ CREATE TABLE IF NOT EXISTS anime_map (
 - `match_note` keeps the title, the year and the time searched for: a build that gives the item another title or year makes it searched for again.
 - A search's outcome is written only while the item may still be searched for under the same title and year: a manual match, or a rename, that comes meanwhile wins.
 - A match from the import, or from ids in names, clears `match_confidence` and `match_note`.
+- In a library with the anime profile, a `match` task looks the item up in the anime files first (`06-library-and-metadata.md`, section 6.5), under the same rules as a search: a match there writes the `tmdb` row and an `anidb` row, sets `matched`, and clears `match_confidence`, `match_note` and `refreshed_at`.
 - A `match` task is keyed `item:<id>`, as a fetch is; its `payload` is `{"force":true}` for an item's refresh.
 
 **A running count's mapping**
 
 - `season_counts` on a series holds, as JSON `[[season, episodes], …]`, how many episodes each of its seasons 1 and up has at the provider, from its details. It is written by the fetch, which builds a series numbered in one running count again when it changed, and cleared by D53's drop.
-- A build maps each episode of a running count by counting (`06-library-and-metadata.md`, section 6.5), with the offsets of its folder's `overrides` row: `season_number` and `episode_number` are the provider's, `absolute_number` stays the key. An episode that does not map keeps its season folder's season, or 1, and its running number. A matched series with episodes that do not map has `match_note` `{"reason": "unmapped", "files": N}`, written and cleared by builds, and is on the review list.
+- A build maps each episode of a running count by counting (`06-library-and-metadata.md`, section 6.5), with the offsets of its folder's `overrides` row, or without one, in a library with the anime profile, those of the `anime_map` row in use for the series' `anidb` id that names its `tmdb` id: `season_number` and `episode_number` are the provider's, `absolute_number` stays the key. An episode that does not map keeps its season folder's season, or 1, and its running number. A matched series with episodes that do not map has `match_note` `{"reason": "unmapped", "files": N}`, written and cleared by builds, and is on the review list.
 - A season's metadata goes onto a running count's episode only where its running number maps to that season and number.
 
 **The anime profile's files**
@@ -604,7 +605,8 @@ CREATE TABLE IF NOT EXISTS anime_map (
 - `anime_sources` holds one row for each of the two files once it was asked for: the generation of its rows in use, what says it is unchanged (`version`: a release's tag as `tag:2026-27`, or an ETag), how many entries were kept, and when it was last read whole, or tried and failed, with why.
 - A download writes its rows under the next generation, 1,000 to a transaction, and, once the whole file is read, makes that generation the one in use and deletes the rows of every other in one transaction. A download cut short leaves its rows behind, and the next one deletes them before it writes.
 - `anime_titles` holds each normalised title and synonym of an anime AniDB has, with its AniDB id, type and year; `anime_map` each Anime-Lists entry that names a TMDB series or film. Only the rows of the generation in use are read.
-- Withdrawing the admin's agreement (D54) deletes every row of the three tables.
+- Withdrawing the admin's agreement (D54) deletes every row of the three tables, and so does a download that finishes after it. The ids and matches written by them stay.
+- An `anime` task keyed `changed` builds the anime libraries' series with an `anidb` id again after a withdrawal.
 
 **Manual matches**
 

@@ -87,23 +87,38 @@ type unmappedNote struct {
 }
 
 // number gives a series' episodes the numbers they are shown by, with the
-// manual match kept for its folder and the counts its details gave
-// (NumberSeries).
+// manual match kept for its folder, or else, in a library with the anime
+// profile, the entry Anime-Lists maps it by, and the counts its details
+// gave (NumberSeries).
 func (b *builder) number(s *DesiredSeries) (int, error) {
 	if err := b.readOverrides(); err != nil {
 		return 0, err
 	}
+	if b.profile == "" {
+		if err := b.tx.tx.QueryRowContext(b.ctx, `SELECT profile FROM libraries WHERE id = ?`, b.lib).Scan(&b.profile); err != nil {
+			return 0, err
+		}
+	}
 	var counts SeasonCounts
+	o, manual := b.overrides[keyOfOverride(s.RootID, s.Key)]
 	if e := b.byKey[keyOf("series", s.RootID, s.Key)]; e != nil {
 		counts = parseCounts(e.counts)
+		if !manual && b.profile == "anime" {
+			var err error
+			if o, err = animeOffsets(b.ctx, b.tx, e.id); err != nil {
+				return 0, err
+			}
+		}
 	}
-	return NumberSeries(s, b.overrides[keyOfOverride(s.RootID, s.Key)], counts), nil
+	return NumberSeries(s, o, counts), nil
 }
 
 // NumberSeries gives a series' episodes the numbers they are shown by
 // (docs/06-library-and-metadata.md, sections 5 and 6.5), before they are
 // keyed: the numbering a manual match sets, or else the one the names
-// give; a running count mapped to the provider's seasons by counting,
+// give, and with Anime-Lists' entry (numbering counted) every number
+// without a season token read as the entry's episode in one running
+// count; a running count mapped to the provider's seasons by counting,
 // once the series' counts are known, its unmapped episodes left where they
 // are shown until then; and a manual match's offsets on a series numbered
 // by season. It returns how many episodes of a running count could not be
@@ -126,9 +141,17 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 				s.Episodes[i].Absolute = 0
 			}
 		}
+	case "counted":
+		for i := range s.Episodes {
+			if ep := &s.Episodes[i]; ep.Counted && ep.Absolute == 0 {
+				s.Absolute, ep.Absolute = true, ep.Episode
+			}
+		}
 	}
 	if !s.Absolute {
-		if o.SeasonOffset == 0 && o.EpisodeOffset == 0 {
+		// Anime-Lists' offsets are its entry's, which an explicit SxxEyy
+		// does not take.
+		if o.Numbering == "counted" || (o.SeasonOffset == 0 && o.EpisodeOffset == 0) {
 			return -1
 		}
 		for i := range s.Episodes {
@@ -203,8 +226,8 @@ func (b *builder) noteUnmapped(id int64, unmapped int) error {
 }
 
 // runningOf reads what maps a series' running count: its season counts
-// and its manual match's offsets; counts is nil for a series numbered by
-// season, or not fetched.
+// and its manual match's offsets, or else Anime-Lists'; counts is nil for
+// a series numbered by season, or not fetched.
 func runningOf(ctx context.Context, tx *Tx, seriesID int64) (counts SeasonCounts, seasonOffset, episodeOffset int, err error) {
 	var numbering, raw sql.NullString
 	var so, eo sql.NullInt64
@@ -213,6 +236,13 @@ func runningOf(ctx context.Context, tx *Tx, seriesID int64) (counts SeasonCounts
 		Scan(&numbering, &raw, &so, &eo)
 	if err != nil || numbering.String != "absolute" {
 		return nil, 0, 0, err
+	}
+	if !so.Valid {
+		o, err := animeOffsets(ctx, tx, seriesID)
+		if err != nil {
+			return nil, 0, 0, err
+		}
+		so.Int64, eo.Int64 = int64(o.SeasonOffset), int64(o.EpisodeOffset)
 	}
 	return parseCounts(raw.String), int(so.Int64), int(eo.Int64), nil
 }
