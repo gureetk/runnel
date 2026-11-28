@@ -171,6 +171,11 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// place (section 8 there).
 	fetcher.Images = artwork
 	artwork.Lost = fetcher.Again
+	// The anime profile's two files, downloaded only once an admin agrees
+	// (D54), each night when due.
+	anime := meta.NewAnime(database, log)
+	anime.Queued = queue.Wake
+	queue.Register(anime.Kind())
 	// People's photos are fetched when a client first asks for one, and
 	// never by matching (section 8 there; D33).
 	photos := meta.NewPhotos(artwork, keys, log)
@@ -243,6 +248,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		} else if n > 0 {
 			log.Info("dropped people without credits", "people", n)
 		}
+		if _, err := anime.Queue(ctx); err != nil && ctx.Err() == nil {
+			log.Error("cannot queue the anime files' download", "err", err)
+		}
 		if n, err := fetcher.Queue(ctx, 0, true); err != nil && ctx.Err() == nil {
 			log.Error("cannot queue the nightly fetches", "err", err)
 		} else if n > 0 {
@@ -296,6 +304,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		TMDBKey:        cfg.TMDBKey,
 		Fetches:        fetcher,
 		Matches:        matcher,
+		Anime:          anime,
 		StartedAt:      started,
 	}).Handler()
 	srv := &http.Server{
