@@ -110,6 +110,7 @@ type existing struct {
 	unnumbered           bool    // an episode without a number
 	order                float64 // its episode_order, or 0
 	numbering            string
+	counts               string // a series' season_counts
 	title, sort          string
 	year                 int
 	addedAt              int64
@@ -240,7 +241,7 @@ func (b *builder) load() error {
 	// episode by its series'.
 	query := `SELECT i.id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
 		   i.episode_number_end, i.absolute_number, i.numbering, i.title, i.sort_title, i.year, i.added_at, i.episode_order,
-		   i.refreshed_at IS NOT NULL
+		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, '')
 		 FROM items i`
 	args := []any{b.lib}
 	where := ` WHERE i.library_id = ? AND i.type IN ('movie', 'series', 'season', 'episode')`
@@ -260,7 +261,7 @@ func (b *builder) load() error {
 		var key, numbering sql.NullString
 		var order sql.NullFloat64
 		if err := rows.Scan(&e.id, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
-			&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed); err != nil {
+			&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts); err != nil {
 			rows.Close()
 			return err
 		}
@@ -404,6 +405,18 @@ func (b *builder) successor(typ string, files []int64, free func(*existing) bool
 }
 
 func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
+	// Each series' episodes take the numbers they are shown by, before
+	// they are keyed: a manual match's numbering and offsets, and a
+	// running count's mapping to the provider's seasons.
+	unmapped := make([]int, len(series))
+	for i := range series {
+		n, err := b.number(&series[i])
+		if err != nil {
+			return err
+		}
+		unmapped[i] = n
+	}
+
 	// First match every desired item to the item it is, then write: an
 	// episode can follow its files to another series.
 	wantedFilm := map[string]bool{}
@@ -526,6 +539,9 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 			return err
 		}
 		if err := b.nameIDs(seriesID, s.IDs); err != nil {
+			return err
+		}
+		if err := b.noteUnmapped(seriesID, max(unmapped[i], 0)); err != nil {
 			return err
 		}
 		seasonIDs := map[int]int64{}

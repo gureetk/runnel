@@ -357,9 +357,16 @@ func TestLibraryAddAndScan(t *testing.T) {
 	// The list, once the second scan has built its items, and the
 	// library's removal.
 	srv.waitFor(t, `msg="items built" library=1 ms=\d+ added=0 changed=0 removed=0`)
-	out.Reset()
-	if err := libraryList(ctx, client, &out); err != nil {
-		t.Fatal(err)
+	// The scan is not done until what follows its build is: wait for it.
+	for range 100 {
+		out.Reset()
+		if err := libraryList(ctx, client, &out); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "scan: idle") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 	for _, want := range []string{"1  Films (movies): 2 films and series; scan: idle\n", "   folder 1  " + root + "  scanned ",
 		" ms: 0 added, 0 changed, 0 removed\n"} {

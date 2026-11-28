@@ -1,0 +1,218 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package db
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+)
+
+// SeasonCounts are how many episodes each of a series' seasons holds at
+// the provider, for seasons 1 and up in order: [season, episodes].
+type SeasonCounts [][2]int
+
+// MapRunning maps episode n of a running count to the provider's season
+// and episode by counting (docs/06-library-and-metadata.md, section 6.5):
+// the episode offset is added to n first, and the count begins at season
+// 1 plus the season offset, specials left out. ok is false for a number
+// that falls outside the seasons counted.
+func MapRunning(counts SeasonCounts, n, seasonOffset, episodeOffset int) (season, episode int, ok bool) {
+	n += episodeOffset
+	if n < 1 {
+		return 0, 0, false
+	}
+	for _, c := range counts {
+		if c[0] < 1+max(seasonOffset, 0) || c[1] <= 0 {
+			continue
+		}
+		if n <= c[1] {
+			return c[0], n, true
+		}
+		n -= c[1]
+	}
+	return 0, 0, false
+}
+
+// parseCounts reads season_counts, or nil.
+func parseCounts(s string) SeasonCounts {
+	var c SeasonCounts
+	if s == "" || json.Unmarshal([]byte(s), &c) != nil {
+		return nil
+	}
+	return c
+}
+
+// SetSeasonCounts writes how many episodes each of a series' seasons holds
+// at the provider, and reports whether that changed: a series numbered in
+// one running count is then built again, to be mapped anew. Nothing is
+// stamped, as nothing a client sees changed.
+func (d *DB) SetSeasonCounts(ctx context.Context, seriesID int64, counts SeasonCounts) (bool, error) {
+	slices.SortFunc(counts, func(a, b [2]int) int { return a[0] - b[0] })
+	var want any
+	if len(counts) > 0 {
+		b, _ := json.Marshal(counts)
+		want = string(b)
+	}
+	changed := false
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		var have sql.NullString
+		if err := tx.tx.QueryRowContext(ctx, `SELECT season_counts FROM items WHERE id = ?`, seriesID).Scan(&have); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return nil
+			}
+			return err
+		}
+		if (want == nil && !have.Valid) || (want != nil && have.Valid && have.String == want.(string)) {
+			return nil
+		}
+		changed = true
+		_, err := tx.tx.ExecContext(ctx, `UPDATE items SET season_counts = ? WHERE id = ?`, want, seriesID)
+		return err
+	})
+	if err != nil {
+		return false, fmt.Errorf("db: write the season counts of item %d: %w", seriesID, err)
+	}
+	return changed, nil
+}
+
+// unmappedNote is a matched series' match_note while some of its running
+// count cannot be mapped: it puts the series on the review list.
+type unmappedNote struct {
+	Reason string `json:"reason"` // unmapped
+	Files  int    `json:"files"`
+}
+
+// number gives a series' episodes the numbers they are shown by, with the
+// manual match kept for its folder and the counts its details gave
+// (NumberSeries).
+func (b *builder) number(s *DesiredSeries) (int, error) {
+	if err := b.readOverrides(); err != nil {
+		return 0, err
+	}
+	var counts SeasonCounts
+	if e := b.byKey[keyOf("series", s.RootID, s.Key)]; e != nil {
+		counts = parseCounts(e.counts)
+	}
+	return NumberSeries(s, b.overrides[keyOfOverride(s.RootID, s.Key)], counts), nil
+}
+
+// NumberSeries gives a series' episodes the numbers they are shown by
+// (docs/06-library-and-metadata.md, sections 5 and 6.5), before they are
+// keyed: the numbering a manual match sets, or else the one the names
+// give; a running count mapped to the provider's seasons by counting,
+// once the series' counts are known, its unmapped episodes left where they
+// are shown until then; and a manual match's offsets on a series numbered
+// by season. It returns how many episodes of a running count could not be
+// mapped, or -1 when there is nothing to map them with.
+func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
+	switch o.Numbering {
+	case "absolute":
+		if !s.Absolute {
+			s.Absolute = true
+			for i := range s.Episodes {
+				if ep := &s.Episodes[i]; ep.Season >= 1 && !ep.Unnumbered && ep.Absolute == 0 {
+					ep.Absolute = ep.Episode
+				}
+			}
+		}
+	case "seasons":
+		if s.Absolute {
+			s.Absolute = false
+			for i := range s.Episodes {
+				s.Episodes[i].Absolute = 0
+			}
+		}
+	}
+	if !s.Absolute {
+		if o.SeasonOffset == 0 && o.EpisodeOffset == 0 {
+			return -1
+		}
+		for i := range s.Episodes {
+			ep := &s.Episodes[i]
+			if ep.Season < 1 || ep.Unnumbered || ep.Season+o.SeasonOffset < 1 || ep.Episode+o.EpisodeOffset < 1 {
+				continue
+			}
+			ep.Season += o.SeasonOffset
+			if ep.EpisodeEnd > 0 {
+				ep.EpisodeEnd += o.EpisodeOffset
+			}
+			ep.Episode += o.EpisodeOffset
+		}
+		return -1
+	}
+	if len(counts) == 0 {
+		return -1
+	}
+	unmapped := 0
+	for i := range s.Episodes {
+		ep := &s.Episodes[i]
+		if ep.Absolute == 0 {
+			continue
+		}
+		season, episode, ok := MapRunning(counts, ep.Absolute, o.SeasonOffset, o.EpisodeOffset)
+		if !ok {
+			unmapped++
+			continue
+		}
+		span := ep.EpisodeEnd - ep.Episode
+		ep.Season, ep.Episode = season, episode
+		if span > 0 {
+			ep.EpisodeEnd = episode + span
+		}
+	}
+	return unmapped
+}
+
+func keyOfOverride(root int64, key string) string { return fmt.Sprint(root) + "|" + key }
+
+// noteUnmapped keeps a matched series' note of its running count: the
+// files that cannot be mapped put it on the review list, and a series all
+// of whose files map leaves it. A series without a match keeps the note
+// matching gave it.
+func (b *builder) noteUnmapped(id int64, unmapped int) error {
+	var state string
+	var note sql.NullString
+	if err := b.tx.tx.QueryRowContext(b.ctx, `SELECT match_state, match_note FROM items WHERE id = ?`, id).Scan(&state, &note); err != nil {
+		return err
+	}
+	if state != "matched" && state != "manual" {
+		return nil
+	}
+	var have unmappedNote
+	if note.Valid {
+		json.Unmarshal([]byte(note.String), &have)
+	}
+	var want any
+	switch {
+	case unmapped > 0:
+		if have.Reason == "unmapped" && have.Files == unmapped {
+			return nil
+		}
+		j, _ := json.Marshal(unmappedNote{Reason: "unmapped", Files: unmapped})
+		want = string(j)
+	case have.Reason == "unmapped":
+	default:
+		return nil
+	}
+	_, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET match_note = ? WHERE id = ?`, want, id)
+	return err
+}
+
+// runningOf reads what maps a series' running count: its season counts
+// and its manual match's offsets; counts is nil for a series numbered by
+// season, or not fetched.
+func runningOf(ctx context.Context, tx *Tx, seriesID int64) (counts SeasonCounts, seasonOffset, episodeOffset int, err error) {
+	var numbering, raw sql.NullString
+	var so, eo sql.NullInt64
+	err = tx.tx.QueryRowContext(ctx, `SELECT i.numbering, i.season_counts, o.season_offset, o.episode_offset FROM items i
+		LEFT JOIN overrides o ON o.root_id = i.root_id AND o.path_key = i.path_key WHERE i.id = ?`, seriesID).
+		Scan(&numbering, &raw, &so, &eo)
+	if err != nil || numbering.String != "absolute" {
+		return nil, 0, 0, err
+	}
+	return parseCounts(raw.String), int(so.Int64), int(eo.Int64), nil
+}

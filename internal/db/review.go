@@ -34,6 +34,7 @@ type ReviewItem struct {
 // or as review (?2 set): a film or a series by its match_state, and an
 // episode without a number that is not left as it is, as review.
 const onReview = `((i.type IN ('movie', 'series') AND ((?1 AND i.match_state = 'unmatched') OR (?2 AND i.match_state = 'review')))
+	OR (?2 AND i.type = 'series' AND i.match_state IN ('matched', 'manual') AND json_extract(i.match_note, '$.reason') = 'unmapped')
 	OR (?2 AND i.type = 'episode' AND i.episode_number IS NULL AND i.match_state <> 'ignored'))`
 
 // ReviewAfter is where a page of the review list starts: after the item
@@ -81,7 +82,7 @@ func (d *DB) Review(ctx context.Context, unmatched, review bool, after *ReviewAf
 		if root != "" && rel != "" {
 			it.Path = path.Join(root, rel)
 		}
-		if it.Type == "episode" {
+		if it.Type == "episode" || it.State == "matched" || it.State == "manual" {
 			it.State = "review"
 		}
 		out = append(out, it)

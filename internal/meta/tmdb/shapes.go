@@ -306,6 +306,18 @@ func (s Series) Certification() string {
 }
 
 // HasSeason reports whether TMDB lists a season of that number.
+// Counts are how many episodes each of the series' seasons holds, for
+// seasons 1 and up: specials are left out of a running count's mapping.
+func (s Series) Counts() [][2]int {
+	var out [][2]int
+	for _, se := range s.Seasons {
+		if se.Number >= 1 {
+			out = append(out, [2]int{se.Number, se.Episodes})
+		}
+	}
+	return out
+}
+
 func (s Series) HasSeason(n int) bool {
 	for _, se := range s.Seasons {
 		if se.Number == n {
