@@ -596,7 +596,7 @@ CREATE TABLE IF NOT EXISTS anime_map (
 
 **A running count's mapping**
 
-- `season_counts` on a series holds, as JSON `[[season, episodes], …]`, how many episodes each of its seasons 1 and up has at the provider, from its details. It is written by the fetch, which builds a series numbered in one running count again when it changed, and cleared by D53's drop.
+- `season_counts` on a series holds, as JSON `[[season, episodes], …]`, how many episodes each of its seasons 1 and up has at the provider, from its details. It is written by the fetch. When the counts change, the fetch builds the series again if it is numbered in one running count, or if one of its episodes runs past its season's count, since a series without season folders is then one running count (`06-library-and-metadata.md`, section 5). D53's drop clears it.
 - A build maps each episode of a running count by counting (`06-library-and-metadata.md`, section 6.5), with the offsets of its folder's `overrides` row, or without one, in a library with the anime profile, those of the `anime_map` row in use for the series' `anidb` id that names its `tmdb` id: `season_number` and `episode_number` are the provider's, `absolute_number` stays the key. An episode that does not map keeps its season folder's season, or 1, and its running number. A matched series with episodes that do not map has `match_note` `{"reason": "unmapped", "files": N}`, written and cleared by builds, and is on the review list.
 - A season's metadata goes onto a running count's episode only where its running number maps to that season and number.
 

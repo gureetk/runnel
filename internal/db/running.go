@@ -79,6 +79,35 @@ func (d *DB) SetSeasonCounts(ctx context.Context, seriesID int64, counts SeasonC
 	return changed, nil
 }
 
+// RunsPast reports whether a numbered episode of a series, outside the
+// specials, runs past the number of episodes its season holds in counts:
+// a series numbered by season is then built again with them, as a build
+// may read it as one running count (NumberSeries).
+func (d *DB) RunsPast(ctx context.Context, seriesID int64, counts SeasonCounts) (bool, error) {
+	held := map[int]int{}
+	for _, c := range counts {
+		held[c[0]] = c[1]
+	}
+	rows, err := d.r.QueryContext(ctx, `SELECT season_number, MAX(COALESCE(episode_number_end, episode_number)) FROM items
+		WHERE series_id = ? AND type = 'episode' AND season_number >= 1 AND episode_number IS NOT NULL
+		GROUP BY season_number`, seriesID)
+	if err != nil {
+		return false, fmt.Errorf("db: read a series' last episodes: %w", err)
+	}
+	defer rows.Close()
+	past := false
+	for rows.Next() {
+		var season, last int
+		if err := rows.Scan(&season, &last); err != nil {
+			return false, err
+		}
+		if n, ok := held[season]; ok && n > 0 && last > n {
+			past = true
+		}
+	}
+	return past, rows.Err()
+}
+
 // unmappedNote is a matched series' match_note while some of its running
 // count cannot be mapped: it puts the series on the review list.
 type unmappedNote struct {
@@ -118,11 +147,13 @@ func (b *builder) number(s *DesiredSeries) (int, error) {
 // keyed: the numbering a manual match sets, or else the one the names
 // give, and with Anime-Lists' entry (numbering counted) every number
 // without a season token read as the entry's episode in one running
-// count; a running count mapped to the provider's seasons by counting,
-// once the series' counts are known, its unmapped episodes left where they
-// are shown until then; and a manual match's offsets on a series numbered
-// by season. It returns how many episodes of a running count could not be
-// mapped, or -1 when there is nothing to map them with.
+// count; a series without season folders whose numbers run past its
+// seasons' counts read as one running count too; a running count mapped
+// to the provider's seasons by counting, once the series' counts are
+// known, its unmapped episodes left where they are shown until then; and
+// a manual match's offsets on a series numbered by season. It returns
+// how many episodes of a running count could not be mapped, or -1 when
+// there is nothing to map them with.
 func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 	switch o.Numbering {
 	case "absolute":
@@ -145,6 +176,18 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 		for i := range s.Episodes {
 			if ep := &s.Episodes[i]; ep.Counted && ep.Absolute == 0 {
 				s.Absolute, ep.Absolute = true, ep.Episode
+			}
+		}
+	case "":
+		// A series with no season folder, which no match numbers or
+		// offsets, is one running count when a number without a season
+		// token runs past what its season holds at the provider.
+		if !s.Absolute && s.Loose && o.SeasonOffset == 0 && o.EpisodeOffset == 0 && pastCounts(s, counts) {
+			s.Absolute = true
+			for i := range s.Episodes {
+				if ep := &s.Episodes[i]; ep.Counted {
+					ep.Absolute = ep.Episode
+				}
 			}
 		}
 	}
@@ -188,6 +231,22 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 		}
 	}
 	return unmapped
+}
+
+// pastCounts reports whether an episode of a series, numbered without a
+// season token, runs past the number of episodes its season holds in
+// counts; a season the counts do not list tells nothing.
+func pastCounts(s *DesiredSeries, counts SeasonCounts) bool {
+	held := map[int]int{}
+	for _, c := range counts {
+		held[c[0]] = c[1]
+	}
+	for _, ep := range s.Episodes {
+		if n, ok := held[ep.Season]; ok && ep.Counted && n > 0 && max(ep.Episode, ep.EpisodeEnd) > n {
+			return true
+		}
+	}
+	return false
 }
 
 func keyOfOverride(root int64, key string) string { return fmt.Sprint(root) + "|" + key }

@@ -69,6 +69,10 @@ type DesiredSeries struct {
 	Title    string
 	Year     int
 	Absolute bool // numbered in one running count
+	// Loose is a series none of whose files sits in a season folder of
+	// season 1 or up: its numbers without a season token can be one
+	// running count by the provider's counts too (NumberSeries).
+	Loose bool
 	// IDs are the providers' ids that its folder's name carries.
 	IDs      map[string]string
 	Episodes []DesiredEpisode

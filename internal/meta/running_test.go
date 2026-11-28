@@ -162,3 +162,169 @@ func TestMapRunning(t *testing.T) {
 		}
 	}
 }
+
+// TestRunningByCounts: a series none of whose files sits in a season
+// folder, numbered without season tokens past what its season holds at
+// the provider, is one running count, mapped by counting, its episodes
+// keeping their ids; a series in season folders keeps its numbers
+// (06 §5; 01 §6, criterion 4).
+func TestRunningByCounts(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	for n := 1; n <= 24; n++ {
+		e.put(fmt.Sprintf("Glass Harbor (2020) [tmdbid-701]/Glass Harbor - %02d.mkv", n))
+		e.put(fmt.Sprintf("Paper Comets (2005) [tmdbid-702]/Season 01/Paper Comets - %02d.mkv", n))
+	}
+	e.put("Glass Harbor (2020) [tmdbid-701]/Specials/Glass Harbor - S00E01.mkv")
+	e.running(701, 12, 12)
+	e.running(702, 12, 12)
+
+	// Built before any key: both are numbered by season.
+	e.key = ""
+	e.scan()
+	harbor, comets := e.itemIn("Glass Harbor (2020) [tmdbid-701]"), e.itemIn("Paper Comets (2005) [tmdbid-702]")
+	of := func(series int64, absolute bool) map[int]db.ItemSummary {
+		items, err := e.db.LibraryItems(ctx, e.lib.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		out := map[int]db.ItemSummary{}
+		for _, it := range items {
+			if it.Type != "episode" || it.SeriesID != series || it.Season == 0 {
+				continue
+			}
+			n := it.Episode
+			if absolute {
+				n = it.Absolute
+			}
+			out[n] = it
+		}
+		return out
+	}
+	before := of(harbor.ID, false)
+	if len(before) != 24 || e.match(harbor.ID).Numbering != "seasons" {
+		t.Fatalf("before the counts: %d episodes, %+v", len(before), e.match(harbor.ID))
+	}
+
+	e.key = inventedKey
+	if _, err := e.f.Queue(ctx, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	e.drain()
+	if m := e.match(harbor.ID); m.Numbering != "absolute" {
+		t.Fatalf("the series without season folders: %+v", m)
+	}
+	after := of(harbor.ID, true)
+	for n := 1; n <= 24; n++ {
+		ep, want := after[n], [2]int{1, n}
+		if n > 12 {
+			want = [2]int{2, n - 12}
+		}
+		if ep.Season != want[0] || ep.Episode != want[1] || ep.Title != fmt.Sprintf("Invented S%dE%d", want[0], want[1]) {
+			t.Errorf("file %d: S%dE%d %q, want S%dE%d", n, ep.Season, ep.Episode, ep.Title, want[0], want[1])
+		}
+		if ep.ID != before[n].ID {
+			t.Errorf("file %d: id %d, was %d", n, ep.ID, before[n].ID)
+		}
+	}
+	if n, _ := e.db.MatchNote(ctx, harbor.ID); n != "" {
+		t.Errorf("the series' note: %s", n)
+	}
+	// The special keeps its number.
+	items, _ := e.db.LibraryItems(ctx, e.lib.ID)
+	specials := 0
+	for _, it := range items {
+		if it.Type == "episode" && it.SeriesID == harbor.ID && it.Season == 0 && it.Episode == 1 {
+			specials++
+		}
+	}
+	if specials != 1 {
+		t.Errorf("%d specials", specials)
+	}
+	// In a season folder, the numbers stand.
+	if m := e.match(comets.ID); m.Numbering != "seasons" {
+		t.Errorf("the series in season folders: %+v", m)
+	}
+	if ep := of(comets.ID, false)[13]; ep.Season != 1 || ep.Title != "Episode 13" {
+		t.Errorf("the 13th file in a season folder: %+v", ep)
+	}
+
+	// Nothing more is asked for a second round, and nothing moves.
+	asked := e.requests()
+	e.scan()
+	if _, err := e.f.Queue(ctx, 0, true); err != nil {
+		t.Fatal(err)
+	}
+	e.drain()
+	if got := e.requests(); got != asked {
+		t.Errorf("a second round made %d requests", got-asked)
+	}
+	if got := of(harbor.ID, true); got[13].ID != before[13].ID || got[13].Season != 2 {
+		t.Errorf("after a second round: %+v", got[13])
+	}
+
+	// A file past the provider's last is unmapped, and puts the series on
+	// the review list.
+	e.put("Glass Harbor (2020) [tmdbid-701]/Glass Harbor - 25.mkv")
+	e.scan()
+	if ep := of(harbor.ID, true)[25]; ep.Title != "Episode 25" {
+		t.Errorf("the unmapped file: %+v", ep)
+	}
+	if n, _ := e.db.MatchNote(ctx, harbor.ID); n != `{"reason":"unmapped","files":1}` {
+		t.Errorf("the series' note: %s", n)
+	}
+
+	// Numbered by season by hand, it is read as its names say again, and
+	// its episodes follow their files.
+	if err := e.db.SetOverride(ctx, harbor.ID, db.Override{Provider: "tmdb", Value: "701", Numbering: "seasons"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	e.scan()
+	if m := e.match(harbor.ID); m.Numbering != "seasons" {
+		t.Errorf("numbered by season by hand: %+v", m)
+	}
+	if ep := of(harbor.ID, false)[13]; ep.Season != 1 || ep.ID != before[13].ID {
+		t.Errorf("file 13 numbered by season by hand: %+v", ep)
+	}
+}
+
+// TestNumberByCounts: which series the provider's counts make one running
+// count.
+func TestNumberByCounts(t *testing.T) {
+	counts := db.SeasonCounts{{1, 12}, {2, 12}}
+	series := func(loose bool, eps ...db.DesiredEpisode) db.DesiredSeries {
+		return db.DesiredSeries{Loose: loose, Episodes: eps}
+	}
+	counted := func(n int) db.DesiredEpisode { return db.DesiredEpisode{Season: 1, Episode: n, Counted: true} }
+	explicit := db.DesiredEpisode{Season: 1, Episode: 13}
+	for _, c := range []struct {
+		name   string
+		s      db.DesiredSeries
+		o      db.Override
+		counts db.SeasonCounts
+		want   bool
+	}{
+		{"past its season", series(true, counted(1), counted(13)), db.Override{}, counts, true},
+		{"within its season", series(true, counted(1), counted(12)), db.Override{}, counts, false},
+		{"in season folders", series(false, counted(1), counted(13)), db.Override{}, counts, false},
+		{"by token", series(true, counted(1), explicit), db.Override{}, counts, false},
+		{"not fetched", series(true, counted(1), counted(13)), db.Override{}, nil, false},
+		{"by season by hand", series(true, counted(13)), db.Override{Numbering: "seasons"}, counts, false},
+		{"with offsets", series(true, counted(13)), db.Override{EpisodeOffset: 1}, counts, false},
+		{"a season not counted", series(true, db.DesiredEpisode{Season: 3, Episode: 40, Counted: true}), db.Override{}, counts, false},
+	} {
+		s := c.s
+		db.NumberSeries(&s, c.o, c.counts)
+		if s.Absolute != c.want {
+			t.Errorf("%s: absolute %v, want %v", c.name, s.Absolute, c.want)
+		}
+	}
+	s := series(true, counted(1), counted(13), explicit)
+	if unmapped := db.NumberSeries(&s, db.Override{}, counts); unmapped != 0 {
+		t.Errorf("%d unmapped", unmapped)
+	}
+	if e := s.Episodes; e[0].Absolute != 1 || e[1].Season != 2 || e[1].Episode != 1 || e[2].Absolute != 0 || e[2].Episode != 13 {
+		t.Errorf("mapped: %+v", e)
+	}
+}
