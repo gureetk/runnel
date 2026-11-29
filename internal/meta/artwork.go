@@ -116,8 +116,9 @@ type task struct {
 	Kind   string `json:"kind"`
 	Root   int64  `json:"root,omitempty"`
 	Path   string `json:"path,omitempty"`   // below the root
-	Source string `json:"source,omitempty"` // the provider: tmdb
+	Source string `json:"source,omitempty"` // the provider: tmdb; or frame, a frame of a home video
 	Ref    string `json:"ref,omitempty"`    // the provider's path of the image
+	File   int64  `json:"file,omitempty"`   // a frame's file
 }
 
 // providerKey is a provider's image's key: 128 bits of the SHA-256 of the
@@ -221,6 +222,119 @@ func (a *Artwork) Sync(ctx context.Context, libraryID, rootID int64, inScope fun
 	if queued && a.Queued != nil {
 		a.Queued()
 	}
+	// A home video without a local thumb shows a frame of its file.
+	return a.wantFrames(ctx, rootID, 0, func(w db.FrameWanted) bool {
+		_, local := want[slot{w.ItemID, "thumb"}]
+		return !local && inScope(w.Path)
+	})
+}
+
+// Probed is told that a file was probed: a home video that it plays, and
+// that has no local thumb, is given a frame of it. A frame needs the
+// file's duration, which only its probe gives.
+func (a *Artwork) Probed(ctx context.Context, fileID int64) {
+	if err := a.wantFrames(ctx, 0, fileID, nil); err != nil && ctx.Err() == nil {
+		a.log.Error("cannot queue a frame of a video", "file", fileID, "err", err)
+	}
+}
+
+// wantFrames queues a frame for each home video of a root, or of a file,
+// that has no frame of its file as it is now, or whose frame's files are
+// gone, and that keep, when it is not nil, says it wants one.
+func (a *Artwork) wantFrames(ctx context.Context, rootID, fileID int64, keep func(db.FrameWanted) bool) error {
+	wanted, err := a.db.FramesWanted(ctx, rootID, fileID)
+	if err != nil {
+		return err
+	}
+	queued := false
+	for _, w := range wanted {
+		if keep != nil && !keep(w) {
+			continue
+		}
+		if w.FrameKey == frameKey(w.Fingerprint) && a.filesThere(db.ImageSet{Key: w.FrameKey, Widths: w.FrameWidths}, "thumb") {
+			continue
+		}
+		payload, _ := json.Marshal(task{Item: w.ItemID, Kind: "thumb", Source: "frame", File: w.FileID})
+		// Frames wait behind the images already queued, as stills do.
+		key := "frame:" + strconv.FormatInt(w.ItemID, 10)
+		if err := a.db.QueueTask(ctx, "image", key, w.LibraryID, string(payload), 1, a.now().UnixMilli()); err != nil {
+			return err
+		}
+		queued = true
+	}
+	if queued && a.Queued != nil {
+		a.Queued()
+	}
+	return nil
+}
+
+// frameKey is the key of a frame of a file with this fingerprint.
+func frameKey(fingerprint string) string {
+	sum := sha256.Sum256([]byte("frame:" + fingerprint))
+	return hex.EncodeToString(sum[:16])
+}
+
+// FramePlace is how far into a video its frame is taken: a tenth of its
+// duration, past a fade from black at the start.
+const FramePlace = 10
+
+// runFrame takes a frame of a home video's file, a tenth of the way in,
+// scales it as a thumb and stores it as the video's thumb, with the file's
+// fingerprint as its ref. A video that has a local thumb now, or whose
+// file is gone or changed, leaves nothing to do: a new probe of the file
+// queues its frame again.
+func (a *Artwork) runFrame(ctx context.Context, job task) error {
+	wanted, err := a.db.FramesWanted(ctx, 0, job.File)
+	if err != nil {
+		return err
+	}
+	var w *db.FrameWanted
+	for i := range wanted {
+		if wanted[i].ItemID == job.Item {
+			w = &wanted[i]
+		}
+	}
+	if w == nil {
+		return nil
+	}
+	key := frameKey(w.Fingerprint)
+	if w.FrameKey == key && a.filesThere(db.ImageSet{Key: key, Widths: w.FrameWidths}, "thumb") {
+		return nil
+	}
+	if a.ffmpeg == "" || a.ffprobe == "" {
+		return &tasks.Pause{Err: errors.New("ffmpeg and ffprobe are needed to take a frame of a video"), For: noToolWait}
+	}
+	root, err := a.db.RootPath(ctx, w.RootID)
+	if errors.Is(err, db.ErrNotFound) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	file := filepath.Join(root, filepath.FromSlash(w.Path))
+	if !strings.HasPrefix(file, strings.TrimSuffix(root, "/")+"/") {
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Join(a.dir, key[:2]), 0o755); err != nil {
+		return err
+	}
+	frame := filepath.Join(a.dir, key[:2], fmt.Sprintf("%s.frame%x.jpg", key, rand.Uint64()))
+	defer os.Remove(frame)
+	at := strconv.FormatFloat(float64(w.DurationMS/FramePlace)/1000, 'f', 3, 64)
+	// 0:V:0 is the first video stream that is not a cover picture.
+	if _, err := a.ffrun(ctx, a.ffmpeg, "-v", "error", "-nostdin", "-y", "-ss", at, "-i", file,
+		"-map", "0:V:0", "-frames:v", "1", "-q:v", "2", frame); err != nil {
+		return err
+	}
+	set, err := a.scale(ctx, frame, key, "thumb", true)
+	if err != nil {
+		return err
+	}
+	gone, err := a.db.SetProviderImage(ctx, w.ItemID, "thumb", "frame", set, w.Fingerprint)
+	if err != nil {
+		return err
+	}
+	a.removeFiles(gone)
 	return nil
 }
 
@@ -385,6 +499,9 @@ func (a *Artwork) run(ctx context.Context, t db.Task) error {
 	var job task
 	if err := json.Unmarshal([]byte(t.Payload), &job); err != nil {
 		return fmt.Errorf("image task %s: %w", t.Key, err)
+	}
+	if job.Source == "frame" {
+		return a.runFrame(ctx, job)
 	}
 	if job.Source != "" {
 		return a.runProvider(ctx, job)

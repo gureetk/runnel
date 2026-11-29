@@ -44,6 +44,10 @@ type Probes struct {
 	probed     atomic.Int64
 	unreadable atomic.Int64
 	noFFprobe  atomic.Bool // logged; cleared by the next probe that runs
+
+	// Probed, when set, is told of each file whose probe was saved: a home
+	// video's frame waits for its file's duration.
+	Probed func(ctx context.Context, fileID int64)
 }
 
 // NewProbes makes the probe work, run by prober.
@@ -140,8 +144,12 @@ func (p *Probes) run(ctx context.Context, t db.Task) error {
 	if err != nil {
 		fp = ""
 	}
-	if _, err := p.db.SaveProbe(ctx, target, res, fp, probe.Version, p.now().UnixMilli()); err != nil {
+	saved, err := p.db.SaveProbe(ctx, target, res, fp, probe.Version, p.now().UnixMilli())
+	if err != nil {
 		return err
+	}
+	if saved && p.Probed != nil {
+		p.Probed(ctx, target.FileID)
 	}
 	p.logStart(ctx)
 	p.probed.Add(1)
