@@ -25,8 +25,11 @@ import (
 // host it loads from is TMDB's, for the posters of candidates in a match by
 // hand.
 const ContentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; " +
-	"img-src 'self' https://image.tmdb.org; font-src 'self'; connect-src 'self'; " +
+	"img-src 'self' " + ImageOrigin + "; font-src 'self'; connect-src 'self'; " +
 	"manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+// ImageOrigin is TMDB's image host, the one other the page loads from.
+const ImageOrigin = "https://image.tmdb.org"
 
 // immutable is how long a file under assets/ may be kept: its name changes
 // with its content.
@@ -34,8 +37,9 @@ const immutable = "public, max-age=31536000, immutable"
 
 // Handler serves the web interface.
 type Handler struct {
-	fsys  fs.FS
-	files map[string]file
+	fsys   fs.FS
+	files  map[string]file
+	policy string
 }
 
 type file struct {
@@ -59,7 +63,7 @@ type index struct {
 // New reads what fsys holds. Without its index.json, the web interface was
 // not built: every address then gets a page that says so.
 func New(fsys fs.FS) (*Handler, error) {
-	h := &Handler{fsys: fsys, files: map[string]file{}}
+	h := &Handler{fsys: fsys, files: map[string]file{}, policy: ContentPolicy}
 	data, err := fs.ReadFile(fsys, "index.json")
 	if errors.Is(err, fs.ErrNotExist) {
 		return h, nil
@@ -87,6 +91,13 @@ func New(fsys fs.FS) (*Handler, error) {
 	return h, nil
 }
 
+// SetImageOrigin lets the page load pictures from another host in place of
+// TMDB's: a development build's stand-in for it (docs/02-architecture.md,
+// section 12).
+func (h *Handler) SetImageOrigin(origin string) {
+	h.policy = strings.Replace(ContentPolicy, ImageOrigin, origin, 1)
+}
+
 // Built says whether the web interface is part of this build.
 func (h *Handler) Built() bool { return len(h.files) > 0 }
 
@@ -102,7 +113,7 @@ func Reserved(p string) bool {
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	headers(w.Header())
+	headers(w.Header(), h.policy)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -174,8 +185,8 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, name string, f f
 
 // headers are the security headers of every response
 // (docs/02-architecture.md, section 10).
-func headers(h http.Header) {
-	h.Set("Content-Security-Policy", ContentPolicy)
+func headers(h http.Header, policy string) {
+	h.Set("Content-Security-Policy", policy)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Referrer-Policy", "no-referrer")

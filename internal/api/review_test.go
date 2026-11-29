@@ -254,9 +254,14 @@ func TestCandidates(t *testing.T) {
 	if strings.TrimSpace(raw) != want {
 		t.Errorf("candidates:\n%s\nwant\n%s", raw, want)
 	}
+	// A development build's stand-in for TMDB has the posters.
+	b.posters = "http://127.0.0.1:18900/t/p/"
+	if raw := b.call(t, "GET", path, b.token, "", nil, nil).Body.String(); !strings.Contains(raw, `"poster":"http://127.0.0.1:18900/t/p/w154/p402.jpg"`) {
+		t.Errorf("the stand-in's posters: %s", raw)
+	}
 	b.call(t, "GET", path+"?q=Paper+Comet&year=", b.token, "", nil, nil)
 	b.call(t, "GET", path+"?q=Paper+Comet&year=2018", b.token, "", nil, nil)
-	if strings.Join(fm.asked, "|") != "movie Paper Comets 2019|movie Paper Comet 0|movie Paper Comet 2018" {
+	if strings.Join(fm.asked, "|") != "movie Paper Comets 2019|movie Paper Comets 2019|movie Paper Comet 0|movie Paper Comet 2018" {
 		t.Errorf("asked %v", fm.asked)
 	}
 	var season itemsPage

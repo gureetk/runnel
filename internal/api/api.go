@@ -5,6 +5,7 @@
 package api
 
 import (
+	"cmp"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/gureetk/runnel/internal/auth"
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/meta/tmdb"
 	"github.com/gureetk/runnel/internal/web"
 )
 
@@ -86,6 +88,10 @@ type Config struct {
 	// Web serves the web interface at every address outside /api/, /img/
 	// and /healthz (docs/02-architecture.md, section 9). Nil serves none.
 	Web http.Handler
+	// ProviderImages is where the posters of candidates in a match by hand
+	// are, before a size and the poster's path: TMDB's image address when
+	// empty, a stand-in's in a development build (section 12 there).
+	ProviderImages string
 }
 
 // Server is the API. Build one with New and serve its Handler.
@@ -111,6 +117,7 @@ type Server struct {
 	envKey     string
 	startedAt  time.Time
 	web        http.Handler
+	posters    string // the provider's image address, for candidates' posters
 	mux        *http.ServeMux
 	patterns   []string      // the routes, as added
 	deadline   time.Duration // for JSON routes: jsonDeadline, shorter in tests
@@ -168,6 +175,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		streams:       transcodeStreams{running: map[*transcodeStream]bool{}, last: map[sessionKey]*transcodeStream{}},
 		startedAt:     c.StartedAt,
 		web:           c.Web,
+		posters:       cmp.Or(c.ProviderImages, tmdb.ImageBase),
 		mux:           http.NewServeMux(),
 		deadline:      jsonDeadline,
 		warm:          warmups{by: map[int64]*warmup{}},

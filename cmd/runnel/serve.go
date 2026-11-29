@@ -146,6 +146,17 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// (section 6.3 there).
 	keys := tmdb.Stored(database, cfg.TMDBKey)
 	metadata := tmdb.New(database, keys, version, log)
+	// A development build may talk to a stand-in for TMDB, named when it
+	// was linked (docs/02-architecture.md, section 12).
+	var standin standIn
+	if providerStandIn != "" {
+		if standin, err = parseStandIn(providerStandIn); err != nil {
+			return fmt.Errorf("this build's stand-in for TMDB: %w", err)
+		}
+		metadata.SetBase(standin.api)
+		artwork.SetImageBase(standin.images)
+		log.Warn("this is a development build: it talks to a stand-in for TMDB, not to TMDB", "address", standin.origin)
+	}
 	fetcher := meta.NewFetcher(database, metadata, keys, log)
 	fetcher.Queued = queue.Wake
 	fetcher.Resume = func() { queue.Resume("fetch"); queue.Resume("match") }
@@ -307,6 +318,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if !pages.Built() {
 		log.Warn("this build has no web interface: its address shows how to build it")
 	}
+	if standin.origin != "" {
+		pages.SetImageOrigin(standin.origin)
+	}
 
 	handler := api.New(database, log, api.Config{
 		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID},
@@ -327,6 +341,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Anime:          anime,
 		StartedAt:      started,
 		Web:            pages,
+		ProviderImages: standin.images,
 	}).Handler()
 	srv := &http.Server{
 		Handler:           handler,

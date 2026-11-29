@@ -225,7 +225,7 @@ func (s *Server) handleCandidates(w http.ResponseWriter, r *http.Request) {
 			b.Year = &k.Year
 		}
 		if k.PosterPath != "" {
-			u := tmdb.ImageBase + posterSize + k.PosterPath
+			u := s.posters + posterSize + k.PosterPath
 			b.Poster = &u
 		}
 		body.Candidates = append(body.Candidates, b)
