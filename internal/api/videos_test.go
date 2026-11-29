@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -206,9 +207,53 @@ func TestHomeVideos(t *testing.T) {
 	}
 	var libs struct{ Libraries []libraryBody }
 	v.call(t, "GET", "/api/v1/libraries", v.token, "", nil, &libs)
-	if len(libs.Libraries) != 1 || libs.Libraries[0].Kind != "videos" || libs.Libraries[0].Items != 7 || libs.Libraries[0].Unplayed != 6 {
+	if len(libs.Libraries) != 1 || libs.Libraries[0].Kind != "videos" || libs.Libraries[0].Items != 7 || libs.Libraries[0].Unplayed != 6 ||
+		!libs.Libraries[0].NewOnHome {
 		t.Errorf("libraries: %+v", libs.Libraries)
 	}
+
+	// D56: an admin keeps the library's new videos off Home for every
+	// library; Home for the library alone keeps them.
+	var copied changesPage
+	v.call(t, "GET", "/api/v1/changes?since=0&limit=2000", v.token, "", nil, &copied)
+	var changed adminLibraryBody
+	if rec := v.call(t, "PATCH", "/api/v1/admin/libraries/"+idStr(v.lib), v.token, "", map[string]any{"new_on_home": false}, &changed); rec.Code != 200 ||
+		changed.NewOnHome || changed.Kind != "videos" || len(changed.Roots) != 2 {
+		t.Fatalf("new_on_home off: %d %+v", rec.Code, changed)
+	}
+	home.Recent = nil
+	v.call(t, "GET", "/api/v1/home", v.token, "", nil, &home)
+	if len(home.Recent) != 0 || len(home.Continue) != 1 {
+		t.Errorf("Home for every library with new_on_home off: continue %d, recent %d", len(home.Continue), len(home.Recent))
+	}
+	v.call(t, "GET", "/api/v1/home?library="+idStr(v.lib), v.token, "", nil, &home)
+	if len(home.Recent) != 7 {
+		t.Errorf("Home for the library alone: %d recent", len(home.Recent))
+	}
+	libs.Libraries = nil
+	v.call(t, "GET", "/api/v1/libraries", v.token, "", nil, &libs)
+	if libs.Libraries[0].NewOnHome {
+		t.Errorf("GET /libraries: %+v", libs.Libraries[0])
+	}
+	var delta changesPage
+	v.call(t, "GET", "/api/v1/changes?since="+strconv.FormatInt(copied.Latest, 10), v.token, "", nil, &delta)
+	if len(delta.Libraries) != 1 || !strings.Contains(string(delta.Libraries[0]), `"new_on_home":false`) || len(delta.Items) != 0 {
+		t.Errorf("/changes after the change: %d libraries %s, %d items", len(delta.Libraries), delta.Libraries, len(delta.Items))
+	}
+	var admin struct{ Libraries []libraryStateBody }
+	v.call(t, "GET", "/api/v1/admin/libraries", v.token, "", nil, &admin)
+	if admin.Libraries[0].NewOnHome {
+		t.Errorf("GET /admin/libraries: %+v", admin.Libraries[0])
+	}
+	for _, bad := range []string{`"no"`, `null`, `0`} {
+		expect(t, v.testServer, "PATCH", "/api/v1/admin/libraries/"+idStr(v.lib), v.token, http.StatusBadRequest, `{"new_on_home": `+bad+`}`)
+	}
+	var off adminLibraryBody
+	if rec := v.call(t, "POST", "/api/v1/admin/libraries", v.token, local, map[string]any{"name": "Phone", "kind": "videos",
+		"new_on_home": false, "roots": []string{t.TempDir()}}, &off); rec.Code != http.StatusCreated || off.NewOnHome {
+		t.Errorf("a library made with new_on_home off: %d %+v", rec.Code, off)
+	}
+	v.call(t, "PATCH", "/api/v1/admin/libraries/"+idStr(v.lib), v.token, "", map[string]any{"new_on_home": true}, nil)
 
 	// Never on the review list, and nothing to fetch or search for.
 	var review struct{ Items []map[string]any }

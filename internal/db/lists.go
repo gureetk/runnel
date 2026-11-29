@@ -366,8 +366,9 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 	if err == nil {
 		var rows *sql.Rows
 		// The libraries are named, so that the search goes by the index
-		// on (library, type, added).
-		rows, err = d.r.QueryContext(ctx, `WITH libs(id) AS (SELECT id FROM libraries WHERE ?2 = 0 OR id = ?2),
+		// on (library, type, added). Home for every library leaves out a
+		// library whose new items an admin keeps off it (D56).
+		rows, err = d.r.QueryContext(ctx, `WITH libs(id) AS (SELECT id FROM libraries WHERE (?2 = 0 AND new_on_home = 1) OR id = ?2),
 			r(id, t, n) AS (
 			  SELECT id, added_at, 0 FROM items WHERE type IN ('movie', 'video') AND added_at > ?1 AND library_id IN (SELECT id FROM libs)
 			  UNION ALL

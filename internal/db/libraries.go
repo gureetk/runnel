@@ -16,10 +16,25 @@ import (
 // another root: its files would be indexed twice.
 var ErrRootOverlap = errors.New("db: the folder is, contains or lies inside a folder that a library already scans")
 
-// CreateLibrary adds a library with its roots. Root paths must be
-// absolute; they are stored cleaned, without a trailing slash.
+// CreateLibrary adds a library with its roots, its new items on Home. Root
+// paths must be absolute; they are stored cleaned, without a trailing
+// slash.
 func (d *DB) CreateLibrary(ctx context.Context, name, kind, profile string, roots []string, now int64) (model.Library, error) {
-	lib := model.Library{Name: name, Kind: kind, Profile: profile}
+	return d.AddLibrary(ctx, NewLibrary{Name: name, Kind: kind, Profile: profile, Roots: roots, NewOnHome: true}, now)
+}
+
+// NewLibrary is a library to add.
+type NewLibrary struct {
+	Name, Kind, Profile string
+	Roots               []string // absolute paths
+	NewOnHome           bool     // its new items on Home's Recently added (D56)
+}
+
+// AddLibrary adds a library with its roots, as CreateLibrary does, with
+// every setting given.
+func (d *DB) AddLibrary(ctx context.Context, n NewLibrary, now int64) (model.Library, error) {
+	name, kind, profile, roots := n.Name, n.Kind, n.Profile, n.Roots
+	lib := model.Library{Name: name, Kind: kind, Profile: profile, NewOnHome: n.NewOnHome}
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var taken bool
 		if err := tx.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM libraries WHERE name = ?)`, name).Scan(&taken); err != nil {
@@ -53,8 +68,8 @@ func (d *DB) CreateLibrary(ctx context.Context, name, kind, profile string, root
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx,
-			`INSERT INTO libraries (id, name, kind, profile, created_at, updated_seq) VALUES (?, ?, ?, ?, ?, ?)`,
-			lib.ID, name, kind, profile, now, seq); err != nil {
+			`INSERT INTO libraries (id, name, kind, profile, new_on_home, created_at, updated_seq) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			lib.ID, name, kind, profile, n.NewOnHome, now, seq); err != nil {
 			return err
 		}
 		lib.UpdatedSeq = seq
@@ -108,7 +123,7 @@ func overlaps(a, b string) bool {
 // Libraries lists every library with its roots, in id order.
 func (d *DB) Libraries(ctx context.Context) ([]model.Library, error) {
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT l.id, l.name, l.kind, l.profile, l.updated_seq, r.id, r.path, r.available
+		`SELECT l.id, l.name, l.kind, l.profile, l.new_on_home, l.updated_seq, r.id, r.path, r.available
 		 FROM libraries l LEFT JOIN roots r ON r.library_id = l.id
 		 ORDER BY l.id, r.id`)
 	if err != nil {
@@ -121,7 +136,7 @@ func (d *DB) Libraries(ctx context.Context) ([]model.Library, error) {
 		var rootID *int64
 		var path *string
 		var available *bool
-		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.Profile, &l.UpdatedSeq, &rootID, &path, &available); err != nil {
+		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.Profile, &l.NewOnHome, &l.UpdatedSeq, &rootID, &path, &available); err != nil {
 			return nil, fmt.Errorf("db: read libraries: %w", err)
 		}
 		if n := len(out); n == 0 || out[n-1].ID != l.ID {

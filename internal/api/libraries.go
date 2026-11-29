@@ -36,15 +36,16 @@ type rootBody struct {
 }
 
 type adminLibraryBody struct {
-	ID      int64      `json:"id"`
-	Name    string     `json:"name"`
-	Kind    string     `json:"kind"`
-	Profile string     `json:"profile"`
-	Roots   []rootBody `json:"roots"`
+	ID        int64      `json:"id"`
+	Name      string     `json:"name"`
+	Kind      string     `json:"kind"`
+	Profile   string     `json:"profile"`
+	NewOnHome bool       `json:"new_on_home"`
+	Roots     []rootBody `json:"roots"`
 }
 
 func adminLibraryJSON(l model.Library) adminLibraryBody {
-	b := adminLibraryBody{ID: l.ID, Name: l.Name, Kind: l.Kind, Profile: l.Profile, Roots: []rootBody{}}
+	b := adminLibraryBody{ID: l.ID, Name: l.Name, Kind: l.Kind, Profile: l.Profile, NewOnHome: l.NewOnHome, Roots: []rootBody{}}
 	for _, r := range l.Roots {
 		b.Roots = append(b.Roots, rootBody{ID: r.ID, Path: r.Path, Available: r.Available})
 	}
@@ -52,10 +53,11 @@ func adminLibraryJSON(l model.Library) adminLibraryBody {
 }
 
 type createLibraryRequest struct {
-	Name    string   `json:"name"`
-	Kind    string   `json:"kind"`
-	Profile string   `json:"profile"`
-	Roots   []string `json:"roots"`
+	Name      string   `json:"name"`
+	Kind      string   `json:"kind"`
+	Profile   string   `json:"profile"`
+	NewOnHome *bool    `json:"new_on_home"`
+	Roots     []string `json:"roots"`
 }
 
 // handleCreateLibrary is POST /admin/libraries (docs/04-api.md, section
@@ -89,7 +91,8 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	lib, err := s.db.CreateLibrary(r.Context(), req.Name, req.Kind, req.Profile, req.Roots, s.now().UnixMilli())
+	lib, err := s.db.AddLibrary(r.Context(), db.NewLibrary{Name: req.Name, Kind: req.Kind, Profile: req.Profile, Roots: req.Roots,
+		NewOnHome: req.NewOnHome == nil || *req.NewOnHome}, s.now().UnixMilli())
 	switch {
 	case errors.Is(err, db.ErrNameTaken):
 		s.fail(w, r, http.StatusConflict, "conflict", "a library with that name exists")
@@ -172,13 +175,14 @@ type adminRootBody struct {
 }
 
 type libraryStateBody struct {
-	ID      int64           `json:"id"`
-	Name    string          `json:"name"`
-	Kind    string          `json:"kind"`
-	Profile string          `json:"profile"`
-	Items   int             `json:"items"`
-	Scan    scanStateBody   `json:"scan"`
-	Roots   []adminRootBody `json:"roots"`
+	ID        int64           `json:"id"`
+	Name      string          `json:"name"`
+	Kind      string          `json:"kind"`
+	Profile   string          `json:"profile"`
+	NewOnHome bool            `json:"new_on_home"`
+	Items     int             `json:"items"`
+	Scan      scanStateBody   `json:"scan"`
+	Roots     []adminRootBody `json:"roots"`
 }
 
 // handleAdminLibraries is GET /admin/libraries: the libraries with their
@@ -205,7 +209,7 @@ func (s *Server) handleAdminLibraries(w http.ResponseWriter, r *http.Request) {
 		Libraries []libraryStateBody `json:"libraries"`
 	}{Libraries: []libraryStateBody{}}
 	for _, l := range libs {
-		b := libraryStateBody{ID: l.ID, Name: l.Name, Kind: l.Kind, Profile: l.Profile, Items: l.Items,
+		b := libraryStateBody{ID: l.ID, Name: l.Name, Kind: l.Kind, Profile: l.Profile, NewOnHome: l.NewOnHome, Items: l.Items,
 			Scan: scanStateBody{State: "idle"}, Roots: []adminRootBody{}}
 		failed := false
 		for _, root := range l.Roots {
@@ -278,6 +282,14 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 			if !field(k, &c.RemoveRoots) {
 				return
 			}
+		case "new_on_home":
+			if !field(k, &c.NewOnHome) {
+				return
+			}
+			if c.NewOnHome == nil {
+				s.fail(w, r, http.StatusBadRequest, "bad_request", "new_on_home is true or false")
+				return
+			}
 		case "kind":
 			if !field(k, &c.Kind) {
 				return
@@ -287,7 +299,7 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		default:
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "a library's changes are name, kind, profile, add_roots and remove_roots")
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "a library's changes are name, kind, profile, new_on_home, add_roots and remove_roots")
 			return
 		}
 	}

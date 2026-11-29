@@ -427,12 +427,13 @@ Proposed (P6). Not researched yet, and not final.
 
 ```json
 {"libraries": [
-  {"id": 1, "name": "Films", "kind": "movies", "items": 3120, "unplayed": 212, "roots": [{"id": 1, "available": true}], "seq": 1190},
-  {"id": 2, "name": "Anime", "kind": "shows", "items": 241, "unplayed": 9, "roots": [{"id": 2, "available": true}, {"id": 3, "available": false}], "seq": 1259}
+  {"id": 1, "name": "Films", "kind": "movies", "new_on_home": true, "items": 3120, "unplayed": 212, "roots": [{"id": 1, "available": true}], "seq": 1190},
+  {"id": 2, "name": "Anime", "kind": "shows", "new_on_home": true, "items": 241, "unplayed": 9, "roots": [{"id": 2, "available": true}, {"id": 3, "available": false}], "seq": 1259}
 ]}
 ```
 
 - `kind` is `movies`, `shows`, `mixed` (`06-library-and-metadata.md`, section 4.10) or `videos`, home videos (4.11 there).
+- `new_on_home` is false when an admin keeps the library's new items off Home's Recently added (D56; 4.2).
 - `items` counts films, series and home videos, not episodes.
 - `unplayed` is the signed-in user's: films and home videos not played, or series with an episode not played outside the specials.
 - `roots` are the library's folders. `available` is false while a folder is away, for example a disk that is not mounted. Every item built from that folder (`root_id` on its card) is then unavailable, whatever its own `available` says. Paths are not shown here: they are for admins (8.2).
@@ -452,7 +453,7 @@ The first screen in one response. Parameters: `limit` (each row, default 20, at 
 
 - `continue`: started and not finished, most recent first.
 - `next_up`: for each series, the first unplayed and unstarted episode after the one played most recently, as `03-data-model.md`, section 6, finds it. The series played most recently comes first. Episodes without a number (D51) are neither where it counts from nor what it offers.
-- `recent`: what was added in the 30 days before the start of today (P7), newest first. Films and home videos are as they are. Episodes are folded into their series, which is placed at the time of its newest episode, and `new_episodes` counts the episodes added in those days. Nothing in that time leaves the row empty.
+- `recent`: what was added in the 30 days before the start of today (P7), newest first. Films and home videos are as they are. Episodes are folded into their series, which is placed at the time of its newest episode, and `new_episodes` counts the episodes added in those days. Nothing in that time leaves the row empty. Asked for every library, it leaves out the libraries whose `new_on_home` is false (4.1); asked for one of them with `library`, it keeps it (D56). A client that draws Home from its own copy (section 5) does the same.
 - `list`: My list, newest first (4.7).
 - `library` keeps every row to one library. `404` for a library that does not exist.
 - Home's `ETag` also carries the day, so that it moves when Recently added does.
@@ -549,7 +550,7 @@ Parameters: `since` (a sequence number, 0 for everything), `limit` (default 500,
   "prefs": [{"series_id": 377, "audio_lang": "eng", "sub_lang": null, "sub_mode": "off", "seq": 1250}],
   "list": [{"item_id": 5031, "listed_at": 1795150000000, "seq": 1244}],
   "deleted": [4790, 4791],
-  "libraries": [{"id": 2, "name": "Anime", "kind": "shows", "roots": [{"id": 2, "available": true}, {"id": 3, "available": false}], "seq": 1252}],
+  "libraries": [{"id": 2, "name": "Anime", "kind": "shows", "new_on_home": true, "roots": [{"id": 2, "available": true}, {"id": 3, "available": false}], "seq": 1252}],
   "library_ids": [1, 2]
 }
 ```
@@ -838,8 +839,8 @@ Three settings can be changed while the server runs, and are kept in the databas
 | Endpoint | Purpose |
 |---|---|
 | `GET /admin/libraries` | Libraries with their folders, what a scan is doing now, and each folder's last scan. |
-| `POST /admin/libraries` | Create: `{"name": "Anime", "kind": "shows", "profile": "anime", "roots": ["/media/anime"]}`. Returns `201` with `{"id": 2, "name": "Anime", "kind": "shows", "profile": "anime", "roots": [{"id": 2, "path": "/media/anime", "available": true}]}`, and the library's first scan starts. |
-| `PATCH /admin/libraries/{id}` | Change: `{"name": "Anime", "profile": "anime", "kind": "mixed", "add_roots": ["/media/anime-3"], "remove_roots": [3]}`, any of them. Returns the library as `POST` does. |
+| `POST /admin/libraries` | Create: `{"name": "Anime", "kind": "shows", "profile": "anime", "roots": ["/media/anime"]}`, and `"new_on_home": false` to keep its new items off Home (D56). Returns `201` with `{"id": 2, "name": "Anime", "kind": "shows", "profile": "anime", "new_on_home": true, "roots": [{"id": 2, "path": "/media/anime", "available": true}]}`, and the library's first scan starts. |
+| `PATCH /admin/libraries/{id}` | Change: `{"name": "Anime", "profile": "anime", "kind": "mixed", "new_on_home": false, "add_roots": ["/media/anime-3"], "remove_roots": [3]}`, any of them. Returns the library as `POST` does. |
 | `DELETE /admin/libraries/{id}` | Remove the library, with its items and everyone's watch state for them. Returns `204`. |
 | `GET /admin/fs` | The folders inside a folder on the server, for choosing a library's folders. Parameter: `path`. |
 | `POST /admin/scan` | `{"library_id": 2}` or `{}` for all; an empty body is all too. Returns `202` with `{}`, and `404` for a library that does not exist. A scan asked for while one runs is gathered into the next. |
@@ -850,7 +851,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 
 ```json
 {"libraries": [
-  {"id": 2, "name": "Anime", "kind": "shows", "profile": "anime", "items": 241,
+  {"id": 2, "name": "Anime", "kind": "shows", "profile": "anime", "new_on_home": true, "items": 241,
    "scan": {"state": "probing", "done": 1108, "total": 1790},
    "roots": [
      {"id": 2, "path": "/media/anime", "available": true,
@@ -860,10 +861,10 @@ Three settings can be changed while the server runs, and are kept in the databas
 ]}
 ```
 
-- Creating a library: `kind` is `movies`, `shows`, `mixed` or `videos`, `profile` is `default` (when left out) or `anime`. A home-videos library matches nothing, so it has the default profile only: `anime` is `400`, when it is created and when it is changed. A library has 1 to 32 folders, each an absolute path to a folder the server can open, stored without a trailing slash. A folder that is, contains or lies inside one that a library already scans is `409` with code `conflict`, and so is a name that is taken. Library names are compared with their case.
-- Changing a library: `PATCH` changes everything it is given or nothing. `add_roots` are folders as when creating, and `remove_roots` the ids of the library's own folders. The library keeps 1 to 32 folders. `kind` is `mixed`, for a films or a shows library, or the library's own kind, which changes nothing: no other change of kind is allowed (D49), and a mixed library stays mixed. Any other kind is `400` with code `bad_request`, and so is any other field. Folders added are scanned at once, and so is a library made mixed: its folders are read again as a mixed library's, every folder that reads as it did keeps its items, their ids and everyone's watch state, and a folder that reads as the other kind now is a new item, its old one going to clients in `deleted` with the watch state on it (`06-library-and-metadata.md`, section 5). It cannot be undone. A folder removed takes what was built from it: its items go, with everyone's watch state for them, and reach clients in `deleted` (section 5).
+- Creating a library: `kind` is `movies`, `shows`, `mixed` or `videos`, `profile` is `default` (when left out) or `anime`, and `new_on_home` is `true` (when left out) or `false`. A home-videos library matches nothing, so it has the default profile only: `anime` is `400`, when it is created and when it is changed. A library has 1 to 32 folders, each an absolute path to a folder the server can open, stored without a trailing slash. A folder that is, contains or lies inside one that a library already scans is `409` with code `conflict`, and so is a name that is taken. Library names are compared with their case.
+- Changing a library: `PATCH` changes everything it is given or nothing. `add_roots` are folders as when creating, and `remove_roots` the ids of the library's own folders. The library keeps 1 to 32 folders. `kind` is `mixed`, for a films or a shows library, or the library's own kind, which changes nothing: no other change of kind is allowed (D49), and a mixed library stays mixed. Any other kind is `400` with code `bad_request`, and so is any other field. `new_on_home` is `true` or `false`; it changes no item, and reaches clients in the library's entry in `/changes` (section 5). Folders added are scanned at once, and so is a library made mixed: its folders are read again as a mixed library's, every folder that reads as it did keeps its items, their ids and everyone's watch state, and a folder that reads as the other kind now is a new item, its old one going to clients in `deleted` with the watch state on it (`06-library-and-metadata.md`, section 5). It cannot be undone. A folder removed takes what was built from it: its items go, with everyone's watch state for them, and reach clients in `deleted` (section 5).
 - Removing a library: clients learn of it from `library_ids` (section 5). A removed library's id is never given to another, nor a removed item's (`03-data-model.md`, section 4).
-- `items` counts the library's films and series.
+- `items` counts the library's films, series and home videos.
 - `scan.state` is `idle`, `walking` (going through the folders and building items from them, with no numbers yet), `probing` (reading what was found: `done` of `total` files) or `failed`: nothing is running, and the last scan of one of the folders ended with an error, which that folder's `last_scan.error` holds. A folder that is away is such an error. `done` and `total` are there while probing only.
 - `last_scan` is the folder's last scan of any kind: asked for, nightly, or set off by a change on disk. `added`, `changed` and `removed` count files.
 
