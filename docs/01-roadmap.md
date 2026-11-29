@@ -179,7 +179,7 @@ About 2 to 4 weekends, then a long tail of odd cases, and perhaps one more weeke
 12. In a home-video library every video file is one item, titled from its name, dated, with a frame for its picture, and listed by folder. A full refresh makes no provider request for it, and none of it is on the review list.
 13. A database made by stage 2 upgrades with its copy in `backup/` first, and keeps every user, token and watch state.
 
-Check first, when this stage is specified: how wide the provider's episode stills are. The TV's episode rows are 400 px wide (`11-design-review.md`, U5). For the third part: how Jellyfin's API lists home videos, for the import (D49).
+Check first, when this stage is specified: how wide the provider's episode stills are. The TV's episode rows are 400 px wide (`11-design-review.md`, U5). For the third part: how Jellyfin's API lists home videos, for the import (D49): as items of type `Video`, with their play state, read in Jellyfin's source on 28 November 2026 (`06-library-and-metadata.md`, section 7).
 
 ## 7. Stage 5: the web interface
 

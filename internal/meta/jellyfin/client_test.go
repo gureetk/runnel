@@ -128,7 +128,7 @@ func TestItems(t *testing.T) {
 		t.Fatalf("user data %+v, last played %d", d, d.LastPlayed())
 	}
 	q := s.Requests()[0].URL.Query()
-	for k, v := range map[string]string{"recursive": "true", "includeItemTypes": "Movie,Series,Episode", "excludeLocationTypes": "Virtual",
+	for k, v := range map[string]string{"recursive": "true", "includeItemTypes": "Movie,Series,Episode,Video", "excludeLocationTypes": "Virtual",
 		"fields": "Path,ProviderIds", "enableUserData": "true", "enableImages": "false", "sortBy": "SortName", "startIndex": "0",
 		"limit": "500", "userId": "4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c"} {
 		if q.Get(k) != v {

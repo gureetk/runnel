@@ -184,12 +184,12 @@ type Page struct {
 	StartIndex int    `json:"StartIndex"`
 }
 
-// Items lists PageSize films, series and episodes from start, with the
+// Items lists PageSize films, series, episodes and videos from start, with the
 // play state of the user with userID, or without any when userID is "".
 func (c *Client) Items(ctx context.Context, userID string, start int) (Page, error) {
 	q := url.Values{
 		"recursive":            {"true"},
-		"includeItemTypes":     {"Movie,Series,Episode"},
+		"includeItemTypes":     {"Movie,Series,Episode,Video"},
 		"excludeLocationTypes": {"Virtual"},
 		"fields":               {"Path,ProviderIds"},
 		"enableImages":         {"false"},
