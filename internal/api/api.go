@@ -14,6 +14,7 @@ import (
 
 	"github.com/gureetk/runnel/internal/auth"
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/web"
 )
 
 // Prefix is where the API lives.
@@ -82,6 +83,9 @@ type Config struct {
 	Anime AnimeFiles
 	// StartedAt is when the server started; the API's own start when zero.
 	StartedAt time.Time
+	// Web serves the web interface at every address outside /api/, /img/
+	// and /healthz (docs/02-architecture.md, section 9). Nil serves none.
+	Web http.Handler
 }
 
 // Server is the API. Build one with New and serve its Handler.
@@ -106,6 +110,7 @@ type Server struct {
 	anime      AnimeFiles
 	envKey     string
 	startedAt  time.Time
+	web        http.Handler
 	mux        *http.ServeMux
 	patterns   []string      // the routes, as added
 	deadline   time.Duration // for JSON routes: jsonDeadline, shorter in tests
@@ -162,6 +167,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		envKey:        c.TMDBKey,
 		streams:       transcodeStreams{running: map[*transcodeStream]bool{}, last: map[sessionKey]*transcodeStream{}},
 		startedAt:     c.StartedAt,
+		web:           c.Web,
 		mux:           http.NewServeMux(),
 		deadline:      jsonDeadline,
 		warm:          warmups{by: map[int64]*warmup{}},
@@ -271,12 +277,16 @@ func (s *Server) handle(pattern string, h http.Handler) {
 }
 
 // Handler is the whole server: every route inside the middleware that every
-// request passes through.
+// request passes through, and the web interface at every other address.
 func (s *Server) Handler() http.Handler {
 	return s.base(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// A request no route takes, under the API, gets the API's error
+		if s.web != nil && !web.Reserved(r.URL.Path) {
+			s.web.ServeHTTP(w, r)
+			return
+		}
+		// A request no route takes, under /api/, gets the API's error
 		// shape. Anything else is left to the mux.
-		if _, pattern := s.mux.Handler(r); pattern == "" && strings.HasPrefix(r.URL.Path, Prefix+"/") {
+		if _, pattern := s.mux.Handler(r); pattern == "" && (r.URL.Path == "/api" || strings.HasPrefix(r.URL.Path, "/api/")) {
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such endpoint")
 			return
 		}

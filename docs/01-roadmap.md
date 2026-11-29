@@ -187,7 +187,7 @@ Check first, when this stage is specified: how wide the provider's episode still
 
 Setup, administration and browsing, in any browser, served by the server itself. No player yet.
 
-The screens are those of `design/web.md`, which is kept outside the repository (D55). What is built, page by page, is written into `18-web-interface.md`, with what the design does not draw yet. It is built with Svelte, TypeScript and Vite, and embedded in the binary (D41). It must work on a plain-HTTP address (D45). Do first: a spike that measures the first load against the brief's aim.
+The screens are those of `design/web.md`, which is kept outside the repository (D55). What is built, page by page, is written into `18-web-interface.md`, with what the design does not draw yet. It is built with Svelte, TypeScript and Vite, and embedded in the binary (D41). It must work on a plain-HTTP address (D45). Do first: a spike that measures the first load against the brief's aim. Done on 29 November 2026: the first load, its limit and how CI holds it are in `02-architecture.md`, section 9.1.
 
 Installing and updating come with it:
 

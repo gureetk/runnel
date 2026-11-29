@@ -287,3 +287,40 @@ func TestHealth(t *testing.T) {
 		t.Errorf("GET /api/v1/healthz: %d", rec.Code)
 	}
 }
+
+// TestWebInterfaceAddresses: with the web interface, every address outside
+// /api/, /img/ and /healthz gets it, and those three never do
+// (docs/02-architecture.md, section 9).
+func TestWebInterfaceAddresses(t *testing.T) {
+	ts := newTestServer(t)
+	ts.web = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		io.WriteString(w, "<html>page</html>")
+	})
+	for _, p := range []string{"/", "/library/2", "/server/review", "/pair?code=K7Q2M9", "/apix", "/images/a"} {
+		if rec := ts.do(t, "GET", p, nil, nil); rec.Code != 200 || rec.Body.String() != "<html>page</html>" {
+			t.Errorf("GET %s: %d %q", p, rec.Code, rec.Body.String())
+		}
+	}
+	for _, p := range []string{"/api", "/api/", "/api/v2/server", "/api/v1/nothing"} {
+		var e apiError
+		if rec := ts.do(t, "GET", p, nil, &e); rec.Code != 404 || e.Error.Code != "not_found" {
+			t.Errorf("GET %s: %d %+v", p, rec.Code, e)
+		}
+	}
+	for _, p := range []string{"/img", "/img/abc/300", "/healthz/x"} {
+		if rec := ts.do(t, "GET", p, nil, nil); rec.Code != 404 || strings.Contains(rec.Body.String(), "<html>") {
+			t.Errorf("GET %s: %d %q", p, rec.Code, rec.Body.String())
+		}
+	}
+	if rec := ts.do(t, "GET", "/healthz", nil, nil); rec.Code != 200 || strings.TrimSpace(rec.Body.String()) != "ok" {
+		t.Errorf("GET /healthz: %d %q", rec.Code, rec.Body.String())
+	}
+	var info struct{ Product string }
+	if rec := ts.do(t, "GET", "/api/v1/server", nil, &info); rec.Code != 200 || info.Product != "runnel" {
+		t.Errorf("GET /api/v1/server: %d %+v", rec.Code, info)
+	}
+	if !strings.Contains(ts.log.String(), "path=/library/2 status=200") {
+		t.Error("a page's request was not logged")
+	}
+}
