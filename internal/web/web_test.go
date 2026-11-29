@@ -186,6 +186,21 @@ func TestSecurityHeaders(t *testing.T) {
 	}
 }
 
+// TestStandInImages: a development build's stand-in for TMDB takes the
+// place of TMDB's image host in the policy, and nothing else changes.
+func TestStandInImages(t *testing.T) {
+	h := newHandler(t)
+	h.SetImageOrigin("http://127.0.0.1:18900")
+	got := get(h, "GET", "/").Header().Get("Content-Security-Policy")
+	want := strings.Replace(ContentPolicy, "img-src 'self' https://image.tmdb.org;", "img-src 'self' http://127.0.0.1:18900;", 1)
+	if got != want || got == ContentPolicy {
+		t.Errorf("policy %q", got)
+	}
+	if get(newHandler(t), "GET", "/").Header().Get("Content-Security-Policy") != ContentPolicy {
+		t.Error("another handler's policy changed")
+	}
+}
+
 func TestOnlyGetAndHead(t *testing.T) {
 	h := newHandler(t)
 	for _, m := range []string{"POST", "PUT", "DELETE"} {
