@@ -6,13 +6,14 @@ A lean, fast media server for a home library, built together with its own offici
 
 Read this file first. Then read the document for the part being worked on.
 
-## 1. Where things stand (27 November 2026)
+## 1. Where things stand (28 November 2026)
 
 - **Stage 1 is built:** a server that serves files (`01-roadmap.md`, section 3). Its exit criteria pass in a development sandbox on generated files, and are still to be checked on real hardware (D48).
 - **Stage 2 is built:** a library a client can use (`01-roadmap.md`, section 4). Its exit criteria pass in a development sandbox, on generated files and with a stand-in Jellyfin, and are still to be checked on real hardware, in one run with stage 1's (D48).
 - **Stage 3 is built:** transcoding (`01-roadmap.md`, section 5). What it did first, the encoder checks of `05-playback.md`, section 12, ran on real hardware on 27 November 2026. Its exit criteria pass in a development sandbox with software encoding, with one known exception, and are still to be checked on real hardware (D48).
-- **Stage 4 is being built:** metadata, and the two new kinds of library of D49 (`01-roadmap.md`, section 6). Built so far: a folder's own numbering, the migration for the new kinds with its copy into `backup/`, episodes without a number (D51), and mixed libraries with grouping folders (D52).
-- **Decided:** the server's design (D1 to D19), the name and the logo (D20, D21), the order of the stages (D22, D25), official clients and their designs (D23 to D26, D29 to D37), the licence (D38), how a browser is fed (D39, D40), what each client is built with (D41 to D44), installing and updating (D46, D47), when a stage may start (D48), two more kinds of library, built in stage 4 (D49), with the rule for grouping folders made stricter (D52), VAAPI on Intel GPUs (D50), and an item for every video in a series' folder (D51).
+- **Stage 4 is built:** metadata, and the two new kinds of library of D49 (`01-roadmap.md`, section 6). TMDB's client with its key and cache, fetching by id, artwork, collections, credits and people's photos, matching with its review list, the anime profile with its two files (D54), running counts mapped to the provider's seasons, mixed libraries with grouping folders (D52), and home videos. Its exit criteria pass in a development sandbox, with stand-ins for TMDB and the anime files, and are still to be checked on real hardware, with a real key, in one run with what is left of stages 1 to 3 (D48).
+- **Stage 5 is next:** the web interface (`01-roadmap.md`, section 7).
+- **Decided:** the server's design (D1 to D19), the name and the logo (D20, D21), the order of the stages (D22, D25), official clients and their designs (D23 to D26, D29 to D37), the licence (D38), how a browser is fed (D39, D40), what each client is built with (D41 to D44), installing and updating (D46, D47), when a stage may start (D48), two more kinds of library, built in stage 4 (D49), with the rule for grouping folders made stricter (D52), VAAPI on Intel GPUs (D50), an item for every video in a series' folder (D51), how long what a provider gives is kept (D53), and the anime profile's two files downloaded only once an admin agrees (D54).
 - **Proposed, to confirm in use:** encoder arguments, limits, thresholds, discovery on the local network (P1 to P8).
 - **Open:** O6, O8, O12 and O13 in `08-decisions.md`. None of them blocks the server.
 
