@@ -52,9 +52,10 @@ All of it is in `04-api.md`. In a designer's terms:
 
 **To show**
 
-- Libraries, each of films or of shows.
-- A card for every film, series, season and episode: title, year, runtime, overview, genres, a rating, an age rating, artwork (poster, backdrop, episode thumbnail, logo), how far the person has watched, whether it is played, whether it is on their list, and whether its file is there. All of that is in the device's local copy, so it draws at once.
+- Libraries, each of films, of shows, of both (a mixed library), or of home videos.
+- A card for every film, series, season, episode and home video: title, year, runtime, overview, genres, a rating, an age rating, artwork (poster, backdrop, episode thumbnail, logo; a frame of a home video), how far the person has watched, whether it is played, whether it is on their list, and whether its file is there. All of that is in the device's local copy, so it draws at once.
 - For a series: number of episodes, number unwatched, number of seasons, and the episode to resume.
+- A home-videos library by its folders, such as `2019/Summer`, with the videos in each.
 - A detail page, fetched when it opens and kept: cast and crew, the collection a film belongs to, the episode before and after.
 - Collections: films that belong together, shown when a library holds two or more of them.
 - People: a photo, what they are known for, and the films and series on the server that credit them.
