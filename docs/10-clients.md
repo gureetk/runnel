@@ -68,7 +68,7 @@ All of it is in `04-api.md`. In a designer's terms:
 - Sign in with a pairing code, or a name and password. Approve another device's code, after seeing which device is asking.
 - Play, resume, seek, switch tracks, go to the next episode.
 - Mark played or unplayed: an episode, a season, a whole series, a collection, or several items at once. Undo it.
-- Put a film or a series on My list, and take it off.
+- Put a film, a series or a home video on My list, and take it off.
 - Set preferred audio and subtitle languages, for everything or for one series. Reset a series' choice.
 - See one's own signed-in devices, sign one out, change one's password.
 
