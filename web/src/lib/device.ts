@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This browser as a device: an id made once and kept, and a name that says
 // what it is, such as "Firefox on Linux" (docs/04-api.md, section 3.2).
+import type { Device } from './api.ts'
 
 const idKey = 'runnel.device'
 
@@ -43,4 +44,10 @@ export function deviceName(ua: string): string {
     : ''
   if (browser && system) return `${browser} on ${system}`
   return browser || (system ? `A web browser on ${system}` : 'A web browser')
+}
+
+// thisBrowser is the device a sign-in sends: this browser, and the web
+// interface with the server's version, since the server serves it.
+export function thisBrowser(version: string): Device {
+  return { id: deviceID(), name: deviceName(navigator.userAgent), client: `runnel-web/${version}` }
 }

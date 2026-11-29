@@ -6,6 +6,7 @@
 export type Shape = readonly (readonly [tag: 'path' | 'circle' | 'rect', attrs: Readonly<Record<string, string>>])[]
 
 export const check: Shape = [['path', { d: 'm5 12.5 4.5 4.5L19 7.5' }]]
+export const chevL: Shape = [['path', { d: 'M15 6l-6 6 6 6' }]]
 export const chevR: Shape = [['path', { d: 'm9 5 7 7-7 7' }]]
 export const close: Shape = [['path', { d: 'M6 6l12 12M18 6 6 18' }]]
 export const cloudOff: Shape = [['path', { d: 'M4 4l16 16M8 8.5A5 5 0 0 0 6.5 18H17M19.5 15.5A3.5 3.5 0 0 0 16 11.5h-.5a6 6 0 0 0-5.5-4' }]]

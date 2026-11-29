@@ -9,12 +9,13 @@ test('addresses name pages', () => {
   assert.deepEqual(route('/who'), { page: 'who' })
   assert.deepEqual(route('/setup'), { page: 'setup', step: '' })
   assert.deepEqual(route('/setup/key'), { page: 'setup', step: 'key' })
+  assert.deepEqual(route('/setup/done/'), { page: 'setup', step: 'done' })
   assert.deepEqual(route('/library/12'), { page: 'library', id: 12 })
   assert.deepEqual(route('/library/12/'), { page: 'library', id: 12 })
   assert.deepEqual(route('/libraries'), { page: 'libraries' })
   assert.deepEqual(route('/server'), { page: 'server', section: '', rest: [] })
   assert.deepEqual(route('/server/libraries/3/names'), { page: 'server', section: 'libraries', rest: ['3', 'names'] })
-  for (const p of ['/library/0', '/library/x', '/library/1/2', '/nothing', '/sign-in/x', '/library/%zz']) {
+  for (const p of ['/library/0', '/library/x', '/library/1/2', '/nothing', '/sign-in/x', '/library/%zz', '/setup/keys', '/setup/key/2']) {
     assert.deepEqual(route(p), { page: 'not-found' }, p)
   }
 })

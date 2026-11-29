@@ -13,6 +13,8 @@
     disabled = false,
     width = '100%',
     input = $bindable(),
+    onchange,
+    onpaste,
   }: {
     label: string
     value?: string
@@ -24,6 +26,8 @@
     disabled?: boolean
     width?: string
     input?: HTMLInputElement
+    onchange?: (e: Event) => void
+    onpaste?: (e: ClipboardEvent) => void
   } = $props()
 
   const id = $props.id()
@@ -43,6 +47,8 @@
       aria-invalid={error ? 'true' : undefined}
       aria-describedby={note ? `${id}-note` : undefined}
       spellcheck="false"
+      {onchange}
+      {onpaste}
     />
     <span class="label">{label}</span>
   </label>
@@ -54,6 +60,7 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-1);
+    max-width: 100%;
   }
   .box {
     position: relative;

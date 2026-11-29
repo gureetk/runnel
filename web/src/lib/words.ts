@@ -2,7 +2,7 @@
 // How the web interface says things: counts with separators, a library's
 // kind and what it holds (docs/18-web-interface.md).
 import { films, folder, library as libraryShape, shows, type Shape } from './icons.ts'
-import type { Library } from './api.ts'
+import type { AdminLibrary, Library } from './api.ts'
 
 const nf = new Intl.NumberFormat('en')
 
@@ -33,4 +33,44 @@ export function kindIcon(kind: Library['kind']): Shape {
       return folder
   }
   return libraryShape
+}
+
+// day says when a moment was, from now: "today", "yesterday", "on 27
+// November", with the year when it is not this one.
+export function day(at: number, now: Date = new Date()): string {
+  const d = new Date(at)
+  const start = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime()
+  const days = Math.round((start(now) - start(d)) / 86_400_000)
+  if (days === 0) return 'today'
+  if (days === 1) return 'yesterday'
+  const opts: Intl.DateTimeFormatOptions = { day: 'numeric', month: 'long' }
+  if (d.getFullYear() !== now.getFullYear()) opts.year = 'numeric'
+  return 'on ' + d.toLocaleDateString('en-GB', opts)
+}
+
+// clock is a moment's time of day, "10:42".
+export function clock(at: number): string {
+  return new Date(at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' })
+}
+
+// entries says what a folder holds directly, as the folder browser lists it.
+export function entries(n: number | null): string {
+  if (n === null) return 'The server cannot read it'
+  if (n === 0) return 'Empty'
+  return n === 1 ? '1 file or folder' : `${nf.format(n)} files and folders`
+}
+
+// scanLine says where a library's scan is, in a sentence.
+export function scanLine(l: Pick<AdminLibrary, 'name' | 'kind' | 'items' | 'scan' | 'roots'>): string {
+  switch (l.scan.state) {
+    case 'walking':
+      return `${l.name} is being scanned: looking through its folders.`
+    case 'probing':
+      return `${l.name} is being scanned: ${nf.format(l.scan.done ?? 0)} of ${count(l.scan.total ?? 0, 'file', 'files')} read so far.`
+    case 'failed': {
+      const e = l.roots.find((r) => r.last_scan?.error)?.last_scan?.error
+      return `${l.name} could not be scanned${e ? `: ${e}` : ''}.`
+    }
+  }
+  return `${l.name} is scanned: it holds ${libraryCount(l)}.`
 }

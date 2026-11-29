@@ -5,7 +5,7 @@
   import TextField from '../components/TextField.svelte'
   import Banner from '../components/Banner.svelte'
   import { api, ApiError, type ServerInfo } from '../lib/api.ts'
-  import { deviceID, deviceName } from '../lib/device.ts'
+  import { thisBrowser } from '../lib/device.ts'
   import { theme } from '../lib/theme.svelte.ts'
   import { session } from '../lib/session.svelte.ts'
   import { here } from '../lib/location.svelte.ts'
@@ -37,11 +37,7 @@
     wrong = false
     message = ''
     try {
-      const signed = await api.login(name.trim(), password, {
-        id: deviceID(),
-        name: deviceName(navigator.userAgent),
-        client: `runnel-web/${server.version}`,
-      })
+      const signed = await api.login(name.trim(), password, thisBrowser(server.version))
       password = ''
       session.add(signed)
       const next = here.query.get('next')
