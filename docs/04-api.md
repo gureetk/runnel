@@ -988,9 +988,9 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 }
 ```
 
-- `state` is `running`, `done` or `failed`, and `error` says why a run failed. `missing` holds the first 100 rows that did not join, each with its `type` here (`movie`, `series` or `episode`), Jellyfin's path and the reason.
+- `state` is `running`, `done` or `failed`, and `error` says why a run failed. `missing` holds the first 100 rows that did not join, each with its `type` (`movie`, `series`, `episode` or `video`, Jellyfin's type as named here), Jellyfin's path and the reason.
 - Without `dry_run` the import is a dry run: it writes only with `"dry_run": false`.
-- `joined` and `not_joined` count Jellyfin's films and episodes, which exit criterion 2 of stage 2 is about. `series_joined` and `series_not_joined` count its series. `matches` counts the films and series whose provider ids are written. `states` counts, for each person here, the films and episodes whose play state is written. A dry run counts what the import would write.
+- `joined` and `not_joined` count Jellyfin's films, episodes and videos, the items that are one file each, which exit criterion 2 of stage 2 is about. `series_joined` and `series_not_joined` count its series. `matches` counts the films and series whose provider ids are written. `states` counts, for each person here, the films, episodes and home videos whose play state is written. A dry run counts what the import would write.
 - Jellyfin's user names and the names of people here are compared without case. A user Jellyfin does not have, a person who is not here, or a path to rewrite that is not absolute is `400` with code `bad_request`.
 - `full` is `1` or `0`.
 - `400` with code `bad_key` when Jellyfin refuses the key. `502` with code `upstream` when it cannot be reached, or answers with something the server does not read.

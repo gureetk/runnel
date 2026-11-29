@@ -37,10 +37,14 @@ type importEnv struct {
 	ada, noor  model.User
 	films      model.Library
 	shows      model.Library
+	home       model.Library    // home videos
 	itemOfPath map[string]int64 // rel path in the films or shows folder -> item id
 }
 
-func newImportEnv(t *testing.T) *importEnv {
+// newImportEnv is a database with films, shows and home videos, and a
+// stand-in Jellyfin that lists the films, series and episodes below, and
+// more.
+func newImportEnv(t *testing.T, more ...standin.Item) *importEnv {
 	t.Helper()
 	ctx := context.Background()
 	e := &importEnv{t: t, dir: t.TempDir(), gate: tasks.NewGate(), itemOfPath: map[string]int64{}}
@@ -53,6 +57,7 @@ func newImportEnv(t *testing.T) *importEnv {
 	e.noor, _ = e.db.CreateUser(ctx, "noor", nil, false, 1)
 	e.films, _ = e.db.CreateLibrary(ctx, "Films", "movies", "default", []string{"/srv/media/films"}, 1)
 	e.shows, _ = e.db.CreateLibrary(ctx, "Shows", "shows", "default", []string{"/srv/media/shows"}, 1)
+	e.home, _ = e.db.CreateLibrary(ctx, "Home", "videos", "default", []string{"/srv/media/home"}, 1)
 	add := func(lib model.Library, rels ...string) {
 		var seen []db.SeenFile
 		for i, rel := range rels {
@@ -72,7 +77,8 @@ func newImportEnv(t *testing.T) *importEnv {
 	add(e.films, "Low Water (2001)/Low Water (2001).mkv", "Salt Road (2004)/Salt Road (2004).mkv",
 		"Low Water (2001)/extras/Behind the Scenes.mkv")
 	add(e.shows, "Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E01.mkv", "Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E02.mkv")
-	for _, lib := range []model.Library{e.films, e.shows} {
+	add(e.home, "2019/Lake Day.mp4", "First Steps.mov")
+	for _, lib := range []model.Library{e.films, e.shows, e.home} {
 		items, _ := e.db.LibraryItems(ctx, lib.ID)
 		files, _ := e.db.LibraryFiles(ctx, lib.ID)
 		rel := map[int64]string{}
@@ -84,7 +90,7 @@ func newImportEnv(t *testing.T) *importEnv {
 				e.itemOfPath[it.PathKey] = it.ID
 			}
 			for _, f := range it.FileIDs {
-				if it.Type == "movie" || it.Type == "episode" {
+				if it.Type == "movie" || it.Type == "episode" || it.Type == "video" {
 					e.itemOfPath[rel[f]] = it.ID
 				}
 			}
@@ -111,6 +117,7 @@ func newImportEnv(t *testing.T) *importEnv {
 			{ID: "e2", Name: "Episode 2", Type: "Episode", Path: "/media/shows/Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E02.mkv",
 				UserData: map[string]standin.UserData{adaJF: {PositionTicks: 3_000_000_000, LastPlayedDate: "2026-10-04T20:00:00Z"}}},
 		}}
+	e.jf.Items = append(e.jf.Items, more...)
 	e.url = e.jf.Start(t).URL
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	e.im = NewImporter(e.db, e.dir, e.gate, log)
@@ -173,7 +180,7 @@ func TestImport(t *testing.T) {
 	for p, want := range map[string]string{
 		"/media/films/Gone Film (2000)/Gone Film (2000).mkv":         "movie: no file at that path here",
 		"/other/Elsewhere (2003).mkv":                                "movie: it is outside every library folder here, as /other/Elsewhere (2003).mkv",
-		"/media/films/Low Water (2001)/extras/Behind the Scenes.mkv": "movie: the file is no film's or episode's here",
+		"/media/films/Low Water (2001)/extras/Behind the Scenes.mkv": "movie: the file is no film's, episode's or video's here",
 		"/media/shows/Missing Show (2012)":                           "series: no series here is built from that folder",
 	} {
 		if reasons[p] != want {
@@ -375,4 +382,58 @@ type countingGate struct {
 func (g *countingGate) Wait(ctx context.Context) error {
 	g.n++
 	return g.Gate.Wait(ctx)
+}
+
+// TestImportHomeVideos: Jellyfin's videos join the home videos here by
+// path, and bring their play state and no ids; a Video there may be a
+// film here and a film there a video here, as a library of mixed content
+// or a films library of home videos there makes them (D49; 06 §7).
+func TestImportHomeVideos(t *testing.T) {
+	ctx := context.Background()
+	e := newImportEnv(t,
+		standin.Item{ID: "v1", Name: "Lake Day", Type: "Video", Path: "/media/home/2019/Lake Day.mp4",
+			ProviderIDs: map[string]string{"Tmdb": "999"},
+			UserData:    map[string]standin.UserData{adaJF: {PositionTicks: 4_000_000_000, LastPlayedDate: "2026-10-05T20:00:00Z"}}},
+		standin.Item{ID: "v2", Name: "First Steps", Type: "Movie", Path: "/media/home/First Steps.mov",
+			ProviderIDs: map[string]string{"Tmdb": "998"},
+			UserData:    map[string]standin.UserData{adaJF: {Played: true, PlayCount: 3, LastPlayedDate: "2026-10-06T20:00:00Z"}}},
+		standin.Item{ID: "v3", Name: "Salt Road", Type: "Video", Path: "/media/films/Salt Road (2004)/Salt Road (2004).mkv",
+			UserData: map[string]standin.UserData{noorJF: {Played: true, PlayCount: 1, LastPlayedDate: "2026-10-07T20:00:00Z"}}},
+		standin.Item{ID: "v4", Name: "Gone Video", Type: "Video", Path: "/media/home/Gone Video.mp4"},
+		standin.Item{ID: "v5", Name: "Episode as video", Type: "Video", Path: "/media/shows/Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E01.mkv"},
+	)
+	rep := e.run(e.request(false))
+	if rep.State != "done" || rep.Joined != 7 || rep.NotJoined != 5 {
+		t.Fatalf("%+v", rep)
+	}
+	reasons := map[string]string{}
+	for _, m := range rep.Missing {
+		reasons[m.Path] = m.Type + ": " + m.Reason
+	}
+	for p, want := range map[string]string{
+		"/media/home/Gone Video.mp4": "video: no file at that path here",
+		"/media/shows/Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E01.mkv": "video: it is an episode here",
+	} {
+		if reasons[p] != want {
+			t.Errorf("%s: %q, want %q", p, reasons[p], want)
+		}
+	}
+	lake, steps := e.itemOfPath["2019/Lake Day.mp4"], e.itemOfPath["First Steps.mov"]
+	salt := e.itemOfPath["Salt Road (2004)/Salt Road (2004).mkv"]
+	ada, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{lake, steps})
+	if s := ada[lake]; s.PositionMS != 400_000 || s.Played {
+		t.Errorf("a video's position: %+v", s)
+	}
+	if s := ada[steps]; !s.Played || s.PlayCount != 3 {
+		t.Errorf("a film there that is a video here: %+v", s)
+	}
+	if noor, _ := e.db.StatesOf(ctx, e.noor.ID, []int64{salt}); !noor[salt].Played {
+		t.Errorf("a video there that is a film here: %+v", noor[salt])
+	}
+	// A home video takes no ids, whatever Jellyfin says of it.
+	for _, id := range []int64{lake, steps} {
+		if m, _ := e.db.MatchOf(ctx, id); m.State != "unmatched" || len(m.ExternalIDs) != 0 {
+			t.Errorf("video %d: %+v", id, m)
+		}
+	}
 }

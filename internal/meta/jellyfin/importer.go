@@ -13,6 +13,7 @@ import (
 	"path"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -395,7 +396,7 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 						}
 					}
 				}
-				if ok && p.id != 0 && it.UserData != nil && (j.Type == "movie" || j.Type == "episode") {
+				if ok && p.id != 0 && it.UserData != nil && (j.Type == "movie" || j.Type == "episode" || j.Type == "video") {
 					d := it.UserData
 					states = append(states, db.ImportState{UserID: p.id, ItemID: j.ItemID, FileID: j.FileID, Played: d.Played,
 						PlayCount: d.PlayCount, LastPlayedAt: d.LastPlayed(), PositionMS: d.PositionMS()})
@@ -445,8 +446,18 @@ func (im *Importer) count(rep *Report, it Item, why string) {
 }
 
 // typeHere is the type here of each type of Jellyfin's that the import
-// lists.
-var typeHere = map[string]string{"Movie": "movie", "Series": "series", "Episode": "episode"}
+// lists. A Video is a home video, or a lone file in a library of mixed
+// content (its MovieResolver, at 12.4).
+var typeHere = map[string]string{"Movie": "movie", "Series": "series", "Episode": "episode", "Video": "video"}
+
+// named is how a reason names a type here.
+var named = map[string]string{"movie": "a film", "series": "a series", "season": "a season", "episode": "an episode",
+	"collection": "a collection", "video": "a home video"}
+
+// joinsAs are the types here that each type of Jellyfin's joins: a film
+// and a video are files that play one item each, and either may be the
+// other here, as when home videos were in a films library there.
+var joinsAs = map[string][]string{"movie": {"movie", "video"}, "video": {"video", "movie"}, "episode": {"episode"}, "series": {"series"}}
 
 // join finds the item that a Jellyfin item is here: a film or an episode
 // by the file at its path, a series by its folder. why says why it did not
@@ -484,14 +495,14 @@ func (im *Importer) join(ctx context.Context, it Item, roots []model.Root, paths
 		case errors.Is(err, db.ErrNotFound):
 			return db.Joined{}, "no file at that path here", nil
 		case errors.Is(err, db.ErrNoItem):
-			return db.Joined{}, "the file is no film's or episode's here", nil
+			return db.Joined{}, "the file is no film's, episode's or video's here", nil
 		}
 	}
 	if err != nil {
 		return db.Joined{}, "", err
 	}
-	if j.Type != want {
-		return db.Joined{}, "it is a " + j.Type + " here", nil
+	if !slices.Contains(joinsAs[want], j.Type) {
+		return db.Joined{}, "it is " + named[j.Type] + " here", nil
 	}
 	return j, "", nil
 }
