@@ -44,7 +44,7 @@ type AdminLibrary struct {
 // folder's last scan, in id order.
 func (d *DB) AdminLibraries(ctx context.Context) ([]AdminLibrary, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT l.id, l.name, l.kind, l.profile,
-		  (SELECT count(*) FROM items i WHERE i.library_id = l.id AND i.type IN ('movie', 'series')),
+		  (SELECT count(*) FROM items i WHERE i.library_id = l.id AND i.type IN ('movie', 'series', 'video')),
 		  r.id, r.path, r.available, r.last_scan_at, r.last_scan_ms, r.last_scan_added, r.last_scan_changed,
 		  r.last_scan_removed, r.last_scan_error
 		FROM libraries l LEFT JOIN roots r ON r.library_id = l.id ORDER BY l.id, r.id`)
@@ -83,6 +83,10 @@ func (d *DB) AdminLibraries(ctx context.Context) ([]AdminLibrary, error) {
 // shows library becoming mixed (D49).
 var ErrKindChange = errors.New("db: only a films or a shows library can change its kind, and only to mixed")
 
+// ErrVideosProfile is a profile other than default for a home-videos
+// library, which matches nothing (D49).
+var ErrVideosProfile = errors.New("db: a home-videos library has the default profile only")
+
 // LibraryChange is what a change to a library asks for. Nil fields stay
 // as they are.
 type LibraryChange struct {
@@ -104,7 +108,8 @@ type LibraryChange struct {
 //
 // ErrNotFound: no such library. ErrNameTaken: another library has the
 // name. ErrKindChange: a change of kind that is not to mixed, or not from
-// films or shows. ErrNoSuchRoot: a folder to remove is not the library's.
+// films or shows. ErrVideosProfile: the anime profile for a home-videos
+// library. ErrNoSuchRoot: a folder to remove is not the library's.
 // ErrRootCount: the library would have no folder, or too many.
 // ErrRootOverlap: a new folder is, contains or lies inside one that a
 // library scans, other than those removed.
@@ -137,6 +142,9 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 				return ErrKindChange
 			}
 			kind = *c.Kind
+		}
+		if kind == "videos" && profile != "default" {
+			return ErrVideosProfile
 		}
 
 		own := map[int64]string{}

@@ -507,6 +507,12 @@ CREATE TABLE IF NOT EXISTS anime_map (
 ) WITHOUT ROWID;
 ```
 
+Migration `0008_created.sql`, for when a video was recorded, as its container says, which dates a home video (D49; `06-library-and-metadata.md`, section 4.11). The probe writes it from now on. A file probed before has none; only a home-videos library reads it, and no such library existed before this migration, so no file is probed again for it. A column without a constraint is added in place, so the migration rebuilds nothing:
+
+```sql
+ALTER TABLE files ADD COLUMN created_at INTEGER;  -- the container's creation_time, ms since 1970 UTC; NULL when it gives none
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -532,6 +538,7 @@ CREATE TABLE IF NOT EXISTS anime_map (
 **Items**
 
 - Movies and series are keyed by `(root_id, path_key)`: the folder they were built from, or the lone file for a film that has no folder. The folder is its path below the root, with any grouping folders above it: `films/Amber Atlas (1969)` (`06-library-and-metadata.md`, section 4.9).
+- A home video (`type = 'video'`) is keyed by `(root_id, path_key)` too: its file's path below the root, `2019/Summer/Lake Day.mp4`. It plays that one file. Its `release_date`, `year` and `runtime_ms` come from the file, not from a provider: the day of `files.created_at`, or else of `mtime_ns`, in UTC, and `duration_ms`. Every build writes them, and so does the probe when it saves the file's row, in its transaction, so they never wait for the next build. It has no `external_ids`, `match_state` stays `unmatched`, and it is never on the review list.
 - In a mixed library (`kind = 'mixed'`) a folder is a film's or a series', never both. When a folder changes kind, the item it made gives up its `path_key` before the new item is written, in the same transaction, and is then deleted with its tombstone, so the unique index on `(root_id, path_key)` never holds two.
 - Seasons belong to a series by `parent_id`. Episodes belong to a season by `parent_id` and carry `series_id` as well, so episode queries need no join through seasons.
 - Season 0 holds specials. Sorting by `(season_number, episode_number)` with season 0 last is the display order.

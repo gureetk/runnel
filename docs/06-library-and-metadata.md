@@ -198,6 +198,7 @@ Both lists are Jellyfin's, as its documentation for films gives them (checked on
 - Folders: `behind the scenes`, `deleted scenes`, `interviews`, `scenes`, `samples`, `shorts`, `featurettes`, `clips`, `other`, `extras`, `trailers`, `theme-music`, `backdrops`. Such a folder counts inside a film's or a series' folder, at any depth, and not as a top folder of the root, where it would be the folder of a title such as "Other". The scanner tells extras before items are built, by the path alone, so a folder of these names inside a grouping folder (4.9) holds extras too: `films/Trailers/…` holds trailers, and makes no item, and so does `anime/Shorts/…`, though the shorts there may be titles. A folder of extras alone does not count when grouping folders are read.
 - Suffixes at the end of a file's base name: `-trailer`, `-sample`, `-scene`, `-clip`, `-interview`, `-behindthescenes`, `-deleted`, `-deletedscene`, `-featurette`, `-short`, `-other`, `-extra`. For `trailer` and `sample` a `.`, a `_` or a space also works in place of the `-`.
 - A file whose base name is `trailer` is an extra. One named `sample` is ignored (section 2.3).
+- A home-videos library has no extras (4.11): every video in it is a video, whatever its folder or its name.
 
 ### 4.7 External subtitles and audio
 
@@ -219,7 +220,7 @@ Image files in an item's folder, as Jellyfin's documentation names them [checked
 | `poster` | `poster`, `cover`, `folder`, `default`, `movie`, `show` | films, series, seasons |
 | `backdrop` | `backdrop`, `fanart`, `background`, `art` | films, series |
 | `logo` | `logo`, `clearlogo` | films, series |
-| `thumb` | `<episode file's base name>-thumb` | episodes |
+| `thumb` | `<episode file's base name>-thumb`, `<video file's base name>-thumb` | episodes, home videos |
 
 - The formats are `.jpg`, `.jpeg`, `.png` and `.webp`.
 - A film's images are in its folder: a name alone, `poster.jpg`, or after the base name of one of its files and a dash, `Paper Comets (2019)-poster.jpg`. A lone file at the top of a films library has only the second kind, beside it.
@@ -252,6 +253,20 @@ Every other folder is a film's (4.1): one video, as `7 Lanterns (2007)/[Grp] 7 L
 
 Each folder's files are read as episodes, all together as section 4.3 reads a folder's videos, and then as a film's or a series', so the anchored class counts a folder's own numbering. Everything else, in a series' folder or a film's, is read as in a shows or a films library.
 
+### 4.11 Home-video libraries
+
+A home-videos library (`videos`) holds videos that are neither films nor series, such as those of a family's phones and cameras, which nothing should try to match (D49).
+
+- **Every video file is one item** of type `video`, keyed by its path below the root: `2019/Summer/Lake Day.mp4`. It has no versions, parts or extras. A file in an extras folder, or named `trailer`, is a video too (4.6). One named `sample` is still ignored, as everywhere (2.3).
+- **Its title** is its file's name without the extension: `Lake Day`. Nothing is parsed from the name, so the parse report puts every file in the explicit class: it makes its item, and there is nothing to look at.
+- **Its date** is when it was recorded, which its container's `creation_time` says, or else its first video stream's. Without one, it is when its file was last modified. Either is a day in UTC, `release_date`, with its year. A `creation_time` of 1970-01-01 or earlier counts as none, since a writer that leaves the field at zero gives 1904 in MP4's epoch or 1970 in Unix's. ffprobe 6.1 reports the tag on generated MP4, QuickTime and Matroska files, in the format's tags, and for MP4 and QuickTime in the video stream's too (checked in a development sandbox, 28 November 2026). What phones and cameras write is untested.
+- **Its runtime** is its file's duration. The probe writes the date and the runtime when it reads the file, and every build writes the same from the file's row (section 5).
+- **Its picture** is a `thumb` beside its file, named after it, as an episode's is (4.8): `Lake Day-thumb.jpg`.
+- **It is never matched.** It is not searched for, never fetched, never on the review list, and its name's ids are not read (4.5).
+- **It is browsed by folder**, and folders are not items. A card carries its folder, and a list can be kept to one folder (`04-api.md`, section 4.3). Folders of the same path in two of a library's folders are one.
+- **It is played, resumed and listed as a film is:** watch state, Continue watching, Recently added, My list, search, and played and unplayed.
+- A home-videos library has the default profile only, and it cannot change its kind, nor can any other library become one (D49).
+
 ## 5. Building items
 
 Run after every scan. It must be idempotent: a second run changes nothing and bumps no sequence, so a scan that changed nothing changes no item.
@@ -272,6 +287,7 @@ Run after every scan. It must be idempotent: a second run changes nothing and bu
 - **Absolute numbering.** When a series has files in the anchored, dash or guess class, outside the specials, whose numbers run past what one season holds, the series is set to `numbering = 'absolute'`, the numbers are stored in `absolute_number`, and season and episode numbers wait for the mapping in section 6.5. What one season holds is 99 episodes, until the provider's counts are known (6.5). After that, a series also runs past what one season holds when one of its numbers without a season token is above the count of its season at the provider. That only applies to a series none of whose files sits in a season folder of season 1 or up (a specials' folder does not count), and that no manual match numbers or offsets. So `Glass Harbor (2020)/Glass Harbor - 01.mkv` to `- 24.mkv`, which the provider splits into two seasons of 12, is one running count, and its 13th file is shown as S02E01. A series with season folders keeps its numbers, because a build cannot tell a season folder's number from a running one: two season folders that each begin at 1 would then be one count. The rule is applied at every build from the counts the series holds, so when the counts change, or when D53 drops them, the series is numbered again, and its episodes keep their ids ("An episode follows its files", above). In a library with the anime profile, a series that Anime-Lists numbers is set to `absolute` too, whatever its numbers (6.5). A person can set `numbering` by hand in the match dialog, and a series numbered `seasons` there is never read as a running count.
 - **Removal.** An item whose files have all been missing for 30 days is deleted, with a tombstone. Until then it is shown as unavailable. More generally, an item that no file makes any more is deleted when items are built, with a tombstone; a series takes its episodes with it, each with its own.
 - **Collections** are items too, but they are built from metadata, not from files (section 6.6).
+- **Home videos.** One video item per file, keyed by the file's path below its root, titled from the file's name, dated and timed by the file (4.11). A renamed or moved file keeps its item, as a film's does, and the item takes its new title and key.
 - **A change of kind.** A films or a shows library can become mixed (`04-api.md`, section 8.2), and no other change of kind is allowed (D49). The change writes the library's kind and nothing else; a scan follows at once, and its build reads every folder again as section 4.10 says, by the rules of this section:
   - A folder that reads as the kind it was keeps its item and its id, and so does everything it holds: a film with its versions and parts, a series with its seasons and episodes, and everyone's watch state on them.
   - A folder that reads as the other kind now is a new item: a films library's folder of episodes becomes a series, and a shows library's folder that holds no season folder, no file with an `SxxEyy` token and no two anchored numbers, such as a film's in its own folder, becomes a film. The old item goes, with a tombstone, and the watch state on it and on its episodes goes with it. A lone file at the top of a films library whose name has an `SxxEyy` token makes no item in a mixed library, and its film goes too.
@@ -290,7 +306,7 @@ For a film or a series, stop at the first step that gives an answer:
 3. **The one-time import** from Jellyfin (section 7), which seeds provider ids by path.
 4. **Search and score** (6.2). In a library with the anime profile, the anime files first (6.5).
 
-Episodes are never searched for. They are looked up by number inside their series' match.
+Episodes are never searched for. They are looked up by number inside their series' match. Home videos are never matched at all (4.11).
 
 ### 6.2 Search and score
 

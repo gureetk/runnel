@@ -93,7 +93,7 @@ var keptTables = []string{"chapters", "credits", "external_ids", "external_track
 
 // addedColumns are the columns that migrations after 0002 add, empty, to
 // a table: a row compares the same without them.
-var addedColumns = []string{"episode_order", "airing", "season_counts"}
+var addedColumns = []string{"episode_order", "airing", "season_counts", "created_at"}
 
 // dump reads every row of the kept tables, as text, in order.
 func dump(t *testing.T, db *sql.DB, skipMeta ...string) map[string][]string {

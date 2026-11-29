@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -20,10 +21,12 @@ import (
 // Card is the short form of an item (docs/04-api.md, section 2.1), as far
 // as it is the same for everyone: what belongs to one user is the API's.
 type Card struct {
-	ID          int64
-	Type        string
-	LibraryID   int64
-	RootID      int64 // films and series
+	ID        int64
+	Type      string
+	LibraryID int64
+	RootID    int64 // films, series and home videos
+	// Folder is a home video's folder below its root, "" at the top.
+	Folder      string
 	Title       string
 	SortTitle   string
 	Year        int
@@ -98,7 +101,7 @@ const cardColumns = `i.id, i.type, i.library_id, i.root_id, i.title, i.sort_titl
   i.overview, i.release_date, i.content_rating, i.original_title, i.runtime_ms, i.rating,
   CASE WHEN i.type IN ('movie', 'series') THEN (SELECT json_group_array(g.genre) FROM
     (SELECT genre FROM item_genres WHERE item_id = i.id ORDER BY genre) g) END,
-  i.collection_id`
+  i.collection_id, CASE WHEN i.type = 'video' THEN i.path_key END`
 
 func scanCards(rows *sql.Rows) ([]Card, error) { return scanCardsWith(rows, nil) }
 
@@ -131,9 +134,10 @@ func scanCard(rows *sql.Rows, extra any) (Card, error) {
 	var overview, date, contentRating, original, genres sql.NullString
 	var runtime, collection sql.NullInt64
 	var rating sql.NullFloat64
+	var videoKey sql.NullString
 	dest := []any{&c.ID, &c.Type, &c.LibraryID, &root, &c.Title, &c.SortTitle, &year, &parent, &series,
 		&seriesTitle, &season, &episode, &end, &absolute, &c.Place, &c.Available, &c.Episodes, &c.Seasons, &images, &c.AddedAt, &c.Seq,
-		&overview, &date, &contentRating, &original, &runtime, &rating, &genres, &collection}
+		&overview, &date, &contentRating, &original, &runtime, &rating, &genres, &collection, &videoKey}
 	if extra != nil {
 		dest = append(dest, extra)
 	}
@@ -155,6 +159,9 @@ func scanCard(rows *sql.Rows, extra any) (Card, error) {
 	c.RootID, c.Year, c.ParentID, c.SeriesID, c.SeriesTitle = root.Int64, int(year.Int64), parent.Int64, series.Int64, seriesTitle.String
 	c.Season, c.Episode, c.EpisodeEnd, c.Absolute = int(season.Int64), int(episode.Int64), int(end.Int64), int(absolute.Int64)
 	c.Unnumbered = c.Type == "episode" && !episode.Valid
+	if videoKey.Valid {
+		c.Folder = FolderOf(videoKey.String)
+	}
 	return c, nil
 }
 
@@ -172,10 +179,10 @@ func episodePlace(a string) string {
 	return "COALESCE(" + a + ".episode_number, " + a + ".episode_order, 1e9)"
 }
 
-// ItemCounts counts the films and series of each library.
+// ItemCounts counts the films, series and home videos of each library.
 func (d *DB) ItemCounts(ctx context.Context) (map[int64]int, error) {
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT library_id, count(*) FROM items WHERE type IN ('movie', 'series') GROUP BY library_id`)
+		`SELECT library_id, count(*) FROM items WHERE type IN ('movie', 'series', 'video') GROUP BY library_id`)
 	if err != nil {
 		return nil, fmt.Errorf("db: count items: %w", err)
 	}
@@ -584,4 +591,12 @@ func (d *DB) RawFileOf(ctx context.Context, id int64) (RawFile, error) {
 		return RawFile{}, ErrOutsideRoot
 	}
 	return f, nil
+}
+
+// FolderOf is the folder of a path below a root, "" at the top.
+func FolderOf(rel string) string {
+	if dir := path.Dir(rel); dir != "." {
+		return dir
+	}
+	return ""
 }

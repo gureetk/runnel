@@ -127,6 +127,7 @@ var frozen = map[string]string{
 	"0004_episode_order.sql": "fabac24f706b4f58f656aa4231570d6fb8c1314dae0852bce0743d0eba654602",
 	"0005_airing.sql":        "1f96f4c086b638cdfb12d3fb7a29b0b5f294501e2bbe63d7ae6d5ffec4a4e287",
 	"0007_anime.sql":         "ecf9bc7954fc02def792e858af7248f774a24edc44792e4074f85e3b721fe729",
+	"0008_created.sql":       "351576075eeb7fd2ffd0b234518b0874a3c2e35c25d8604314e1c4bba3f6c7cf",
 	"0006_season_counts.sql": "a62fe5bad1fb22e48b156d2ba3253434afd037cd5a55627b56254e4c70b0c0bd",
 }
 
@@ -154,7 +155,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 7 || SchemaVersion() != 7 {
+	if err != nil || v != 8 || SchemaVersion() != 8 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -174,7 +175,7 @@ func TestSchema(t *testing.T) {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "7", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "8", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)
@@ -536,6 +537,12 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 	ctx := context.Background()
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		if _, err := tx.tx.ExecContext(ctx, `DROP INDEX images_key`); err != nil {
+			return err
+		}
+		// Migration 0003 rebuilds items and makes the columns that later
+		// migrations add to it again; files it leaves, so the column 0008
+		// adds there goes, as 0001 made the table.
+		if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE files DROP COLUMN created_at`); err != nil {
 			return err
 		}
 		_, err := tx.tx.ExecContext(ctx, `UPDATE meta SET value = '1' WHERE key = 'schema_version'`)

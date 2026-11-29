@@ -168,9 +168,9 @@ func loggedEpisode(series string, season, episode, end int64) string {
 // Stats is what GET /admin/stats tells about the database
 // (docs/04-api.md, section 8.7).
 type Stats struct {
-	Size                                              int64 // bytes in the database file, without its write-ahead log
-	Seq                                               int64
-	Libraries, Movies, Series, Episodes, Files, Users int
+	Size                                                      int64 // bytes in the database file, without its write-ahead log
+	Seq                                                       int64
+	Libraries, Movies, Series, Episodes, Videos, Files, Users int
 }
 
 // StatsOf counts what the database holds.
@@ -183,8 +183,9 @@ func (d *DB) StatsOf(ctx context.Context) (Stats, error) {
 		  (SELECT count(*) FROM items WHERE type = 'movie'),
 		  (SELECT count(*) FROM items WHERE type = 'series'),
 		  (SELECT count(*) FROM items WHERE type = 'episode'),
+		  (SELECT count(*) FROM items WHERE type = 'video'),
 		  (SELECT count(*) FROM files),
-		  (SELECT count(*) FROM users)`).Scan(&s.Size, &s.Seq, &s.Libraries, &s.Movies, &s.Series, &s.Episodes, &s.Files, &s.Users)
+		  (SELECT count(*) FROM users)`).Scan(&s.Size, &s.Seq, &s.Libraries, &s.Movies, &s.Series, &s.Episodes, &s.Videos, &s.Files, &s.Users)
 	if err != nil {
 		return Stats{}, fmt.Errorf("db: count for stats: %w", err)
 	}

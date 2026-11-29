@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -30,10 +31,10 @@ func (d *DB) SaveProbe(ctx context.Context, t ProbeTarget, p model.Probe, finger
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		res, err := tx.tx.ExecContext(ctx,
 			`UPDATE files SET fingerprint = ?, container = ?, duration_ms = ?, bit_rate = ?,
-			   attachments_bytes = ?, probe_version = ?, probe_error = NULL, probed_at = ?
+			   attachments_bytes = ?, created_at = ?, probe_version = ?, probe_error = NULL, probed_at = ?
 			 WHERE id = ? AND size = ? AND mtime_ns = ?`,
 			nullString(fingerprint), nullString(p.Container), nullInt(p.DurationMS), nullInt(p.BitRate),
-			p.AttachmentsBytes, version, now, t.FileID, t.Size, t.MtimeNS)
+			p.AttachmentsBytes, nullInt(p.CreatedAt), version, now, t.FileID, t.Size, t.MtimeNS)
 		if err != nil {
 			return err
 		}
@@ -80,6 +81,9 @@ func (d *DB) SaveProbe(ctx context.Context, t ProbeTarget, p model.Probe, finger
 				return fmt.Errorf("chapter %d: %w", c.Index, err)
 			}
 		}
+		if err := dateVideos(ctx, tx, t.FileID, p.CreatedAt, t.MtimeNS, p.DurationMS); err != nil {
+			return err
+		}
 		return bumpItemsOfFile(ctx, tx, t.FileID)
 	})
 	if err != nil {
@@ -97,7 +101,7 @@ func (d *DB) SaveProbeError(ctx context.Context, t ProbeTarget, msg, fingerprint
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		res, err := tx.tx.ExecContext(ctx,
 			`UPDATE files SET fingerprint = ?, container = NULL, duration_ms = NULL, bit_rate = NULL,
-			   attachments_bytes = 0, probe_version = ?, probe_error = ?, probed_at = ?
+			   attachments_bytes = 0, created_at = NULL, probe_version = ?, probe_error = ?, probed_at = ?
 			 WHERE id = ? AND size = ? AND mtime_ns = ?`,
 			nullString(fingerprint), version, msg, now, t.FileID, t.Size, t.MtimeNS)
 		if err != nil {
@@ -108,6 +112,9 @@ func (d *DB) SaveProbeError(ctx context.Context, t ProbeTarget, msg, fingerprint
 		}
 		saved = true
 		if err := clearStreams(ctx, tx, t.FileID); err != nil {
+			return err
+		}
+		if err := dateVideos(ctx, tx, t.FileID, 0, t.MtimeNS, 0); err != nil {
 			return err
 		}
 		return bumpItemsOfFile(ctx, tx, t.FileID)
@@ -138,4 +145,25 @@ func nullInt(n int64) any {
 		return nil
 	}
 	return n
+}
+
+// VideoDate is the day a home video is dated by (D49): when its container
+// says it was recorded, or else when its file was last modified, in UTC,
+// as YYYY-MM-DD, with its year.
+func VideoDate(createdAt, mtimeNS int64) (string, int) {
+	t := time.UnixMilli(createdAt).UTC()
+	if createdAt == 0 {
+		t = time.Unix(0, mtimeNS).UTC()
+	}
+	return t.Format("2006-01-02"), t.Year()
+}
+
+// dateVideos gives the home videos that a file plays the date and the
+// runtime that its probe says, as a build would (VideoDate).
+func dateVideos(ctx context.Context, tx *Tx, fileID, createdAt, mtimeNS, durationMS int64) error {
+	date, year := VideoDate(createdAt, mtimeNS)
+	_, err := tx.tx.ExecContext(ctx, `UPDATE items SET release_date = ?, year = ?, runtime_ms = ?
+		WHERE type = 'video' AND id IN (SELECT item_id FROM item_files WHERE file_id = ?)`,
+		date, year, nullInt(durationMS), fileID)
+	return err
 }

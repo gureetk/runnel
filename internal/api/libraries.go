@@ -72,11 +72,14 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 	case !validName(req.Name):
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "a name has 1 to 40 characters, no control characters, and no space at either end")
 		return
-	case req.Kind != "movies" && req.Kind != "shows" && req.Kind != "mixed":
-		s.fail(w, r, http.StatusBadRequest, "bad_request", `kind is "movies", "shows" or "mixed"`)
+	case req.Kind != "movies" && req.Kind != "shows" && req.Kind != "mixed" && req.Kind != "videos":
+		s.fail(w, r, http.StatusBadRequest, "bad_request", `kind is "movies", "shows", "mixed" or "videos"`)
 		return
 	case req.Profile != "default" && req.Profile != "anime":
 		s.fail(w, r, http.StatusBadRequest, "bad_request", `profile is "default" or "anime"`)
+		return
+	case req.Kind == "videos" && req.Profile != "default":
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "a home-videos library matches nothing, so it has the default profile only")
 		return
 	case len(req.Roots) == 0 || len(req.Roots) > 32:
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "a library has 1 to 32 folders")
@@ -309,6 +312,9 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	case errors.Is(err, db.ErrKindChange):
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "a films or a shows library can become mixed, and no other change of kind is allowed")
+		return
+	case errors.Is(err, db.ErrVideosProfile):
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "a home-videos library matches nothing, so it has the default profile only")
 		return
 	case errors.Is(err, db.ErrRootOverlap):
 		s.fail(w, r, http.StatusConflict, "conflict", "a folder is, contains or lies inside one that a library already scans")

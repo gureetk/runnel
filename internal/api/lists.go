@@ -85,20 +85,28 @@ func (s *Server) listQuery(w http.ResponseWriter, r *http.Request) (db.ListQuery
 			s.internal(w, r, gerr)
 			return lq, false
 		}
-		lq.LibraryID, kind = lib.ID, map[string]string{"movies": "movie", "shows": "series"}[lib.Kind]
+		lq.LibraryID, kind = lib.ID, map[string]string{"movies": "movie", "shows": "series", "videos": "video"}[lib.Kind]
 	}
 	switch t := q.Get("type"); {
 	case lq.Collection != 0 && t != "" && t != "movie":
 		s.fail(w, r, http.StatusBadRequest, "bad_request", `a collection's films are of type "movie"`)
 		return lq, false
 	case lq.Collection != 0:
-	case t == "movie" || t == "series":
+	case t == "movie" || t == "series" || t == "video":
 		lq.Types = []string{t}
 	case t != "":
-		s.fail(w, r, http.StatusBadRequest, "bad_request", `at the top of a list, type is "movie" or "series"`)
+		s.fail(w, r, http.StatusBadRequest, "bad_request", `at the top of a list, type is "movie", "series" or "video"`)
 		return lq, false
 	case kind != "":
 		lq.Types = []string{kind}
+	}
+	if q.Has("folder") {
+		if kind != "video" || (len(lq.Types) == 1 && lq.Types[0] != "video") {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "folder goes with a home-videos library")
+			return lq, false
+		}
+		f := strings.Trim(q.Get("folder"), "/")
+		lq.Folder = &f
 	}
 	switch v := q.Get("played"); v {
 	case "":
@@ -252,8 +260,8 @@ func (s *Server) itemsByID(w http.ResponseWriter, r *http.Request) {
 // sorted by title.
 func (s *Server) handleLetters(w http.ResponseWriter, r *http.Request) {
 	for k := range r.URL.Query() {
-		if k != "library" && k != "type" && k != "genre" && k != "played" && k != "list" {
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameters are library, type, genre, played and list")
+		if k != "library" && k != "type" && k != "genre" && k != "played" && k != "list" && k != "folder" {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameters are library, type, genre, played, list and folder")
 			return
 		}
 	}
@@ -348,7 +356,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		"recent": row(home.Recent), "list": row(home.List)})
 }
 
-var searchTypes = map[string]bool{"movie": true, "series": true, "season": true, "episode": true, "collection": true}
+var searchTypes = map[string]bool{"movie": true, "series": true, "season": true, "episode": true, "collection": true, "video": true}
 
 // handleSearch is GET /search (docs/04-api.md, section 4.5).
 func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
@@ -364,12 +372,12 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "q is needed")
 		return
 	}
-	types := []string{"movie", "series"}
+	types := []string{"movie", "series", "video"}
 	if v := q.Get("types"); v != "" {
 		types = nil
 		for _, t := range strings.Split(v, ",") {
 			if !searchTypes[t] {
-				s.fail(w, r, http.StatusBadRequest, "bad_request", "types are movie, series, season, episode and collection")
+				s.fail(w, r, http.StatusBadRequest, "bad_request", "types are movie, series, season, episode, collection and video")
 				return
 			}
 			types = append(types, t)
@@ -439,4 +447,56 @@ func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request) {
 		out = append(out, genreBody{g.Name, g.Items, g.Libraries})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"genres": out})
+}
+
+// handleFolders is GET /items/folders: the folders directly in a folder of
+// a home-videos library, for a view by folder (docs/04-api.md, section
+// 4.3).
+func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for k := range q {
+		if k != "library" && k != "folder" {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameters are library and folder")
+			return
+		}
+	}
+	id, perr := strconv.ParseInt(q.Get("library"), 10, 64)
+	lib, gerr := s.db.Library(r.Context(), id)
+	switch {
+	case q.Get("library") == "":
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "library is needed")
+		return
+	case perr != nil || errors.Is(gerr, db.ErrNotFound):
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
+		return
+	case gerr != nil:
+		s.internal(w, r, gerr)
+		return
+	case lib.Kind != "videos":
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "folders are listed for a home-videos library")
+		return
+	}
+	if !s.etag(w, r, "") {
+		return
+	}
+	folder := strings.Trim(q.Get("folder"), "/")
+	folders, direct, err := s.db.FoldersIn(r.Context(), lib.ID, folder)
+	if errors.Is(err, db.ErrNotFound) {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no video is in that folder")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	type folderBody struct {
+		Name   string `json:"name"`
+		Path   string `json:"path"`
+		Videos int    `json:"videos"`
+	}
+	out := []folderBody{}
+	for _, f := range folders {
+		out = append(out, folderBody{f.Name, f.Path, f.Videos})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"folder": folder, "videos": direct, "folders": out})
 }

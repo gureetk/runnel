@@ -49,7 +49,7 @@ const maxImage = 32 << 20
 // kindsFor are the kinds of local image each type of item takes.
 var kindsFor = map[string][]string{
 	"movie": {"poster", "backdrop", "logo"}, "series": {"poster", "backdrop", "logo"},
-	"season": {"poster"}, "episode": {"thumb"},
+	"season": {"poster"}, "episode": {"thumb"}, "video": {"thumb"},
 }
 
 // Artwork makes items' images from the image files in their folders: it
@@ -297,6 +297,17 @@ func (a *Artwork) match(ctx context.Context, libraryID, rootID int64, found []db
 				}
 				owners[dir] = append(owners[dir], owner{it.ID, "episode", []string{parse.Base(rel)}})
 			}
+		case "video":
+			// A home video's thumb is beside its file, named for it, as an
+			// episode's is.
+			if it.RootID != rootID {
+				continue
+			}
+			dir := path.Dir(it.PathKey)
+			if dir == "." {
+				dir = ""
+			}
+			owners[dir] = append(owners[dir], owner{it.ID, "video", []string{parse.Base(it.PathKey)}})
 		}
 	}
 	// Season folders: a folder of a series whose name is a season's.
@@ -329,8 +340,8 @@ func (a *Artwork) match(ctx context.Context, libraryID, rootID int64, found []db
 			if !slices.Contains(kindsFor[o.typ], kind) || !slices.Contains(o.bases, prefix) {
 				continue
 			}
-			if o.typ == "episode" && prefix == "" {
-				continue // an episode's image is named for it
+			if (o.typ == "episode" || o.typ == "video") && prefix == "" {
+				continue // an episode's image, and a home video's, is named for it
 			}
 			s := slot{o.item, kind}
 			if old, ok := rank[s]; !ok || r < old || (r == old && src.Path < best[s].Path) {

@@ -65,6 +65,7 @@ type cardBody struct {
 	Type          string                  `json:"type"`
 	LibraryID     int64                   `json:"library_id"`
 	RootID        *int64                  `json:"root_id,omitempty"`
+	Folder        *string                 `json:"folder,omitempty"`
 	Title         string                  `json:"title"`
 	Overview      string                  `json:"overview,omitempty"`
 	Year          *int                    `json:"year,omitempty"`
@@ -131,10 +132,10 @@ func cardJSON(c db.Card, p personal) cardBody {
 	if c.Rating != 0 {
 		b.Rating = &c.Rating
 	}
-	if p.states != nil && (c.Type == "movie" || c.Type == "episode") {
+	if p.states != nil && (c.Type == "movie" || c.Type == "episode" || c.Type == "video") {
 		b.State = p.state(c.ID)
 	}
-	if at, ok := p.listed[c.ID]; ok && (c.Type == "movie" || c.Type == "series") {
+	if at, ok := p.listed[c.ID]; ok && (c.Type == "movie" || c.Type == "series" || c.Type == "video") {
 		b.ListedAt = &at
 	}
 	switch c.Type {
@@ -158,6 +159,8 @@ func cardJSON(c db.Card, p personal) cardBody {
 		if c.CollectionID != 0 {
 			b.CollectionID = &c.CollectionID
 		}
+	case "video":
+		b.Folder = &c.Folder
 	}
 	return b
 }
@@ -202,7 +205,7 @@ type numberCursor struct {
 // section 4.3).
 var itemsParams = map[string]bool{"library": true, "type": true, "series": true, "parent": true, "ids": true, "genre": true,
 	"list": true, "collection": true, "person": true, "played": true, "sort": true, "order": true, "limit": true,
-	"cursor": true, "offset": true}
+	"cursor": true, "offset": true, "folder": true}
 
 // handleItems is GET /items: the episodes of a series in season and
 // episode order, specials last; the children of an item, the seasons of a
@@ -546,7 +549,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 	if m.Confidence != 0 {
 		body.Match.Confidence = &m.Confidence
 	}
-	if c.Type == "movie" || c.Type == "episode" || c.Type == "series" {
+	if c.Type == "movie" || c.Type == "episode" || c.Type == "series" || c.Type == "video" {
 		series := c.SeriesID
 		if c.Type == "series" {
 			series = c.ID
@@ -578,7 +581,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		body.Credits = creditsJSON(credits, c.Type == "series")
 	}
 	switch c.Type {
-	case "movie", "episode":
+	case "movie", "episode", "video":
 		files, err := s.db.ItemFiles(r.Context(), id)
 		if err != nil {
 			s.internal(w, r, err)
