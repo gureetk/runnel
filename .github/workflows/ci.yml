@@ -23,6 +23,19 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # The web interface is built first, so that the tests and the binary
+      # carry it (docs/02-architecture.md, section 12).
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web/.node-version
+      - name: The web interface
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+          npm run build
+          npm run size
       - name: ffmpeg, for the integration tests
         run: |
           sudo apt-get update

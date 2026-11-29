@@ -29,6 +29,7 @@ import (
 	"github.com/gureetk/runnel/internal/probe"
 	"github.com/gureetk/runnel/internal/scan"
 	"github.com/gureetk/runnel/internal/tasks"
+	"github.com/gureetk/runnel/internal/web"
 )
 
 // shutdownHTTP is how long open requests get to finish after SIGTERM. What
@@ -297,6 +298,16 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// A check on request waits for no transcode: it would take the GPU.
 	encoders.Busy = func() bool { return transcoder.Running() > 0 }
 
+	// The web interface, as this binary carries it (docs/02-architecture.md,
+	// section 12).
+	pages, err := web.New(web.Files())
+	if err != nil {
+		return err
+	}
+	if !pages.Built() {
+		log.Warn("this build has no web interface: its address shows how to build it")
+	}
+
 	handler := api.New(database, log, api.Config{
 		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID},
 		AdminTokenHash: adminHash,
@@ -315,6 +326,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Matches:        matcher,
 		Anime:          anime,
 		StartedAt:      started,
+		Web:            pages,
 	}).Handler()
 	srv := &http.Server{
 		Handler:           handler,

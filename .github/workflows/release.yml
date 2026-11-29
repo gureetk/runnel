@@ -2,7 +2,8 @@
 name: Release
 
 # Releases are tags (docs/02-architecture.md, section 12). Pushing a tag v…
-# builds the server for linux/amd64 and attaches it to a GitHub release. A tag
+# builds the web interface and the server for linux/amd64, and attaches the
+# binary to a GitHub release. A tag
 # with a suffix, such as v0.1.0-rc.1, is published as a pre-release. A pull
 # request that changes this file runs everything except the publishing.
 on:
@@ -32,6 +33,19 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
+      # The web interface is built first, and embedded in the binary.
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web/.node-version
+          package-manager-cache: false
+      - name: The web interface
+        working-directory: web
+        run: |
+          npm ci --ignore-scripts
+          npm run check
+          npm test
+          npm run build
+          npm run size
       - name: musl, and ffmpeg for the integration tests
         run: |
           sudo apt-get update

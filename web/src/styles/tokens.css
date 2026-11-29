@@ -1,0 +1,229 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* Runnel's style variables, written from the design's tokens (D55). Lagoon is the light
+   colourway and Paper the dark one; the system's setting chooses, unless a person has
+   chosen one in Settings, which sets data-theme on the root. Type styles are classes. */
+
+:root {
+  --font-sans: Figtree, system-ui, sans-serif;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+  --web-rail: 96px;
+  --radius-xs: 6px;
+  --radius-s: 10px;
+  --radius-m: 16px;
+  --radius-l: 28px;
+  --radius-full: 999px;
+  --focus-web: 3px;
+  --focus-web-gap: 2px;
+  --hairline: 1px;
+  --btn-h-web: 40px;
+  --ibtn-web: 40px;
+  --icon: 24px;
+  --icon-s: 20px;
+  --dur-instant: 0ms;
+  --dur-short: 100ms;
+  --dur-medium: 200ms;
+  --dur-long: 300ms;
+  --dur-controls-idle: 4000ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-enter: cubic-bezier(0, 0, 0, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 1, 1);
+  --state-hover: 0.08;
+  --state-pressed: 0.12;
+  --state-disabled: 0.38;
+  --state-disabled-c: 0.12;
+  --unavailable-art: 0.4;
+  color-scheme: light;
+  --bg: #f4f9fa;
+  --surface-0: #ffffff;
+  --surface-1: #eaf2f3;
+  --surface-2: #e3edee;
+  --surface-3: #dae6e8;
+  --surface-4: #d1dfe1;
+  --ink: #0b2b34;
+  --ink-2: #4a6169;
+  --outline: #6d8287;
+  --outline-2: #c3d3d6;
+  --primary: #2f6b7b;
+  --on-primary: #ffffff;
+  --primary-c: #ccebf1;
+  --on-primary-c: #062a33;
+  --focus: #0b3b48;
+  --on-focus: #ffffff;
+  --inverse: #1d2f33;
+  --on-inverse: #eaf4f4;
+  --inverse-primary: #a6d6e1;
+  --error: #b3261e;
+  --error-c: #ffdad4;
+  --on-error-c: #410e0b;
+  --warn: #7a5200;
+  --warn-c: #ffe3a8;
+  --on-warn-c: #2b1c00;
+  --progress: #8fdde9;
+  --progress-track: #06161a8c;
+  --scrim: #00000066;
+  --on-image: #ffffff;
+  --on-image-2: #d5e1e3;
+  --image-button: #0c1a1d8c;
+  --person-1: #2f6b7b;
+  --person-2: #b5573f;
+  --person-3: #6e4a85;
+  --person-4: #4f7340;
+  --person-5: #94681a;
+  --person-6: #3b5c94;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="lagoon"]) {
+    color-scheme: dark;
+    --bg: #0c1a1d;
+    --surface-0: #08151a;
+    --surface-1: #122023;
+    --surface-2: #162629;
+    --surface-3: #1d2f33;
+    --surface-4: #25393d;
+    --ink: #eaf4f4;
+    --ink-2: #9cb5b8;
+    --outline: #6f888c;
+    --outline-2: #2b4044;
+    --primary: #a6d6e1;
+    --on-primary: #0b3b48;
+    --primary-c: #1a5262;
+    --on-primary-c: #ccebf1;
+    --focus: #f1e9d8;
+    --on-focus: #0c1a1d;
+    --inverse: #eaf4f4;
+    --on-inverse: #0b2b34;
+    --inverse-primary: #2f6b7b;
+    --error: #ffb4a8;
+    --error-c: #5c1a14;
+    --on-error-c: #ffdad4;
+    --warn: #f2c46b;
+    --warn-c: #4a3510;
+    --on-warn-c: #ffe3a8;
+    --progress: #8fdde9;
+    --progress-track: #06161a8c;
+    --scrim: #00000080;
+    --on-image: #ffffff;
+    --on-image-2: #d5e1e3;
+    --image-button: #0c1a1d8c;
+    --person-1: #2f6b7b;
+    --person-2: #b5573f;
+    --person-3: #6e4a85;
+    --person-4: #4f7340;
+    --person-5: #94681a;
+    --person-6: #3b5c94;
+  }
+}
+
+:root[data-theme="paper"] {
+  color-scheme: dark;
+  --bg: #0c1a1d;
+  --surface-0: #08151a;
+  --surface-1: #122023;
+  --surface-2: #162629;
+  --surface-3: #1d2f33;
+  --surface-4: #25393d;
+  --ink: #eaf4f4;
+  --ink-2: #9cb5b8;
+  --outline: #6f888c;
+  --outline-2: #2b4044;
+  --primary: #a6d6e1;
+  --on-primary: #0b3b48;
+  --primary-c: #1a5262;
+  --on-primary-c: #ccebf1;
+  --focus: #f1e9d8;
+  --on-focus: #0c1a1d;
+  --inverse: #eaf4f4;
+  --on-inverse: #0b2b34;
+  --inverse-primary: #2f6b7b;
+  --error: #ffb4a8;
+  --error-c: #5c1a14;
+  --on-error-c: #ffdad4;
+  --warn: #f2c46b;
+  --warn-c: #4a3510;
+  --on-warn-c: #ffe3a8;
+  --progress: #8fdde9;
+  --progress-track: #06161a8c;
+  --scrim: #00000080;
+  --on-image: #ffffff;
+  --on-image-2: #d5e1e3;
+  --image-button: #0c1a1d8c;
+  --person-1: #2f6b7b;
+  --person-2: #b5573f;
+  --person-3: #6e4a85;
+  --person-4: #4f7340;
+  --person-5: #94681a;
+  --person-6: #3b5c94;
+}
+
+.t-display {
+  font-size: 40px;
+  line-height: 48px;
+  font-weight: 400;
+}
+
+.t-headline {
+  font-size: 30px;
+  line-height: 38px;
+  font-weight: 400;
+}
+
+.t-title-l {
+  font-size: 22px;
+  line-height: 28px;
+  font-weight: 500;
+}
+
+.t-title-m {
+  font-size: 18px;
+  line-height: 24px;
+  font-weight: 500;
+}
+
+.t-title-s {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 500;
+}
+
+.t-body-l {
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 400;
+}
+
+.t-body-m {
+  font-size: 14px;
+  line-height: 20px;
+  font-weight: 400;
+}
+
+.t-label-l {
+  font-size: 15px;
+  line-height: 20px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.t-label-m {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.t-label-s {
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}

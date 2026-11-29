@@ -1,0 +1,28 @@
+{
+  "name": "runnel-web",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Runnel's web interface, built into internal/web and embedded in the server.",
+  "license": "GPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/pack.mjs",
+    "check": "svelte-check --tsconfig ./tsconfig.json --fail-on-warnings && node scripts/lint.mjs",
+    "test": "node --test \"src/**/*.test.ts\" \"scripts/**/*.test.mjs\"",
+    "size": "node scripts/size.mjs"
+  },
+  "dependencies": {
+    "svelte": "5.59.2"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "7.3.2",
+    "@types/node": "26.6.6",
+    "svelte-check": "4.7.8",
+    "typescript": "6.0.3",
+    "vite": "8.4.0"
+  }
+}

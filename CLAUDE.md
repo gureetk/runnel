@@ -34,7 +34,9 @@ Read `docs/00-start-here.md` first. Then read the document for the part you are 
 
 ## Code
 
-- Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`, in the file's own comment style.
+- Every source file starts with `// SPDX-License-Identifier: GPL-3.0-or-later`, in the file's own comment style: `<!-- … -->` in `.svelte` and `.html`, `/* … */` in `.css`.
 - The layout and the rules for the code are in `docs/02-architecture.md`, section 4.
 - The SQLite driver is C: building needs cgo (`CGO_ENABLED=1`) and a C compiler, and the `sqlite_fts5` build tag. The integration tests need `ffmpeg` and `ffprobe` on `PATH`. Without them they skip, except where `RUNNEL_TEST_REQUIRE_FFMPEG` is set, as CI sets it.
-- Before pushing: `gofmt -l .` prints nothing, and `go vet -tags sqlite_fts5 ./...`, `go test -tags sqlite_fts5 ./...` and `go build -tags sqlite_fts5 ./cmd/runnel` pass. CI runs the same.
+- The web interface (`web/`) is built with Node, 22.18 or newer (`web/.node-version`): `npm ci --ignore-scripts` installs what its lockfile names, with no package's scripts run. Its one runtime dependency is Svelte; another needs an entry in `docs/08-decisions.md` first. `npm run build` writes it into `internal/web/dist`, which the server embeds. Without it the server still builds and its tests pass: its address then says how to build the web interface (`docs/02-architecture.md`, section 12).
+- Before pushing: in `web/`, `npm run check`, `npm test`, `npm run build` and `npm run size` pass. Then `gofmt -l .` prints nothing, and `go vet -tags sqlite_fts5 ./...`, `go test -tags sqlite_fts5 ./...` and `go build -tags sqlite_fts5 ./cmd/runnel` pass. CI runs the same, the web interface first.
+- Nothing in the web interface puts a file's name, a title or a provider's text into the page as HTML (`docs/02-architecture.md`, section 10). `npm run check` refuses `{@html}` and `innerHTML`.

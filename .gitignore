@@ -7,6 +7,9 @@
 # The web interface's dependencies and build output (from stage 5)
 /web/node_modules/
 /web/dist/
+# what web/ builds for the server to embed; only its README.md is kept
+/internal/web/dist/*
+!/internal/web/dist/README.md
 
 # Local data: never commit a database, a token or a media file
 *.db
