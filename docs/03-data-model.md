@@ -632,7 +632,7 @@ ALTER TABLE files ADD COLUMN created_at INTEGER;  -- the container's creation_ti
 
 **My list**
 
-- One row per user and item, for films and series only.
+- One row per user and item, for films, series and home videos only (`04-api.md`, section 4.7).
 - Taking an item off the list keeps the row, sets `listed_at` to NULL and stamps a new `updated_seq`, so that `/changes` can say it went. Such a row is deleted once its `updated_seq` is at or below `meta.tombstone_floor`.
 - Resetting a series' track choice works the same way: the `series_prefs` row stays, with its three choices NULL.
 

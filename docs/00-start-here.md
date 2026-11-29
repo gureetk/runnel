@@ -128,7 +128,7 @@ For anyone working on this, person or Claude session. `CLAUDE.md` at the top of 
 | File | Something on disk. Has streams and chapters. |
 | Item | Something browsed: a movie, a series, a season, an episode, or a collection of films. Has files, metadata and watch state. |
 | Card | The short form of an item. Lists are made of cards, and so is a client's local copy. `04-api.md`, section 2.1. |
-| My list | A person's own list of films and series to watch. |
+| My list | A person's own list of films, series and home videos to watch. |
 | Setup code | Printed in the server's log while no person exists. Making the first person needs it. |
 | Root | A folder that a library scans. |
 | Sequence | A counter that rises with every visible change. Clients sync by it. |
