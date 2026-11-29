@@ -7,44 +7,45 @@
   import Banner from './components/Banner.svelte'
   import SignIn from './pages/SignIn.svelte'
   import Who from './pages/Who.svelte'
-  import Setup from './pages/Setup.svelte'
+  import SetupLayout from './pages/setup/Layout.svelte'
+  import SetupPerson from './pages/setup/Person.svelte'
+  import SetupLibrary from './pages/setup/Library.svelte'
+  import SetupKey from './pages/setup/Key.svelte'
+  import SetupEncoding from './pages/setup/Encoding.svelte'
+  import SetupDone from './pages/setup/Done.svelte'
   import Home from './pages/Home.svelte'
   import Libraries from './pages/Libraries.svelte'
   import Library from './pages/Library.svelte'
   import NotFound from './pages/NotFound.svelte'
   import AdminsOnly from './pages/AdminsOnly.svelte'
-  import { api, hooks, type ServerInfo } from './lib/api.ts'
+  import { hooks } from './lib/api.ts'
   import { route } from './lib/router.ts'
   import { here } from './lib/location.svelte.ts'
   import { session } from './lib/session.svelte.ts'
   import { libraries } from './lib/libraries.svelte.ts'
   import { connection } from './lib/connection.svelte.ts'
+  import { server } from './lib/server.svelte.ts'
+  import { setup, steps } from './lib/setup.svelte.ts'
 
   hooks.refused = (token) => session.refused(token)
-
-  let server = $state<ServerInfo | null>(null)
-
-  async function loadServer() {
-    try {
-      server = await api.server()
-    } catch {
-      setTimeout(loadServer, 5000)
-    }
-  }
-  loadServer()
+  server.load()
 
   const r = $derived(route(here.path))
-  const open = $derived(r.page === 'sign-in' || r.page === 'setup' || r.page === 'who')
+  // The first run's first step is the one page open to someone who is not
+  // signed in, beside sign-in and the picker; its other steps are an admin's.
+  const firstStep = $derived(r.page === 'setup' && r.step === '')
+  const open = $derived(r.page === 'sign-in' || r.page === 'who' || firstStep)
 
   // Send the person where they can go: the first run while the server has
   // no one, sign-in while this browser holds no one, the picker while this
   // tab has chosen no one of several.
   $effect(() => {
-    if (!server) return
+    const info = server.info
+    if (!info) return
     const back = here.path + here.query.toString().replace(/^(?=.)/, '?')
-    if (!server.setup_done) {
-      if (r.page !== 'setup') here.go('/setup', { replace: true })
-    } else if (r.page === 'setup') {
+    if (!info.setup_done) {
+      if (!firstStep) here.go('/setup', { replace: true })
+    } else if (firstStep) {
       here.go('/', { replace: true })
     } else if (session.signedOutElsewhere && r.page !== 'sign-in') {
       here.go('/sign-in', { replace: true })
@@ -60,10 +61,19 @@
     libraries.load()
   })
 
-  const titles: Record<string, string> = { home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", setup: 'Set up', libraries: 'Libraries' }
+  // The first run's later steps read what the server holds of them.
   $effect(() => {
-    const name = r.page === 'library' ? libraries.list.find((l) => l.id === r.id)?.name : titles[r.page]
-    document.title = [name, server?.name, 'Runnel'].filter(Boolean).join(' · ')
+    const p = session.current
+    if (r.page === 'setup' && p?.is_admin) setup.load(p.token).catch(() => {})
+  })
+
+  const titles: Record<string, string> = { home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", libraries: 'Libraries' }
+  $effect(() => {
+    const name =
+      r.page === 'library' ? libraries.list.find((l) => l.id === r.id)?.name
+      : r.page === 'setup' ? steps.find((s) => s.step === r.step)?.label
+      : titles[r.page]
+    document.title = [name, server.info?.name, 'Runnel'].filter(Boolean).join(' · ')
   })
 
   // After moving to another page, focus its heading, so that a screen reader
@@ -79,16 +89,25 @@
   })
 </script>
 
-{#if !server}
+{#if !server.info}
   {#if connection.away}
     <main class="wait"><Banner away>Can't reach the server. Trying again every few seconds.</Banner></main>
   {/if}
-{:else if r.page === 'setup'}
-  <Setup />
+{:else if firstStep}
+  <SetupLayout step=""><SetupPerson /></SetupLayout>
 {:else if r.page === 'sign-in'}
-  <SignIn {server} />
+  <SignIn server={server.info} />
 {:else if r.page === 'who'}
   <Who />
+{:else if r.page === 'setup' && session.current?.is_admin}
+  <SetupLayout step={r.step}>
+    {#key r.step}
+      {#if r.step === 'library'}<SetupLibrary />
+      {:else if r.step === 'key'}<SetupKey />
+      {:else if r.step === 'encoding'}<SetupEncoding />
+      {:else}<SetupDone />{/if}
+    {/key}
+  </SetupLayout>
 {:else if session.current}
   <Shell>
     {#if r.page === 'home'}
@@ -97,8 +116,8 @@
       <Libraries />
     {:else if r.page === 'library'}
       {#key r.id}<Library id={r.id} />{/key}
-    {:else if r.page === 'server' && !session.current.is_admin}
-      <AdminsOnly server={server.name} />
+    {:else if (r.page === 'server' || r.page === 'setup') && !session.current.is_admin}
+      <AdminsOnly server={server.info.name} />
     {:else}
       <NotFound />
     {/if}

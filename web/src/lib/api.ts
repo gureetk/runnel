@@ -54,6 +54,58 @@ export interface Library {
   seq: number
 }
 
+// AdminLibrary is a library as an admin sees it, with its folders and what
+// a scan is doing (docs/04-api.md, section 8.2).
+export interface AdminLibrary {
+  id: number
+  name: string
+  kind: Library['kind']
+  profile: 'default' | 'anime'
+  items: number
+  scan: { state: 'idle' | 'walking' | 'probing' | 'failed'; done?: number; total?: number }
+  roots: {
+    id: number
+    path: string
+    available: boolean
+    last_scan: { at: number; ms: number; added: number; changed: number; removed: number; error: string | null } | null
+  }[]
+}
+
+export interface NewLibrary {
+  name: string
+  kind: Library['kind']
+  profile: 'default' | 'anime'
+  roots: string[]
+}
+
+// Folders are the folders inside one on the server (section 8.2).
+export interface Folders {
+  path: string
+  parent: string | null
+  truncated: boolean
+  folders: { name: string; path: string; entries: number | null; readable: boolean }[]
+}
+
+// Settings are what an admin can change while the server runs (section 8.1).
+export interface Settings {
+  server_name: { value: string | null; locked: boolean }
+  tmdb_key: { set: boolean; hint: string | null; ok: boolean | null; checked_at: number | null; locked: boolean }
+  anime_files: { enabled: boolean }
+}
+
+export interface SettingsChange {
+  server_name?: string | null
+  tmdb_key?: string | null
+  anime_files?: boolean
+}
+
+// Encoders are what the server found it can encode (section 8.7).
+export interface Encoders {
+  checked_at: number
+  hw: string
+  encoders: { v: 'hevc' | 'h264'; depth: number; how: 'hardware' | 'software'; encoder: string; works: boolean; error: string | null }[]
+}
+
 // Hooks lets the rest of the page learn of what every call finds: whether
 // the server answers, and whether a token was refused.
 export const hooks = {
@@ -116,4 +168,13 @@ export const api = {
   logout: (token: string) => call<void>('POST', '/auth/logout', { token }),
   me: (token: string) => call<{ user: User & { has_password: boolean } }>('GET', '/auth/me', { token }),
   libraries: (token: string) => call<{ libraries: Library[] }>('GET', '/libraries', { token }),
+  setup: (code: string, name: string, password: string, device: Device) =>
+    call<SignedIn>('POST', '/setup', { body: { code, name, password, device } }),
+  adminLibraries: (token: string) => call<{ libraries: AdminLibrary[] }>('GET', '/admin/libraries', { token }),
+  addLibrary: (token: string, l: NewLibrary) => call<AdminLibrary>('POST', '/admin/libraries', { token, body: l }),
+  folders: (token: string, path?: string) => call<Folders>('GET', '/admin/fs', { token, query: { path } }),
+  settings: (token: string) => call<Settings>('GET', '/admin/settings', { token }),
+  changeSettings: (token: string, change: SettingsChange) => call<Settings>('PATCH', '/admin/settings', { token, body: change }),
+  encoders: (token: string) => call<Encoders>('GET', '/admin/encoders', { token }),
+  checkEncoders: (token: string) => call<Encoders>('POST', '/admin/encoders/check', { token }),
 }

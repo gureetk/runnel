@@ -2,11 +2,15 @@
 // Addresses: which page an address names (docs/18-web-interface.md, section 1).
 // Pure, so that it is tested without a browser.
 
+// The first run's steps, by the part of their address after /setup.
+export const setupSteps = ['', 'library', 'key', 'encoding', 'done'] as const
+export type SetupStep = (typeof setupSteps)[number]
+
 export type Route =
   | { page: 'home' }
   | { page: 'sign-in' }
   | { page: 'who' }
-  | { page: 'setup'; step: string }
+  | { page: 'setup'; step: SetupStep }
   | { page: 'libraries' }
   | { page: 'library'; id: number }
   | { page: 'server'; section: string; rest: string[] }
@@ -32,8 +36,10 @@ export function route(path: string): Route {
       return b === undefined ? { page: 'sign-in' } : { page: 'not-found' }
     case 'who':
       return b === undefined ? { page: 'who' } : { page: 'not-found' }
-    case 'setup':
-      return rest.length ? { page: 'not-found' } : { page: 'setup', step: b ?? '' }
+    case 'setup': {
+      const step = setupSteps.find((x) => x === (b ?? ''))
+      return step !== undefined && !rest.length ? { page: 'setup', step } : { page: 'not-found' }
+    }
     case 'libraries':
       return b === undefined ? { page: 'libraries' } : { page: 'not-found' }
     case 'library': {

@@ -16,7 +16,7 @@ Every page has its own address, so that Back, reload and links work. An address 
 | Sign in | `/sign-in`, with `next` (the address to go back to) and `add` (another person) | Anyone | Built |
 | Who's watching | `/who`, with `next` | A browser that holds two or more people | Built |
 | Libraries | `/libraries` | Everyone signed in | Built: every library as a tile, where the navigation leads when the libraries do not fit in it by name |
-| First run | `/setup`, then `/setup/library`, `/setup/key`, `/setup/encoding`, `/setup/done` | Anyone holding the setup code, while the server has no person | Planned |
+| First run | `/setup`, then `/setup/library`, `/setup/key`, `/setup/encoding`, `/setup/done` | `/setup`: anyone holding the setup code, while the server has no person; the later steps: admins | Built |
 | A library | `/library/{id}`, with `type`, `unwatched`, `genre`, `sort`, `order`, and `folder` in a home-videos library | Everyone signed in | Its heading and count built with the shell; the grid planned |
 | A film, a series, a collection, a home video | `/item/{id}`; a series with `season` | Everyone signed in | Planned |
 | A person | `/person/{id}` | Everyone signed in | Planned |
@@ -36,7 +36,7 @@ Every page has its own address, so that Back, reload and links work. An address 
 
 - A season or an episode has no page of its own (D30). Its address is its series' page with the season chosen.
 - An address that no page has shows "Nothing at this address", inside the shell, with a way back to Home.
-- An address that needs someone signed in, opened by a browser that holds no one, goes to sign-in and comes back after it (`next`). One opened by a tab that has chosen no one of several goes to Who's watching first. While the server has no person, every address goes to the first run, and once it has one, the first run's address goes to Home.
+- An address that needs someone signed in, opened by a browser that holds no one, goes to sign-in and comes back after it (`next`). One opened by a tab that has chosen no one of several goes to Who's watching first. While the server has no person, every address goes to the first run's first step, `/setup`. Once it has one, `/setup` goes to Home, and the first run's later steps are pages for admins, which an admin may open again.
 - Links among the page's own addresses change the page without loading it again; Back and Forward work. After a change of page, the focus is on the new page's heading, so that a screen reader says where the person is, and the browser's title names the page and the server: "Films · Larkspur · Runnel".
 - The server answers every address under `/` that is not a file of the web interface with the page itself, so that an address typed or reloaded opens the right page. It never does so under `/api/`, `/img/` or `/healthz` (`02-architecture.md`, section 9).
 
@@ -60,7 +60,7 @@ Every page tells the truth about what it can and cannot do (`10-clients.md`, sec
 - **The typeface:** Figtree in weights 400, 500 and 600, which are all the design uses, as WOFF2 files of its Latin and extended Latin subsets, under the SIL Open Font License 1.1 (`web/src/fonts/OFL.txt`). The extended Latin files load only for a character in them. Other scripts fall back to the system's typeface.
 - **Brand files,** as the brand's own script makes them, unchanged: the favicon as SVG and ICO, the Apple touch icon, the manifest with its three PNG icons in `web/public/`, which are served at fixed addresses; and in `web/src/brand/` the lockup in both colourways, which sign-in shows at 40 px, the one for the colourway in use.
 - **Icons** (`web/src/lib/icons.ts`): the design system's, as data, each the same as the design's own file (checked by its SHA-256 when it was brought in), drawn inline in the colour of the text around them. Only those the pages use are there. A library's icon says its kind: films and shows have their own; a mixed library has the libraries icon, and a home-videos library the folder icon, which the design does not draw for a library.
-- **Components** (`web/src/components/`) are built from the design system's: sizes and states from it, written as each page needs them. So far: the button (primary, tonal, text, danger; disabled; busy with a ring and what is happening), the outlined text field (its label in the border; focused, in error with what is wrong under it, disabled), the icon, the avatar (a person's initial on their colour, the same on every device), the banner (warning or error, with at most one action), the empty state (the one-colour mark, a title, a sentence, at most one action), a library's tile, the person menu, and the shell.
+- **Components** (`web/src/components/`) are built from the design system's: sizes and states from it, written as each page needs them. So far: the button (primary, tonal, text, danger; disabled; busy with a ring and what is happening), the round icon button (standard or tonal, its label for screen readers and as a tooltip), the outlined text field (its label in the border; focused, in error with what is wrong under it, disabled), the icon, the avatar (a person's initial on their colour, the same on every device), the banner (warning or error, with at most one action), the empty state (the one-colour mark, a title, a sentence, at most one action), filter chips for one choice of a few (a radio group to the keyboard), the switch (a whole row that turns it, with a line under its label), the data table (on `surface-1`; under 600 px each row a block, each cell with its column's name), the status pill, the progress bar, a row that opens a page, a library's tile, the folder browser, what a library holds, the person menu, the shell, and the first run's frame with its steps.
 
 ## 4. The shell
 
@@ -92,6 +92,42 @@ A browser that holds no one sees it, and so does a person added to a browser tha
 | Others signed in on this browser | Cancel, under Sign in, goes back to them. |
 
 Signing in goes on to the address the person came from, or to Home.
+
+### First run
+
+The whole screen, before anyone exists: the lockup at the top left, the steps on the left (Make the first person, Add a library, Metadata key, Check encoding, Done), 240 px, and the step on the right, 720 px from 112 px beside them. Under 960 px the steps are a line above the step; under 600 px they are numbers, and only the current step is named. A step that is done has a check in its circle; the current one is filled. Before the first person exists no other step can be opened; after, every step but the first can be, from the steps or by its address, and the first cannot be opened again. "Skip to content" is the first thing Tab reaches, as in the shell. The browser's title names the step.
+
+**1. Make the first person** (`/setup`). "Welcome to Runnel", one sentence, then Setup code (with "From the server's log when it first started. The command runnel setup-code prints it again." under it), Name, Password ("At least 10 characters."), Password again, and Continue. The code is taken in either case, with or without its dash (`04-api.md`, section 3.4). The person made is an admin, and the browser is signed in as them, as a sign-in would sign it in.
+
+| State | What the page shows |
+|---|---|
+| A field left empty, a short password, two passwords that differ | What is wrong under the field, the first such field focused, nothing sent |
+| A wrong code | "That is not this server's setup code." under the code |
+| Too many tries | A banner: "Too many tries. Wait a minute and try again." |
+| Someone made the first person meanwhile | A banner, "Someone has made this server's first person already.", with Sign in |
+| Busy | "Making the first person…" with a ring |
+
+**2. Add a library** (`/setup/library`). One sentence on what a library is, the name, what it holds, the folder browser, and "Add library and continue" with "Skip for now".
+
+- **What it holds** (A1, which the design does not draw): four chips, Films, Shows, Mixed and Home videos, with one line under them on what the chosen one means: "Each film is a folder of its own, or a file.", "Each folder is a series, with its seasons.", "Each folder is read as a film or a series.", "Every video is its own item. Nothing is looked up." Shows and Mixed have a switch, "Match as anime", whose line says how folders are matched: "through the anime lists first, then by TMDB" when an admin has agreed to the anime files, and otherwise that the lists are off and TMDB matches alone until an admin turns them on in About (D54). The link to About comes with that page.
+- **The name** follows the kind until it is typed: Films, Shows, Films and shows, Home videos.
+- **The folder browser:** the folder shown, with a button up, and the folders in it, each with what it holds ("103 files and folders", "Empty", or that the server cannot read it, which cannot be chosen), at most 500 and a line that says so. A click chooses a folder; a double click or its chevron goes in. To the keyboard it is a list: the arrows choose, Enter or the right arrow goes in, the left arrow or Backspace goes up, and going up chooses the folder just left. Under the browser, "The folder:" names the one that will be added: the chosen one, or else the one shown.
+- A name taken already is the name's error. A folder that is, holds or lies inside one that a library scans is a banner. After a library is added, coming back to this step lists the libraries there are, and offers "Add it and continue" and "Continue".
+
+**3. Metadata key** (`/setup/key`). One sentence on what the key is for and where to get one, the field, and Continue with "Skip: show titles from file names". The field takes TMDB's API key or its API read access token (A8). The key is checked as soon as it is entered: when the field is left, on Enter, on a paste, and on Continue. It is sent to the server once, kept there only if TMDB takes it, and never kept in the browser.
+
+| State | What the page shows |
+|---|---|
+| Checking | "Checking it with TMDB…" with a ring |
+| TMDB takes it | "The key works." with a check, in `primary`, and the key as set |
+| TMDB refuses it | "TMDB didn't accept this key." under the field; the same key is not sent again |
+| TMDB cannot be reached | "TMDB could not be reached. Try again." under the field |
+| A key is set | "Ends in c41f · checked today" (or "A key is set", for a key too short to show its end), with Change and Remove; "TMDB refused it when asked today" in `error` when the last request with it was refused |
+| Set by the server's environment | The same line, and "Set by the server's environment.", with no field |
+
+**4. Check encoding** (`/setup/encoding`). One sentence on re-encoding, then a table of what the server found it can encode: the four targets it makes, with how (hardware with its interface, or software) and a pill, "Works" or "Not available" with the server's reason under it. "Checked today at 10:42." under the table, then Continue and "Check again". The design draws an AV1 row too; this version of the server makes no AV1, so there is none. When nothing works, a banner says devices then play only what they decode as it is. While a transcode runs, Check again says to try once it has finished.
+
+**5. Done** (`/setup/done`). "Runnel is ready", and for each library where its scan is, asked for every 2 s while one runs: "Films is being scanned: 214 of 1,284 files read so far. Everything found can be browsed straight away; details and artwork follow.", with a bar, then "Films is scanned: it holds 103 films." The design says "watched"; nothing in the browser plays yet. A step skipped is listed under "Still to do", as a row that opens it. "Open Runnel" goes to Home. The design's next steps (Let a device sign in, Import from Jellyfin, Add a person) join this page when their pages are built.
 
 ### Who's watching
 
