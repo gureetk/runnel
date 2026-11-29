@@ -91,9 +91,11 @@ var keptTables = []string{"chapters", "credits", "external_ids", "external_track
 	"item_genres", "items", "libraries", "meta", "overrides", "pairings", "people", "play_log", "provider_cache",
 	"roots", "series_prefs", "streams", "tasks", "tokens", "tombstones", "user_list", "user_state", "users"}
 
-// addedColumns are the columns that migrations after 0002 add, empty, to
-// a table: a row compares the same without them.
-var addedColumns = []string{"episode_order", "airing", "season_counts", "created_at"}
+// addedColumns are the columns that migrations after 0002 add to a table,
+// with the value a row that was there before has in them: a row compares
+// the same without them.
+var addedColumns = map[string]any{"episode_order": nil, "airing": nil, "season_counts": nil, "created_at": nil,
+	"new_on_home": int64(1)}
 
 // dump reads every row of the kept tables, as text, in order.
 func dump(t *testing.T, db *sql.DB, skipMeta ...string) map[string][]string {
@@ -119,7 +121,7 @@ func dump(t *testing.T, db *sql.DB, skipMeta ...string) map[string][]string {
 				if bs, ok := v.([]byte); ok {
 					v = fmt.Sprintf("%x", bs)
 				}
-				if v == nil && slices.Contains(addedColumns, cols[i]) {
+				if was, added := addedColumns[cols[i]]; added && v == was {
 					continue
 				}
 				fmt.Fprintf(&b, "%s=%v ", cols[i], v)

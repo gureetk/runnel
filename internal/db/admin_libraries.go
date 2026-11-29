@@ -36,6 +36,7 @@ type AdminRoot struct {
 type AdminLibrary struct {
 	ID                  int64
 	Name, Kind, Profile string
+	NewOnHome           bool
 	Items               int
 	Roots               []AdminRoot
 }
@@ -43,7 +44,7 @@ type AdminLibrary struct {
 // AdminLibraries lists the libraries with their folders and each
 // folder's last scan, in id order.
 func (d *DB) AdminLibraries(ctx context.Context) ([]AdminLibrary, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT l.id, l.name, l.kind, l.profile,
+	rows, err := d.r.QueryContext(ctx, `SELECT l.id, l.name, l.kind, l.profile, l.new_on_home,
 		  (SELECT count(*) FROM items i WHERE i.library_id = l.id AND i.type IN ('movie', 'series', 'video')),
 		  r.id, r.path, r.available, r.last_scan_at, r.last_scan_ms, r.last_scan_added, r.last_scan_changed,
 		  r.last_scan_removed, r.last_scan_error
@@ -58,7 +59,7 @@ func (d *DB) AdminLibraries(ctx context.Context) ([]AdminLibrary, error) {
 		var rootID, at, ms, added, changed, removed sql.NullInt64
 		var path, msg sql.NullString
 		var available sql.NullBool
-		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.Profile, &l.Items, &rootID, &path, &available, &at, &ms,
+		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.Profile, &l.NewOnHome, &l.Items, &rootID, &path, &available, &at, &ms,
 			&added, &changed, &removed, &msg); err != nil {
 			return nil, fmt.Errorf("db: read libraries: %w", err)
 		}
@@ -94,6 +95,7 @@ type LibraryChange struct {
 	// Kind is "mixed", for a films or a shows library, or the library's
 	// own kind, which changes nothing.
 	Kind        *string
+	NewOnHome   *bool
 	AddRoots    []string // absolute paths
 	RemoveRoots []int64
 }
@@ -116,7 +118,9 @@ type LibraryChange struct {
 func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now int64) (model.Library, error) {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var name, kind, profile string
-		err := tx.tx.QueryRowContext(ctx, `SELECT name, kind, profile FROM libraries WHERE id = ?`, id).Scan(&name, &kind, &profile)
+		var onHome bool
+		err := tx.tx.QueryRowContext(ctx, `SELECT name, kind, profile, new_on_home FROM libraries WHERE id = ?`, id).
+			Scan(&name, &kind, &profile, &onHome)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -136,6 +140,9 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 		}
 		if c.Profile != nil {
 			profile = *c.Profile
+		}
+		if c.NewOnHome != nil {
+			onHome = *c.NewOnHome
 		}
 		if c.Kind != nil && *c.Kind != kind {
 			if *c.Kind != "mixed" || (kind != "movies" && kind != "shows") {
@@ -228,8 +235,8 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 		if err != nil {
 			return err
 		}
-		_, err = tx.tx.ExecContext(ctx, `UPDATE libraries SET name = ?, kind = ?, profile = ?, updated_seq = ? WHERE id = ?`,
-			name, kind, profile, seq, id)
+		_, err = tx.tx.ExecContext(ctx, `UPDATE libraries SET name = ?, kind = ?, profile = ?, new_on_home = ?, updated_seq = ? WHERE id = ?`,
+			name, kind, profile, onHome, seq, id)
 		return err
 	})
 	switch {

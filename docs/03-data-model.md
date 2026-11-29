@@ -513,6 +513,12 @@ Migration `0008_created.sql`, for when a video was recorded, as its container sa
 ALTER TABLE files ADD COLUMN created_at INTEGER;  -- the container's creation_time, ms since 1970 UTC; NULL when it gives none
 ```
 
+Migration `0009_new_on_home.sql`, for an admin's setting that keeps a library's new items off Home's Recently added when Home is asked for every library (D56; `04-api.md`, section 4.2). Every library has it on, as before. A column with a default and a constraint of its own is added in place, so the migration rebuilds nothing:
+
+```sql
+ALTER TABLE libraries ADD COLUMN new_on_home INTEGER NOT NULL DEFAULT 1 CHECK (new_on_home IN (0, 1));
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -771,15 +777,16 @@ LIMIT :limit;
 
 An episode that is already started is left out here because Continue watching shows it. An episode without a number (D51) is neither where it counts from nor what it offers. Episodes marked played together share one `last_played_at`, so the latest of them in order counts as the one played most recently. A series' `resume` (`04-api.md`, section 2.2) asks the same question for one series.
 
-**Recently added**: films as they are, episodes folded into their series. `:since` is the start of the day 30 days back (P7), so that Home's `ETag` can carry it.
+**Recently added**: films and home videos as they are, episodes folded into their series. `:since` is the start of the day 30 days back (P7), so that Home's `ETag` can carry it. `:library` is 0 for every library, and then a library whose `new_on_home` is off is left out (D56); asked for by its id, it is not.
 
 ```sql
-SELECT id, type, title, added_at, 1 AS new_count
-FROM items WHERE type = 'movie' AND added_at > :since
+WITH libs(id) AS (SELECT id FROM libraries WHERE (:library = 0 AND new_on_home = 1) OR id = :library)
+SELECT id, type, title, added_at, 0 AS new_count
+FROM items WHERE type IN ('movie', 'video') AND added_at > :since AND library_id IN (SELECT id FROM libs)
 UNION ALL
 SELECT s.id, s.type, s.title, MAX(e.added_at) AS added_at, COUNT(*) AS new_count
 FROM items e JOIN items s ON s.id = e.series_id
-WHERE e.type = 'episode' AND e.added_at > :since
+WHERE e.type = 'episode' AND e.added_at > :since AND e.library_id IN (SELECT id FROM libs)
 GROUP BY s.id
 ORDER BY added_at DESC
 LIMIT :limit;

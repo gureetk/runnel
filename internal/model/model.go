@@ -88,6 +88,7 @@ type Library struct {
 	Name       string
 	Kind       string // "movies", "shows", "mixed" or "videos"
 	Profile    string // "default" or "anime"
+	NewOnHome  bool   // its new items are on Home's Recently added for every library (D56)
 	Roots      []Root
 	UpdatedSeq int64
 }

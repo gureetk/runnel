@@ -73,11 +73,12 @@ type changedListBody struct {
 }
 
 type changedLibraryBody struct {
-	ID    int64           `json:"id"`
-	Name  string          `json:"name"`
-	Kind  string          `json:"kind"`
-	Roots []rootStateBody `json:"roots"`
-	Seq   int64           `json:"seq"`
+	ID        int64           `json:"id"`
+	Name      string          `json:"name"`
+	Kind      string          `json:"kind"`
+	NewOnHome bool            `json:"new_on_home"`
+	Roots     []rootStateBody `json:"roots"`
+	Seq       int64           `json:"seq"`
 }
 
 // stream writes JSON to a response as it goes, and keeps the first error
@@ -197,7 +198,7 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	})
 	st.array("libraries", func(put func(any) error) error {
 		for _, l := range libs {
-			b := changedLibraryBody{ID: l.ID, Name: l.Name, Kind: l.Kind, Roots: []rootStateBody{}, Seq: l.Seq}
+			b := changedLibraryBody{ID: l.ID, Name: l.Name, Kind: l.Kind, NewOnHome: l.NewOnHome, Roots: []rootStateBody{}, Seq: l.Seq}
 			for _, root := range l.Roots {
 				b.Roots = append(b.Roots, rootStateBody{ID: root.ID, Available: root.Available})
 			}

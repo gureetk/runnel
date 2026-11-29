@@ -20,13 +20,14 @@ type rootStateBody struct {
 }
 
 type libraryBody struct {
-	ID       int64           `json:"id"`
-	Name     string          `json:"name"`
-	Kind     string          `json:"kind"`
-	Items    int             `json:"items"`
-	Unplayed int             `json:"unplayed"`
-	Roots    []rootStateBody `json:"roots"`
-	Seq      int64           `json:"seq"`
+	ID        int64           `json:"id"`
+	Name      string          `json:"name"`
+	Kind      string          `json:"kind"`
+	NewOnHome bool            `json:"new_on_home"`
+	Items     int             `json:"items"`
+	Unplayed  int             `json:"unplayed"`
+	Roots     []rootStateBody `json:"roots"`
+	Seq       int64           `json:"seq"`
 }
 
 // handleLibraries is GET /libraries (docs/04-api.md, section 4.1).
@@ -48,7 +49,7 @@ func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []libraryBody{}
 	for _, l := range libs {
-		b := libraryBody{ID: l.ID, Name: l.Name, Kind: l.Kind, Items: counts[l.ID], Unplayed: unplayed[l.ID],
+		b := libraryBody{ID: l.ID, Name: l.Name, Kind: l.Kind, NewOnHome: l.NewOnHome, Items: counts[l.ID], Unplayed: unplayed[l.ID],
 			Roots: []rootStateBody{}, Seq: l.UpdatedSeq}
 		for _, root := range l.Roots {
 			b.Roots = append(b.Roots, rootStateBody{ID: root.ID, Available: root.Available})

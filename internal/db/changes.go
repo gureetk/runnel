@@ -250,6 +250,7 @@ func (c *Changes) Deleted(ctx context.Context, fn func(itemID int64) error) erro
 type ChangedLibrary struct {
 	ID         int64
 	Name, Kind string
+	NewOnHome  bool
 	Roots      []RootState
 	Seq        int64
 }
@@ -263,7 +264,7 @@ type RootState struct {
 // Libraries reads the libraries on the page, and the ids of every library
 // that exists.
 func (c *Changes) Libraries(ctx context.Context) (changed []ChangedLibrary, all []int64, err error) {
-	rows, err := c.tx.QueryContext(ctx, `SELECT l.id, l.name, l.kind, l.updated_seq,
+	rows, err := c.tx.QueryContext(ctx, `SELECT l.id, l.name, l.kind, l.new_on_home, l.updated_seq,
 		  (SELECT json_group_array(json_object('id', r.id, 'available', json(CASE r.available WHEN 1 THEN 'true' ELSE 'false' END)))
 		   FROM (SELECT id, available FROM roots WHERE library_id = l.id ORDER BY id) r)
 		FROM libraries l ORDER BY l.id`)
@@ -275,7 +276,7 @@ func (c *Changes) Libraries(ctx context.Context) (changed []ChangedLibrary, all 
 	for rows.Next() {
 		var l ChangedLibrary
 		var roots string
-		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.Seq, &roots); err != nil {
+		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.NewOnHome, &l.Seq, &roots); err != nil {
 			return nil, nil, err
 		}
 		all = append(all, l.ID)
