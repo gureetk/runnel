@@ -6,18 +6,18 @@ A lean, fast media server for a home library, built together with its own offici
 
 Read this file first. Then read the document for the part being worked on.
 
-## 1. Where things stand (28 November 2026)
+## 1. Where things stand (29 November 2026)
 
 - **Stage 1 is built:** a server that serves files (`01-roadmap.md`, section 3). Its exit criteria pass in a development sandbox on generated files, and are still to be checked on real hardware (D48).
 - **Stage 2 is built:** a library a client can use (`01-roadmap.md`, section 4). Its exit criteria pass in a development sandbox, on generated files and with a stand-in Jellyfin, and are still to be checked on real hardware, in one run with stage 1's (D48).
 - **Stage 3 is built:** transcoding (`01-roadmap.md`, section 5). What it did first, the encoder checks of `05-playback.md`, section 12, ran on real hardware on 27 November 2026. Its exit criteria pass in a development sandbox with software encoding, with one known exception, and are still to be checked on real hardware (D48).
 - **Stage 4 is built:** metadata, and the two new kinds of library of D49 (`01-roadmap.md`, section 6). TMDB's client with its key and cache, fetching by id, artwork, collections, credits and people's photos, matching with its review list, the anime profile with its two files (D54), running counts mapped to the provider's seasons, mixed libraries with grouping folders (D52), and home videos. Its exit criteria pass in a development sandbox, with stand-ins for TMDB and the anime files, and are still to be checked on real hardware, with a real key, in one run with what is left of stages 1 to 3 (D48).
-- **Stage 5 is next:** the web interface (`01-roadmap.md`, section 7).
-- **Decided:** the server's design (D1 to D19), the name and the logo (D20, D21), the order of the stages (D22, D25), official clients and their designs (D23 to D26, D29 to D37), the licence (D38), how a browser is fed (D39, D40), what each client is built with (D41 to D44), installing and updating (D46, D47), when a stage may start (D48), two more kinds of library, built in stage 4 (D49), with the rule for grouping folders made stricter (D52), VAAPI on Intel GPUs (D50), an item for every video in a series' folder (D51), how long what a provider gives is kept (D53), and the anime profile's two files downloaded only once an admin agrees (D54).
+- **Stage 5 is being built:** the web interface, with the install script and the update check (`01-roadmap.md`, section 7). What it builds, page by page, is in `18-web-interface.md`.
+- **Decided:** the server's design (D1 to D19), the name and the logo (D20, D21), the order of the stages (D22, D25), official clients and their designs (D23 to D26, D29 to D37), the licence (D38), how a browser is fed (D39, D40), what each client is built with (D41 to D44), installing and updating (D46, D47), when a stage may start (D48), two more kinds of library, built in stage 4 (D49), with the rule for grouping folders made stricter (D52), VAAPI on Intel GPUs (D50), an item for every video in a series' folder (D51), how long what a provider gives is kept (D53), the anime profile's two files downloaded only once an admin agrees (D54), and the design kept outside the repository, with each client bringing in what it ships (D55).
 - **Proposed, to confirm in use:** encoder arguments, limits, thresholds, discovery on the local network (P1 to P8).
 - **Open:** O6, O8, O12 and O13 in `08-decisions.md`. None of them blocks the server.
 
-The design documents (`design/`) and the design review (`11-design-review.md`) that other documents refer to are added in the repository's next pull request, together with the brand files.
+**Documents kept outside the repository** (D55). Where a document names `design/…` (the client designs and their design system), `09-brand.md` (the brand's guide) or `11-design-review.md` (the review of the designs), it names a document kept outside this repository, where the design is worked on. What a client ships comes into the repository with that client's stage: for the web interface, its style variables, the brand files its pages serve and its typeface. What each client does is written here in its own document, such as `18-web-interface.md`.
 
 ## 2. Goals, as numbers
 
@@ -53,8 +53,9 @@ Where a document says "real hardware", it means the machines a stage is being pr
 | `06-library-and-metadata.md` | Scanning, probing, name parsing, items, matching, artwork, the Jellyfin import. | Anything between a file on disk and an item on screen. |
 | `08-decisions.md` | What was decided, when, and why. What is still open. | Before reopening a question. |
 | `10-clients.md` | The official clients, their order, and the brief for designing them. | Client work, and all design work. |
+| `18-web-interface.md` | The web interface as built: its pages and their addresses, what each shows and does, and its states. | Working on the web interface, or on an endpoint it uses. |
 
-Numbers 07, 09 and 11 are not here: 07 is a private reference, and 09 (the brand) and 11 (the design review) arrive with the design documents.
+Numbers 07, 09 and 11 to 17 are not here. They are documents kept outside the repository (D28, D55): a private reference, the brand's guide, the review of the designs, and the project's own notes on the build.
 
 Which one wins when they disagree: `08-decisions.md`, then the other documents. If code and a document disagree, one of them is wrong, and the same pull request fixes it.
 
@@ -106,11 +107,12 @@ For anyone working on this, person or Claude session. `CLAUDE.md` at the top of 
 - Source files start with `// SPDX-License-Identifier: GPL-3.0-or-later` (D38), in the file's own comment style.
 - A commit made with Claude's help may end with a `Co-Authored-By: Claude …` trailer. That is the only mention of Claude it carries.
 
-**Never in the repository** (D28)
+**Never in the repository** (D28, D55)
 
 - Anything about a particular setup: hardware models, what is in a library, how its files are named, addresses, device names, or any measurement taken there.
 - The research notes, and the scripts and test rigs written during the research. The repository's tests are written for it.
 - Real file names, release names, tokens, API keys. Test data is synthetic.
+- The design documents, the design review and the brand's guide (D55). What a client ships does come in, with that client's stage.
 
 **These documents** are public editions. They speak of requirements, design and targets. Where one needs a measurement, it uses one from a development sandbox and says so.
 
