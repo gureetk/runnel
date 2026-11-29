@@ -106,13 +106,15 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	gate := tasks.NewGate()
 	queue := tasks.New(database, gate, log)
 	ffprobe := cfg.FFprobe
+	var probes *scan.Probes
 	if ffprobe == "" {
 		ffprobe, _ = exec.LookPath("ffprobe")
 	}
 	if ffprobe == "" {
 		log.Warn("ffprobe is not on PATH: nothing will be probed; set RUNNEL_FFPROBE to its path")
 	} else {
-		queue.Register(scan.NewProbes(database, probe.New(ffprobe, scan.ProbeWorkers), log).Kind())
+		probes = scan.NewProbes(database, probe.New(ffprobe, scan.ProbeWorkers), log)
+		queue.Register(probes.Kind())
 	}
 	// Images are scaled by an ffmpeg child, and need ffprobe for their
 	// size.
@@ -126,6 +128,10 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	artwork := meta.NewArtwork(database, cfg.DataDir, ffmpeg, ffprobe, log)
 	artwork.Queued = queue.Wake
 	queue.Register(artwork.Kind())
+	if probes != nil {
+		// A home video's frame is queued once its file is probed.
+		probes.Probed = artwork.Probed
+	}
 	// The Jellyfin import is a task of its own, which waits at the gate
 	// between pages too.
 	importer := jellyfin.NewImporter(database, cfg.DataDir, gate, log)

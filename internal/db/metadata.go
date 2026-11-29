@@ -456,7 +456,7 @@ func dropStaleItems(ctx context.Context, tx *Tx, all []staleItem) error {
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM credits WHERE item_id = ?`, s.id); err != nil {
 			return err
 		}
-		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM images WHERE item_id = ? AND source <> 'local'`, s.id); err != nil {
+		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM images WHERE item_id = ? AND source NOT IN ('local', 'frame')`, s.id); err != nil {
 			return err
 		}
 		if s.typ != "season" {
