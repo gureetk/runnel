@@ -224,7 +224,7 @@ func libraryList(ctx context.Context, c *adminClient, stdout io.Writer) error {
 		if scan == "probing" {
 			scan = fmt.Sprintf("probing, %d of %d files", l.Scan.Done, l.Scan.Total)
 		}
-		fmt.Fprintf(stdout, "%d  %s (%s): %d films and series; scan: %s\n", l.ID, l.Name, kind, l.Items, scan)
+		fmt.Fprintf(stdout, "%d  %s (%s): %s; scan: %s\n", l.ID, l.Name, kind, itemsOf(l.Kind, l.Items), scan)
 		for _, r := range l.Roots {
 			line := fmt.Sprintf("   folder %d  %s", r.ID, r.Path)
 			if !r.Available {
@@ -265,8 +265,8 @@ func libraryRemove(ctx context.Context, c *adminClient, id int64, yes bool, stdi
 		if stdin == nil || !isTerminal(stdin.Fd()) {
 			return errors.New("library remove asks before it removes anything; give --yes to remove without asking")
 		}
-		fmt.Fprintf(prompt, "Remove library %d, %s, with its %d films and series and everyone's watch state for them? Type yes to go on: ",
-			lib.ID, lib.Name, lib.Items)
+		fmt.Fprintf(prompt, "Remove library %d, %s, with its %s and everyone's watch state for them? Type yes to go on: ",
+			lib.ID, lib.Name, itemsOf(lib.Kind, lib.Items))
 		answer, err := bufio.NewReader(stdin).ReadString('\n')
 		if err != nil && !errors.Is(err, io.EOF) {
 			return err
@@ -383,4 +383,16 @@ func scanRequest(ctx context.Context, c *adminClient, library int64, stdout io.W
 		fmt.Fprintln(stdout, "Asked the server to scan every library.")
 	}
 	return nil
+}
+
+// itemsOf names a library's items as many: a home-videos library holds
+// videos, and the others films and series.
+func itemsOf(kind string, n int) string {
+	switch {
+	case kind == "videos" && n == 1:
+		return "1 video"
+	case kind == "videos":
+		return fmt.Sprintf("%d videos", n)
+	}
+	return fmt.Sprintf("%d films and series", n)
 }

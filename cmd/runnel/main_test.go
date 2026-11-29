@@ -302,6 +302,51 @@ func (r *running) waitFor(t *testing.T, re string) string {
 	return ""
 }
 
+// A home-videos library's items are videos, in the list and in the
+// question before it is removed.
+func TestLibraryListVideos(t *testing.T) {
+	tm.Tools(t)
+	srv := startServer(t)
+	ctx := context.Background()
+	client, err := newAdminClient(config.Config{Listen: srv.addr, DataDir: srv.data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "home")
+	p := filepath.Join(root, "2019", "Lake Day.mp4")
+	os.MkdirAll(filepath.Dir(p), 0o755)
+	tm.Make(t, p, tm.Join(tm.Video("1"), tm.Tone("440", "1"), []string{"-c:v", "libx264", "-c:a", "aac"})...)
+	tm.Settle(t, root)
+
+	var out bytes.Buffer
+	if err := libraryAdd(ctx, client, "Home", "videos", "", []string{root}, &out); err != nil {
+		t.Fatal(err)
+	}
+	srv.waitFor(t, `msg="items built" library=1 \S+ added=1`)
+	for range 100 {
+		out.Reset()
+		if err := libraryList(ctx, client, &out); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "scan: idle") {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if want := "1  Home (videos): 1 video; scan: idle\n"; !strings.Contains(out.String(), want) {
+		t.Fatalf("the list lacks %q:\n%s", want, out.String())
+	}
+	for _, c := range []struct {
+		kind string
+		n    int
+		want string
+	}{{"videos", 3, "3 videos"}, {"videos", 0, "0 videos"}, {"mixed", 2, "2 films and series"}, {"movies", 2, "2 films and series"}} {
+		if got := itemsOf(c.kind, c.n); got != c.want {
+			t.Errorf("itemsOf(%q, %d) = %q, want %q", c.kind, c.n, got, c.want)
+		}
+	}
+}
+
 func TestLibraryAddAndScan(t *testing.T) {
 	tm.Tools(t)
 	srv := startServer(t)
