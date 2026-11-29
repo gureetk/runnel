@@ -3,13 +3,25 @@
 <script lang="ts">
   import Button from '../components/Button.svelte'
   import TextField from '../components/TextField.svelte'
-  import { api, ApiError, type ServerInfo, type SignedIn } from '../lib/api.ts'
+  import Banner from '../components/Banner.svelte'
+  import { api, ApiError, type ServerInfo } from '../lib/api.ts'
   import { deviceID, deviceName } from '../lib/device.ts'
   import { theme } from '../lib/theme.svelte.ts'
+  import { session } from '../lib/session.svelte.ts'
+  import { here } from '../lib/location.svelte.ts'
   import lockupLagoon from '../brand/runnel-lockup-lagoon.svg'
   import lockupPaper from '../brand/runnel-lockup-paper.svg'
 
-  let { server, onsignedin }: { server: ServerInfo; onsignedin: (s: SignedIn) => void } = $props()
+  let { server }: { server: ServerInfo } = $props()
+
+  // A browser that holds someone already can go back to them.
+  const others = $derived(session.people.length > 0)
+
+  function cancel() {
+    session.signedOutElsewhere = false
+    if (here.query.has('add')) history.back()
+    else here.go('/', { replace: true })
+  }
 
   let name = $state('')
   let password = $state('')
@@ -31,7 +43,9 @@
         client: `runnel-web/${server.version}`,
       })
       password = ''
-      onsignedin(signed)
+      session.add(signed)
+      const next = here.query.get('next')
+      here.go(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', { replace: true })
     } catch (err) {
       if (err instanceof ApiError && err.code === 'wrong_login') {
         wrong = true
@@ -52,8 +66,11 @@
 <main class="page">
   <form class="card" onsubmit={submit} novalidate>
     <img class="lockup" src={theme.current === 'paper' ? lockupPaper : lockupLagoon} alt="Runnel" height="40" />
-    <h1 class="t-headline">Sign in to {server.name}</h1>
-    {#if message}<p class="banner t-body-m" role="alert">{message}</p>{/if}
+    <h1 class="t-headline" tabindex="-1">Sign in to {server.name}</h1>
+    {#if session.signedOutElsewhere}
+      <Banner>This browser was signed out from another device.</Banner>
+    {/if}
+    {#if message}<Banner kind="error">{message}</Banner>{/if}
     <TextField label="Name" bind:value={name} autocomplete="username" required />
     <TextField
       label="Password"
@@ -65,6 +82,7 @@
       error={wrong ? 'Wrong name or password' : ''}
     />
     <Button variant="primary" type="submit" block {busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
+    {#if others}<Button variant="text" onclick={cancel}>Cancel</Button>{/if}
     <p class="t-body-m ink2 note">Forgotten your password? An admin can set a new one.</p>
   </form>
 </main>
@@ -92,14 +110,9 @@
     align-self: flex-start;
   }
   h1 {
+    outline: none;
     margin-top: var(--space-3);
     overflow-wrap: anywhere;
-  }
-  .banner {
-    padding: 12px 16px;
-    border-radius: var(--radius-s);
-    background: var(--error-c);
-    color: var(--on-error-c);
   }
   .note {
     text-align: center;

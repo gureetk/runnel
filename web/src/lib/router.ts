@@ -1,0 +1,55 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Addresses: which page an address names (docs/18-web-interface.md, section 1).
+// Pure, so that it is tested without a browser.
+
+export type Route =
+  | { page: 'home' }
+  | { page: 'sign-in' }
+  | { page: 'who' }
+  | { page: 'setup'; step: string }
+  | { page: 'libraries' }
+  | { page: 'library'; id: number }
+  | { page: 'server'; section: string; rest: string[] }
+  | { page: 'not-found' }
+
+function id(s: string | undefined): number | null {
+  return s && /^[1-9][0-9]{0,15}$/.test(s) ? Number(s) : null
+}
+
+export function route(path: string): Route {
+  const parts = path.split('/').filter(Boolean).map((p) => {
+    try {
+      return decodeURIComponent(p)
+    } catch {
+      return p
+    }
+  })
+  const [a, b, ...rest] = parts
+  switch (a) {
+    case undefined:
+      return { page: 'home' }
+    case 'sign-in':
+      return b === undefined ? { page: 'sign-in' } : { page: 'not-found' }
+    case 'who':
+      return b === undefined ? { page: 'who' } : { page: 'not-found' }
+    case 'setup':
+      return rest.length ? { page: 'not-found' } : { page: 'setup', step: b ?? '' }
+    case 'libraries':
+      return b === undefined ? { page: 'libraries' } : { page: 'not-found' }
+    case 'library': {
+      const n = id(b)
+      return n !== null && !rest.length ? { page: 'library', id: n } : { page: 'not-found' }
+    }
+    case 'server':
+      return { page: 'server', section: b ?? '', rest }
+  }
+  return { page: 'not-found' }
+}
+
+// internal says whether a link's address is one of the page's own, so that
+// following it changes the page without loading it again.
+export function internal(url: URL, origin: string): boolean {
+  if (url.origin !== origin) return false
+  const p = url.pathname
+  return !(p === '/api' || p.startsWith('/api/') || p === '/img' || p.startsWith('/img/') || p.startsWith('/assets/') || p === '/healthz' || /\.[a-z0-9]+$/i.test(p))
+}

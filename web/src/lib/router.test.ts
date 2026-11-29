@@ -1,0 +1,30 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { internal, route } from './router.ts'
+
+test('addresses name pages', () => {
+  assert.deepEqual(route('/'), { page: 'home' })
+  assert.deepEqual(route('/sign-in'), { page: 'sign-in' })
+  assert.deepEqual(route('/who'), { page: 'who' })
+  assert.deepEqual(route('/setup'), { page: 'setup', step: '' })
+  assert.deepEqual(route('/setup/key'), { page: 'setup', step: 'key' })
+  assert.deepEqual(route('/library/12'), { page: 'library', id: 12 })
+  assert.deepEqual(route('/library/12/'), { page: 'library', id: 12 })
+  assert.deepEqual(route('/libraries'), { page: 'libraries' })
+  assert.deepEqual(route('/server'), { page: 'server', section: '', rest: [] })
+  assert.deepEqual(route('/server/libraries/3/names'), { page: 'server', section: 'libraries', rest: ['3', 'names'] })
+  for (const p of ['/library/0', '/library/x', '/library/1/2', '/nothing', '/sign-in/x', '/library/%zz']) {
+    assert.deepEqual(route(p), { page: 'not-found' }, p)
+  }
+})
+
+test('only the page\'s own addresses are followed in place', () => {
+  const o = 'http://runnel.test:8610'
+  assert.equal(internal(new URL('/library/2', o), o), true)
+  assert.equal(internal(new URL('/server/review?state=review', o), o), true)
+  for (const p of ['/api/v1/server', '/img/x', '/assets/a.js', '/licences.txt', '/healthz']) {
+    assert.equal(internal(new URL(p, o), o), false, p)
+  }
+  assert.equal(internal(new URL('https://www.themoviedb.org/'), o), false)
+})
