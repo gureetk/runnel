@@ -4,7 +4,7 @@ The stages in which the server and its clients get built, what each one must pro
 
 Nothing here is to be started until it is asked for.
 
-**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15).
+**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55).
 
 ## 1. Order
 
@@ -24,7 +24,7 @@ What depends on what:
 - Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right.
 - Stage 7 needs stage 3. How a browser is fed is designed (D39, D40).
 - Stage 8 starts with a spike (D43) and, for iOS, with O13. Stage 9 starts with the choice of a shell (O12).
-- The designs for every client exist and were reviewed (D29). No stage waits for design any more, except the iOS drawings before the iOS half of stage 8, and the two kinds of library of D49 in the web design before stage 5.
+- The designs for every client exist and were reviewed (D29). They are kept outside the repository (D55). No stage waits for design any more, except the iOS drawings before the iOS half of stage 8. What the web design does not draw yet, such as the two kinds of library of D49, stage 5 builds from the design system's components and writes into `18-web-interface.md`.
 
 Why this order:
 
@@ -53,7 +53,7 @@ Seven client surfaces are more work than the server. Each stage is meant to leav
 | Research discovery on the local network | Done on paper (P6). The responder is prototyped at the start of stage 6. |
 | Revise the remaining documents for the official clients and the design review | Done |
 | First pull request: public editions of the server documents, a README, the licence, a `CLAUDE.md`, and a CI workflow that builds an empty module | Done with the pull request that added this file |
-| Second pull request: the design documents, the design review and the brand files | To do, before stage 5 |
+| Second pull request: the design documents, the design review and the brand files | Dropped (D55, 29 November 2026). They stay outside the repository. Each client's stage brings in what that client ships: stage 5 the web interface's style variables, brand files and typeface. |
 | Tests on real hardware: software decoding on a TV (`00-start-here.md`, section 6), and the memory of one hardware transcode (`05-playback.md`, section 12, item 1) | To do. The results are kept outside the repository (D28). |
 
 **Exit:** the licence is chosen, the designs for the web interface and the TV app exist, and the public editions of the documents are merged.
@@ -187,7 +187,7 @@ Check first, when this stage is specified: how wide the provider's episode still
 
 Setup, administration and browsing, in any browser, served by the server itself. No player yet.
 
-The screens are those of `design/web.md`. It is built with Svelte, TypeScript and Vite, and embedded in the binary (D41). It must work on a plain-HTTP address (D45). Do first: a spike that measures the first load against the brief's aim.
+The screens are those of `design/web.md`, which is kept outside the repository (D55). What is built, page by page, is written into `18-web-interface.md`, with what the design does not draw yet. It is built with Svelte, TypeScript and Vite, and embedded in the binary (D41). It must work on a plain-HTTP address (D45). Do first: a spike that measures the first load against the brief's aim.
 
 Installing and updating come with it:
 

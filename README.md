@@ -43,6 +43,7 @@ No live TV, DLNA, plugins, music, or compatibility with another server's API. Ke
 | [Library and metadata](docs/06-library-and-metadata.md) | Scanning, name parsing, matching, artwork |
 | [Decisions](docs/08-decisions.md) | What was decided, when and why, and what is open |
 | [Clients](docs/10-clients.md) | The official clients and their design brief |
+| [Web interface](docs/18-web-interface.md) | The web interface's pages, their addresses and their states |
 
 ## Contributing
 
