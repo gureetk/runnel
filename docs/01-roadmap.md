@@ -179,6 +179,8 @@ About 2 to 4 weekends, then a long tail of odd cases, and perhaps one more weeke
 12. In a home-video library every video file is one item, titled from its name, dated, with a frame for its picture, and listed by folder. A full refresh makes no provider request for it, and none of it is on the review list.
 13. A database made by stage 2 upgrades with its copy in `backup/` first, and keeps every user, token and watch state.
 
+State on 28 November 2026: built (D48). Everything on the list is merged, and the thirteen criteria pass in a development sandbox, on generated files with invented names, with stand-ins for TMDB and for the two anime files, and with a database made by the stage 2 pre-release for criterion 13. Criteria 2 and 3 can only be shown there on near misses: the same title in two years, a sequel, a remake, a film and a series of one name, a title in another script. How many of a real library's titles match by themselves, and whether any automatic match is wrong, only a real library can say. None of the criteria has run on real hardware with a real key yet. That check is an open issue of the stage's milestone, and the milestone stays open until it is met.
+
 Check first, when this stage is specified: how wide the provider's episode stills are. The TV's episode rows are 400 px wide (`11-design-review.md`, U5). For the third part: how Jellyfin's API lists home videos, for the import (D49): as items of type `Video`, with their play state, read in Jellyfin's source on 28 November 2026 (`06-library-and-metadata.md`, section 7).
 
 ## 7. Stage 5: the web interface
