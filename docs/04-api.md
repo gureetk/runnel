@@ -1043,7 +1043,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 - `state`, `position_ms`, `reported_at` and `started_in_ms` come from the session's reports, and are null for a transcode or a warm-up that has none. `started_in_ms` is the report's time from Play to the first frame.
 - `transcode` is null for a direct play. Its `state` is `warming`, `held` or `streaming` (`05-playback.md`, section 5), `memory` is the ffmpeg child's resident memory, read every 2 seconds, and `first_byte_ms` is the time from the request to its first byte sent, null until then.
 - Rows come oldest first, so that a page that refreshes keeps them in place.
-- `DELETE /admin/sessions/{session}` stops a transcode or a warm-up: its ffmpeg child is killed and the stream ends. It answers `204`. A player may ask again. A session that only plays a file as it is is `409` with code `conflict`: the player reads the file by itself, and the server cannot stop it. An unknown id is `404`.
+- `DELETE /admin/sessions/{session}` stops a transcode or a warm-up: its ffmpeg child is killed and the stream ends, at once, also for a client that reads slowly or not at all, whose write in progress is cut off. Its row leaves the list when it answers. It answers `204`. A player may ask again. A session that only plays a file as it is is `409` with code `conflict`: the player reads the file by itself, and the server cannot stop it. An unknown id is `404`.
 
 `GET /admin/encoders`:
 

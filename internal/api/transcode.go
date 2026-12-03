@@ -50,6 +50,10 @@ type transcodeStream struct {
 	// -1 until then.
 	firstByteMS atomic.Int64
 	ended       atomic.Int64 // unix ms; 0 while it runs
+	// abort ends the request's write in progress, so that a stream that is
+	// stopped ends at once also for a client that reads slowly or not at
+	// all, which would hold the write until it read on.
+	abort func()
 }
 
 // transcodeStreams are the transcodes that run, and the last one of each
@@ -80,15 +84,26 @@ func (ss *transcodeStreams) add(st *transcodeStream, now int64) {
 	}
 }
 
-// list copies the transcodes that run.
+// list copies the transcodes that run. One that was stopped is left out,
+// though its request may not have ended yet.
 func (ss *transcodeStreams) list() []*transcodeStream {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	out := make([]*transcodeStream, 0, len(ss.running))
 	for st := range ss.running {
-		out = append(out, st)
+		if !st.child.Stopped() {
+			out = append(out, st)
+		}
 	}
 	return out
+}
+
+// stop ends a stream: its ffmpeg, its slot, and its request's write.
+func (st *transcodeStream) stop() {
+	st.child.Stop()
+	if st.abort != nil {
+		st.abort()
+	}
 }
 
 func (ss *transcodeStreams) end(st *transcodeStream, now int64) {
@@ -257,8 +272,10 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	stopWhenGone := context.AfterFunc(r.Context(), child.Stop)
 	defer stopWhenGone()
 
+	rc := http.NewResponseController(w)
 	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: q.Get("session")}, child: child, tokenID: c.tokenID, fileID: id,
-		target: t, encoder: child.Encoder, warmed: warmed, started: arrived}
+		target: t, encoder: child.Encoder, warmed: warmed, started: arrived,
+		abort: func() { _ = rc.SetWriteDeadline(time.Now()) }}
 	st.firstByteMS.Store(-1)
 	s.streams.add(st, s.now().UnixMilli())
 	// Listed until its slot is free, so that the device's next request
@@ -268,7 +285,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		s.streams.end(st, s.now().UnixMilli())
 	}()
 
-	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
+	_ = rc.SetWriteDeadline(time.Time{})
 	h := w.Header()
 	h.Set("Content-Type", "video/x-matroska")
 	h.Set("Cache-Control", "no-store")
@@ -279,7 +296,6 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		h.Set("X-Runnel-Warmed", "0")
 	}
 	w.WriteHeader(http.StatusOK)
-	rc := http.NewResponseController(w)
 	first := true
 	err = child.Relay(w, func() {
 		_ = rc.Flush()
@@ -305,7 +321,7 @@ func (s *Server) stopStreamsOf(tokenID int64) bool {
 	stopped := false
 	for _, st := range s.streams.list() {
 		if st.tokenID == tokenID {
-			st.child.Stop()
+			st.stop()
 			stopped = true
 		}
 	}

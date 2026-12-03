@@ -265,6 +265,7 @@ type Child struct {
 
 	killOnce sync.Once
 	stopOnce sync.Once
+	stopped  atomic.Bool
 	rss      atomic.Int64
 	overRSS  atomic.Bool
 }
@@ -305,6 +306,7 @@ func (c *Child) Relay(w io.Writer, flush func()) error {
 // into a pipe nobody reads (rule 12), waits for it and frees its slot.
 // What ffmpeg said on its way is logged. Calling Stop again does nothing.
 func (c *Child) Stop() {
+	c.stopped.Store(true)
 	c.stopOnce.Do(func() {
 		c.kill()
 		<-c.exited
@@ -318,6 +320,10 @@ func (c *Child) Stop() {
 		}
 	})
 }
+
+// Stopped reports whether Stop was called: the transcode is over, though
+// its request may still be writing what was read before.
+func (c *Child) Stopped() bool { return c.stopped.Load() }
 
 // Ended is closed once ffmpeg has exited.
 func (c *Child) Ended() <-chan struct{} { return c.exited }
