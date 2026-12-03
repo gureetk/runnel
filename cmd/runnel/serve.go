@@ -327,18 +327,20 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// then once a day, unless the environment turns it off.
 	var updates api.Updates
 	if cfg.UpdateCheck {
-		base := update.GitHub
+		base, first := update.GitHub, updateFirst
 		if releasesStandIn != "" {
 			si, err := parseStandIn(releasesStandIn)
 			if err != nil {
 				return fmt.Errorf("this build's stand-in for GitHub: %w", err)
 			}
-			base = si.origin
+			// A development build asks its stand-in soon, so that a check
+			// of the pages need not wait five minutes.
+			base, first = si.origin, min(first, 2*time.Second)
 			log.Warn("this is a development build: it asks a stand-in for GitHub for releases, not GitHub", "address", base)
 		}
 		checker := update.New(base, version, log)
 		updates = checker
-		go checker.Run(background, updateFirst)
+		go checker.Run(background, first)
 	}
 
 	handler := api.New(database, log, api.Config{
