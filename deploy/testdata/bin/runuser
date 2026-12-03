@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stand-in for runuser -u USER -- COMMAND, for deploy/install_test.go: it
+# runs the command as the test's own user.
+set -euo pipefail
+state=${RUNNEL_INSTALL_ROOT:?}/.standin
+printf 'runuser %s\n' "$*" >>"$state/calls"
+[ "$1" = -u ] && [ "$3" = -- ] || exit 1
+grep -qx "$2" "$state/users" 2>/dev/null || {
+  echo "runuser: user $2 does not exist" >&2
+  exit 1
+}
+shift 3
+exec "$@"
