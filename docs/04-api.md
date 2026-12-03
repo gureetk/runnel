@@ -1101,7 +1101,8 @@ From stage 5 (D47). `GET /admin/update`:
 
 ```json
 {"check": true, "current": "v0.5.0", "newest": "v0.6.0", "newer": true,
- "url": "https://github.com/gureetk/runnel/releases/tag/v0.6.0", "checked_at": 1795200000000, "error": null}
+ "url": "https://github.com/gureetk/runnel/releases/tag/v0.6.0", "checked_at": 1795200000000, "error": null,
+ "install": "service"}
 ```
 
 - The server asks GitHub for the list of releases five minutes after it starts, then once a day, and an hour after a failed check. The request sends nothing about the server or its library, not even its version (`02-architecture.md`, section 12.1).
@@ -1110,7 +1111,7 @@ From stage 5 (D47). `GET /admin/update`:
 - On a pre-release, and on a build from source, `newest` counts pre-releases too. On a release, it counts releases only. Drafts never count.
 - `newer` is true when `newest` comes after `current`. It is null for a build that is not a release, such as one built from source, whose version cannot be ordered against the releases, and before the first good check.
 - `checked_at` is when the last good check was made. `error` is the message of the last check, when it failed, and null once one succeeds. The last good answer is kept beside it, in memory: after a restart, everything is null until the first check.
-- The update itself is `deploy/install.sh` (D46). The server never replaces its own binary.
+- `install` says how the server was installed, so that a client says how to update it: `service`, the systemd service of `deploy/install.sh`, updated by running the script again (D46); or `container`, Runnel's image, updated by starting the container again from the newer image (D57). It is `RUNNEL_INSTALL` (`02-architecture.md`, section 6), which the image sets, and it is given whether the check is on or off. The server never replaces its own binary.
 - It is not in `GET /server` (3.1), which needs no sign-in: how far behind a server is, is for its admins.
 
 ## 9. Status and error codes
