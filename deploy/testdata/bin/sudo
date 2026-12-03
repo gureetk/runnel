@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stand-in for sudo, for deploy/install_test.go: it notes the command and
+# runs it as the test's own user.
+set -euo pipefail
+printf 'sudo %s\n' "$*" >>"${RUNNEL_INSTALL_ROOT:?}/.standin/calls"
+exec "$@"

@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stand-in for getent, for deploy/install_test.go: the groups and users
+# are the lines of two files the test writes.
+set -euo pipefail
+state=${RUNNEL_INSTALL_ROOT:?}/.standin
+case $1 in
+  group) file=$state/groups ;;
+  passwd) file=$state/users ;;
+  *) exit 1 ;;
+esac
+grep -qx "$2" "$file" 2>/dev/null || exit 2
+echo "$2:x:999:"
