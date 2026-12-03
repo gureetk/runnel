@@ -9,7 +9,8 @@
   import PersonMenu from './PersonMenu.svelte'
   import Snackbar from './Snackbar.svelte'
   import CardMenu from './CardMenu.svelte'
-  import { home, library as libraryShape, list, search, settings } from '../lib/icons.ts'
+  import { home, library as libraryShape, list, search, server as serverIcon, settings } from '../lib/icons.ts'
+  import { session } from '../lib/session.svelte.ts'
   import { kindIcon } from '../lib/words.ts'
   import { libraries } from '../lib/libraries.svelte.ts'
   import { connection } from '../lib/connection.svelte.ts'
@@ -22,9 +23,11 @@
 
   // At most five libraries by name, fewer in a short window; beyond that one
   // Libraries item (WB2). The rest of the rail takes 552 px: the icon, Home,
-  // My list, Search, Settings and the avatar.
+  // My list, Search, Settings and the avatar; and 64 more for an admin's
+  // Server item.
   let height = $state(innerHeight)
-  const fit = $derived(Math.max(1, Math.min(5, Math.floor((height - 552) / 64))))
+  const admin = $derived(!!session.current?.is_admin)
+  const fit = $derived(Math.max(1, Math.min(5, Math.floor((height - 552 - (admin ? 64 : 0)) / 64))))
   const byName = $derived(libraries.list.length <= fit)
 
   // "/" goes to search from anywhere but a field: the page's own search
@@ -88,6 +91,11 @@
       <a class="item" href="/settings" aria-current={active('/settings') ? 'page' : undefined}>
         <span class="ind"><Icon shape={settings} /></span><span class="t-label-s label">Settings</span>
       </a>
+      {#if admin}
+        <a class="item" href="/server" aria-current={active('/server') ? 'page' : undefined}>
+          <span class="ind"><Icon shape={serverIcon} /></span><span class="t-label-s label">Server</span>
+        </a>
+      {/if}
       <PersonMenu />
     </div>
   </nav>
@@ -98,6 +106,11 @@
       <a class="settings" href="/settings" aria-label="Settings" title="Settings" aria-current={active('/settings') ? 'page' : undefined}>
         <Icon shape={settings} />
       </a>
+      {#if admin}
+        <a class="settings" href="/server" aria-label="Server" title="Server" aria-current={active('/server') ? 'page' : undefined}>
+          <Icon shape={serverIcon} />
+        </a>
+      {/if}
       <PersonMenu up />
     </div>
   </header>

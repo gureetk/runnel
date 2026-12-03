@@ -2,6 +2,8 @@
 // The calls of docs/04-api.md that the web interface makes. Every call goes
 // to the server that served the page, under /api/v1.
 
+import type { Session, Task } from './admin.ts'
+
 export const base = '/api/v1'
 
 // ApiError is an answer that was not a success, in the API's error shape, or
@@ -37,6 +39,17 @@ export interface Device {
   id: string
   name: string
   client: string
+}
+
+// Stats are what GET /admin/stats gives (section 8.7).
+export interface Stats {
+  version: string
+  started_at: number
+  memory: { rss: number }
+  database: { size: number; seq: number }
+  counts: { libraries: number; movies: number; series: number; episodes: number; videos: number; files: number; users: number }
+  limits: { slots: number; warmups: number; child_memory: number }
+  in_use: { slots: number; warmups: number }
 }
 
 // Waiting is a device waiting with a pairing code, as the code's lookup
@@ -373,6 +386,15 @@ export const api = {
   pairing: (token: string, code: string) => call<Waiting>('GET', `/auth/pair/${encodeURIComponent(code)}`, { token }),
   approve: (token: string, code: string, userID?: number) =>
     call<void>('POST', '/auth/pair/approve', { token, body: userID === undefined ? { code } : { code, user_id: userID } }),
+  stats: (token: string) => call<Stats>('GET', '/admin/stats', { token }),
+  sessions: (token: string) => call<{ sessions: Session[] }>('GET', '/admin/sessions', { token }),
+  stopSession: (token: string, id: string) => call<void>('DELETE', `/admin/sessions/${encodeURIComponent(id)}`, { token }),
+  tasks: (token: string) => call<{ work: Task[] }>('GET', '/admin/tasks', { token }),
+  cancelTasks: (token: string, kind: string, library: number | null) =>
+    call<{ count: number }>('POST', '/admin/tasks/cancel', { token, body: { kind, library_id: library } }),
+  retryTasks: (token: string, kind: string, library: number | null) =>
+    call<{ count: number }>('POST', '/admin/tasks/retry', { token, body: { kind, library_id: library } }),
+  scan: (token: string, library?: number) => call<object>('POST', '/admin/scan', { token, body: library === undefined ? {} : { library_id: library } }),
   users: (token: string) => call<{ users: AdminUser[] }>('GET', '/admin/users', { token }),
   myDevices: (token: string) => call<{ devices: MyDevice[] }>('GET', '/auth/me/devices', { token }),
   signOutDevice: (token: string, id: number) => call<void>('DELETE', `/auth/me/devices/${id}`, { token }),
