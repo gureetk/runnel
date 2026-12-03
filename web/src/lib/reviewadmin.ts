@@ -1,0 +1,62 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The words of Review and match (docs/18-web-interface.md, section 5): why
+// an item waits, its pill, a candidate's score and kind, and a line of a
+// series match's preview. Pure, so that it is tested without a browser.
+import type { MatchPreview, ReviewItem } from './api.ts'
+import { n } from './admin.ts'
+
+export const score = (x: number): string => x.toFixed(2)
+
+// why is the line under an item in the list (docs/04-api.md, section 8.4).
+export function why(w: ReviewItem['why']): string {
+  const c = w.candidates ?? 0
+  const some = `${n(c)} ${c === 1 ? 'candidate' : 'candidates'}`
+  switch (w.reason) {
+    case 'no_results':
+      return 'No results'
+    case 'low_score':
+      return `${some}, best ${score(w.best ?? 0)}`
+    case 'too_close':
+      return `${some} too close to tell apart, ${score(w.best ?? 0)} and ${score(w.second ?? 0)}`
+    case 'id_not_found':
+      return 'The id in its name is not at TMDB'
+    case 'unmapped':
+      return `${n(w.files ?? 0)} ${w.files === 1 ? 'file does' : 'files do'} not map to TMDB's episodes`
+    case 'not_searched':
+      return 'Not searched for yet'
+    case 'unnumbered':
+      return 'An episode without a number'
+    default:
+      return w.reason
+  }
+}
+
+export function pill(state: ReviewItem['state']): { label: string; tone: 'error' | 'warn' } {
+  return state === 'unmatched' ? { label: 'Unmatched', tone: 'error' } : { label: 'Not sure', tone: 'warn' }
+}
+
+export const kindName = (type: ReviewItem['type']): string => (type === 'movie' ? 'Film' : type === 'series' ? 'Series' : 'Episode')
+
+// sample is a line of the preview: "File 1 → S1 E1 · The Long Swim",
+// "File 113 → does not map".
+export function sample(s: MatchPreview['samples'][number]): string {
+  if (s.season === null || s.episode === null) return `File ${s.n} → does not map`
+  return `File ${s.n} → S${s.season} E${s.episode}${s.title ? ` · ${s.title}` : ''}`
+}
+
+// mapped is the preview's summary: "112 files, all of them map", "112
+// files: 100 map, 12 do not".
+export function mapped(p: Pick<MatchPreview, 'files' | 'mapped' | 'unmapped'>): string {
+  const files = `${n(p.files)} ${p.files === 1 ? 'file' : 'files'}`
+  if (!p.files) return 'No numbered files'
+  if (!p.unmapped) return `${files}, ${p.files === 1 ? 'and it maps' : 'all of them map'}`
+  return `${files}: ${n(p.mapped)} map, ${n(p.unmapped)} do not`
+}
+
+// offset reads an offset field: a whole number, possibly negative, or
+// nothing for 0. NaN when it is not one.
+export function offset(v: string): number {
+  const t = v.trim()
+  if (!t) return 0
+  return /^-?\d{1,4}$/.test(t) ? Number(t) : NaN
+}

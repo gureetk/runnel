@@ -112,9 +112,10 @@
       first = false
       return
     }
-    // A page that puts the focus in its own search field keeps it there.
+    // A page that puts the focus in its own search field keeps it there, and
+    // so does a part of a page that moves the focus itself (data-keep-focus).
     tick().then(() => {
-      if (document.activeElement?.hasAttribute('data-search')) return
+      if (document.activeElement?.hasAttribute('data-search') || document.activeElement?.closest('[data-keep-focus]')) return
       document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus()
     })
   })

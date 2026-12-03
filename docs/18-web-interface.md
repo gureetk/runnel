@@ -31,7 +31,7 @@ Every page has its own address, so that Back, reload and links work. An address 
 | Libraries | `/server/libraries` | Admins | Built |
 | How names were read | `/server/libraries/{id}/names`, with `show` | Admins | Built |
 | People and devices | `/server/people` | Admins | Built |
-| Review and match | `/server/review`, with `state`; one item `/server/review/{id}` | Admins | Planned |
+| Review and match | `/server/review`, with `state`; one item `/server/review/{id}` | Admins | Built |
 | Import from Jellyfin | `/server/import` | Admins | Planned |
 | Playback | `/server/playback` | Admins | Planned |
 | About | `/server/about` | Admins | Planned |
@@ -39,7 +39,7 @@ Every page has its own address, so that Back, reload and links work. An address 
 - A season or an episode has no page of its own (D30). Its address is its series' page with the season chosen; `/item/{id}` with a season's or an episode's id goes there, leaving no step in the history.
 - An address that no page has shows "Nothing at this address", inside the shell, with a way back to Home.
 - An address that needs someone signed in, opened by a browser that holds no one, goes to sign-in and comes back after it (`next`). One opened by a tab that has chosen no one of several goes to Who's watching first. `/pair` is the one exception: a browser that holds no one signs in on `/pair` itself and stays there. While the server has no person, every address goes to the first run's first step, `/setup`. Once it has one, `/setup` goes to Home, and the first run's later steps are pages for admins, which an admin may open again.
-- Links among the page's own addresses change the page without loading it again; Back and Forward work. After a change of page, the focus is on the new page's heading, so that a screen reader says where the person is, and the browser's title names the page and the server: "Films · Larkspur · Runnel".
+- Links among the page's own addresses change the page without loading it again; Back and Forward work. After a change of page, the focus is on the new page's heading, so that a screen reader says where the person is (where a page moves the focus itself, as Review and match does when it chooses the next item, it stays where the page put it), and the browser's title names the page and the server: "Films · Larkspur · Runnel".
 - The server answers every address under `/` that is not a file of the web interface with the page itself, so that an address typed or reloaded opens the right page. It never does so under `/api/`, `/img/` or `/healthz` (`02-architecture.md`, section 9).
 
 ## 2. States
@@ -82,7 +82,7 @@ Every page of someone signed in sits in it.
 - **Search** is in the rail after the libraries, and in the bottom bar after Libraries. The `/` key, pressed anywhere but in a field, puts the focus in the page's own search field when it has one (Home, a library), and otherwise opens Search.
 - **My list** is in the rail after the libraries, before Search, and in the bottom bar before Search. The rest of the rail takes 552 px of the window's height, and each library by name 64 px more: five need a window 872 px tall.
 - **Server,** for admins only: in the rail after Settings, above the avatar, and under 600 px a round button after Settings in the top bar. It opens Overview. An admin's rail has 64 px less for libraries by name.
-- **The administration pages** sit in a frame of their own inside the shell: a second list beside the rail, 256 px on `surface-1`, with the server's name, "Runnel 0.1.0 · up 6 days", and the pages, the current one marked; under 900 px a menu chip at the top of the content, "Server page", in its place. The list gains each page in the pull request that builds it. The frame and its pages are a script of their own, fetched when an address under `/server` is first opened, not with the first load (`02-architecture.md`, section 9.1); if it cannot be fetched, a banner says so with Try again.
+- **The administration pages** sit in a frame of their own inside the shell: a second list beside the rail, 256 px on `surface-1`, with the server's name, "Runnel 0.1.0 · up 6 days", and the pages, the current one marked, Review and match with how many wait as a badge; under 900 px a menu chip at the top of the content, "Server page", in its place. The list gains each page in the pull request that builds it. The frame and its pages are a script of their own, fetched when an address under `/server` is first opened, not with the first load (`02-architecture.md`, section 9.1); if it cannot be fetched, a banner says so with Try again.
 
 ## 5. The pages
 
@@ -385,6 +385,35 @@ Where it differs from the design, and why:
 
 - **Approve** in the banner opens the pairing with the code empty, not filled in: a code is approved only by someone who reads it on the device's own screen (`04-api.md`, section 3.3), and the list of what waits gives the code to any admin.
 - **Rename** and taking a password away are in the menu, as the API allows them; the design does not draw them.
+
+### Review and match
+
+The films and series that could not be matched, or not surely, and the episodes without a number, for admins, at `/server/review` (`04-api.md`, section 8.4; `06-library-and-metadata.md`, sections 6.2, 6.5 and 6.7).
+
+- **The heading,** a line on what is here, and chips with the counts, "All · 12", "Unmatched · 4", "Not sure · 8", which choose what is listed (`state` in the address).
+- **Two panes.** On the left, 400 px, the list, in the server's order (by library, then title): each item's title and year as its name gave them, its kind and library, why it waits ("No results", "2 candidates, best 0.86", "2 candidates too close to tell apart, 0.90 and 0.90", "3 files do not map to TMDB's episodes", "An episode without a number"), and a pill, Unmatched in `error-c` or Not sure in `warn-c`; the one chosen in `primary-c`. Each is a link, `/server/review/{id}`, with the chips' choice kept. On the right the one chosen: its title, pill, kind, library, why, and its folder or file on the server.
+- **A film or a series:** a search, Title and Year, which starts from what its name gave and asks TMDB at once (an empty Year asks without one); the candidates as cards, best first: the poster from TMDB, the title, the year, the kind and TMDB's id, the original title where it differs, the score, and Match, the best one outlined in `primary` with a primary Match. Under them, "Match by TMDB id", a dialog of one field, and "Leave it unmatched".
+- **Matching a series** opens a dialog, 600 px: the series chosen (its poster, title, year, TMDB's id, and how its files map) with Change; "How its files are numbered", chips As the names say (the default), By season, One running count; Season offset and Episode offset; a preview of how the files would map ("File 1 → S1 E1 · The Long Swim", "File 113 → does not map"), asked again a moment after each change, before anything is saved (`?dry_run=1`); "A match is kept by folder: rescans never undo it, and nothing overwrites it."; Cancel and Match.
+- **An episode without a number:** what it is, that it plays in its series after the numbered episodes, and Leave it as it is, with Open the series.
+- **Matched, left unmatched, or left as it is,** the item leaves the list at once, the counts follow, the snackbar says so with Undo, which forgets the match and puts the item back on the list, and the next item is chosen with the focus on it in the list.
+- **"Match it"** on an item's page opens it here.
+- **Under 900 px** one pane at a time: the list, then the item chosen alone, with "All waiting" back to the list and the focus on its title.
+
+| State | What the page shows |
+|---|---|
+| Nothing to review | "Nothing to review", "Every film and series is matched, and every episode has a number or was left as it is." |
+| Nothing chosen | "Choose one on the left to match it." |
+| An item that is not waiting | "This item is not waiting for review: it is matched, or it was left as it is.", with Open it |
+| TMDB found nothing | "TMDB found nothing for this. Search with other words, or match it by its TMDB id." |
+| No metadata key, or TMDB cannot be asked | An error banner that says which |
+| A TMDB id with no film or series | Said in the item, or in the series dialog's preview |
+| The review list could not be read | A warning banner with Try again |
+
+Where it differs from the design, and why:
+
+- **How its files are numbered** has a third chip, As the names say, the default: a match then leaves the numbering as the build reads it (`06-library-and-metadata.md`, section 5), and By season stops a series from ever being read as a running count.
+- **Why** says what the server gives; the design's "numbered 1–112 in one run" is not among its reasons.
+- **An episode without a number** is on the list, as the server lists it (D51), with its own pane; the design does not draw it.
 
 ### Pages for admins, nothing at an address
 
