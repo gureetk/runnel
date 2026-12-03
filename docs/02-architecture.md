@@ -249,7 +249,7 @@ The web interface is the server's own page (`18-web-interface.md`). `internal/we
 
 ## 11. Running it
 
-The systemd unit is `deploy/runnel.service`. It says, in its comments, how to install it. `systemd-analyze verify` accepts it. From stage 5, `deploy/install.sh` installs a release that way, updates it and removes it (D46). The server never replaces its own binary (D47).
+The systemd unit is `deploy/runnel.service`. It says, in its comments, how to install it. `systemd-analyze verify` accepts it. From stage 5, `deploy/install.sh` installs a release that way, updates it and removes it (D46; section 11.1). The server never replaces its own binary (D47).
 
 ```ini
 [Unit]
@@ -285,6 +285,41 @@ WantedBy=multi-user.target
 - In a container: mount the media read-only, mount the data directory, pass `/dev/dri/renderD128` through, and add the render group. Apps find the server by themselves only when the container uses the host's network. Otherwise its address is typed.
 - It can run beside Jellyfin on the same files for as long as wanted. It listens on its own port and writes nothing they share.
 
+### 11.1 The install script
+
+`deploy/install.sh` (D46) installs a release as the unit's comments describe, updates it, and removes it. Each release carries it beside the binary, the unit and `SHA256SUMS`, which lists it too (section 12). It is a bash script for any distribution with systemd that the static build runs on. Run as root, or as someone who may use `sudo`, which it calls for each step that needs root.
+
+```sh
+bash install.sh                  # install the newest release, or update to it
+bash install.sh --tag v0.4.0     # that release
+bash install.sh --source [REF]   # build REF from the repository instead (main by default)
+bash install.sh --fresh          # move the data directory aside first, then install
+bash install.sh --remove         # stop the service and remove what the script installed
+```
+
+`--ffprobe PATH` names the ffprobe to use, with the ffmpeg beside it; without it the script keeps the one it set before, or finds one on `PATH`. `--yes` answers its questions, for `--fresh` and `--remove`.
+
+- **The newest release** is chosen as the update check chooses it (section 12.1), from `GET https://api.github.com/repos/gureetk/runnel/releases?per_page=100`: drafts left out, pre-releases counted, ordered by Semantic Versioning's precedence. Files come from `https://github.com/gureetk/runnel/releases/download/<tag>/`. `RUNNEL_RELEASES` and `RUNNEL_DOWNLOADS` name other addresses for these two, for the script's tests and for a mirror.
+- **What it checks before it writes anything.** That it runs on Linux under systemd (`/run/systemd/system` is there). For a release: that the machine is `x86_64`, the one build there is, and that `curl` and `sha256sum` are there; that the tag exists; that the binary, the unit and `SHA256SUMS` download, and that the first two match `SHA256SUMS`. For `--source`: `git`, Go of `go.mod`'s version or newer, a C compiler, and Node with npm for the web interface (without them it builds a binary without the web interface and says so). Then for both: that the new binary runs on this machine and gives the version expected (`runnel version`); and that no other program listens on the server's port, 8610 or the one a drop-in sets with `RUNNEL_LISTEN`, unless it is Runnel's own service. A check that fails stops the script with the reason, and nothing is changed.
+- **What it writes.** The system user and group `runnel`, when they are not there. The binary, `/usr/local/bin/runnel`. The unit, `/etc/systemd/system/runnel.service`, from the release. Two drop-ins of its own in `runnel.service.d/`: `install-ffmpeg.conf`, the ffprobe and ffmpeg found, and `install-groups.conf`, which empties `SupplementaryGroups` where the `render` or the `video` group is missing, since the unit needs both. Other drop-ins, which an admin writes, it reads and never changes. The data directory is made by systemd (`StateDirectory`), as for any start of the unit.
+- **How it updates a running service.** The new binary is written beside the old one and renamed over it, so the running server keeps the file it started from. The unit and its two drop-ins are replaced, systemd reloads them, and the service restarts: the old server stops as on any SIGTERM (section 5), and the new one migrates the database when its schema is older, copying it first into `backup/` when a migration rebuilds tables (`03-data-model.md`, section 7). The data directory is kept. The script waits up to 30 seconds for `GET /api/v1/server` on `127.0.0.1` to give the new version, then says "Runnel is updated from v0.4.0 to v0.4.1, and running." If the new server does not start, it shows the service's status and its last log lines and stops there. It does not put the old binary back, since the new one may have migrated the database; the release before stays on GitHub, and `backup/` holds the copy.
+- **The first install** also enables the service at boot (`systemctl enable --now`), as the unit's comments do. An update leaves that as it was, and starts a service that was stopped.
+- **What it never touches.** The media, and any folder a library names. The data directory, except that `--fresh` moves it aside to `/var/lib/runnel.old-<YYYYMMDD-HHMMSS>`; the script never deletes it. Drop-ins it did not write. Other services, the firewall, and any file not named above. It sends nothing of the server's to GitHub: the requests are curl's, for a list and for files.
+- **Removing.** `--remove` asks first, then stops and disables the service and removes the binary, the unit, its two drop-ins (and the drop-in folder when it is left empty) and the user `runnel`. It keeps the data directory, and says where it is and how to delete it.
+- **From source.** `--source REF` clones the repository into `~/.cache/runnel-src`, or fetches into it, checks out the branch, tag or commit, builds the web interface and then the binary as section 12 does, with `git describe --tags` as the version, and installs it with the repository's unit. Nothing is downloaded from a release.
+- **Tested without a real systemd.** `deploy/install_test.go` runs the script with `RUNNEL_INSTALL_ROOT`, a folder the paths above are made under, which only tests set. On `PATH` it puts stand-ins for `systemctl`, `useradd`, `userdel`, `getent`, `id`, `sudo` and `runuser` that keep their state in that folder. The stand-in for `systemctl` starts the installed binary for real, with the data directory under the folder and a port of the test's. A stand-in for GitHub serves two releases built by the test, `v0.4.0` and `v0.4.1`. The tests cover:
+  - a first install;
+  - an update to the newest by the same command, with a person made before it still there after;
+  - a download that does not match `SHA256SUMS`, which changes nothing;
+  - another program on the port;
+  - no systemd;
+  - `--fresh`;
+  - `--remove`, which asks and keeps the data;
+  - an admin's own drop-in, left as it was;
+  - every file outside what the script writes, unchanged.
+
+  A real systemd, `--source` and `x86_64` downloads from GitHub are run on a machine with systemd for exit criterion 6.
+
 ## 12. Building and releasing
 
 - `CGO_ENABLED=1 go build -tags sqlite_fts5 -trimpath -ldflags "-s -w -X main.version=<tag>" ./cmd/runnel`
@@ -294,7 +329,7 @@ WantedBy=multi-user.target
 - CI builds the web interface before the Go steps, on every pull request: `npm ci --ignore-scripts`, `npm run check` (types, accessibility warnings, licence lines, and no text put in as HTML), `npm test`, `npm run build` and `npm run size`. So its tests and its binary carry the web interface. The release workflow does the same before it tests and builds the release. `actions/setup-node` reads the Node version from `web/.node-version` (checked in its documentation at version 7, 29 November 2026).
 - The web interface adds about 200 KiB to the binary: 171 KiB of embedded files in the spike, most of it the PNG icons and the typeface.
 - **A development build that talks to a stand-in for TMDB.** TMDB's addresses are fixed in the code, and no setting, variable or call changes them, so a release only ever talks to TMDB. To check what needs metadata without a real key, such as the web interface's first run, its key step and its review pages, a development build names a stand-in when it is linked: `go build -tags sqlite_fts5 -ldflags "-X main.providerStandIn=http://127.0.0.1:18900" ./cmd/runnel`. The address is an `http` or `https` origin with no path. The build then asks the stand-in for the API under `/3` and for pictures under `/t/p/`, as TMDB has them, gives the stand-in's posters to a match by hand, and lets the web interface load pictures from that host in place of TMDB's (section 10). It says so in its log at start, at warning level, and in a second line of `runnel version`. The stand-in is whatever answers in TMDB's shape: the tests' own, `internal/meta/tmdb/standin`, serves a test, and a check runs one of its own. The linker sets such a variable only when it is declared without an initializer or with a constant string (`go doc cmd/link`, Go 1.24.7, checked 29 November 2026), and the release workflow passes only `main.version`.
-- Releases are tags. Pushing a tag `v…` runs `.github/workflows/release.yml`. It runs the tests and builds `linux/amd64` linked statically against musl, so that the binary runs whatever C library the distribution has: `CC=musl-gcc`, with `-linkmode external -extldflags -static` added to `-ldflags`. It starts the binary once and checks that `GET /server` gives the tag as the version. Then it attaches `runnel-linux-amd64`, the unit and `SHA256SUMS` to a GitHub release. A tag with a suffix, such as `v0.1.0-rc.1`, is published as a pre-release. A pull request that changes the workflow runs all of it except the publishing. From stage 5 a release also carries `deploy/install.sh` (D46).
+- Releases are tags. Pushing a tag `v…` runs `.github/workflows/release.yml`. It runs the tests and builds `linux/amd64` linked statically against musl, so that the binary runs whatever C library the distribution has: `CC=musl-gcc`, with `-linkmode external -extldflags -static` added to `-ldflags`. It starts the binary once and checks that `GET /server` gives the tag as the version. Then it attaches `runnel-linux-amd64`, the unit and `SHA256SUMS` to a GitHub release. A tag with a suffix, such as `v0.1.0-rc.1`, is published as a pre-release. A pull request that changes the workflow runs all of it except the publishing. From stage 5 a release also carries `deploy/install.sh` as `install.sh`, listed in `SHA256SUMS` (D46; section 11.1).
 - In the sandbox the static build is the lighter one. Idle after the first index and probe of 3,166 generated files, it held 14.5 MB against 17.8 MB for the dynamic build, with peaks of 18.1 MB and 20.9 MB (20 November 2026). The whole test suite passes built that way.
 
 ### 12.1 The update check
