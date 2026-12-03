@@ -131,6 +131,35 @@ export interface NewLibrary {
   kind: Library['kind']
   profile: 'default' | 'anime'
   roots: string[]
+  new_on_home?: boolean
+}
+
+// LibraryChange is what PATCH /admin/libraries/{id} takes: any of it.
+export interface LibraryChange {
+  name?: string
+  kind?: Library['kind']
+  profile?: 'default' | 'anime'
+  new_on_home?: boolean
+  add_roots?: string[]
+  remove_roots?: number[]
+}
+
+// ParseReport is how a library's files' names were read (section 8.2).
+export interface ParseReport {
+  libraries: { id: number; name: string; kind: Library['kind']; files: number; counts: Record<string, number>; noted: number; unreadable: number }[]
+  files: {
+    file_id: number
+    library_id: number
+    path: string
+    class: string
+    title?: string
+    year?: number | null
+    season?: number | null
+    episode?: number | null
+    episode_end?: number | null
+    note?: string
+  }[]
+  unreadable: { file_id: number; library_id: number; path: string; error: string }[]
 }
 
 // Folders are the folders inside one on the server (section 8.2).
@@ -409,6 +438,11 @@ export const api = {
     call<SignedIn>('POST', '/setup', { body: { code, name, password, device } }),
   adminLibraries: (token: string) => call<{ libraries: AdminLibrary[] }>('GET', '/admin/libraries', { token }),
   addLibrary: (token: string, l: NewLibrary) => call<AdminLibrary>('POST', '/admin/libraries', { token, body: l }),
+  changeLibrary: (token: string, id: number, c: LibraryChange) => call<AdminLibrary>('PATCH', `/admin/libraries/${id}`, { token, body: c }),
+  removeLibrary: (token: string, id: number) => call<void>('DELETE', `/admin/libraries/${id}`, { token }),
+  refreshLibrary: (token: string, id: number) => call<object>('POST', `/admin/libraries/${id}/refresh`, { token }),
+  parseReport: (token: string, library: number, show: { class?: string; noted?: boolean }) =>
+    call<ParseReport>('GET', '/admin/parse-report', { token, query: { library: String(library), class: show.class, noted: show.noted ? '1' : undefined } }),
   folders: (token: string, path?: string) => call<Folders>('GET', '/admin/fs', { token, query: { path } }),
   settings: (token: string) => call<Settings>('GET', '/admin/settings', { token }),
   changeSettings: (token: string, change: SettingsChange) => call<Settings>('PATCH', '/admin/settings', { token, body: change }),

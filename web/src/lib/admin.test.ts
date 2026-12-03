@@ -30,3 +30,38 @@ test('how a playback is played', () => {
   assert.deepEqual(how({ transcode: null }), { label: 'Played as it is', tone: 'ok' })
   assert.equal(how({ transcode: { state: 'streaming', v: 'hevc', depth: 10, encoder: 'hevc_vaapi', memory: 1 } }).label, 'Re-encoded · HEVC 10-bit')
 })
+
+test('a library as an admin reads it', async () => {
+  const { items, lastScan, state, removing, readAs, showQuery, className } = await import('./libraryadmin.ts')
+  const now = 1_800_000_000_000
+  const scan = (at: number, added = 0, changed = 0, removed = 0, error: string | null = null) => ({ at, ms: 10, added, changed, removed, error })
+  assert.equal(items({ kind: 'movies', items: 1284 }), '1,284 films')
+  assert.equal(items({ kind: 'shows', items: 1 }), '1 series')
+  assert.equal(items({ kind: 'mixed', items: 41 }), '41 films and series')
+  assert.deepEqual(lastScan({ roots: [] }, now), { when: 'Not yet', found: '', error: false })
+  const root = (last_scan: ReturnType<typeof scan> | null, available = true) => ({ id: 1, path: '/m', available, last_scan })
+  assert.deepEqual(lastScan({ roots: [root(scan(now - 120_000))] }, now), { when: '2 min ago', found: 'No changes', error: false })
+  assert.deepEqual(lastScan({ roots: [root(scan(now - 30_000, 2, 0, 1)), root(scan(now - 9_000_000, 5))] }, now), {
+    when: 'Just now',
+    found: '2 files added, 1 file removed',
+    error: false,
+  })
+  assert.equal(lastScan({ roots: [root(scan(now - 30_000, 0, 0, 0, 'the folder is not there'))] }, now).error, true)
+  assert.deepEqual(state({ scan: { state: 'probing', done: 62, total: 100 }, roots: [root(null)] }), { label: 'Scanning 62%', tone: 'busy' })
+  assert.deepEqual(state({ scan: { state: 'failed' }, roots: [root(null, false)] }), { label: 'Folder away', tone: 'warn' })
+  assert.deepEqual(state({ scan: { state: 'failed' }, roots: [root(null)] }), { label: 'Failed', tone: 'error' })
+  assert.deepEqual(state({ scan: { state: 'idle' }, roots: [root(null)] }), { label: 'Idle', tone: 'plain' })
+  assert.equal(removing({ kind: 'shows', items: 41 }), "Its 41 series and everyone's progress in them are removed from Runnel. The files stay on disk.")
+  const f = { file_id: 1, library_id: 1, path: 'a', title: 'Salt Road', year: 2010, season: 1, episode: 7 }
+  assert.equal(readAs({ ...f, class: 'guess' }), 'Salt Road (2010) S01E07')
+  assert.equal(readAs({ ...f, class: 'explicit', episode_end: 8 }), 'Salt Road (2010) S01E07-E08')
+  assert.equal(readAs({ ...f, class: 'unnumbered', episode: null }), 'Salt Road (2010) S01, no episode number')
+  assert.equal(readAs({ ...f, class: 'none' }), 'No item')
+  assert.equal(readAs({ ...f, class: 'explicit', season: null, episode: null }), 'Salt Road (2010)')
+  assert.deepEqual(showQuery(''), {})
+  assert.deepEqual(showQuery('noted'), { noted: true })
+  assert.deepEqual(showQuery('all'), { class: 'all' })
+  assert.deepEqual(showQuery('dash'), { class: 'dash' })
+  assert.deepEqual(showQuery('nonsense'), {})
+  assert.equal(className('anchored'), 'After the title')
+})

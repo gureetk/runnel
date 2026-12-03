@@ -11,17 +11,22 @@
   import MenuChip from '../../components/MenuChip.svelte'
   import NotFound from '../NotFound.svelte'
   import Overview from './Overview.svelte'
+  import Libraries from './Libraries.svelte'
+  import Names from './Names.svelte'
   import { api, type Stats } from '../../lib/api.ts'
   import { adminPages, uptime } from '../../lib/admin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { server } from '../../lib/server.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
-  import { stats as statsIcon } from '../../lib/icons.ts'
+  import { library as libraryIcon, stats as statsIcon } from '../../lib/icons.ts'
 
   let { section, rest }: { section: string; rest: string[] } = $props()
 
-  const icons = { '': statsIcon } as const
-  const page = $derived(adminPages.find((p) => p.key === section && !rest.length))
+  const icons = { '': statsIcon, libraries: libraryIcon } as const
+  // A page of the list, or under one: How names were read is
+  // /server/libraries/{id}/names, under Libraries.
+  const names = $derived(section === 'libraries' && rest.length === 2 && /^[1-9][0-9]*$/.test(rest[0]) && rest[1] === 'names' ? Number(rest[0]) : 0)
+  const page = $derived(adminPages.find((p) => p.key === section && (!rest.length || names)))
 
   // The server's numbers, for the list's line and for Overview, every 5 s
   // while a page of it is open.
@@ -42,6 +47,7 @@
   // address.
   $effect(() => {
     void section
+    void names
     if (here.moved) tick().then(() => document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus())
   })
 
@@ -78,7 +84,13 @@
     {#if !page}
       <NotFound />
     {:else}
-      <Overview {stats} />
+      {#if names}
+        {#key names}<Names id={names} />{/key}
+      {:else if page.key === 'libraries'}
+        <Libraries />
+      {:else}
+        <Overview {stats} />
+      {/if}
     {/if}
   </div>
 </div>

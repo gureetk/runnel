@@ -72,11 +72,16 @@
   h2 {
     margin: 0;
   }
+  /* A tall body scrolls between the title and the actions, with room for
+     focus rings at its edges. */
   .body {
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
     min-height: 0;
+    overflow: auto;
+    padding: 4px;
+    margin: -4px;
   }
   .actions {
     display: flex;

@@ -28,8 +28,8 @@ Every page has its own address, so that Back, reload and links work. An address 
 | Let a device sign in | `/settings/pair`, with `code` | Everyone signed in | Built |
 | Approve a pairing code | `/pair`, with `code` | Anyone; approving needs a sign-in | Built: outside the shell; a browser that holds no one signs in on this address |
 | Overview | `/server` | Admins | Built |
-| Libraries | `/server/libraries` | Admins | Planned |
-| How names were read | `/server/libraries/{id}/names` | Admins | Planned |
+| Libraries | `/server/libraries` | Admins | Built |
+| How names were read | `/server/libraries/{id}/names`, with `show` | Admins | Built |
 | People and devices | `/server/people` | Admins | Planned |
 | Review and match | `/server/review`, with `state`; one item `/server/review/{id}` | Admins | Planned |
 | Import from Jellyfin | `/server/import` | Admins | Planned |
@@ -63,7 +63,7 @@ Every page tells the truth about what it can and cannot do (`10-clients.md`, sec
 - **Brand files,** as the brand's own script makes them, unchanged: the favicon as SVG and ICO, the Apple touch icon, the manifest with its three PNG icons in `web/public/`, which are served at fixed addresses; and in `web/src/brand/` the lockup in both colourways, which sign-in shows at 40 px, the one for the colourway in use.
 - **Icons** (`web/src/lib/icons.ts`): the design system's, as data, each the same as the design's own file (checked by its SHA-256 when it was brought in), drawn inline in the colour of the text around them. Only those the pages use are there. The play glyph on a main action is not a stroke icon: it is the brand's island, filled, from the simple icon's own path. A library's icon says its kind: films and shows have their own; a mixed library has the libraries icon, and a home-videos library the folder icon, which the design does not draw for a library.
 - **Components** (`web/src/components/`) are built from the design system's: sizes and states from it, written as each page needs them. So far: the button (primary, tonal, text, danger; disabled; busy with a ring and what is happening), the round icon button (standard or tonal, its label for screen readers and as a tooltip), the outlined text field (its label in the border; focused, in error with what is wrong under it, disabled), the icon, the avatar (a person's initial on their colour, the same on every device), the banner (warning or error, with at most one action), the empty state (the one-colour mark, a title, a sentence, at most one action), filter chips for one choice of a few (a radio group to the keyboard), the switch (a whole row that turns it, with a line under its label), the data table (on `surface-1`; under 600 px each row a block, each cell with its column's name), the status pill, the progress bar, a row that opens a page, a tile that opens a library or a folder of home videos, the folder browser, what a library holds, the person menu, the shell, and the first run's frame with its steps. For settings: a block of rows under a heading with a note, a row with a value or a button at its end, and a row that opens a menu of one choice. For pairing: the code's six boxes, below. For browsing: the card (poster or wide, below), the hero card, the row, the search field, a filter chip that is on or off, a filter chip with a menu of one choice, and the letter column. For items: the backdrop with Back on it, the info chips, File details, the person card (a 3:4 photo, or the person icon on `surface-3`, the name and the character or job), the episode item, the dialog, the menu and the snackbar, below.
-- **The dialog** is the browser's own modal dialog (`<dialog>` opened with `showModal()`): 480 px, File details 560, on `surface-3` over the scrim, its title, what it asks or shows, and its actions at the foot, Cancel before the action. The page behind it cannot be reached; Escape closes it, and the focus goes back to what opened it.
+- **The dialog** is the browser's own modal dialog (`<dialog>` opened with `showModal()`): 480 px, File details and a library's 560, on `surface-3` over the scrim, its title, what it asks or shows, and its actions at the foot, Cancel before the action. A body taller than the window scrolls between the title and the actions. The page behind it cannot be reached; Escape closes it, and the focus goes back to what opened it.
 - **The menu** opens at a point, on its first item: the arrows, Home and End move; Enter chooses; Escape and Tab close it, and Escape puts the focus back where it was. An action not built yet, such as Play, is in it and says so to a screen reader (`aria-disabled`), as on the pages.
 - **The snackbar** says what an action did, at the foot of the page in the middle (above the bottom bar under 600 px), on `inverse`, with at most one action, such as Undo. It stays 4 s, and longer while the pointer or the focus is on it; a screen reader reads it as it appears (`role="status"`).
 - **A card's menu:** a right click on a card, or the Menu key or Shift+F10 while it has the focus, opens a menu of what can be done with the item without opening it: Resume or Play and Play from the beginning (disabled until the web player, A12), Mark as played or unplayed, Add to My list or Remove from My list, File details, and on an episode Go to series. On a series or a collection, Mark as played asks first. A mark from a menu shows at once on every card of the item on the page.
@@ -321,7 +321,45 @@ Where it differs from the design, and why:
 - **The memory meter** is against 35 MB, the budget under load in `02-architecture.md`, section 8, rather than the 30 MB the design shows: the document's budget is the one the server is held to.
 - **Stop** is only on a playback the server re-encodes, as above.
 - **A scan** is shown in Background work, though it is not a task: it is the work an admin is most likely to wait for.
-- **The second list** holds Overview alone until the other pages are built; Review and match's badge comes with that page.
+- **The second list** holds the pages built so far; Review and match's badge comes with that page.
+
+### Libraries
+
+Every library, for admins, at `/server/libraries` (`04-api.md`, section 8.2), read again every 5 s while it is open.
+
+- **The heading,** with "Add a library" (primary) at its end.
+- **A table,** one row a library, in the server's order: its name, its kind and how many items it holds ("Shows · 41 series", "Films and shows, as anime · 13 films and series"); its folders, one a line, a folder that is away marked so; its last scan, when ("2 min ago") and what it found, in files ("2 files added", "No changes"), or the error of a scan that failed; its state as a pill: Idle, Scanning (with how far, "Scanning 62%", while it reads what it found), Folder away, or Failed; then Scan, and More, a menu of Edit, How names were read, Refresh all details (not on a home-videos library, which looks nothing up) and Remove library. A note under it: folders are watched, so a scan is needed only after changes made while the server was off; a folder that is away keeps its items, shown as away until it is back.
+- **Add a library** and **Edit** open one dialog, 560 px: Name; what it holds, as in the first run (the name follows the kind until it is typed); "New items on Home", the switch of D56, whose line says where what is added shows; "Folders in this library", each with a button to take it out; the folder browser, with "Add this folder"; and Cancel with "Add library" or "Save". Editing, only the library's own kind and, for films or shows, Mixed can be chosen (D49), and choosing Mixed says that saving reads its folders again and cannot be undone. Taking out a folder says that what was built from it goes, with everyone's progress in it, and the files stay. A name that is taken, no folder, and a folder that is, holds or lies inside another library's are said in the dialog, which stays open. Saved, a snackbar says so, and the navigation's libraries follow.
+- **Scan** scans that library (`POST /admin/scan`), and **Refresh all details** fetches its details again (`POST /admin/libraries/{id}/refresh`), each saying so in the snackbar; without a metadata key the snackbar says there is none.
+- **Remove library** asks first, in danger: "Remove Anime?", "Its 41 series and everyone's progress in them are removed from Runnel. The files stay on disk."
+
+| State | What the page shows |
+|---|---|
+| No library | "There are no libraries yet", and what a library is, under the heading with Add a library |
+| The libraries could not be read | A warning banner with Try again, and what was on screen stays |
+| A library removed meanwhile | Its edit says so; its removal says it was removed already |
+
+Where it differs from the design, and why:
+
+- **What it holds** has four kinds, as the first run does (A1), not the design's three: shows matched as anime is the Match as anime switch, and the switch of D56 is new.
+- **The last scan** counts files, as the server does, not episodes.
+- **How names were read** is in More: the design has no page for it.
+
+### How names were read
+
+How the names of a library's files were read (`04-api.md`, section 8.2, the parse report; `06-library-and-metadata.md`, section 4), so that `runnel report` needs no shell. At `/server/libraries/{id}/names`, opened from a library's More.
+
+- **The heading,** with Libraries (back) above it and the library's name, kind and files under it.
+- **By how they were read:** a count for each way a name can be read, each with what it means: Plain ("A season and an episode, or a year, in the name"), After the title, After a dash, Guessed, No number, No title ("Nothing left to name it by: it makes no item"), then With a note and Unreadable (ffprobe could not read the file).
+- **Files:** a table of each file's path in the library, what it was read as ("Salt Road (2010) S01E07", "No item"), how, as a pill (Guessed and No number in `warn`, No title in `error`), and its note. A menu chip, Show, chooses what is listed, in the address (`show`): To look at, which is what the report lists by default (guessed, without a number, without a title, and with a note), With a note, Every file, or one way. 500 rows are drawn at first, with Show more.
+- **Unreadable:** each file ffprobe could not read, with what it said.
+
+| State | What the page shows |
+|---|---|
+| Nothing to look at | "Nothing to look at: no name was guessed, left without a number or without a title, and none has a note." |
+| No file of the way chosen | "No file here." |
+| A library that is not there | "There is no library with this address. It may have been removed." |
+| It could not be loaded | A warning banner with Try again |
 
 ### Pages for admins, nothing at an address
 

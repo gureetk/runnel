@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- What a library holds: four kinds as chips, a line on what the chosen one
      means, and for shows and mixed libraries the switch to match as anime
-     (docs/18-web-interface.md, section 5). -->
+     (docs/18-web-interface.md, section 5). Editing a library (from), only
+     its own kind and, for films or shows, Mixed can be chosen (D49). -->
 <script lang="ts">
   import ChoiceChips from './ChoiceChips.svelte'
   import Switch from './Switch.svelte'
@@ -13,15 +14,21 @@
     kind = $bindable(),
     anime = $bindable(false),
     animeFiles,
+    from,
     onchange,
-  }: { kind: Kind; anime?: boolean; animeFiles: boolean; onchange?: (kind: Kind, before: Kind) => void } = $props()
+  }: { kind: Kind; anime?: boolean; animeFiles: boolean; from?: Kind; onchange?: (kind: Kind, before: Kind) => void } = $props()
 
-  const kinds = [
-    { value: 'movies', label: 'Films' },
-    { value: 'shows', label: 'Shows' },
-    { value: 'mixed', label: 'Mixed' },
-    { value: 'videos', label: 'Home videos' },
-  ] as const
+  const allowed = (k: Kind) => !from || k === from || (k === 'mixed' && (from === 'movies' || from === 'shows'))
+  const kinds = $derived(
+    (
+      [
+        { value: 'movies', label: 'Films' },
+        { value: 'shows', label: 'Shows' },
+        { value: 'mixed', label: 'Mixed' },
+        { value: 'videos', label: 'Home videos' },
+      ] as const
+    ).map((k) => ({ ...k, disabled: !allowed(k.value) })),
+  )
 
   const lines: Record<Kind, string> = {
     movies: 'Each film is a folder of its own, or a file.',
@@ -36,7 +43,9 @@
 <div class="kind">
   <span class="t-label-l" aria-hidden="true">What it holds</span>
   <ChoiceChips label="What it holds" options={kinds} bind:value={kind} {onchange} />
-  <p class="t-body-m ink2">{lines[kind]}</p>
+  <p class="t-body-m ink2">
+    {from && kind !== from ? 'Saved, its folders are read again, each as a film or a series. It cannot be undone.' : lines[kind]}
+  </p>
   {#if matched}
     <Switch label="Match as anime" bind:on={anime}>
       {animeFiles
