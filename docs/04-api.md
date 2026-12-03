@@ -306,7 +306,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
 {
   "product": "runnel",
   "name": "Upstairs",
-  "version": "0.1.0",
+  "version": "v0.4.0",
   "instance_id": "b6c1f0a2-5d3e-4c8a-9a51-2e7f6d1c0b34",
   "setup_done": true,
   "api": {"version": 1, "features": ["pairing", "changes", "prepare", "sidecar", "list", "collections", "credits", "browser"]},
@@ -315,6 +315,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
 ```
 
 - `product` is always `runnel`. It is how a client knows that what answered is a Runnel server.
+- `version` is a release's tag, such as `v0.4.0` or `v0.4.0-rc.1`, and `dev` for a build from source (`02-architecture.md`, section 12).
 - `name` is the server's name, which an admin sets (8.1). Until one is set it is the machine's host name. Clients show it where a server is chosen and on the server chip.
 - `setup_done` is false while no person exists. The web interface then opens the first run (3.4).
 - `transcode` is what the server found it can encode when it last checked (see `05-playback.md`, section 8). A client asks only for what is listed. A server that can encode nothing answers `{"hw": "none", "video": [], "depth10": [], "slots": 0}`.
@@ -1067,7 +1068,7 @@ A target that has no row, such as AV1, is one this version of the server does no
 
 ```json
 {
-  "version": "0.1.0",
+  "version": "v0.4.0",
   "started_at": 1794700000000,
   "memory": {"rss": 25165824},
   "database": {"size": 10066329, "seq": 1259},
@@ -1103,11 +1104,12 @@ From stage 5 (D47). `GET /admin/update`:
  "url": "https://github.com/gureetk/runnel/releases/tag/v0.6.0", "checked_at": 1795200000000, "error": null}
 ```
 
-- The server asks GitHub for the list of releases a few minutes after it starts, then once a day. The request sends nothing about the server or its library, not even its version.
+- The server asks GitHub for the list of releases five minutes after it starts, then once a day, and an hour after a failed check. The request sends nothing about the server or its library, not even its version (`02-architecture.md`, section 12.1).
+- `current` is the server's version, as `GET /server` gives it. `newest` is the newest release that counts, by Semantic Versioning's order, and `url` its page on GitHub; both are null before the first good check, and when the list holds none that counts.
 - `check` is false when the environment sets `RUNNEL_UPDATE_CHECK=off` (`02-architecture.md`, section 6). Then nothing is asked, and `newest`, `newer`, `url`, `checked_at` and `error` are null.
 - On a pre-release, `newest` counts pre-releases too. On a release, it counts releases only.
-- `newer` is null for a build that is not a release, such as one built from source, whose version cannot be ordered against the releases.
-- `error` is the message of the last check that failed. The last good answer is kept.
+- `newer` is true when `newest` comes after `current`. It is null for a build that is not a release, such as one built from source, whose version cannot be ordered against the releases, and before the first good check.
+- `checked_at` is when the last good check was made. `error` is the message of the last check, when it failed, and null once one succeeds. The last good answer is kept beside it, in memory: after a restart, everything is null until the first check.
 - The update itself is `deploy/install.sh` (D46). The server never replaces its own binary.
 - It is not in `GET /server` (3.1), which needs no sign-in: how far behind a server is, is for its admins.
 
