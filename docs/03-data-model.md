@@ -577,7 +577,7 @@ ALTER TABLE libraries ADD COLUMN new_on_home INTEGER NOT NULL DEFAULT 1 CHECK (n
 **People and credits**
 
 - A `people` row is one person at the provider.
-- An item's `credits` rows are replaced as a whole when its metadata is fetched: at most 20 of the cast in billing order, then directors, then writers, with a series' creators first among the writers (P7). `ord` is the order shown.
+- An item's `credits` rows are replaced as a whole when its metadata is fetched: at most 20 of the cast in billing order, then at most 10 directors, then at most 10 writers, with a series' creators first among the writers (P7). `ord` is the order shown.
 - Replacing an item's credits bumps its `updated_seq`, when what they show changed: a fetch that gives the same credits, names and photos stamps nothing.
 - A person's `name` and `department` are rewritten by every fetch that credits them. A photo path that changes gives a new `image_key`, and clears `image_color`, `image_fetched_at` and `image_tried_at`. A key is one person's: a person whose key another person's new path gives loses it.
 - D53's drop of an item's metadata takes its credits too.

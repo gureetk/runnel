@@ -165,3 +165,73 @@ func TestSeriesCredits(t *testing.T) {
 		t.Errorf("a creator without a photo has the key %q", creator.PhotoKey)
 	}
 }
+
+// TestCreditLimits: an item keeps at most 10 directors and 10 writers
+// (P7, as amended on 29 November 2026); a series' creators come first
+// among its writers and count towards the 10, then the writers with the
+// most episodes. The cast stays at 20.
+func TestCreditLimits(t *testing.T) {
+	var crew []any
+	for i := 0; i < 15; i++ {
+		crew = append(crew, invented(100+i, map[string]any{"job": "Director", "department": "Directing"}))
+		crew = append(crew, invented(200+i, map[string]any{"job": "Screenplay", "department": "Writing"}))
+	}
+	var cast []any
+	for i := 0; i < 30; i++ {
+		cast = append(cast, invented(i, map[string]any{"character": "Role", "order": i}))
+	}
+	var fc tmdb.Credits
+	b, _ := json.Marshal(map[string]any{"cast": cast, "crew": crew})
+	if err := json.Unmarshal(b, &fc); err != nil {
+		t.Fatal(err)
+	}
+	count := func(list []db.CreditIn) (cast, directors, writers int, firstWriters []string) {
+		for _, c := range list {
+			switch {
+			case c.Kind == "cast":
+				cast++
+			case c.Department == "Directing":
+				directors++
+			case c.Department == "Writing":
+				writers++
+				if len(firstWriters) < 4 {
+					firstWriters = append(firstWriters, c.Name+" "+c.Role)
+				}
+			}
+		}
+		return
+	}
+	c, d, w, first := count(filmCredits(fc))
+	if c != 20 || d != 10 || w != 10 || first[0] != "Invented Person 200 Screenplay" {
+		t.Errorf("a film keeps %d cast, %d directors, %d writers, first %v; want 20, 10, 10, in TMDB's order", c, d, w, first)
+	}
+
+	var sc tmdb.AggregateCredits
+	var screw []any
+	for i := 0; i < 12; i++ {
+		screw = append(screw, invented(300+i, map[string]any{"department": "Directing", "jobs": []any{map[string]any{"job": "Director", "episode_count": 1 + i}}}))
+	}
+	for i := 0; i < 15; i++ {
+		screw = append(screw, invented(400+i, map[string]any{"department": "Writing", "jobs": []any{map[string]any{"job": "Writer", "episode_count": 1 + i}}}))
+	}
+	screw = append(screw, invented(501, map[string]any{"department": "Writing", "jobs": []any{map[string]any{"job": "Writer", "episode_count": 40}}}))
+	b, _ = json.Marshal(map[string]any{"cast": []any{}, "crew": screw})
+	if err := json.Unmarshal(b, &sc); err != nil {
+		t.Fatal(err)
+	}
+	s := tmdb.Series{CreatedBy: []tmdb.Person{{ID: 500, Name: "Invented Person 500"}, {ID: 501, Name: "Invented Person 501"}, {ID: 502, Name: "Invented Person 502"}}}
+	list := seriesCredits(s, sc)
+	_, d, w, first = count(list)
+	if d != 10 || w != 10 {
+		t.Errorf("a series keeps %d directors and %d writers, want 10 and 10", d, w)
+	}
+	want := []string{"Invented Person 500 Creator", "Invented Person 501 Creator", "Invented Person 502 Creator", "Invented Person 414 Writer"}
+	if strings.Join(first, "|") != strings.Join(want, "|") {
+		t.Errorf("a series' first writers %v, want its creators, then the writer with most episodes %v", first, want)
+	}
+	for _, c := range list {
+		if c.Department == "Directing" && c.Episodes < 3 {
+			t.Errorf("kept a director of %d episodes over those with more", c.Episodes)
+		}
+	}
+}
