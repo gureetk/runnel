@@ -282,7 +282,7 @@ The detail of a film or a series carries `credits`:
 | Field | Notes |
 |---|---|
 | `cast` | In billing order, at most 20 (P7). `role` is the character. `episodes` is set on a series: how many episodes the person is in. |
-| `crew` | Directors and writers, and a series' creators. `role` is the job, or a person's jobs in one department joined with commas, such as `Screenplay, Story`; a series' creators are `Creator`. |
+| `crew` | At most 10 directors, then at most 10 writers, a series' creators first among them (P7). `role` is the job, or a person's jobs in one department joined with commas, such as `Screenplay, Story`; a series' creators are `Creator`. |
 | `image` | On the cast and the crew: the person's photo, shaped like every image (section 6). Absent when the provider has none. A photo is always 2:3, at widths 240 and 420, so both are known before it is fetched (`06-library-and-metadata.md`, section 8). `color` is null until the photo has been fetched once; fetching it stamps nothing, so a detail kept by its `ETag` shows the colour from the item's next change. |
 
 A person: `GET /people/{id}`.

@@ -12,12 +12,19 @@ import (
 	"github.com/gureetk/runnel/internal/meta/tmdb"
 )
 
-// MaxCast is how many of the cast an item keeps, in billing order (P7).
-const MaxCast = 20
+// What an item's credits keep (P7): the first MaxCast of the cast in
+// billing order, at most MaxDirectors directors and at most MaxWriters
+// writers, a series' creators counted among the writers.
+const (
+	MaxCast      = 20
+	MaxDirectors = 10
+	MaxWriters   = 10
+)
 
 // filmCredits are the credits a film keeps (docs/06-library-and-metadata.md,
 // section 6.3): the first MaxCast of the cast in billing order, then the
-// directors, then the writers, each once, as TMDB lists them.
+// first MaxDirectors directors, then the first MaxWriters writers, each
+// once, as TMDB lists them.
 func filmCredits(c tmdb.Credits) []db.CreditIn {
 	cast := slices.Clone(c.Cast)
 	slices.SortStableFunc(cast, func(a, b tmdb.CastCredit) int { return cmp.Compare(a.Order, b.Order) })
@@ -47,7 +54,11 @@ func filmCredits(c tmdb.Credits) []db.CreditIn {
 				jobs[p.ID] = append(jobs[p.ID], job)
 			}
 		}
-		for _, p := range order {
+		limit := MaxDirectors
+		if dept == "Writing" {
+			limit = MaxWriters
+		}
+		for _, p := range order[:min(len(order), limit)] {
 			out = append(out, credit(p, "crew", strings.Join(jobs[p.ID], ", "), dept, 0))
 		}
 	}
@@ -56,8 +67,8 @@ func filmCredits(c tmdb.Credits) []db.CreditIn {
 
 // seriesCredits are the credits a series keeps: the first MaxCast of its
 // cast in billing order, each with the role they play in the most
-// episodes; then the directors, then its creators and the writers, the
-// crew by how many episodes they worked on, most first.
+// episodes; then MaxDirectors directors, then MaxWriters writers, its
+// creators first; the crew by how many episodes they worked on, most first.
 func seriesCredits(s tmdb.Series, c tmdb.AggregateCredits) []db.CreditIn {
 	cast := slices.Clone(c.Cast)
 	slices.SortStableFunc(cast, func(a, b tmdb.SeriesCast) int { return cmp.Compare(a.Order, b.Order) })
@@ -102,19 +113,26 @@ func seriesCredits(s tmdb.Series, c tmdb.AggregateCredits) []db.CreditIn {
 		slices.SortStableFunc(list, func(a, b crew) int { return cmp.Compare(b.episodes, a.episodes) })
 		return list
 	}
-	for _, p := range pick(func(_, job string) bool { return job == "Director" }) {
+	directors := pick(func(_, job string) bool { return job == "Director" })
+	for _, p := range directors[:min(len(directors), MaxDirectors)] {
 		out = append(out, credit(p.person, "crew", strings.Join(p.jobs, ", "), "Directing", p.episodes))
 	}
 	creators := map[int]bool{}
+	writers := 0
 	for _, p := range s.CreatedBy {
-		if creators[p.ID] {
+		if creators[p.ID] || writers == MaxWriters {
 			continue
 		}
 		creators[p.ID] = true
+		writers++
 		out = append(out, credit(p, "crew", "Creator", "Writing", 0))
 	}
 	for _, p := range pick(func(dept, _ string) bool { return dept == "Writing" }) {
+		if writers == MaxWriters {
+			break
+		}
 		if !creators[p.person.ID] {
+			writers++
 			out = append(out, credit(p.person, "crew", strings.Join(p.jobs, ", "), "Writing", p.episodes))
 		}
 	}
