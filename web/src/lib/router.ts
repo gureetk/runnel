@@ -6,6 +6,8 @@
 export const setupSteps = ['', 'library', 'key', 'encoding', 'done'] as const
 export type SetupStep = (typeof setupSteps)[number]
 
+import { settingsPages, type SettingsPage } from './settings.ts'
+
 // Home's rows that open in full from their "See all".
 export const homeRows = ['continue', 'next-up', 'recent'] as const
 export type HomeRowName = (typeof homeRows)[number]
@@ -23,6 +25,7 @@ export type Route =
   | { page: 'item'; id: number }
   | { page: 'person'; id: number }
   | { page: 'my-list' }
+  | { page: 'settings'; section: SettingsPage | '' }
   | { page: 'server'; section: string; rest: string[] }
   | { page: 'not-found' }
 
@@ -71,6 +74,10 @@ export function route(path: string): Route {
     }
     case 'my-list':
       return b === undefined ? { page: 'my-list' } : { page: 'not-found' }
+    case 'settings': {
+      const section = b === undefined ? '' : settingsPages.find((x) => x === b)
+      return section !== undefined && !rest.length ? { page: 'settings', section } : { page: 'not-found' }
+    }
     case 'server':
       return { page: 'server', section: b ?? '', rest }
   }

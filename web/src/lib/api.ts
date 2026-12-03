@@ -39,6 +39,28 @@ export interface Device {
   client: string
 }
 
+// MyDevice is one of a person's signed-in devices (section 3.5).
+export interface MyDevice {
+  id: number
+  name: string
+  client: string
+  signed_in_at: number
+  last_used_at: number | null
+  current: boolean
+}
+
+// Prefs are a choice of tracks: the person's defaults, or one series' own
+// (section 7.8).
+export interface Prefs {
+  audio_lang: string | null
+  sub_lang: string | null
+  sub_mode: 'off' | 'forced' | 'auto' | 'on'
+}
+export interface SeriesPrefs extends Prefs {
+  series_id: number
+  title: string
+}
+
 export interface SignedIn {
   token: string
   user: User
@@ -330,6 +352,14 @@ export const api = {
     call<SignedIn>('POST', '/auth/login', { body: { name, password, device } }),
   logout: (token: string) => call<void>('POST', '/auth/logout', { token }),
   me: (token: string) => call<{ user: User & { has_password: boolean } }>('GET', '/auth/me', { token }),
+  myDevices: (token: string) => call<{ devices: MyDevice[] }>('GET', '/auth/me/devices', { token }),
+  signOutDevice: (token: string, id: number) => call<void>('DELETE', `/auth/me/devices/${id}`, { token }),
+  changePassword: (token: string, current: string, next: string) =>
+    call<void>('PUT', '/auth/me/password', { token, body: { current, new: next } }),
+  prefs: (token: string) => call<{ defaults: Prefs; series: SeriesPrefs[] }>('GET', '/auth/me/prefs', { token }),
+  setPrefs: (token: string, p: Prefs) => call<void>('PUT', '/auth/me/prefs', { token, body: p }),
+  setSeriesPrefs: (token: string, id: number, p: Prefs) => call<void>('PUT', `/series/${id}/prefs`, { token, body: p }),
+  resetSeriesPrefs: (token: string, id: number) => call<void>('DELETE', `/series/${id}/prefs`, { token }),
   libraries: (token: string) => call<{ libraries: Library[] }>('GET', '/libraries', { token }),
   setup: (code: string, name: string, password: string, device: Device) =>
     call<SignedIn>('POST', '/setup', { body: { code, name, password, device } }),

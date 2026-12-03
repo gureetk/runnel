@@ -5,6 +5,7 @@
 
 export type Shape = readonly (readonly [tag: 'path' | 'circle' | 'rect', attrs: Readonly<Record<string, string>>])[]
 
+export const audio: Shape = [['path', { d: 'M4 15v-3a8 8 0 0 1 16 0v3' }], ['rect', { x: '3', y: '14', width: '5', height: '6', rx: '1.5' }], ['rect', { x: '16', y: '14', width: '5', height: '6', rx: '1.5' }]]
 export const back: Shape = [['path', { d: 'M15 5 8 12l7 7' }]]
 export const check: Shape = [['path', { d: 'm5 12.5 4.5 4.5L19 7.5' }]]
 export const chevD: Shape = [['path', { d: 'm6 9 6 6 6-6' }]]
