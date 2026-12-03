@@ -345,6 +345,13 @@ export const api = {
   letters: (token: string, q: ItemsQuery) => call<Letters>('GET', '/items/letters', { token, query: q }),
   search: (token: string, q: string, limit = 60) => call<{ items: Card[] }>('GET', '/search', { token, query: { q, limit } }),
   genres: (token: string, library?: number) => call<{ genres: Genre[] }>('GET', '/genres', { token, query: { library } }),
+  // videoFolders are the folders in one folder of a home-videos library
+  // (section 4.3, Folders).
+  videoFolders: (token: string, library: number, folder: string) =>
+    call<{ folder: string; videos: number; folders: { name: string; path: string; videos: number }[] }>('GET', '/items/folders', {
+      token,
+      query: { library, folder },
+    }),
   item: (token: string, id: number) => call<Detail>('GET', `/items/${id}`, { token }),
   person: (token: string, id: number) => call<PersonDetail>('GET', `/people/${id}`, { token }),
   // played marks one item, or with ids several, and says what it replaced.

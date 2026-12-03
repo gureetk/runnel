@@ -74,7 +74,7 @@ export function cardTitle(c: Pick<Card, 'type' | 'title' | 'series_title'>): str
   return c.type === 'episode' && c.series_title ? c.series_title : c.title
 }
 
-export type Context = 'continue' | 'next' | 'recent' | 'grid' | 'search' | 'mixed'
+export type Context = 'continue' | 'next' | 'recent' | 'grid' | 'search' | 'mixed' | 'folder'
 
 // sub is a card's second line, which depends on the row or grid it is in.
 export function sub(c: Card, ctx: Context): string {
@@ -87,6 +87,9 @@ export function sub(c: Card, ctx: Context): string {
     case 'next':
       if (c.type === 'episode') return [episodeCode(c), c.title].filter(Boolean).join(' · ')
       return kinds[c.type] ?? ''
+    case 'folder':
+      // A home video in its folder: its date and its length (A3).
+      return [recorded(c.date), c.runtime_ms ? duration(c.runtime_ms) : null].filter(Boolean).join(' · ')
     case 'recent':
       if (c.type === 'series' && c.new_episodes) return count(c.new_episodes, 'new episode', 'new episodes')
       break

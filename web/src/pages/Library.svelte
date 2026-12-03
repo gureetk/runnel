@@ -2,9 +2,11 @@
 <!-- A library: its name and count, filters, and every item as a grid, with
      the letter column while it is sorted by title (docs/18-web-interface.md,
      section 5, A library). A mixed library has films and series together,
-     with a chip group to keep to one (A2). -->
+     with a chip group to keep to one (A2). A home-videos library is browsed
+     by folder instead (pages/Videos.svelte). -->
 <script lang="ts">
   import NotFound from './NotFound.svelte'
+  import Videos from './Videos.svelte'
   import SparseGrid from '../components/SparseGrid.svelte'
   import AlphaJump from '../components/AlphaJump.svelte'
   import ChoiceChips from '../components/ChoiceChips.svelte'
@@ -39,7 +41,7 @@
 
   // The first page of the list, whenever the library or its filters change.
   $effect(() => {
-    if (!library || !token) return
+    if (!library || !token || library.kind === 'videos') return
     const ask = q
     total = null
     letters = null
@@ -62,7 +64,7 @@
 
   // The genres of this library, and for a mixed one how many of each kind.
   $effect(() => {
-    if (!library || !token) return
+    if (!library || !token || library.kind === 'videos') return
     api
       .genres(token, id)
       .then((r) => (genres = [{ value: '', label: 'All genres' }, ...r.genres.map((g) => ({ value: g.name, label: g.name }))]))
@@ -93,10 +95,11 @@
         : '',
   )
   const nothing = $derived(f.unwatched && !f.genre && !f.type ? `Nothing unwatched in ${library?.name}` : `Nothing in ${library?.name} matches these filters`)
-  const shape = $derived(library?.kind === 'videos' ? 'wide' : 'poster')
 </script>
 
-{#if library}
+{#if library?.kind === 'videos'}
+  <Videos {library} />
+{:else if library}
   <div class="top">
     <div class="name">
       <h1 class="t-headline" tabindex="-1">{library.name}</h1>
@@ -119,7 +122,7 @@
       />
     {/if}
     <ToggleChip label="Unwatched" on={f.unwatched} onchange={(on) => set({ unwatched: on })} />
-    {#if library.kind !== 'videos' && genres.length > 1}
+    {#if genres.length > 1}
       <MenuChip label="Genre" options={genres} value={f.genre} text={f.genre || 'Genre'} onchange={(v) => set({ genre: v })} />
     {/if}
     <MenuChip label="Sort" options={sorts} value={f.sort} text={sortText(f.sort)} onchange={(v) => set({ sort: v })} />
@@ -146,7 +149,6 @@
           bind:onfirst={firstSeen}
           {total}
           {first}
-          {shape}
           ctx={library.kind === 'mixed' && !f.type ? 'mixed' : 'grid'}
           label={library.name}
           load={(offset, limit) => api.items(token, { ...q, offset, limit })}
