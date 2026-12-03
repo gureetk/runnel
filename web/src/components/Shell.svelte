@@ -7,7 +7,7 @@
   import Banner from './Banner.svelte'
   import Icon from './Icon.svelte'
   import PersonMenu from './PersonMenu.svelte'
-  import { home, library as libraryShape } from '../lib/icons.ts'
+  import { home, library as libraryShape, search } from '../lib/icons.ts'
   import { kindIcon } from '../lib/words.ts'
   import { libraries } from '../lib/libraries.svelte.ts'
   import { connection } from '../lib/connection.svelte.ts'
@@ -21,8 +21,20 @@
   // At most five libraries by name, fewer in a short window; beyond that one
   // Libraries item (WB2).
   let height = $state(innerHeight)
-  const fit = $derived(Math.max(1, Math.min(5, Math.floor((height - 360) / 64))))
+  const fit = $derived(Math.max(1, Math.min(5, Math.floor((height - 424) / 64))))
   const byName = $derived(libraries.list.length <= fit)
+
+  // "/" goes to search from anywhere but a field: the page's own search
+  // field when it has one, else the Search page.
+  function slash(e: KeyboardEvent) {
+    if (e.key !== '/' || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return
+    const t = e.target as HTMLElement
+    if (t.closest('input, textarea, select, [contenteditable]')) return
+    e.preventDefault()
+    const field = document.querySelector<HTMLInputElement>('main [data-search]')
+    if (field && field.offsetParent) field.focus()
+    else here.go('/search')
+  }
 
   function active(href: string): boolean {
     if (href === '/') return here.path === '/'
@@ -30,7 +42,7 @@
   }
 </script>
 
-<svelte:window bind:innerHeight={height} />
+<svelte:window bind:innerHeight={height} onkeydown={slash} />
 
 <a class="skip" href="#content">Skip to content</a>
 
@@ -58,6 +70,11 @@
           </a>
         </li>
       {/if}
+      <li>
+        <a class="item" href="/search" aria-current={active('/search') || here.path.startsWith('/genre/') ? 'page' : undefined}>
+          <span class="ind"><Icon shape={search} /></span><span class="t-label-s label">Search</span>
+        </a>
+      </li>
     </ul>
     <div class="foot"><PersonMenu /></div>
   </nav>
@@ -84,6 +101,9 @@
     </a>
     <a class="item" href="/libraries" aria-current={active('/libraries') || here.path.startsWith('/library/') ? 'page' : undefined}>
       <span class="ind"><Icon shape={libraryShape} /></span><span class="t-label-s label">Libraries</span>
+    </a>
+    <a class="item" href="/search" aria-current={active('/search') || here.path.startsWith('/genre/') ? 'page' : undefined}>
+      <span class="ind"><Icon shape={search} /></span><span class="t-label-s label">Search</span>
     </a>
   </nav>
 </div>

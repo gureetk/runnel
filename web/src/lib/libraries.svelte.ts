@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The libraries the person can see, for the navigation and Home. Asked for
 // when a person is chosen, and again when the page comes back into view.
-import { api, type Library } from './api.ts'
+import { api, type Card, type Library } from './api.ts'
 import { session } from './session.svelte.ts'
 
 class Libraries {
@@ -28,6 +28,15 @@ class Libraries {
     } catch {
       // The banner of the connection, or a sign-out, says what went wrong.
     }
+  }
+
+  // away says whether an item's folder is away: every item built from it is
+  // then unavailable, whatever its own card says (docs/04-api.md, 4.1).
+  away(c: Pick<Card, 'available' | 'library_id' | 'root_id'>): boolean {
+    if (!c.available) return true
+    if (c.root_id === undefined) return false
+    const l = this.list.find((x) => x.id === c.library_id)
+    return !!l && l.roots.some((r) => r.id === c.root_id && !r.available)
   }
 
   constructor() {

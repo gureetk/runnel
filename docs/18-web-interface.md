@@ -12,16 +12,17 @@ Every page has its own address, so that Back, reload and links work. An address 
 
 | Page | Address | Who | State |
 |---|---|---|---|
-| Home | `/` | Everyone signed in | Its last row, the libraries, built with the shell; the rest planned |
+| Home | `/` | Everyone signed in | Built |
+| One of Home's rows in full | `/home/continue`, `/home/next-up`, `/home/recent` | Everyone signed in | Built |
 | Sign in | `/sign-in`, with `next` (the address to go back to) and `add` (another person) | Anyone | Built |
 | Who's watching | `/who`, with `next` | A browser that holds two or more people | Built |
 | Libraries | `/libraries` | Everyone signed in | Built: every library as a tile, where the navigation leads when the libraries do not fit in it by name |
 | First run | `/setup`, then `/setup/library`, `/setup/key`, `/setup/encoding`, `/setup/done` | `/setup`: anyone holding the setup code, while the server has no person; the later steps: admins | Built |
-| A library | `/library/{id}`, with `type`, `unwatched`, `genre`, `sort`, `order`, and `folder` in a home-videos library | Everyone signed in | Its heading and count built with the shell; the grid planned |
+| A library | `/library/{id}`, with `type`, `unwatched`, `genre`, `sort`, `order`, and `folder` in a home-videos library | Everyone signed in | Built for films, shows and mixed libraries; by folder for home videos planned |
 | A film, a series, a collection, a home video | `/item/{id}`; a series with `season` | Everyone signed in | Planned |
 | A person | `/person/{id}` | Everyone signed in | Planned |
-| Search | `/search`, with `q` | Everyone signed in | Planned |
-| A genre | `/genre/{name}` | Everyone signed in | Planned |
+| Search | `/search`, with `q` | Everyone signed in | Built |
+| A genre | `/genre/{name}` | Everyone signed in | Built |
 | My list | `/my-list`, with `type` and `sort` | Everyone signed in | Planned |
 | Settings | `/settings/account`, `/settings/languages`, `/settings/appearance`, `/settings/pair`, `/settings/about` | Everyone signed in | Planned |
 | Approve a pairing code | `/pair`, with `code` | Anyone; approving needs a sign-in | Planned |
@@ -60,7 +61,10 @@ Every page tells the truth about what it can and cannot do (`10-clients.md`, sec
 - **The typeface:** Figtree in weights 400, 500 and 600, which are all the design uses, as WOFF2 files of its Latin and extended Latin subsets, under the SIL Open Font License 1.1 (`web/src/fonts/OFL.txt`). The extended Latin files load only for a character in them. Other scripts fall back to the system's typeface.
 - **Brand files,** as the brand's own script makes them, unchanged: the favicon as SVG and ICO, the Apple touch icon, the manifest with its three PNG icons in `web/public/`, which are served at fixed addresses; and in `web/src/brand/` the lockup in both colourways, which sign-in shows at 40 px, the one for the colourway in use.
 - **Icons** (`web/src/lib/icons.ts`): the design system's, as data, each the same as the design's own file (checked by its SHA-256 when it was brought in), drawn inline in the colour of the text around them. Only those the pages use are there. A library's icon says its kind: films and shows have their own; a mixed library has the libraries icon, and a home-videos library the folder icon, which the design does not draw for a library.
-- **Components** (`web/src/components/`) are built from the design system's: sizes and states from it, written as each page needs them. So far: the button (primary, tonal, text, danger; disabled; busy with a ring and what is happening), the round icon button (standard or tonal, its label for screen readers and as a tooltip), the outlined text field (its label in the border; focused, in error with what is wrong under it, disabled), the icon, the avatar (a person's initial on their colour, the same on every device), the banner (warning or error, with at most one action), the empty state (the one-colour mark, a title, a sentence, at most one action), filter chips for one choice of a few (a radio group to the keyboard), the switch (a whole row that turns it, with a line under its label), the data table (on `surface-1`; under 600 px each row a block, each cell with its column's name), the status pill, the progress bar, a row that opens a page, a library's tile, the folder browser, what a library holds, the person menu, the shell, and the first run's frame with its steps.
+- **Components** (`web/src/components/`) are built from the design system's: sizes and states from it, written as each page needs them. So far: the button (primary, tonal, text, danger; disabled; busy with a ring and what is happening), the round icon button (standard or tonal, its label for screen readers and as a tooltip), the outlined text field (its label in the border; focused, in error with what is wrong under it, disabled), the icon, the avatar (a person's initial on their colour, the same on every device), the banner (warning or error, with at most one action), the empty state (the one-colour mark, a title, a sentence, at most one action), filter chips for one choice of a few (a radio group to the keyboard), the switch (a whole row that turns it, with a line under its label), the data table (on `surface-1`; under 600 px each row a block, each cell with its column's name), the status pill, the progress bar, a row that opens a page, a library's tile, the folder browser, what a library holds, the person menu, the shell, and the first run's frame with its steps. For browsing: the card (poster or wide, below), the hero card, the row, the search field, a filter chip that is on or off, a filter chip with a menu of one choice, and the letter column.
+- **Cards.** A card is a link to its item's page, named for a screen reader by its title and its second line, and "played" or "its file is away" where that is so. Its picture is in a box of its shape (2:3 for a poster, 16:9 for a wide card) in its placeholder colour until it loads, lazily, from `GET /img` at the narrowest stored width the browser needs (`srcset`). Without a picture the box shows the title on `surface-3`. On the picture: the played mark (a check), or on a series in Recently added how many episodes are new ("2 new"); the folder-away mark instead of either when the item is away; and a progress bar while it is started. An item is away when its card says so or its library folder is away (`04-api.md`, section 4.1); its picture is then dimmed. A home video has a frame and no poster: in a poster box the frame is shown whole, on its placeholder colour. Hovering dims the picture.
+- **The second line of a card** says what the row or grid needs: in Continue watching where it is and what is left ("S1 E5 · 16 min left", "Film · 1 h 11 min left"); in Next up the episode ("S1 E3 · The Second Frost", or "S1 · The Lighthouse" for an episode without a number, A5); in Recently added the year, or for a series "2 new episodes"; in a grid the year, a series' seasons ("2 seasons"), a home video's date ("12 March 2019"); in search and in a mixed library its kind first ("Film · 2014", "Series · 2 seasons"). An episode's card is titled with its series and opens the series' page with its season chosen (D30).
+- **Rows and grids to the keyboard.** In a row the left and right arrows move from card to card, and Home and End to its ends; in a grid the four arrows move by where the cards are drawn. Tab still reaches every card. A row scrolls sideways; with a pointer, round buttons at its ends scroll it a screen at a time.
 
 ## 4. The shell
 
@@ -70,7 +74,8 @@ Every page of someone signed in sits in it.
 - **Under 600 px:** a top bar with the simple icon and the avatar, the content 16 px from the edges, and a bottom bar of Home and Libraries.
 - **The avatar's menu:** the person's name, Switch person (with two or more people on the browser), Add person, Sign out. With the keyboard: Enter opens it with the focus on its first item, the arrows, Home and End move, Escape closes it and puts the focus back on the avatar.
 - **The keyboard:** "Skip to content" is the first thing Tab reaches. Every control is reached with Tab and works with Enter.
-- Settings, the administration pages, My list and Search join the navigation in the pull requests that build them.
+- **Search** is in the rail after the libraries, and in the bottom bar after Libraries. The `/` key, pressed anywhere but in a field, puts the focus in the page's own search field when it has one (Home, a library), and otherwise opens Search.
+- Settings, the administration pages and My list join the navigation in the pull requests that build them.
 
 ## 5. The pages
 
@@ -135,7 +140,47 @@ Opened when the browser holds two or more people and this tab has not chosen one
 
 ### Home
 
-So far its last row: Libraries, one tile each, 300 × 72 px on `surface-1`, with the kind's icon, the name, how much it holds ("103 films", "13 series", "1 video", "253 titles" for a mixed library), and a chevron. With no library: "There are no libraries yet", and for an admin "Add a folder of films or shows as a library."
+"Home" with the search field, 320 px, on the right; typing in it opens Search with what was typed, the focus still in the field. Then, from `GET /home`:
+
+- **The hero row:** the first items of Recently added as large cards, 16:7, two side by side, three from 1600 px wide. A card shows the wide picture (the backdrop, or a home video's frame) with a line above the title ("New film · Drama, Comedy", "2 new episodes · Drama", "New series"), the title, and two lines of the overview. A home video's line is "New video" and its date, and it has no overview (A13).
+- **Continue watching** and **Next up**, wide cards 300 px; **Recently added** and **My list**, posters 150 px; each row's heading with "See all" at its end, which opens the row in full as a grid (`/home/continue`, `/home/next-up`, `/home/recent`, up to 200 items). My list's opens My list, when that page is built.
+- **Libraries:** one tile each, 300 × 72 px on `surface-1`, with the kind's icon, the name, how much it holds ("103 films", "13 series", "1 video", "253 titles" for a mixed library), and a chevron.
+- A row with nothing in it is left out. With no library: "There are no libraries yet", and for an admin "Add a folder of films or shows as a library."
+- Home asks again when the browser tab comes back into view.
+- A card opens its item's page, also in Continue watching and Next up, where the design plays at once: there is no player until stage 7 (A12).
+- Under 600 px: the hero row is one card at a time, 16:9 without the overview, and scrolls sideways; wide cards are 240 px, posters 110 px; the search field is not on the page (Search is in the bottom bar).
+
+The design's menu on a card (a right click, the Menu key or Shift+F10) comes with the item pages, whose actions it repeats.
+
+### A library
+
+`/library/{id}`: the name with its count beside it ("1,284"; for a mixed library "212 films · 41 series", A2) and the search field on the right; a line of filter chips; then every item as a grid of posters, `minmax(140px, 1fr)` with gaps of 28 × 20 px, and three columns under 600 px, where the chips are one line that scrolls sideways and the search field is left to the bottom bar.
+
+- **Filters**, each kept in the address: for a mixed library "All, Films, Series" (A2); Unwatched; Genre, a menu of the library's genres (`GET /genres?library=`), when it has any; Sort, a menu: Title A to Z (the default) or Z to A, Date added newest or oldest first, Release date newest or oldest first, Rating highest first. A chip that holds a choice is filled.
+- **The grid** is as long as the list from the start: the first 100 items come with the page, and a place not loaded yet is a box of the right shape on `surface-2`. A box near the screen asks for its page of 100 (`GET /items` with `offset`), so a jump to any place loads only that place.
+- **The letter column**, while the grid is sorted by title A to Z: `#` and A to Z, and `…` for titles in other scripts when there are any, from `GET /items/letters` with the same filters (`04-api.md`, section 4.3). A letter without titles is dimmed and cannot be chosen; the letter of the first line on screen is filled. Choosing a letter scrolls to its first title and puts the focus on it. To the keyboard the column is one stop: Up and Down move, Enter jumps.
+- A card's second line is the year, a series' seasons, or in a mixed library with both kinds its kind first.
+
+| State | What the page shows |
+|---|---|
+| The library is empty | "This library is empty", "Nothing has been found in its folders yet.", and for an admin, "Open Libraries" |
+| Filters match nothing | "Nothing unwatched in Films" (Unwatched alone) or "Nothing in Films matches these filters", and "Show everything" |
+| The list could not be loaded | An error banner with Try again |
+| No such library, or not this person's | Nothing at this address |
+
+A home-videos library is browsed by folder (A3), which comes in its own pull request; until then its page is a grid of its videos as wide cards.
+
+### Search
+
+`/search`, with `q`. The search field, 640 px, has the focus on arrival. What is typed goes into the address and, a fifth of a second after the last key, to `GET /search`; the results replace the page's below the field, in the order the server ranks them, under "Results" and their count, as a grid of posters whose second line is the kind first ("Series · 2 seasons", "Film · 2014", "Video · 12 March 2019"). Under them: "Matches any part of a title, its original title and its other titles. Up and down move between the field and the results." Down from the field goes to the first result; Up from the first line of results goes back to the field.
+
+- **Nothing typed:** "Browse by genre", every genre as a tile in four columns (two under 900 px), 72 px tall on `surface-1`, with its count. A genre that one library holds opens that library with the genre chosen; one that several hold opens its own page.
+- **No results:** "Nothing matches “xqz”", "Try fewer letters, or another part of the title."
+- The page's heading, "Search", is for screen readers; the field is what the page shows first.
+
+### A genre
+
+`/genre/{name}`: the genre as the heading, then for each library that holds it a row of its first 20 titles, whose "See all" opens that library with the genre chosen.
 
 ### Pages for admins, nothing at an address
 

@@ -48,6 +48,7 @@ export interface Library {
   id: number
   name: string
   kind: 'movies' | 'shows' | 'mixed' | 'videos'
+  new_on_home: boolean
   items: number
   unplayed: number
   roots: { id: number; available: boolean }[]
@@ -61,6 +62,7 @@ export interface AdminLibrary {
   name: string
   kind: Library['kind']
   profile: 'default' | 'anime'
+  new_on_home: boolean
   items: number
   scan: { state: 'idle' | 'walking' | 'probing' | 'failed'; done?: number; total?: number }
   roots: {
@@ -104,6 +106,100 @@ export interface Encoders {
   checked_at: number
   hw: string
   encoders: { v: 'hevc' | 'h264'; depth: number; how: 'hardware' | 'software'; encoder: string; works: boolean; error: string | null }[]
+}
+
+// Image is one picture of an item or a person, at the widths the server
+// keeps (section 6).
+export interface Image {
+  key: string
+  w: number[]
+  ar: number
+  color: string | null
+}
+
+export type ItemType = 'movie' | 'series' | 'season' | 'episode' | 'collection' | 'video'
+
+export interface PlayState {
+  position_ms: number
+  played: boolean
+  play_count: number
+  last_played_at: number | null
+}
+
+// Card is the short form of an item, in every list (section 2.1). Fields
+// that metadata brings are absent until it has arrived.
+export interface Card {
+  id: number
+  type: ItemType
+  library_id: number
+  root_id?: number
+  title: string
+  overview?: string
+  year?: number
+  date?: string
+  runtime_ms?: number
+  rating?: number
+  content_rating?: string
+  genres?: string[]
+  series_id?: number
+  series_title?: string
+  season?: number
+  episode?: number | null
+  episode_end?: number | null
+  absolute?: number | null
+  folder?: string
+  collection_id?: number
+  available: boolean
+  images?: Partial<Record<'poster' | 'backdrop' | 'thumb' | 'logo', Image>>
+  state?: PlayState
+  counts?: { episodes?: number; unplayed?: number; seasons?: number; films?: number }
+  listed_at?: number
+  added_at?: number
+  new_episodes?: number
+  credit?: { kind: 'cast' | 'crew'; role: string; episodes?: number }
+  seq: number
+}
+
+export interface HomeRows {
+  continue: Card[]
+  next_up: Card[]
+  recent: Card[]
+  list: Card[]
+}
+
+export interface ItemsPage {
+  items: Card[]
+  next: string | null
+  total?: number
+}
+
+export interface Letters {
+  total: number
+  letters: { letter: string; offset: number; count: number }[]
+}
+
+export interface Genre {
+  name: string
+  items: number
+  libraries: number[]
+}
+
+// ItemsQuery is what GET /items takes (section 4.3).
+export interface ItemsQuery {
+  library?: number
+  type?: string
+  genre?: string
+  played?: 0 | 1
+  list?: 1
+  collection?: number
+  person?: number
+  folder?: string
+  sort?: string
+  order?: 'asc' | 'desc'
+  limit?: number
+  offset?: number
+  cursor?: string
+  [k: string]: string | number | undefined
 }
 
 // Hooks lets the rest of the page learn of what every call finds: whether
@@ -177,4 +273,22 @@ export const api = {
   changeSettings: (token: string, change: SettingsChange) => call<Settings>('PATCH', '/admin/settings', { token, body: change }),
   encoders: (token: string) => call<Encoders>('GET', '/admin/encoders', { token }),
   checkEncoders: (token: string) => call<Encoders>('POST', '/admin/encoders/check', { token }),
+  home: (token: string, q: { limit?: number; library?: number } = {}) => call<HomeRows>('GET', '/home', { token, query: q }),
+  items: (token: string, q: ItemsQuery) => call<ItemsPage>('GET', '/items', { token, query: q }),
+  letters: (token: string, q: ItemsQuery) => call<Letters>('GET', '/items/letters', { token, query: q }),
+  search: (token: string, q: string, limit = 60) => call<{ items: Card[] }>('GET', '/search', { token, query: { q, limit } }),
+  genres: (token: string, library?: number) => call<{ genres: Genre[] }>('GET', '/genres', { token, query: { library } }),
+}
+
+// img is the address of a picture at a width the server keeps: the
+// narrowest at or above the one asked for, or else the widest.
+export function img(i: Pick<Image, 'key' | 'w'>, w: number): string {
+  const ws = [...i.w].sort((a, b) => a - b)
+  const pick = ws.find((x) => x >= w) ?? ws[ws.length - 1] ?? w
+  return `${base}/img/${i.key}/${pick}`
+}
+
+// srcset lists every width the server keeps, for the browser to choose.
+export function srcset(i: Pick<Image, 'key' | 'w'>): string {
+  return [...i.w].sort((a, b) => a - b).map((w) => `${base}/img/${i.key}/${w} ${w}w`).join(', ')
 }

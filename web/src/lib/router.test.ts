@@ -29,3 +29,11 @@ test('only the page\'s own addresses are followed in place', () => {
   }
   assert.equal(internal(new URL('https://www.themoviedb.org/'), o), false)
 })
+
+test('browsing addresses', () => {
+  assert.deepEqual(route('/search'), { page: 'search' })
+  assert.deepEqual(route('/genre/Science%20Fiction'), { page: 'genre', name: 'Science Fiction' })
+  assert.deepEqual(route('/genre'), { page: 'not-found' })
+  assert.deepEqual(route('/home/next-up'), { page: 'home-row', row: 'next-up' })
+  assert.deepEqual(route('/home/elsewhere'), { page: 'not-found' })
+})

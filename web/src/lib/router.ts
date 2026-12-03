@@ -6,6 +6,10 @@
 export const setupSteps = ['', 'library', 'key', 'encoding', 'done'] as const
 export type SetupStep = (typeof setupSteps)[number]
 
+// Home's rows that open in full from their "See all".
+export const homeRows = ['continue', 'next-up', 'recent'] as const
+export type HomeRowName = (typeof homeRows)[number]
+
 export type Route =
   | { page: 'home' }
   | { page: 'sign-in' }
@@ -13,6 +17,9 @@ export type Route =
   | { page: 'setup'; step: SetupStep }
   | { page: 'libraries' }
   | { page: 'library'; id: number }
+  | { page: 'home-row'; row: HomeRowName }
+  | { page: 'search' }
+  | { page: 'genre'; name: string }
   | { page: 'server'; section: string; rest: string[] }
   | { page: 'not-found' }
 
@@ -46,6 +53,14 @@ export function route(path: string): Route {
       const n = id(b)
       return n !== null && !rest.length ? { page: 'library', id: n } : { page: 'not-found' }
     }
+    case 'home': {
+      const row = homeRows.find((x) => x === b)
+      return row && !rest.length ? { page: 'home-row', row } : { page: 'not-found' }
+    }
+    case 'search':
+      return b === undefined ? { page: 'search' } : { page: 'not-found' }
+    case 'genre':
+      return b && !rest.length ? { page: 'genre', name: b } : { page: 'not-found' }
     case 'server':
       return { page: 'server', section: b ?? '', rest }
   }
