@@ -3,7 +3,7 @@
 // section 5): what the server encodes, its limits, the start-time log, the
 // metadata key and the anime files. Pure, so that it is tested without a
 // browser.
-import type { AnimeFile, Encoders, PlayRow, Settings, Stats } from './api.ts'
+import type { AnimeFile, Encoders, PlayRow, Settings, Stats, UpdateState } from './api.ts'
 import { n } from './admin.ts'
 import { day } from './words.ts'
 
@@ -120,3 +120,17 @@ export function animeLine(f: AnimeFile, now: number = Date.now()): string {
 
 // every is "at most once a day" or "at most once every 7 days".
 export const every = (days: number): string => (days === 1 ? 'At most once a day' : `At most once every ${n(days)} days`)
+
+// updateLine is what the check for a newer release found, in words.
+export function updateLine(u: UpdateState, now: number = Date.now()): string {
+  if (!u.check) return 'The check for a newer release is off: RUNNEL_UPDATE_CHECK=off.'
+  if (u.checked_at === null) return u.error ? `Not checked yet: ${u.error}.` : 'Not checked yet: the server asks GitHub five minutes after it starts.'
+  const when = `checked ${day(u.checked_at, new Date(now))}`
+  if (u.newer === true) return `${u.newest} is out · ${when}`
+  if (u.newer === false) return `Up to date · ${when}`
+  return u.newest ? `This build is not a release. The newest is ${u.newest} · ${when}` : `This build is not a release · ${when}`
+}
+
+// HOW_TO_UPDATE is what an admin does to update (D46, D47): the server
+// never replaces itself.
+export const HOW_TO_UPDATE = 'To update, run deploy/install.sh again, as when Runnel was installed. The server never replaces itself.'

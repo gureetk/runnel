@@ -301,6 +301,7 @@ A device that signs in by pairing (a TV) shows a code of six characters, and a Q
 What the server is doing now, for admins, at `/server` (`04-api.md`, sections 8.2, 8.3 and 8.7). It reads it all again every 5 s while it is open and the tab is seen, and nothing moves: rows come in the order the server keeps them.
 
 - **The heading,** with "Scan all libraries" (tonal) at its end, which scans every library (`POST /admin/scan`) and says so in the snackbar.
+- **A newer release,** when the server's daily check found one (`04-api.md`, section 8.8; D47): a banner in `primary-c`, read when the page opens, "Runnel v0.5.0 is out; this server runs v0.4.0.", with "What is new", a link to the release's page on GitHub, and how to update: "To update, run deploy/install.sh again, as when Runnel was installed. The server never replaces itself." Nothing when the server is up to date, has not checked yet, or does not check.
 - **Four tiles,** each a label, a number in large figures and a line under it:
   - **Server memory:** the server's resident memory in MB of 2^20 bytes, as `02-architecture.md` measures it, and a meter against the budget under load in its section 8, 35 MB, which turns `warn` above it.
   - **Encoding:** the encoding slots in use, "1 of 1 slot", with a meter that turns `warn` when all are taken, and the encoders at work with their ffmpeg children's memory ("hevc_vaapi · 112 MB"), or "Nothing is being re-encoded". A server that cannot re-encode says "None", "This server cannot re-encode".
@@ -321,6 +322,7 @@ Where it differs from the design, and why:
 - **The memory meter** is against 35 MB, the budget under load in `02-architecture.md`, section 8, rather than the 30 MB the design shows: the document's budget is the one the server is held to.
 - **Stop** is only on a playback the server re-encodes, as above.
 - **A scan** is shown in Background work, though it is not a task: it is the work an admin is most likely to wait for.
+- **A newer release** is a banner the design does not draw: D47 asks that an admin be told, and Overview is the page an admin opens first.
 
 ### Libraries
 
@@ -467,7 +469,7 @@ Where it differs from the design, and why:
 
 This server and Runnel, for admins, at `/server/about` (`04-api.md`, section 8.1; `06-library-and-metadata.md`, sections 6.4 and 6.5; D34, D54). Settings' About stays for everyone.
 
-- **This server:** Name, with Change: a dialog of one field, 1 to 40 characters, with Use the host name; Address, as this browser reaches it; Version; Metadata key, "TMDB · ends in c41f · checked today" (or "TMDB refused it when asked today", or "No key: titles come from the files' names."), with Change, a dialog whose key TMDB checks before the server keeps it, and Remove, asked first. Where the server's environment sets the name or the key, its line says "Set by the server's environment." and it has no button (D34).
+- **This server:** Name, with Change: a dialog of one field, 1 to 40 characters, with Use the host name; Address, as this browser reaches it; Version; Newer release, what the server's daily check found: "v0.5.0 is out · checked today" with how to update and "What is new", a link to the release's page; "Up to date · checked today"; "This build is not a release. The newest is v0.5.0", for a build from source; "Not checked yet"; or that the check is off, with `RUNNEL_UPDATE_CHECK=off`; and under it the last check's error, when it failed; Metadata key, "TMDB · ends in c41f · checked today" (or "TMDB refused it when asked today", or "No key: titles come from the files' names."), with Change, a dialog whose key TMDB checks before the server keeps it, and Remove, asked first. Where the server's environment sets the name or the key, its line says "Set by the server's environment." and it has no button (D34).
 - **Anime files:** a switch, "Download the anime files", off until an admin turns it on (D54); turning it off is asked first, since what was read from them is dropped and anime libraries' series are numbered again without them. Each of the two files with its project's address, its licence or that it names none, and how often it is fetched; while on, its version, entries and when it was read, and its last error.
 - **Runnel:** Licence and source code; Open-source licences (`/licences.txt`).
 - **Details from TMDB:** "This product uses the TMDB API but is not endorsed or certified by TMDB.", with a link to TMDB.
@@ -479,13 +481,14 @@ This server and Runnel, for admins, at `/server/about` (`04-api.md`, section 8.1
 | TMDB cannot be reached | "TMDB could not be reached. Try again." under the field |
 | Set by the server's environment | The value, "Set by the server's environment.", no button |
 | An anime file that failed | Its error, in `error` |
+| The check for a newer release failed | "The last check failed:", with GitHub's answer, under Newer release; the last good answer stays above it |
 
 Where it differs from the design, and why:
 
 - **Data folder** is not shown: the API does not give it. `RUNNEL_DATA` sets it (`02-architecture.md`, section 6).
 - **TMDB's logo** is not shown yet. TMDB's developer FAQ asks for one of its approved logos beside the sentence (`06-library-and-metadata.md`, section 6.4); its file has not been taken from TMDB yet.
 - **The metadata key's Remove** and **the anime files** are here, as the API has them; the design's About draws neither.
-- **A newer release** joins This server with the update check (`04-api.md`, section 8.8).
+- **Newer release** is in This server; the design's About does not draw it, and D47 asks that an admin be told.
 
 ### Pages for admins, nothing at an address
 
