@@ -15,16 +15,17 @@
   import Names from './Names.svelte'
   import People from './People.svelte'
   import Review from './Review.svelte'
+  import Import from './Import.svelte'
   import { api, type Stats } from '../../lib/api.ts'
   import { adminPages, uptime } from '../../lib/admin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { server } from '../../lib/server.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
-  import { check as reviewIcon, library as libraryIcon, person as personIcon, stats as statsIcon } from '../../lib/icons.ts'
+  import { check as reviewIcon, importIcon, library as libraryIcon, person as personIcon, stats as statsIcon } from '../../lib/icons.ts'
 
   let { section, rest }: { section: string; rest: string[] } = $props()
 
-  const icons = { '': statsIcon, libraries: libraryIcon, people: personIcon, review: reviewIcon } as const
+  const icons = { '': statsIcon, libraries: libraryIcon, people: personIcon, review: reviewIcon, import: importIcon } as const
   // A page of the list, or under one: How names were read is
   // /server/libraries/{id}/names, under Libraries.
   const id = /^[1-9][0-9]{0,15}$/
@@ -113,6 +114,8 @@
         <Libraries />
       {:else if page.key === 'people'}
         <People />
+      {:else if page.key === 'import'}
+        <Import />
       {:else}
         <Overview {stats} />
       {/if}

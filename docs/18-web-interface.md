@@ -32,7 +32,7 @@ Every page has its own address, so that Back, reload and links work. An address 
 | How names were read | `/server/libraries/{id}/names`, with `show` | Admins | Built |
 | People and devices | `/server/people` | Admins | Built |
 | Review and match | `/server/review`, with `state`; one item `/server/review/{id}` | Admins | Built |
-| Import from Jellyfin | `/server/import` | Admins | Planned |
+| Import from Jellyfin | `/server/import` | Admins | Built |
 | Playback | `/server/playback` | Admins | Planned |
 | About | `/server/about` | Admins | Planned |
 
@@ -139,7 +139,7 @@ The whole screen, before anyone exists: the lockup at the top left, the steps on
 
 **4. Check encoding** (`/setup/encoding`). One sentence on re-encoding, then a table of what the server found it can encode: the four targets it makes, with how (hardware with its interface, or software) and a pill, "Works" or "Not available" with the server's reason under it. "Checked today at 10:42." under the table, then Continue and "Check again". The design draws an AV1 row too; this version of the server makes no AV1, so there is none. When nothing works, a banner says devices then play only what they decode as it is. While a transcode runs, Check again says to try once it has finished.
 
-**5. Done** (`/setup/done`). "Runnel is ready", and for each library where its scan is, asked for every 2 s while one runs: "Films is being scanned: 214 of 1,284 files read so far. Everything found can be browsed straight away; details and artwork follow.", with a bar, then "Films is scanned: it holds 103 films." The design says "watched"; nothing in the browser plays yet. A step skipped is listed under "Still to do", as a row that opens it. "Open Runnel" goes to Home. The design's next steps (Let a device sign in, Import from Jellyfin, Add a person) join this page when their pages are built.
+**5. Done** (`/setup/done`). "Runnel is ready", and for each library where its scan is, asked for every 2 s while one runs: "Films is being scanned: 214 of 1,284 files read so far. Everything found can be browsed straight away; details and artwork follow.", with a bar, then "Films is scanned: it holds 103 films." The design says "watched"; nothing in the browser plays yet. A step skipped is listed under "Still to do", as a row that opens it. Under "Next", the design's next steps as rows: Let a device sign in (`/settings/pair`), Import from Jellyfin (`/server/import`) and Add a person (`/server/people`). "Open Runnel" goes to Home.
 
 ### Who's watching
 
@@ -414,6 +414,33 @@ Where it differs from the design, and why:
 - **How its files are numbered** has a third chip, As the names say, the default: a match then leaves the numbering as the build reads it (`06-library-and-metadata.md`, section 5), and By season stops a series from ever being read as a running count.
 - **Why** says what the server gives; the design's "numbered 1–112 in one run" is not among its reasons.
 - **An episode without a number** is on the list, as the server lists it (D51), with its own pane; the design does not draw it.
+
+### Import from Jellyfin
+
+Brings over what a Jellyfin server knows, for admins, at `/server/import` (`04-api.md`, section 8.5; `06-library-and-metadata.md`, section 7).
+
+- **The heading** and a paragraph: what it brings over (ids of films and series; each person's played marks, play counts and where they stopped), that files are joined by their paths, that a dry run writes nothing, and that it is safe to repeat.
+- **The form** on `surface-1`: Jellyfin's address and an API key, and "Find its people", which Enter in either field also runs. The key is sent with each request and kept nowhere: not by the server, not in the browser's storage, not after the page is left.
+- **People:** "Jellyfin 10.10 has 2 users. Whose marks go to whom here:" (the version as Jellyfin gives it), each Jellyfin user with a menu chip of the people here and "Don't import", each first set to the person of the same name, compared as the server compares them, without case.
+- **Paths, if Jellyfin sees the files elsewhere:** pairs of fields, Jellyfin sees and Runnel sees, with Add a path and a button to remove one. A pair with one side, or a side that does not start with `/`, is said under it and is not sent.
+- **"Try it: dry run"** (primary) and **"Import"**. Import is offered only once a dry run of this same form has finished on this visit; a change to the form takes the offer back, and the import itself takes it back until the next dry run.
+- **The report,** under "Dry run · today, 10:42" or "Import · today, 10:45", with a pill: Running (asked again every 2 s), Nothing written, Written, or Failed with the server's reason. Four StatTiles: Joined by path, with the share ("97% of 245"); Not joined, with the series not joined; Matches to write (or written), with the series joined; Play states to write (or written), per person ("ada 5,120 · noor 2,210"). Then "What did not join", the server's first rows as a table (Kind, Jellyfin's path, Why), with "And 1,204 more, in the full report." Then Import (primary, after a dry run) and "Download the full report", which saves the report with every row as a JSON file.
+- **The last report** is the page's on any visit, until another runs: the server keeps it.
+- **Overview:** while an import waits or runs it is one of the server's tasks, so Background work lists it as Import from Jellyfin. Not seen in the sandbox, where an import of 245 files took under a second.
+
+| State | What the page shows |
+|---|---|
+| No import has run | The form alone |
+| No address, or no key | Said under the field |
+| Jellyfin cannot be reached, or answers as no Jellyfin does | "Jellyfin cannot be reached at that address, or answers in a way the server does not read." |
+| Jellyfin refuses the key | "Jellyfin refused this key." under the field |
+| An import already running | Try it and Import wait while the report says Running; one started elsewhere meanwhile: "An import is running already." |
+| Jellyfin fails during the import | The report with Failed and the server's reason |
+
+Where it differs from the design, and why:
+
+- **Find its people** is a step of its own before the people are shown: the server lists Jellyfin's users from the address and the key (`04-api.md`, section 8.5), and the design leaves open how they arrive.
+- **Not joined's** second line counts the series not joined; the design gives that tile none.
 
 ### Pages for admins, nothing at an address
 

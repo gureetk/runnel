@@ -1,11 +1,11 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- The first run's last step: what is being scanned, what is left to do,
-     and the way into Runnel. -->
+     what could come next, and the way into Runnel. -->
 <script lang="ts">
   import Button from '../../components/Button.svelte'
   import LinkItem from '../../components/LinkItem.svelte'
   import Progress from '../../components/Progress.svelte'
-  import { library, settings } from '../../lib/icons.ts'
+  import { importIcon, library, pair, person, settings } from '../../lib/icons.ts'
   import { here } from '../../lib/location.svelte.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { setup } from '../../lib/setup.svelte.ts'
@@ -55,6 +55,14 @@
     {#if !setup.done('key')}
       <LinkItem href="/setup/key" icon={settings} title="Add a metadata key">Until then, titles come from the files' names</LinkItem>
     {/if}
+  </div>
+{/if}
+{#if setup.libraries}
+  <h2 class="t-title-m">Next</h2>
+  <div class="todo">
+    <LinkItem href="/settings/pair" icon={pair} title="Let a device sign in">A TV or a phone, by the code it shows</LinkItem>
+    <LinkItem href="/server/import" icon={importIcon} title="Import from Jellyfin">Its matches, and each person's played marks</LinkItem>
+    <LinkItem href="/server/people" icon={person} title="Add a person">Each with their own marks and lists</LinkItem>
   </div>
 {/if}
 <div><Button variant="primary" onclick={() => here.go('/')}>Open Runnel</Button></div>
