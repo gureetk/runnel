@@ -1107,7 +1107,7 @@ From stage 5 (D47). `GET /admin/update`:
 - The server asks GitHub for the list of releases five minutes after it starts, then once a day, and an hour after a failed check. The request sends nothing about the server or its library, not even its version (`02-architecture.md`, section 12.1).
 - `current` is the server's version, as `GET /server` gives it. `newest` is the newest release that counts, by Semantic Versioning's order, and `url` its page on GitHub; both are null before the first good check, and when the list holds none that counts.
 - `check` is false when the environment sets `RUNNEL_UPDATE_CHECK=off` (`02-architecture.md`, section 6). Then nothing is asked, and `newest`, `newer`, `url`, `checked_at` and `error` are null.
-- On a pre-release, `newest` counts pre-releases too. On a release, it counts releases only.
+- On a pre-release, and on a build from source, `newest` counts pre-releases too. On a release, it counts releases only. Drafts never count.
 - `newer` is true when `newest` comes after `current`. It is null for a build that is not a release, such as one built from source, whose version cannot be ordered against the releases, and before the first good check.
 - `checked_at` is when the last good check was made. `error` is the message of the last check, when it failed, and null once one succeeds. The last good answer is kept beside it, in memory: after a restart, everything is null until the first check.
 - The update itself is `deploy/install.sh` (D46). The server never replaces its own binary.
