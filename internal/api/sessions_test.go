@@ -117,9 +117,18 @@ func TestSessionsForAdmins(t *testing.T) {
 		t.Errorf("in use %v", stats.InUse)
 	}
 
-	// Stopping the transcode ends its stream, and its ffmpeg.
+	// Stopping the transcode ends its stream, and its ffmpeg. Its row goes
+	// at once, before the client reads on: one that reads slowly, or not at
+	// all, does not keep it listed.
 	if rec := b.call(t, "DELETE", "/api/v1/admin/sessions/tv1", b.adminToken, local, nil, nil); rec.Code != 204 {
 		t.Fatalf("stop: %d", rec.Code)
+	}
+	if got := sessions(); got["tv1"].Transcode != nil {
+		t.Errorf("the stopped transcode is still listed: %+v", got["tv1"].Transcode)
+	}
+	var again apiError
+	if rec := b.call(t, "DELETE", "/api/v1/admin/sessions/tv1", b.adminToken, local, nil, &again); rec.Code == 204 {
+		t.Errorf("a second stop of the same transcode: %d", rec.Code)
 	}
 	done := make(chan error, 1)
 	go func() { _, err := io.Copy(io.Discard, resp.Body); done <- err }()

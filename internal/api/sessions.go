@@ -6,8 +6,6 @@ import (
 	"cmp"
 	"net/http"
 	"slices"
-
-	"github.com/gureetk/runnel/internal/play"
 )
 
 type personRef struct {
@@ -139,15 +137,15 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 // the player's own reading of the file, which the server cannot stop.
 func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("session")
-	var children []*play.Child
+	var streams []*transcodeStream
 	for _, st := range s.streams.list() {
 		if st.id == id {
-			children = append(children, st.child)
+			streams = append(streams, st)
 		}
 	}
-	stopped := len(children) > 0
-	for _, c := range children {
-		c.Stop()
+	stopped := len(streams) > 0
+	for _, st := range streams {
+		st.stop()
 	}
 	s.warm.mu.Lock()
 	var warm []*warmup
