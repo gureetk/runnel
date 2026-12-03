@@ -50,4 +50,7 @@ test('item, person and My list', () => {
   assert.deepEqual(route('/settings/languages'), { page: 'settings', section: 'languages' })
   assert.deepEqual(route('/settings/nothing'), { page: 'not-found' })
   assert.deepEqual(route('/settings/about/more'), { page: 'not-found' })
+  assert.deepEqual(route('/settings/pair'), { page: 'settings', section: 'pair' })
+  assert.deepEqual(route('/pair'), { page: 'pair' })
+  assert.deepEqual(route('/pair/K7Q2M9'), { page: 'not-found' })
 })

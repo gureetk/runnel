@@ -39,6 +39,24 @@ export interface Device {
   client: string
 }
 
+// Waiting is a device waiting with a pairing code, as the code's lookup
+// gives it (section 3.3).
+export interface Waiting {
+  code: string
+  device: { name: string; client: string }
+  expires_in: number
+}
+
+// AdminUser is a person as an admin's list gives them (section 8.6).
+export interface AdminUser {
+  id: number
+  name: string
+  is_admin: boolean
+  has_password: boolean
+  devices: number
+  last_active_at: number | null
+}
+
 // MyDevice is one of a person's signed-in devices (section 3.5).
 export interface MyDevice {
   id: number
@@ -352,6 +370,10 @@ export const api = {
     call<SignedIn>('POST', '/auth/login', { body: { name, password, device } }),
   logout: (token: string) => call<void>('POST', '/auth/logout', { token }),
   me: (token: string) => call<{ user: User & { has_password: boolean } }>('GET', '/auth/me', { token }),
+  pairing: (token: string, code: string) => call<Waiting>('GET', `/auth/pair/${encodeURIComponent(code)}`, { token }),
+  approve: (token: string, code: string, userID?: number) =>
+    call<void>('POST', '/auth/pair/approve', { token, body: userID === undefined ? { code } : { code, user_id: userID } }),
+  users: (token: string) => call<{ users: AdminUser[] }>('GET', '/admin/users', { token }),
   myDevices: (token: string) => call<{ devices: MyDevice[] }>('GET', '/auth/me/devices', { token }),
   signOutDevice: (token: string, id: number) => call<void>('DELETE', `/auth/me/devices/${id}`, { token }),
   changePassword: (token: string, current: string, next: string) =>

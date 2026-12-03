@@ -12,7 +12,19 @@
   import lockupLagoon from '../brand/runnel-lockup-lagoon.svg'
   import lockupPaper from '../brand/runnel-lockup-paper.svg'
 
-  let { server }: { server: ServerInfo } = $props()
+  let {
+    server,
+    title,
+    line,
+    back,
+  }: {
+    server: ServerInfo
+    // The /pair page signs in on its own address, with its own words, and
+    // comes back to it.
+    title?: string
+    line?: string
+    back?: string
+  } = $props()
 
   // A browser that holds someone already can go back to them.
   const others = $derived(session.people.length > 0)
@@ -40,7 +52,7 @@
       const signed = await api.login(name.trim(), password, thisBrowser(server.version))
       password = ''
       session.add(signed)
-      const next = here.query.get('next')
+      const next = back ?? here.query.get('next')
       here.go(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', { replace: true })
     } catch (err) {
       if (err instanceof ApiError && err.code === 'wrong_login') {
@@ -62,7 +74,8 @@
 <main class="page">
   <form class="card" onsubmit={submit} novalidate>
     <img class="lockup" src={theme.current === 'paper' ? lockupPaper : lockupLagoon} alt="Runnel" height="40" />
-    <h1 class="t-headline" tabindex="-1">Sign in to {server.name}</h1>
+    <h1 class="t-headline" tabindex="-1">{title ?? `Sign in to ${server.name}`}</h1>
+    {#if line}<p class="t-body-m ink2 line">{line}</p>{/if}
     {#if session.signedOutElsewhere}
       <Banner>This browser was signed out from another device.</Banner>
     {/if}
@@ -84,6 +97,9 @@
 </main>
 
 <style>
+  .line {
+    margin: 0;
+  }
   .page {
     display: flex;
     align-items: center;
