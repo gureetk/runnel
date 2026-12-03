@@ -25,6 +25,10 @@ class Location {
     })
   }
 
+  get moved(): boolean {
+    return this.#moved
+  }
+
   #read() {
     this.path = location.pathname
     this.query = new URLSearchParams(location.search)

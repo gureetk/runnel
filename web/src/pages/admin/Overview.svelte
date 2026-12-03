@@ -1,0 +1,288 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Overview: what the server is doing now. Four numbers, what is playing,
+     and the background work, read again every 5 s while the page is open;
+     rows keep their places (docs/04-api.md, sections 8.2, 8.3 and 8.7). -->
+<script lang="ts">
+  import Button from '../../components/Button.svelte'
+  import Banner from '../../components/Banner.svelte'
+  import DataTable from '../../components/DataTable.svelte'
+  import Dialog from '../../components/Dialog.svelte'
+  import Icon from '../../components/Icon.svelte'
+  import Progress from '../../components/Progress.svelte'
+  import StatTile from '../../components/StatTile.svelte'
+  import Status from '../../components/Status.svelte'
+  import { api, ApiError, type AdminLibrary, type Stats } from '../../lib/api.ts'
+  import { how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
+  import { session as signedIn } from '../../lib/session.svelte.ts'
+  import { snack } from '../../lib/snack.svelte.ts'
+  import { refresh } from '../../lib/icons.ts'
+
+  let { stats }: { stats: Stats | null } = $props()
+
+  const token = $derived(signedIn.current?.token ?? '')
+  let sessions = $state<Session[] | null>(null)
+  let work = $state<Task[] | null>(null)
+  let libraries = $state<AdminLibrary[]>([])
+  let failed = $state(false)
+  let scanning = $state(false)
+  let stopping = $state<Session | null>(null)
+  let busy = $state(false)
+
+  function load() {
+    if (!token || document.hidden) return
+    Promise.all([api.sessions(token), api.tasks(token), api.adminLibraries(token)])
+      .then(([s, t, l]) => {
+        sessions = s.sessions
+        work = t.work
+        libraries = l.libraries
+        failed = false
+      })
+      .catch(() => (failed = true))
+  }
+  $effect(() => {
+    if (!token) return
+    load()
+    const timer = setInterval(load, 5000)
+    return () => clearInterval(timer)
+  })
+
+  const libraryName = (id: number) => libraries.find((l) => l.id === id)?.name
+
+  // The 02-architecture.md budget for the server under API load: up to 35 MB.
+  const budget = 35 * 1_048_576
+  const transcoding = $derived(sessions?.filter((s) => s.transcode) ?? [])
+  const childMemory = $derived(transcoding.reduce((a, s) => a + (s.transcode?.memory ?? 0), 0))
+
+  // A scan is not a task: the scanner says what it is doing, by library.
+  const scans = $derived(libraries.filter((l) => l.scan.state === 'walking' || l.scan.state === 'probing'))
+  type Row = { key: string; scan?: AdminLibrary; task?: Task }
+  const rows = $derived<Row[]>([
+    ...scans.map((l) => ({ key: `scan-${l.id}`, scan: l })),
+    ...(work ?? []).map((t) => ({ key: `${t.kind}-${t.library_id}`, task: t })),
+  ])
+
+  async function scanAll() {
+    scanning = true
+    try {
+      await api.scan(token)
+      snack.show('Every library is being scanned')
+      load()
+    } catch {
+      snack.show('The scan could not be started. Try again.')
+    } finally {
+      scanning = false
+    }
+  }
+
+  async function act(t: Task, what: 'cancel' | 'retry') {
+    try {
+      const r = what === 'cancel' ? await api.cancelTasks(token, t.kind, t.library_id) : await api.retryTasks(token, t.kind, t.library_id)
+      snack.show(what === 'cancel' ? `${n(r.count)} ${r.count === 1 ? 'task' : 'tasks'} dropped` : `${n(r.count)} ${r.count === 1 ? 'task' : 'tasks'} queued again`)
+      load()
+    } catch {
+      snack.show('That did not work. Try again.')
+    }
+  }
+
+  async function stop() {
+    const s = stopping
+    if (!s) return
+    busy = true
+    try {
+      await api.stopSession(token, s.session)
+      snack.show(`${s.user.name}'s playback stopped`)
+    } catch (e) {
+      snack.show(e instanceof ApiError && e.status === 404 ? 'That playback had ended already.' : 'It could not be stopped. Try again.')
+    } finally {
+      busy = false
+      stopping = null
+      load()
+    }
+  }
+
+  const playColumns = [
+    { key: 'who', label: 'Who' },
+    { key: 'what', label: 'What' },
+    { key: 'how', label: 'How' },
+    { key: 'started', label: 'Started in', num: true },
+    { key: 'act', label: '' },
+  ] as const
+  const workColumns = [
+    { key: 'name', label: 'Background work' },
+    { key: 'state', label: 'State' },
+    { key: 'progress', label: 'Progress' },
+    { key: 'act', label: '' },
+  ] as const
+</script>
+
+<div class="head">
+  <h1 class="t-headline" tabindex="-1">Overview</h1>
+  <Button busy={scanning} onclick={scanAll}><Icon shape={refresh} size={18} />Scan all libraries</Button>
+</div>
+
+{#if failed}
+  <div class="banner"><Banner action="Try again" onaction={load}>What the server is doing could not be read.</Banner></div>
+{/if}
+
+<div class="tiles">
+  <StatTile
+    label="Server memory"
+    value={stats ? mb(stats.memory.rss) : '–'}
+    unit="MB"
+    meter={stats && stats.memory.rss ? { value: stats.memory.rss, max: budget, warn: stats.memory.rss > budget } : undefined}
+    line="Budget under load: up to 35 MB"
+  />
+  <StatTile
+    label="Encoding"
+    value={stats ? (stats.limits.slots ? `${stats.in_use.slots} of ${stats.limits.slots}` : 'None') : '–'}
+    unit={stats?.limits.slots ? (stats.limits.slots === 1 ? 'slot' : 'slots') : undefined}
+    meter={stats?.limits.slots ? { value: stats.in_use.slots, max: stats.limits.slots, warn: stats.in_use.slots >= stats.limits.slots } : undefined}
+    line={!stats ? '' : !stats.limits.slots ? 'This server cannot re-encode' : transcoding.length ? `${transcoding.map((s) => s.transcode?.encoder).join(', ')} · ${mb(childMemory)} MB` : 'Nothing is being re-encoded'}
+  />
+  <StatTile
+    label="Library"
+    value={stats ? n(stats.counts.movies + stats.counts.series + stats.counts.videos) : '–'}
+    line={stats
+      ? [`${n(stats.counts.movies)} films`, `${n(stats.counts.series)} series`, `${n(stats.counts.episodes)} episodes`, stats.counts.videos ? `${n(stats.counts.videos)} videos` : '']
+          .filter(Boolean)
+          .join(' · ')
+      : ''}
+  />
+  <StatTile label="Database" value={stats ? mb(stats.database.size) : '–'} unit="MB" line={stats ? `Change ${n(stats.database.seq)}` : ''} />
+</div>
+
+<section aria-labelledby="playing-h">
+  <h2 class="t-title-m" id="playing-h">Playing now</h2>
+  {#if sessions?.length}
+    <DataTable label="Playing now" columns={playColumns} rows={sessions}>
+      {#snippet cell(s: Session, key: string)}
+        {#if key === 'who'}
+          <span class="two"><span>{s.user.name}</span><span class="sub">{s.device.name}</span></span>
+        {:else if key === 'what'}
+          <span class="two"><span>{s.item?.title ?? 'Something no longer in the library'}</span>{#if s.position_ms !== null}<span class="sub tnum">At {position(s.position_ms)}{s.state === 'paused' ? ' · paused' : ''}</span>{/if}</span>
+        {:else if key === 'how'}
+          {@const h = how(s)}
+          <Status kind={h.tone}>{h.label}</Status>
+        {:else if key === 'started'}
+          <span class="tnum">{s.started_in_ms === null ? '–' : `${n(s.started_in_ms)} ms`}</span>
+        {:else if s.transcode}
+          <Button variant="text" onclick={() => (stopping = s)}>Stop</Button>
+        {/if}
+      {/snippet}
+    </DataTable>
+  {:else if sessions}
+    <p class="t-body-m none">Nothing is playing.</p>
+  {/if}
+</section>
+
+<section aria-labelledby="work-h">
+  <h2 class="t-title-m" id="work-h">Background work</h2>
+  {#if rows.length}
+    <DataTable label="Background work" columns={workColumns} {rows}>
+      {#snippet cell(r: Row, key: string)}
+        {#if r.scan}
+          {@const l = r.scan}
+          {#if key === 'name'}
+            <span class="two"><span>Scan {l.name}</span><span class="sub">{l.scan.state === 'walking' ? 'Going through the folders' : 'Reading what it found'}</span></span>
+          {:else if key === 'state'}
+            <Status kind="busy">Running</Status>
+          {:else if key === 'progress' && l.scan.state === 'probing' && l.scan.total}
+            <span class="bar"><Progress value={l.scan.done ?? 0} max={l.scan.total} label="Scan {l.name}" /><span class="sub tnum">{n(l.scan.done ?? 0)} of {n(l.scan.total)} files</span></span>
+          {/if}
+        {:else if r.task}
+          {@const t = r.task}
+          {#if key === 'name'}
+            <span class="two"><span>{taskName(t, libraryName)}</span><span class="sub">{taskLine(t)}</span></span>
+          {:else if key === 'state'}
+            <Status kind={taskStates[t.state].tone}>{taskStates[t.state].label}</Status>
+          {:else if key === 'progress'}
+            {#if t.state === 'failed'}
+              <span class="sub">{t.error ?? `${n(t.failed)} failed`}</span>
+            {:else if t.state === 'running' && t.total}
+              <span class="bar"><Progress value={t.done} max={t.total} label={taskName(t, libraryName)} /><span class="sub tnum">{progress(t)}</span></span>
+            {:else}
+              <span class="sub tnum">{progress(t)}</span>
+            {/if}
+          {:else if t.state === 'failed'}
+            <Button variant="text" onclick={() => act(t, 'retry')}>Retry</Button>
+          {:else if t.state !== 'running'}
+            <Button variant="text" onclick={() => act(t, 'cancel')}>Cancel</Button>
+          {/if}
+        {/if}
+      {/snippet}
+    </DataTable>
+  {:else if work}
+    <p class="t-body-m none">Nothing to do.</p>
+  {/if}
+</section>
+
+<Dialog open={stopping !== null} title="Stop {stopping?.user.name ?? ''}'s playback?" onclose={() => (stopping = null)}>
+  <p class="t-body-l">{stopping?.item?.title ?? 'It'} stops on {stopping?.device.name ?? 'their device'}. Their player may start it again.</p>
+  {#snippet actions()}
+    <Button variant="text" onclick={() => (stopping = null)}>Cancel</Button>
+    <Button variant="danger" {busy} onclick={stop}>Stop</Button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+    margin-bottom: 28px;
+  }
+  h1 {
+    margin: 0;
+    outline: none;
+  }
+  .banner {
+    margin-bottom: var(--space-6);
+  }
+  .tiles {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: var(--space-4);
+    margin-bottom: 28px;
+  }
+  @media (max-width: 1239px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 599px) {
+    .tiles {
+      grid-template-columns: minmax(0, 1fr);
+    }
+  }
+  section {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    margin-bottom: 28px;
+  }
+  h2,
+  p {
+    margin: 0;
+  }
+  .two {
+    display: flex;
+    flex-direction: column;
+  }
+  .sub {
+    color: var(--ink-2);
+    font-size: 14px;
+    line-height: 20px;
+  }
+  .bar {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    width: 220px;
+    max-width: 100%;
+  }
+  .none {
+    color: var(--ink-2);
+  }
+</style>

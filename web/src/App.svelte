@@ -38,6 +38,7 @@
   import { setup, steps } from './lib/setup.svelte.ts'
   import { pageName } from './lib/title.svelte.ts'
   import { settingsNames } from './lib/settings.ts'
+  import { adminPages } from './lib/adminpages.ts'
 
   hooks.refused = (token) => session.refused(token)
   server.load()
@@ -96,6 +97,7 @@
       : r.page === 'genre' ? r.name
       : r.page === 'home-row' ? rowTitles[r.row]
       : r.page === 'item' || r.page === 'person' ? pageName.text
+      : r.page === 'server' ? (session.current?.is_admin ? adminPages.find((p) => p.key === r.section && !r.rest.length)?.name : undefined)
       : r.page === 'settings' ? (r.section ? `${settingsNames[r.section]} · Settings` : 'Settings')
       : titles[r.page]
     document.title = [name, server.info?.name, 'Runnel'].filter(Boolean).join(' · ')
@@ -169,6 +171,13 @@
       <MyList />
     {:else if r.page === 'settings'}
       <Settings section={r.section} />
+    {:else if r.page === 'server' && session.current.is_admin}
+      <!-- The administration pages are their own script, fetched when one is first opened. -->
+      {#await import('./pages/admin/Admin.svelte') then admin}
+        <admin.default section={r.section} rest={r.rest} />
+      {:catch}
+        <Banner action="Try again" onaction={() => location.reload()}>This page could not be loaded.</Banner>
+      {/await}
     {:else if (r.page === 'server' || r.page === 'setup') && !session.current.is_admin}
       <AdminsOnly server={server.info.name} />
     {:else}

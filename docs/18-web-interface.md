@@ -27,7 +27,7 @@ Every page has its own address, so that Back, reload and links work. An address 
 | Settings | `/settings`, `/settings/account`, `/settings/languages`, `/settings/appearance`, `/settings/about` | Everyone signed in | Built |
 | Let a device sign in | `/settings/pair`, with `code` | Everyone signed in | Built |
 | Approve a pairing code | `/pair`, with `code` | Anyone; approving needs a sign-in | Built: outside the shell; a browser that holds no one signs in on this address |
-| Overview | `/server` | Admins | Planned |
+| Overview | `/server` | Admins | Built |
 | Libraries | `/server/libraries` | Admins | Planned |
 | How names were read | `/server/libraries/{id}/names` | Admins | Planned |
 | People and devices | `/server/people` | Admins | Planned |
@@ -81,7 +81,8 @@ Every page of someone signed in sits in it.
 - **The keyboard:** "Skip to content" is the first thing Tab reaches. Every control is reached with Tab and works with Enter.
 - **Search** is in the rail after the libraries, and in the bottom bar after Libraries. The `/` key, pressed anywhere but in a field, puts the focus in the page's own search field when it has one (Home, a library), and otherwise opens Search.
 - **My list** is in the rail after the libraries, before Search, and in the bottom bar before Search. The rest of the rail takes 552 px of the window's height, and each library by name 64 px more: five need a window 872 px tall.
-- The administration pages join the navigation, as the Server item for admins, in the pull request that builds Overview.
+- **Server,** for admins only: in the rail after Settings, above the avatar, and under 600 px a round button after Settings in the top bar. It opens Overview. An admin's rail has 64 px less for libraries by name.
+- **The administration pages** sit in a frame of their own inside the shell: a second list beside the rail, 256 px on `surface-1`, with the server's name, "Runnel 0.1.0 · up 6 days", and the pages, the current one marked; under 900 px a menu chip at the top of the content, "Server page", in its place. The list gains each page in the pull request that builds it. The frame and its pages are a script of their own, fetched when an address under `/server` is first opened, not with the first load (`02-architecture.md`, section 9.1); if it cannot be fetched, a banner says so with Try again.
 
 ## 5. The pages
 
@@ -295,7 +296,34 @@ A device that signs in by pairing (a TV) shows a code of six characters, and a Q
 | Too many codes tried (`429`) | "Too many codes tried. Wait a minute and try again." |
 | The server cannot be reached | "Can't reach the server. Try again." |
 
+### Overview
+
+What the server is doing now, for admins, at `/server` (`04-api.md`, sections 8.2, 8.3 and 8.7). It reads it all again every 5 s while it is open and the tab is seen, and nothing moves: rows come in the order the server keeps them.
+
+- **The heading,** with "Scan all libraries" (tonal) at its end, which scans every library (`POST /admin/scan`) and says so in the snackbar.
+- **Four tiles,** each a label, a number in large figures and a line under it:
+  - **Server memory:** the server's resident memory in MB of 2^20 bytes, as `02-architecture.md` measures it, and a meter against the budget under load in its section 8, 35 MB, which turns `warn` above it.
+  - **Encoding:** the encoding slots in use, "1 of 1 slot", with a meter that turns `warn` when all are taken, and the encoders at work with their ffmpeg children's memory ("hevc_vaapi · 112 MB"), or "Nothing is being re-encoded". A server that cannot re-encode says "None", "This server cannot re-encode".
+  - **Library:** the films, series and home videos, with the count of each and of episodes under it.
+  - **Database:** its size, and the change sequence under it ("Change 18,204").
+- **Playing now:** a table, one row a playback: who and on which device; what and where they are ("At 8:38 · paused"), or "Something no longer in the library"; how, as a pill ("Played as it is", "Re-encoded · HEVC 10-bit", or "Getting ready · HEVC 10-bit" while it warms up); "Started in", in milliseconds from the player's report; and Stop on a playback the server re-encodes. Stop asks first ("Stop Noor's playback?", what stops on which device, and that their player may start it again), then stops it at once and says so. A playback the server does not re-encode has no Stop: the player reads the file by itself, and the server cannot stop it. With nothing playing: "Nothing is playing."
+- **Background work:** a table of what the server does by itself, one row a kind of work in a library: its name ("Fetch details · Films") with when it began, or why it waits ("Waiting while something plays", "Waiting: TMDB asked to slow down"); its state as a pill (Running, Queued, Paused, Failed); its progress, a bar with "1,108 of 1,790" while it runs, "212 left" while it waits, or the error in its own words; and Cancel on what has not started, Retry on what failed, each saying in the snackbar how many tasks it dropped or queued again. A scan in progress is a row too, "Scan Films", going through the folders and then reading what it found, with "214 of 1,284 files". With nothing to do: "Nothing to do."
+
+| State | What the page shows |
+|---|---|
+| Loading | The heading and the tiles with "–"; the tables when they arrive |
+| What the server is doing could not be read | A warning banner with Try again, and what was on screen stays |
+| A playback that had ended already when Stop was pressed | The snackbar says so, and the row goes |
+| Opened by someone who is not an admin | "Only admins can see this" (section 2) |
+
+Where it differs from the design, and why:
+
+- **The memory meter** is against 35 MB, the budget under load in `02-architecture.md`, section 8, rather than the 30 MB the design shows: the document's budget is the one the server is held to.
+- **Stop** is only on a playback the server re-encodes, as above.
+- **A scan** is shown in Background work, though it is not a task: it is the work an admin is most likely to wait for.
+- **The second list** holds Overview alone until the other pages are built; Review and match's badge comes with that page.
+
 ### Pages for admins, nothing at an address
 
-- An address under `/server/` opened by someone who is not an admin: "Only admins can see this", "Ask the person who runs Larkspur." The administration pages come later in the stage.
+- An address under `/server/` opened by someone who is not an admin: "Only admins can see this", "Ask the person who runs Larkspur."
 - An address no page has: "Nothing at this address", "It may have been removed, or the address is not quite right.", Go to Home.
