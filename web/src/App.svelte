@@ -97,7 +97,7 @@
       : r.page === 'genre' ? r.name
       : r.page === 'home-row' ? rowTitles[r.row]
       : r.page === 'item' || r.page === 'person' ? pageName.text
-      : r.page === 'server' ? (session.current?.is_admin ? adminPages.find((p) => p.key === r.section && !r.rest.length)?.name : undefined)
+      : r.page === 'server' ? (!session.current?.is_admin ? undefined : r.rest.length ? pageName.text : adminPages.find((p) => p.key === r.section)?.name)
       : r.page === 'settings' ? (r.section ? `${settingsNames[r.section]} · Settings` : 'Settings')
       : titles[r.page]
     document.title = [name, server.info?.name, 'Runnel'].filter(Boolean).join(' · ')
