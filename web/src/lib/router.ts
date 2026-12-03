@@ -26,6 +26,7 @@ export type Route =
   | { page: 'person'; id: number }
   | { page: 'my-list' }
   | { page: 'settings'; section: SettingsPage | '' }
+  | { page: 'pair' }
   | { page: 'server'; section: string; rest: string[] }
   | { page: 'not-found' }
 
@@ -78,6 +79,8 @@ export function route(path: string): Route {
       const section = b === undefined ? '' : settingsPages.find((x) => x === b)
       return section !== undefined && !rest.length ? { page: 'settings', section } : { page: 'not-found' }
     }
+    case 'pair':
+      return b === undefined ? { page: 'pair' } : { page: 'not-found' }
     case 'server':
       return { page: 'server', section: b ?? '', rest }
   }

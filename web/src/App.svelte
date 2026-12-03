@@ -23,6 +23,8 @@
   import Person from './pages/Person.svelte'
   import MyList from './pages/MyList.svelte'
   import Settings from './pages/settings/Settings.svelte'
+  import Pair from './pages/Pair.svelte'
+  import { cleanCode } from './lib/pairing.ts'
   import NotFound from './pages/NotFound.svelte'
   import AdminsOnly from './pages/AdminsOnly.svelte'
   import { hooks } from './lib/api.ts'
@@ -59,6 +61,8 @@
       here.go('/', { replace: true })
     } else if (session.signedOutElsewhere && r.page !== 'sign-in') {
       here.go('/sign-in', { replace: true })
+    } else if (r.page === 'pair' && !session.people.length) {
+      // /pair signs in on its own address, and stays there.
     } else if (!session.people.length && r.page !== 'sign-in') {
       here.go(back === '/' ? '/sign-in' : `/sign-in?next=${encodeURIComponent(back)}`, { replace: true })
     } else if (!session.current && !open) {
@@ -77,7 +81,7 @@
     if (r.page === 'setup' && p?.is_admin) setup.load(p.token).catch(() => {})
   })
 
-  const titles: Record<string, string> = { home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", libraries: 'Libraries', search: 'Search', 'my-list': 'My list' }
+  const titles: Record<string, string> = { pair: 'Let a device sign in', home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", libraries: 'Libraries', search: 'Search', 'my-list': 'My list' }
   const rowTitles: Record<string, string> = { continue: 'Continue watching', 'next-up': 'Next up', recent: 'Recently added' }
   // A folder of home videos is named before its library.
   function libraryName(id: number): string | undefined {
@@ -124,6 +128,16 @@
   <SignIn server={server.info} />
 {:else if r.page === 'who'}
   <Who />
+{:else if r.page === 'pair' && session.current}
+  <Pair />
+{:else if r.page === 'pair' && !session.people.length}
+  {@const code = cleanCode(here.query.get('code') ?? '')}
+  <SignIn
+    server={server.info}
+    title="Sign in to approve"
+    line={code ? `A device is waiting with code ${code}. Sign in, and you’ll come straight back here.` : 'A device is waiting to sign in. Sign in, and you’ll come straight back here.'}
+    back={here.path + here.query.toString().replace(/^(?=.)/, '?')}
+  />
 {:else if r.page === 'setup' && session.current?.is_admin}
   <SetupLayout step={r.step}>
     {#key r.step}

@@ -5,9 +5,15 @@
 import { language } from './facts.ts'
 
 // The pages in Settings, by the part of their address after /settings.
-export const settingsPages = ['account', 'languages', 'appearance', 'about'] as const
+export const settingsPages = ['account', 'languages', 'appearance', 'pair', 'about'] as const
 export type SettingsPage = (typeof settingsPages)[number]
-export const settingsNames: Record<SettingsPage, string> = { account: 'Account', languages: 'Languages', appearance: 'Appearance', about: 'About' }
+export const settingsNames: Record<SettingsPage, string> = {
+  account: 'Account',
+  languages: 'Languages',
+  appearance: 'Appearance',
+  pair: 'Let a device sign in',
+  about: 'About',
+}
 
 // Runnel's own clients by the name they sign in with (docs/04-api.md,
 // section 3.2). Another client is shown as it names itself.
