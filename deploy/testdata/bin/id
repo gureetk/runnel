@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stand-in for id, for deploy/install_test.go. It says the script does not
+# run as root, so each step that needs root goes through sudo, and it knows
+# the users that useradd made.
+set -euo pipefail
+state=${RUNNEL_INSTALL_ROOT:?}/.standin
+if [ "$1" = -u ]; then
+  echo 1000
+  exit 0
+fi
+grep -qx "$1" "$state/users" 2>/dev/null || {
+  echo "id: '$1': no such user" >&2
+  exit 1
+}
+echo "uid=999($1) gid=999($1) groups=999($1)"

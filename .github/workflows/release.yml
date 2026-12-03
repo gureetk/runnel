@@ -3,7 +3,7 @@ name: Release
 
 # Releases are tags (docs/02-architecture.md, section 12). Pushing a tag v…
 # builds the web interface and the server for linux/amd64, and attaches the
-# binary to a GitHub release. A tag
+# binary, the unit and the install script to a GitHub release. A tag
 # with a suffix, such as v0.1.0-rc.1, is published as a pre-release. A pull
 # request that changes this file runs everything except the publishing.
 on:
@@ -76,8 +76,8 @@ jobs:
           test -n "$ok"
       - name: Checksums
         run: |
-          cp deploy/runnel.service .
-          sha256sum runnel-linux-amd64 runnel.service > SHA256SUMS
+          cp deploy/runnel.service deploy/install.sh .
+          sha256sum runnel-linux-amd64 runnel.service install.sh > SHA256SUMS
           cat SHA256SUMS
       - name: Publish
         if: github.ref_type == 'tag'
@@ -87,4 +87,4 @@ jobs:
           pre=""
           case "$VERSION" in *-*) pre=--prerelease ;; esac
           gh release create "$VERSION" $pre --verify-tag --title "$VERSION" --generate-notes \
-            runnel-linux-amd64 runnel.service SHA256SUMS
+            runnel-linux-amd64 runnel.service install.sh SHA256SUMS

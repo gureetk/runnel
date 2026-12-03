@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stand-in for useradd, for deploy/install_test.go: it notes the user, the
+# last argument, and how it was asked.
+set -euo pipefail
+state=${RUNNEL_INSTALL_ROOT:?}/.standin
+mkdir -p "$state"
+printf 'useradd %s\n' "$*" >>"$state/calls"
+echo "${!#}" >>"$state/users"

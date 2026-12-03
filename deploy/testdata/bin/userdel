@@ -1,0 +1,13 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# A stand-in for userdel, for deploy/install_test.go.
+set -euo pipefail
+state=${RUNNEL_INSTALL_ROOT:?}/.standin
+printf 'userdel %s\n' "$*" >>"$state/calls"
+grep -qx "$1" "$state/users" 2>/dev/null || {
+  echo "userdel: user '$1' does not exist" >&2
+  exit 6
+}
+grep -vx "$1" "$state/users" >"$state/users.new" || true
+mv "$state/users.new" "$state/users"
