@@ -192,7 +192,8 @@ The screens are those of `design/web.md`, which is kept outside the repository (
 Installing and updating come with it:
 
 - **The install script** (D46): `deploy/install.sh`, attached to each release. It installs, updates and removes the server as a systemd service.
-- **The update check** (D47): once a day the server asks GitHub whether a newer release exists, and the web interface tells an admin, with `GET /admin/update` (`04-api.md`, section 8.8). It is on by default, and `RUNNEL_UPDATE_CHECK=off` stops it. The server never replaces its own binary: the update is the install script.
+- **The update check** (D47): once a day the server asks GitHub whether a newer release exists, and the web interface tells an admin, with `GET /admin/update` (`04-api.md`, section 8.8). It is on by default, and `RUNNEL_UPDATE_CHECK=off` stops it. The server never replaces its own binary: the update is the install script, or a newer image.
+- **The container** (D57): `deploy/Dockerfile` and `deploy/compose.yaml`, and an image published with each release, `ghcr.io/gureetk/runnel` (`02-architecture.md`, section 11.2).
 
 **Exit:**
 
@@ -202,6 +203,7 @@ Installing and updating come with it:
 4. It works at phone width and with a keyboard alone.
 5. The server's resident memory is not measurably higher for serving it.
 6. A release installed with `deploy/install.sh` is updated to the next one by the same command, keeping its data, after the web interface has shown an admin that the newer release exists.
+7. A release run as a container from Runnel's image with `deploy/compose.yaml` is updated to the next one by starting the container again from the newer image, keeping its data, after the web interface has shown an admin that the newer release exists and how to update a container. Inside it, `runnel doctor` can open the render device and lists the GPU's encoders, where the machine has one.
 
 ## 8. Stage 6: the Android TV app
 
