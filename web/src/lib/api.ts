@@ -279,6 +279,17 @@ export interface AnimeFile {
   error: string | null
 }
 
+// UpdateState is what the check for a newer release found (section 8.8).
+export interface UpdateState {
+  check: boolean
+  current: string
+  newest: string | null
+  newer: boolean | null
+  url: string | null
+  checked_at: number | null
+  error: string | null
+}
+
 // PlayRow is one row of the start-time log (section 8.7).
 export interface PlayRow {
   id: number
@@ -597,6 +608,7 @@ export const api = {
   changeSettings: (token: string, change: SettingsChange) => call<Settings>('PATCH', '/admin/settings', { token, body: change }),
   encoders: (token: string) => call<Encoders>('GET', '/admin/encoders', { token }),
   checkEncoders: (token: string) => call<Encoders>('POST', '/admin/encoders/check', { token }),
+  update: (token: string) => call<UpdateState>('GET', '/admin/update', { token }),
   playlog: (token: string, cursor?: string, limit = 100) =>
     call<{ rows: PlayRow[]; next: string | null }>('GET', '/admin/playlog', { token, query: { limit, cursor } }),
   home: (token: string, q: { limit?: number; library?: number } = {}) => call<HomeRows>('GET', '/home', { token, query: q }),

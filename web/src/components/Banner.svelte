@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Something wrong right now: a warning or an error, with at most one action. -->
+<!-- Something wrong right now, a warning or an error, or news for the person
+     who reads it, such as a newer release: with at most one action. -->
 <script lang="ts">
   import type { Snippet } from 'svelte'
   import Icon from './Icon.svelte'
-  import { cloudOff, warning } from '../lib/icons.ts'
+  import { cloudOff, info, warning } from '../lib/icons.ts'
 
   let {
     kind = 'warning',
@@ -11,11 +12,11 @@
     action,
     onaction,
     children,
-  }: { kind?: 'warning' | 'error'; away?: boolean; action?: string; onaction?: () => void; children: Snippet } = $props()
+  }: { kind?: 'warning' | 'error' | 'info'; away?: boolean; action?: string; onaction?: () => void; children: Snippet } = $props()
 </script>
 
 <div class="banner {kind}" role={kind === 'error' ? 'alert' : 'status'}>
-  <Icon shape={away ? cloudOff : warning} size={20} />
+  <Icon shape={away ? cloudOff : kind === 'info' ? info : warning} size={20} />
   <p class="text t-body-m">{@render children()}</p>
   {#if action}<button type="button" class="act t-label-l" onclick={onaction}>{action}</button>{/if}
 </div>
@@ -33,6 +34,10 @@
   .error {
     background: var(--error-c);
     color: var(--on-error-c);
+  }
+  .info {
+    background: var(--primary-c);
+    color: var(--on-primary-c);
   }
   .text {
     flex: 1;

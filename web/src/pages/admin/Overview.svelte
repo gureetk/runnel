@@ -11,7 +11,8 @@
   import Progress from '../../components/Progress.svelte'
   import StatTile from '../../components/StatTile.svelte'
   import Status from '../../components/Status.svelte'
-  import { api, ApiError, type AdminLibrary, type Stats } from '../../lib/api.ts'
+  import { api, ApiError, type AdminLibrary, type Stats, type UpdateState } from '../../lib/api.ts'
+  import { HOW_TO_UPDATE } from '../../lib/serveradmin.ts'
   import { how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
   import { session as signedIn } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
@@ -44,6 +45,13 @@
     load()
     const timer = setInterval(load, 5000)
     return () => clearInterval(timer)
+  })
+
+  // A newer release, read when the page opens: the server checks once a
+  // day (docs/04-api.md, section 8.8).
+  let update = $state<UpdateState | null>(null)
+  $effect(() => {
+    if (token) api.update(token).then((u) => (update = u), () => {})
   })
 
   const libraryName = (id: number) => libraries.find((l) => l.id === id)?.name
@@ -120,6 +128,14 @@
   <Button busy={scanning} onclick={scanAll}><Icon shape={refresh} size={18} />Scan all libraries</Button>
 </div>
 
+{#if update?.newer && update.newest && update.url}
+  <div class="banner">
+    <Banner kind="info">
+      Runnel {update.newest} is out; this server runs {update.current}.
+      <a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new</a>. {HOW_TO_UPDATE}
+    </Banner>
+  </div>
+{/if}
 {#if failed}
   <div class="banner"><Banner action="Try again" onaction={load}>What the server is doing could not be read.</Banner></div>
 {/if}
@@ -284,5 +300,15 @@
   }
   .none {
     color: var(--ink-2);
+  }
+  .link {
+    color: inherit;
+    font-weight: 600;
+    text-decoration: underline;
+  }
+  .link:focus-visible {
+    outline: var(--focus-web) solid var(--focus);
+    outline-offset: var(--focus-web-gap);
+    border-radius: var(--radius-xs, 4px);
   }
 </style>

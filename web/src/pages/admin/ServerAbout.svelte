@@ -13,8 +13,8 @@
   import SettingRow from '../../components/SettingRow.svelte'
   import Switch from '../../components/Switch.svelte'
   import TextField from '../../components/TextField.svelte'
-  import { api, ApiError, type Settings, type Stats } from '../../lib/api.ts'
-  import { animeLine, every, keyLine } from '../../lib/serveradmin.ts'
+  import { api, ApiError, type Settings, type Stats, type UpdateState } from '../../lib/api.ts'
+  import { animeLine, every, HOW_TO_UPDATE, keyLine, updateLine } from '../../lib/serveradmin.ts'
   import { server } from '../../lib/server.svelte.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
@@ -38,12 +38,14 @@
     return String(e)
   }
 
+  let update = $state<UpdateState | null>(null)
   $effect(() => {
     if (!token) return
     api.settings(token).then(
       (s) => (settings = s),
       (e) => (problem = say(e)),
     )
+    api.update(token).then((u) => (update = u), () => {})
   })
 
   // The name.
@@ -178,6 +180,14 @@
   <SettingRow label="Version">
     {#snippet trail()}<span class="value tnum">{stats?.version ?? server.info?.version ?? ''}</span>{/snippet}
   </SettingRow>
+  {#if update}
+    <SettingRow label="Newer release" line={update.newer ? `${updateLine(update)}. ${HOW_TO_UPDATE}` : updateLine(update)}>
+      {#snippet trail()}
+        {#if update?.newer && update.url}<a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new<Icon shape={external} size={18} /></a>{/if}
+      {/snippet}
+    </SettingRow>
+    {#if update.error && update.checked_at !== null}<p class="t-body-m error lineup">The last check failed: {update.error}</p>{/if}
+  {/if}
   <SettingRow label="Metadata key" line={settings ? (settings.tmdb_key.locked ? `${keyLine(settings.tmdb_key)}. ${fixed}` : keyLine(settings.tmdb_key)) : undefined}>
     {#snippet trail()}
       {#if settings && !settings.tmdb_key.locked}
@@ -302,6 +312,7 @@
     overflow-wrap: anywhere;
   }
   .file .link :global(svg) {
+    display: inline-block;
     vertical-align: -3px;
     margin-left: 2px;
   }
@@ -314,5 +325,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--space-4);
+  }
+  .lineup {
+    padding: 0 var(--space-4) var(--space-2);
   }
 </style>
