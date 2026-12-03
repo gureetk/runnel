@@ -16,6 +16,9 @@
   import Home from './pages/Home.svelte'
   import Libraries from './pages/Libraries.svelte'
   import Library from './pages/Library.svelte'
+  import HomeRow from './pages/HomeRow.svelte'
+  import Search from './pages/Search.svelte'
+  import Genre from './pages/Genre.svelte'
   import NotFound from './pages/NotFound.svelte'
   import AdminsOnly from './pages/AdminsOnly.svelte'
   import { hooks } from './lib/api.ts'
@@ -67,11 +70,14 @@
     if (r.page === 'setup' && p?.is_admin) setup.load(p.token).catch(() => {})
   })
 
-  const titles: Record<string, string> = { home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", libraries: 'Libraries' }
+  const titles: Record<string, string> = { home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", libraries: 'Libraries', search: 'Search' }
+  const rowTitles: Record<string, string> = { continue: 'Continue watching', 'next-up': 'Next up', recent: 'Recently added' }
   $effect(() => {
     const name =
       r.page === 'library' ? libraries.list.find((l) => l.id === r.id)?.name
       : r.page === 'setup' ? steps.find((s) => s.step === r.step)?.label
+      : r.page === 'genre' ? r.name
+      : r.page === 'home-row' ? rowTitles[r.row]
       : titles[r.page]
     document.title = [name, server.info?.name, 'Runnel'].filter(Boolean).join(' · ')
   })
@@ -85,7 +91,11 @@
       first = false
       return
     }
-    tick().then(() => document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus())
+    // A page that puts the focus in its own search field keeps it there.
+    tick().then(() => {
+      if (document.activeElement?.hasAttribute('data-search')) return
+      document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus()
+    })
   })
 </script>
 
@@ -116,6 +126,12 @@
       <Libraries />
     {:else if r.page === 'library'}
       {#key r.id}<Library id={r.id} />{/key}
+    {:else if r.page === 'home-row'}
+      {#key r.row}<HomeRow row={r.row} />{/key}
+    {:else if r.page === 'search'}
+      <Search />
+    {:else if r.page === 'genre'}
+      {#key r.name}<Genre name={r.name} />{/key}
     {:else if (r.page === 'server' || r.page === 'setup') && !session.current.is_admin}
       <AdminsOnly server={server.info.name} />
     {:else}
