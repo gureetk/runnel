@@ -14,7 +14,8 @@
   import Switch from '../../components/Switch.svelte'
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type Settings, type Stats, type UpdateState } from '../../lib/api.ts'
-  import { animeLine, every, HOW_TO_UPDATE, keyLine, updateLine } from '../../lib/serveradmin.ts'
+  import { animeLine, every, keyLine, updateLine } from '../../lib/serveradmin.ts'
+  import HowToUpdate from './HowToUpdate.svelte'
   import { server } from '../../lib/server.svelte.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
@@ -181,7 +182,8 @@
     {#snippet trail()}<span class="value tnum">{stats?.version ?? server.info?.version ?? ''}</span>{/snippet}
   </SettingRow>
   {#if update}
-    <SettingRow label="Newer release" line={update.newer ? `${updateLine(update)}. ${HOW_TO_UPDATE}` : updateLine(update)}>
+    <SettingRow label="Newer release">
+      {updateLine(update)}{#if update.newer}. <HowToUpdate install={update.install} />{/if}
       {#snippet trail()}
         {#if update?.newer && update.url}<a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new<Icon shape={external} size={18} /></a>{/if}
       {/snippet}
