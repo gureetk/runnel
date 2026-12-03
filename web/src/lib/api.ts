@@ -80,6 +80,20 @@ export interface MyDevice {
   current: boolean
 }
 
+// AdminDevice is a signed-in device as an admin's list gives it, one for
+// each person on a device (section 8.6).
+export interface AdminDevice extends MyDevice {
+  user: { id: number; name: string }
+}
+
+// Pairing is a device waiting with a pairing code (section 8.6).
+export interface Pairing {
+  code: string
+  device: { name: string; client: string }
+  created_at: number
+  expires_in: number
+}
+
 // Prefs are a choice of tracks: the person's defaults, or one series' own
 // (section 7.8).
 export interface Prefs {
@@ -425,6 +439,13 @@ export const api = {
     call<{ count: number }>('POST', '/admin/tasks/retry', { token, body: { kind, library_id: library } }),
   scan: (token: string, library?: number) => call<object>('POST', '/admin/scan', { token, body: library === undefined ? {} : { library_id: library } }),
   users: (token: string) => call<{ users: AdminUser[] }>('GET', '/admin/users', { token }),
+  addUser: (token: string, u: { name: string; password?: string; is_admin: boolean }) => call<{ id: number }>('POST', '/admin/users', { token, body: u }),
+  changeUser: (token: string, id: number, c: { name?: string; password?: string | null; is_admin?: boolean }) =>
+    call<AdminUser>('PATCH', `/admin/users/${id}`, { token, body: c }),
+  removeUser: (token: string, id: number) => call<void>('DELETE', `/admin/users/${id}`, { token }),
+  tokens: (token: string) => call<{ devices: AdminDevice[] }>('GET', '/admin/tokens', { token }),
+  signOutToken: (token: string, id: number) => call<void>('DELETE', `/admin/tokens/${id}`, { token }),
+  pairings: (token: string) => call<{ pairings: Pairing[] }>('GET', '/admin/pairings', { token }),
   myDevices: (token: string) => call<{ devices: MyDevice[] }>('GET', '/auth/me/devices', { token }),
   signOutDevice: (token: string, id: number) => call<void>('DELETE', `/auth/me/devices/${id}`, { token }),
   changePassword: (token: string, current: string, next: string) =>

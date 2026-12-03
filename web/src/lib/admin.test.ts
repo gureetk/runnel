@@ -65,3 +65,20 @@ test('a library as an admin reads it', async () => {
   assert.deepEqual(showQuery('nonsense'), {})
   assert.equal(className('anchored'), 'After the title')
 })
+
+test('people and devices as an admin reads them', async () => {
+  const { role, devices, waiting, lastAdmin } = await import('./peopleadmin.ts')
+  assert.equal(role({ is_admin: true }), 'Admin')
+  assert.equal(role({ is_admin: false }), 'Person')
+  assert.equal(devices(0), 'None')
+  assert.equal(devices(1), '1 device')
+  assert.equal(devices(3), '3 devices')
+  const d = (name: string) => ({ device: { name, client: 'runnel-androidtv/1.0.0' } })
+  assert.equal(waiting([]), '')
+  assert.equal(waiting([d('Bedroom TV')]), 'Bedroom TV is waiting to sign in with a code.')
+  assert.equal(waiting([d('Bedroom TV'), d('Den TV'), d('Hall TV')]), '3 devices are waiting to sign in with a code: Bedroom TV, Den TV and Hall TV.')
+  const ada = { id: 1, is_admin: true }
+  assert.equal(lastAdmin(ada, [ada, { is_admin: false }]), true)
+  assert.equal(lastAdmin(ada, [ada, { is_admin: true }]), false)
+  assert.equal(lastAdmin({ id: 2, is_admin: false }, [ada]), false)
+})
