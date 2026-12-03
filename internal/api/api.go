@@ -88,6 +88,9 @@ type Config struct {
 	// Web serves the web interface at every address outside /api/, /img/
 	// and /healthz (docs/02-architecture.md, section 9). Nil serves none.
 	Web http.Handler
+	// Updates is the check for a newer release (D47). Nil is a check the
+	// environment turned off.
+	Updates Updates
 	// ProviderImages is where the posters of candidates in a match by hand
 	// are, before a size and the poster's path: TMDB's image address when
 	// empty, a stand-in's in a development build (section 12 there).
@@ -108,6 +111,7 @@ type Server struct {
 	work       Work
 	imports    Imports
 	encoders   Encoders
+	updates    Updates
 	slots      int
 	transcodes Transcodes
 	metadata   Metadata
@@ -165,6 +169,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		work:          c.Work,
 		imports:       c.Imports,
 		encoders:      c.Encoders,
+		updates:       c.Updates,
 		slots:         max(c.Slots, 1),
 		transcodes:    c.Transcodes,
 		metadata:      c.Metadata,
@@ -272,6 +277,7 @@ func (s *Server) routes() {
 	s.handle("GET "+Prefix+"/admin/sessions", s.json(s.admin(s.handleSessions)))
 	s.handle("DELETE "+Prefix+"/admin/sessions/{session}", s.json(s.admin(s.handleStopSession)))
 	s.handle("GET "+Prefix+"/admin/encoders", s.json(s.admin(s.handleEncoders)))
+	s.handle("GET "+Prefix+"/admin/update", s.json(s.admin(s.handleUpdate)))
 	s.handle("POST "+Prefix+"/admin/encoders/check", s.json(s.admin(s.handleCheckEncoders)))
 
 	s.handle("GET "+healthPath, http.HandlerFunc(s.handleHealth))

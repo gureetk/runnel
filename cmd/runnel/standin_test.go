@@ -5,12 +5,17 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/config"
 	"github.com/gureetk/runnel/internal/meta/tmdb/standin"
+	"github.com/gureetk/runnel/internal/update"
 )
 
 // A build that is not linked with a stand-in has none: releases are built
@@ -18,6 +23,9 @@ import (
 func TestNoStandInUnlessLinked(t *testing.T) {
 	if providerStandIn != "" {
 		t.Fatalf("providerStandIn is %q in an ordinary build", providerStandIn)
+	}
+	if releasesStandIn != "" {
+		t.Fatalf("releasesStandIn is %q in an ordinary build", releasesStandIn)
 	}
 }
 
@@ -82,5 +90,73 @@ func TestADevelopmentBuild(t *testing.T) {
 	resp.Body.Close()
 	if csp := resp.Header.Get("Content-Security-Policy"); !strings.Contains(csp, "img-src 'self' "+ts.URL+";") || strings.Contains(csp, "image.tmdb.org") {
 		t.Errorf("the page's policy: %q", csp)
+	}
+}
+
+// TestTheUpdateCheck: a development build that names a stand-in for
+// GitHub asks it for the releases once the first wait is over, with the
+// three headers and nothing of the server's, and GET /admin/update says
+// what it found. With the check off, nothing is asked.
+func TestTheUpdateCheck(t *testing.T) {
+	var mu sync.Mutex
+	var asked []*http.Request
+	gh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		asked = append(asked, r)
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `[{"tag_name": "v9.0.0-rc.1", "draft": false, "prerelease": true}, {"tag_name": "v8.1.0", "draft": false, "prerelease": false}]`)
+	}))
+	t.Cleanup(gh.Close)
+	releasesStandIn = gh.URL
+	updateFirst = 10 * time.Millisecond
+	t.Cleanup(func() { releasesStandIn, updateFirst = "", update.First })
+
+	type state struct {
+		Check   bool    `json:"check"`
+		Current string  `json:"current"`
+		Newest  *string `json:"newest"`
+		Newer   *bool   `json:"newer"`
+	}
+	read := func(srv *running) state {
+		t.Helper()
+		client, err := newAdminClient(config.Config{Listen: srv.addr, DataDir: srv.data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var st state
+		if err := client.do(context.Background(), "GET", "/admin/update", nil, &st); err != nil {
+			t.Fatal(err)
+		}
+		return st
+	}
+
+	off := startServer(t)
+	time.Sleep(100 * time.Millisecond)
+	if st := read(off); st.Check || st.Current != version || st.Newest != nil {
+		t.Errorf("off: %+v", st)
+	}
+	off.stop()
+	mu.Lock()
+	n := len(asked)
+	mu.Unlock()
+	if n != 0 {
+		t.Fatalf("with the check off, %d requests", n)
+	}
+
+	on := startServer(t, func(c *config.Config) { c.UpdateCheck = true })
+	on.waitFor(t, `level=WARN msg="this is a development build: it asks a stand-in for GitHub for releases, not GitHub" address=`+gh.URL)
+	on.waitFor(t, `msg="checked for a newer release"`)
+	st := read(on)
+	// A build that is not a release counts pre-releases, and has no order.
+	if !st.Check || st.Current != "dev" || st.Newest == nil || *st.Newest != "v9.0.0-rc.1" || st.Newer != nil {
+		t.Errorf("on: %+v", st)
+	}
+	mu.Lock()
+	r := asked[0]
+	mu.Unlock()
+	if r.URL.Path != "/repos/gureetk/runnel/releases" || r.Header.Get("User-Agent") != "runnel" || r.Header.Get("X-Github-Api-Version") != "2026-03-10" ||
+		r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" {
+		t.Errorf("the request: %s %v", r.URL, r.Header)
 	}
 }
