@@ -18,7 +18,7 @@
     title: string
     width?: number
     children: Snippet
-    actions: Snippet
+    actions?: Snippet
     onclose?: () => void
   } = $props()
 
@@ -46,7 +46,7 @@
   {#if open}
     <h2 class="t-title-l" {id}>{title}</h2>
     <div class="body">{@render children()}</div>
-    <div class="actions">{@render actions()}</div>
+    {#if actions}<div class="actions">{@render actions()}</div>{/if}
   {/if}
 </dialog>
 

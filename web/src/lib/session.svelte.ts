@@ -61,6 +61,15 @@ class Session {
     for (const p of [...this.people]) await this.signOut(p.id)
   }
 
+  // update changes what this browser keeps of a person, after an admin
+  // renamed them or changed their role.
+  update(id: number, change: { name?: string; is_admin?: boolean }) {
+    const people = parsePeople(localStorage.getItem(peopleKey))
+    if (!people.some((p) => p.id === id)) return
+    this.people = people.map((p) => (p.id === id ? { ...p, ...change } : p))
+    this.#save()
+  }
+
   // refused forgets the person whose token the server refused.
   refused(token: string) {
     const p = this.people.find((x) => x.token === token)

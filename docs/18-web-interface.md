@@ -30,7 +30,7 @@ Every page has its own address, so that Back, reload and links work. An address 
 | Overview | `/server` | Admins | Built |
 | Libraries | `/server/libraries` | Admins | Built |
 | How names were read | `/server/libraries/{id}/names`, with `show` | Admins | Built |
-| People and devices | `/server/people` | Admins | Planned |
+| People and devices | `/server/people` | Admins | Built |
 | Review and match | `/server/review`, with `state`; one item `/server/review/{id}` | Admins | Planned |
 | Import from Jellyfin | `/server/import` | Admins | Planned |
 | Playback | `/server/playback` | Admins | Planned |
@@ -360,6 +360,31 @@ How the names of a library's files were read (`04-api.md`, section 8.2, the pars
 | No file of the way chosen | "No file here." |
 | A library that is not there | "There is no library with this address. It may have been removed." |
 | It could not be loaded | A warning banner with Try again |
+
+### People and devices
+
+Everyone on the server and every signed-in device, for admins, at `/server/people` (`04-api.md`, section 8.6), read again every 5 s while it is open.
+
+- **The heading,** with "Let a device sign in" (tonal) and "Add a person" (primary) at its end.
+- **A device waiting with a code:** a warning banner, "Bedroom TV is waiting to sign in with a code." (or how many, and their names), with Approve, which opens Let a device sign in.
+- **People:** a table of each person: their avatar and name, "You" for oneself and "Signs in by pairing" for someone without a password; their role (Admin or Person); how many devices they are signed in on; when they were last active, roughly, as in Settings; and More, a menu of Rename, Set a new password (Give a password, for someone without one), Make an admin or Make a person, and Remove. The server's only admin can be neither made a person nor removed, and the menu says so. Make an admin and Make a person say so in the snackbar with Undo.
+- **Signed-in devices:** a table of each device, one row for each person on it, the one used last first: its name and client ("Runnel for Android TV 1.0.0"), or "This browser"; who it is signed in as; when it signed in; when it was last used; and Sign out, on all but this browser, which asks first: "Sign out Bedroom TV?", "noor will need to sign in on it again."
+- **Add a person:** a dialog of Name, Password ("At least 10 characters. Without one, they sign in by pairing a device only.") and Admin, a switch. A name taken and a short password are said in the dialog, the password before anything is sent.
+- **Rename** and **Set a new password** are dialogs of one field each. A new password leaves the person's devices signed in. For someone with a password, "Take it away" leaves them signing in by pairing only. Renaming oneself, or changing one's own role, changes what this browser keeps of them.
+- **Remove** asks first, in danger: "Remove noor?", "They are removed from the server, with their progress, list and sign-ins. It cannot be undone."
+- **Let a device sign in:** the pairing (Approving a pairing code, above) in a dialog, the code empty.
+
+| State | What the page shows |
+|---|---|
+| People and devices could not be read | A warning banner with Try again, and what was on screen stays |
+| The only admin | Make a person and Remove disabled in their menu; the server refuses them too (`last_admin`) |
+| A person removed meanwhile | The dialog says so |
+| No device signed in | "No device is signed in." |
+
+Where it differs from the design, and why:
+
+- **Approve** in the banner opens the pairing with the code empty, not filled in: a code is approved only by someone who reads it on the device's own screen (`04-api.md`, section 3.3), and the list of what waits gives the code to any admin.
+- **Rename** and taking a password away are in the menu, as the API allows them; the design does not draw them.
 
 ### Pages for admins, nothing at an address
 
