@@ -36,6 +36,7 @@ func TestValues(t *testing.T) {
 		"RUNNEL_FFMPEG_MAX_RSS_MB": "512",
 		"RUNNEL_TMDB_KEY":          " an-invented-key-0123 ",
 		"RUNNEL_UPDATE_CHECK":      "Off",
+		"RUNNEL_INSTALL":           "Container",
 	}))
 	if err != nil {
 		t.Fatal(err)
@@ -58,6 +59,9 @@ func TestValues(t *testing.T) {
 	if c.UpdateCheck {
 		t.Error("UpdateCheck is on with RUNNEL_UPDATE_CHECK=Off")
 	}
+	if c.Install != InstallContainer {
+		t.Errorf("Install = %q with RUNNEL_INSTALL=Container", c.Install)
+	}
 	if c.HWAccel != "none" || c.VAAPIDevice != "/dev/dri/renderD129" || c.TranscodeSlots != 2 || c.FFmpegMaxRSSMB != 512 {
 		t.Errorf("HWAccel = %q, VAAPIDevice = %q", c.HWAccel, c.VAAPIDevice)
 	}
@@ -75,6 +79,7 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_FFMPEG_MAX_RSS_MB": "10"},
 		{"RUNNEL_TMDB_KEY": "an invented key"},
 		{"RUNNEL_UPDATE_CHECK": "daily"},
+		{"RUNNEL_INSTALL": "docker"},
 	} {
 		_, err := FromEnv(env(m))
 		if err == nil {

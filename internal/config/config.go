@@ -49,6 +49,9 @@ type Config struct {
 	// UpdateCheck is whether the server asks GitHub once a day for a newer
 	// release (D47).
 	UpdateCheck bool
+	// Install is how the server was installed, for the notice of a newer
+	// release: InstallService or InstallContainer.
+	Install string
 }
 
 // Defaults, as docs/02-architecture.md, section 6, gives them.
@@ -57,6 +60,14 @@ const (
 	DefaultDataDir     = "/var/lib/runnel"
 	DefaultHWAccel     = "auto"
 	DefaultVAAPIDevice = "/dev/dri/renderD128"
+)
+
+// The ways to install the server (docs/02-architecture.md, section 11):
+// the systemd service of deploy/install.sh (D46), the default, and
+// Runnel's image (D57), which sets RUNNEL_INSTALL=container.
+const (
+	InstallService   = "service"
+	InstallContainer = "container"
 )
 
 // FromEnv reads the configuration through getenv, which is os.Getenv
@@ -71,6 +82,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		FFmpegMaxRSSMB: 1024,
 		LogLevel:       slog.LevelInfo,
 		UpdateCheck:    true,
+		Install:        InstallService,
 	}
 
 	if v := getenv("RUNNEL_LISTEN"); v != "" {
@@ -155,6 +167,15 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			c.UpdateCheck = false
 		default:
 			return Config{}, fmt.Errorf("RUNNEL_UPDATE_CHECK=%q: want on or off", v)
+		}
+	}
+
+	if v := getenv("RUNNEL_INSTALL"); v != "" {
+		switch strings.ToLower(v) {
+		case InstallService, InstallContainer:
+			c.Install = strings.ToLower(v)
+		default:
+			return Config{}, fmt.Errorf("RUNNEL_INSTALL=%q: want %s or %s", v, InstallService, InstallContainer)
 		}
 	}
 
