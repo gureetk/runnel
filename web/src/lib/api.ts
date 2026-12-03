@@ -140,6 +140,34 @@ export interface MatchPreview {
   samples: { n: number; file: string; season: number | null; episode: number | null; title: string | null }[]
 }
 
+// ImportRequest is what starts an import from Jellyfin, or its dry run
+// (section 8.5; docs/06-library-and-metadata.md, section 7).
+export interface ImportRequest {
+  url: string
+  api_key: string
+  users: Record<string, string>
+  paths: { from: string; to: string }[]
+  dry_run: boolean
+}
+
+// ImportReport is the running or the last import's state and report.
+export interface ImportReport {
+  state: 'running' | 'done' | 'failed'
+  dry_run: boolean
+  at: number
+  finished_at: number | null
+  version: string | null
+  joined: number
+  not_joined: number
+  series_joined: number
+  series_not_joined: number
+  matches: number
+  states: Record<string, number>
+  missing: { type: string; path: string; reason: string }[]
+  missing_more: number
+  error: string | null
+}
+
 // Prefs are a choice of tracks: the person's defaults, or one series' own
 // (section 7.8).
 export interface Prefs {
@@ -508,6 +536,10 @@ export const api = {
   match: (token: string, id: number, m: MatchChoice) => call<object>('PUT', `/admin/items/${id}/match`, { token, body: m }),
   previewMatch: (token: string, id: number, m: MatchChoice) => call<MatchPreview>('PUT', `/admin/items/${id}/match?dry_run=1`, { token, body: m }),
   forgetMatch: (token: string, id: number) => call<void>('DELETE', `/admin/items/${id}/match`, { token }),
+  jellyfinUsers: (token: string, url: string, key: string) =>
+    call<{ version: string; users: { id: string; name: string }[] }>('POST', '/admin/import/jellyfin/users', { token, body: { url, api_key: key } }),
+  startImport: (token: string, r: ImportRequest) => call<object>('POST', '/admin/import/jellyfin', { token, body: r }),
+  importReport: (token: string, full = false) => call<ImportReport>('GET', '/admin/import/jellyfin', { token, query: { full: full ? 1 : undefined } }),
   myDevices: (token: string) => call<{ devices: MyDevice[] }>('GET', '/auth/me/devices', { token }),
   signOutDevice: (token: string, id: number) => call<void>('DELETE', `/auth/me/devices/${id}`, { token }),
   changePassword: (token: string, current: string, next: string) =>
