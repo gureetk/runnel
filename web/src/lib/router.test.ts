@@ -37,3 +37,13 @@ test('browsing addresses', () => {
   assert.deepEqual(route('/home/next-up'), { page: 'home-row', row: 'next-up' })
   assert.deepEqual(route('/home/elsewhere'), { page: 'not-found' })
 })
+
+test('item, person and My list', () => {
+  assert.deepEqual(route('/item/4812'), { page: 'item', id: 4812 })
+  assert.deepEqual(route('/person/811'), { page: 'person', id: 811 })
+  assert.deepEqual(route('/my-list'), { page: 'my-list' })
+  assert.deepEqual(route('/item/0'), { page: 'not-found' })
+  assert.deepEqual(route('/item/12/x'), { page: 'not-found' })
+  assert.deepEqual(route('/person/'), { page: 'not-found' })
+  assert.deepEqual(route('/my-list/1'), { page: 'not-found' })
+})

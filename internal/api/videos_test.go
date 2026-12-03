@@ -205,6 +205,18 @@ func TestHomeVideos(t *testing.T) {
 	if unplayed := videosOf(t, v, "library="+idStr(v.lib)+"&played=0&limit=100"); len(unplayed) != 6 || unplayed["Birthday"].ID != 0 {
 		t.Errorf("unplayed: %v", unplayed)
 	}
+	// Undo puts a home video back as it was (04-api.md, section 7.7).
+	var prev struct{ Previous []map[string]any }
+	v.call(t, "PUT", "/api/v1/items/"+idStr(all["Garden Party"].ID)+"/played?return=previous", v.token, "", nil, &prev)
+	if len(prev.Previous) != 1 {
+		t.Fatalf("previous: %+v", prev)
+	}
+	if rec := v.call(t, "PUT", "/api/v1/items/state", v.token, "", map[string]any{"states": prev.Previous}, nil); rec.Code != http.StatusNoContent {
+		t.Fatalf("undo: %d %s", rec.Code, rec.Body)
+	}
+	if unplayed := videosOf(t, v, "library="+idStr(v.lib)+"&played=0&limit=100"); len(unplayed) != 6 || unplayed["Garden Party"].ID == 0 {
+		t.Errorf("after undo: %v", unplayed)
+	}
 	var libs struct{ Libraries []libraryBody }
 	v.call(t, "GET", "/api/v1/libraries", v.token, "", nil, &libs)
 	if len(libs.Libraries) != 1 || libs.Libraries[0].Kind != "videos" || libs.Libraries[0].Items != 7 || libs.Libraries[0].Unplayed != 6 ||

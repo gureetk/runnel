@@ -6,6 +6,9 @@ import { internal } from './router.ts'
 class Location {
   path = $state(location.pathname)
   query = $state(new URLSearchParams(location.search))
+  // moved says whether this tab has gone from one of the page's addresses
+  // to another, so that Back on a page can go back within it.
+  #moved = false
 
   constructor() {
     addEventListener('popstate', () => this.#read())
@@ -31,9 +34,18 @@ class Location {
   // history, as for a page that sends the person on.
   go(href: string, opts: { replace?: boolean } = {}) {
     if (opts.replace) history.replaceState(null, '', href)
-    else history.pushState(null, '', href)
+    else {
+      history.pushState(null, '', href)
+      this.#moved = true
+    }
     this.#read()
     window.scrollTo(0, 0)
+  }
+
+  // back goes back a step, or Home when this tab opened here.
+  back() {
+    if (this.#moved) history.back()
+    else this.go('/')
   }
 }
 

@@ -19,6 +19,9 @@
   import HomeRow from './pages/HomeRow.svelte'
   import Search from './pages/Search.svelte'
   import Genre from './pages/Genre.svelte'
+  import Item from './pages/item/Item.svelte'
+  import Person from './pages/Person.svelte'
+  import MyList from './pages/MyList.svelte'
   import NotFound from './pages/NotFound.svelte'
   import AdminsOnly from './pages/AdminsOnly.svelte'
   import { hooks } from './lib/api.ts'
@@ -29,6 +32,7 @@
   import { connection } from './lib/connection.svelte.ts'
   import { server } from './lib/server.svelte.ts'
   import { setup, steps } from './lib/setup.svelte.ts'
+  import { pageName } from './lib/title.svelte.ts'
 
   hooks.refused = (token) => session.refused(token)
   server.load()
@@ -70,7 +74,7 @@
     if (r.page === 'setup' && p?.is_admin) setup.load(p.token).catch(() => {})
   })
 
-  const titles: Record<string, string> = { home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", libraries: 'Libraries', search: 'Search' }
+  const titles: Record<string, string> = { home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", libraries: 'Libraries', search: 'Search', 'my-list': 'My list' }
   const rowTitles: Record<string, string> = { continue: 'Continue watching', 'next-up': 'Next up', recent: 'Recently added' }
   $effect(() => {
     const name =
@@ -78,6 +82,7 @@
       : r.page === 'setup' ? steps.find((s) => s.step === r.step)?.label
       : r.page === 'genre' ? r.name
       : r.page === 'home-row' ? rowTitles[r.row]
+      : r.page === 'item' || r.page === 'person' ? pageName.text
       : titles[r.page]
     document.title = [name, server.info?.name, 'Runnel'].filter(Boolean).join(' · ')
   })
@@ -132,6 +137,12 @@
       <Search />
     {:else if r.page === 'genre'}
       {#key r.name}<Genre name={r.name} />{/key}
+    {:else if r.page === 'item'}
+      {#key r.id}<Item id={r.id} />{/key}
+    {:else if r.page === 'person'}
+      {#key r.id}<Person id={r.id} />{/key}
+    {:else if r.page === 'my-list'}
+      <MyList />
     {:else if (r.page === 'server' || r.page === 'setup') && !session.current.is_admin}
       <AdminsOnly server={server.info.name} />
     {:else}

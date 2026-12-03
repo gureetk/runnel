@@ -20,6 +20,9 @@ export type Route =
   | { page: 'home-row'; row: HomeRowName }
   | { page: 'search' }
   | { page: 'genre'; name: string }
+  | { page: 'item'; id: number }
+  | { page: 'person'; id: number }
+  | { page: 'my-list' }
   | { page: 'server'; section: string; rest: string[] }
   | { page: 'not-found' }
 
@@ -61,6 +64,13 @@ export function route(path: string): Route {
       return b === undefined ? { page: 'search' } : { page: 'not-found' }
     case 'genre':
       return b && !rest.length ? { page: 'genre', name: b } : { page: 'not-found' }
+    case 'item':
+    case 'person': {
+      const n = id(b)
+      return n !== null && !rest.length ? { page: a, id: n } : { page: 'not-found' }
+    }
+    case 'my-list':
+      return b === undefined ? { page: 'my-list' } : { page: 'not-found' }
     case 'server':
       return { page: 'server', section: b ?? '', rest }
   }

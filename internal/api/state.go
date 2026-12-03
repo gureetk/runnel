@@ -414,7 +414,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	err := s.db.RestoreStates(r.Context(), callerOf(r.Context()).user.ID, states)
 	switch {
 	case errors.Is(err, db.ErrNoState):
-		s.fail(w, r, http.StatusBadRequest, "bad_request", "watch state is for films and episodes")
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "watch state is for films, episodes and home videos")
 		return
 	case err != nil:
 		s.internal(w, r, err)

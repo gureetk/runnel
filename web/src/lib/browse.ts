@@ -73,3 +73,35 @@ export function query(library: number, f: Filters): ItemsQuery {
 export function filtered(f: Filters): boolean {
   return !!(f.type || f.unwatched || f.genre)
 }
+
+// My list's filters: one kind or all, and the order (section 1, My list).
+export interface ListFilters {
+  type: '' | 'movie' | 'series' | 'video'
+  sort: 'listed' | 'title'
+}
+
+export const listSorts = [
+  { value: 'listed', label: 'Date added, newest first' },
+  { value: 'title', label: 'Title, A to Z' },
+] as const
+
+export function readList(q: URLSearchParams): ListFilters {
+  const t = q.get('type')
+  return {
+    type: t === 'movie' || t === 'series' || t === 'video' ? t : '',
+    sort: q.get('sort') === 'title' ? 'title' : 'listed',
+  }
+}
+
+export function writeList(f: ListFilters): string {
+  const q = new URLSearchParams()
+  if (f.type) q.set('type', f.type)
+  if (f.sort !== 'listed') q.set('sort', f.sort)
+  const out = q.toString()
+  return out ? `?${out}` : ''
+}
+
+// listQuery is what GET /items is asked for My list.
+export function listQuery(f: ListFilters): ItemsQuery {
+  return { list: 1, type: f.type || undefined, sort: f.sort, order: f.sort === 'title' ? 'asc' : 'desc' }
+}

@@ -30,6 +30,7 @@ export const listOn: Shape = [['path', { d: 'M7 4h10a1 1 0 0 1 1 1v15l-6-4-6 4V5
 export const more: Shape = [['circle', { cx: '6', cy: '12', r: '1.4', fill: 'currentColor' }], ['circle', { cx: '12', cy: '12', r: '1.4', fill: 'currentColor' }], ['circle', { cx: '18', cy: '12', r: '1.4', fill: 'currentColor' }]]
 export const pair: Shape = [['rect', { x: '2', y: '5', width: '13', height: '10', rx: '2' }], ['path', { d: 'M6 18.5h5' }], ['rect', { x: '17', y: '9', width: '5', height: '11', rx: '1.5' }]]
 export const person: Shape = [['circle', { cx: '12', cy: '8.5', r: '3.5' }], ['path', { d: 'M5 20c.8-3.6 3.6-5.5 7-5.5s6.2 1.9 7 5.5' }]]
+export const play: Shape = [['path', { d: 'M27.26 46.56 L27.26 81.44 Q27.26 115.28 57.88 98.36 L89.43 80.92 Q120.05 64.00 89.43 47.08 L57.88 29.64 Q27.26 12.72 27.26 46.56 Z', transform: 'translate(-2.05 -2.40) scale(0.2250)', fill: 'currentColor', stroke: 'none' }]]
 export const plus: Shape = [['path', { d: 'M12 5v14M5 12h14' }]]
 export const refresh: Shape = [['path', { d: 'M19 12a7 7 0 1 1-2.05-4.95' }], ['path', { d: 'M19.5 4.5V8.5h-4' }]]
 export const restart: Shape = [['path', { d: 'M5 12a7 7 0 1 0 2.05-4.95' }], ['path', { d: 'M4.5 4.5V8.5h4' }]]
