@@ -6,4 +6,5 @@ export const adminPages = [
   { key: '', name: 'Overview' },
   { key: 'libraries', name: 'Libraries' },
   { key: 'people', name: 'People and devices' },
+  { key: 'review', name: 'Review and match' },
 ] as const

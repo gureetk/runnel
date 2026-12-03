@@ -1,0 +1,183 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Matching a series: the series chosen, how its files are numbered, the
+     offsets, and a preview of how the files map before anything is saved
+     (docs/04-api.md, section 8.4; docs/06-library-and-metadata.md,
+     sections 6.5 and 6.7). -->
+<script lang="ts">
+  import Button from '../../components/Button.svelte'
+  import ChoiceChips from '../../components/ChoiceChips.svelte'
+  import Dialog from '../../components/Dialog.svelte'
+  import TextField from '../../components/TextField.svelte'
+  import { api, ApiError, type Candidate, type MatchChoice, type MatchPreview, type ReviewItem } from '../../lib/api.ts'
+  import { mapped, offset, sample } from '../../lib/reviewadmin.ts'
+
+  let {
+    open = $bindable(false),
+    item,
+    candidate,
+    token,
+    onmatched,
+  }: {
+    open?: boolean
+    item: ReviewItem
+    candidate: Pick<Candidate, 'id' | 'title' | 'year' | 'poster'>
+    token: string
+    onmatched: (label: string) => void
+  } = $props()
+
+  type Numbering = NonNullable<MatchChoice['numbering']>
+  let numbering = $state<Numbering>('')
+  let seasonOffset = $state('')
+  let episodeOffset = $state('')
+  let preview = $state<MatchPreview | null>(null)
+  let problem = $state('')
+  let busy = $state(false)
+
+  const numberings = [
+    { value: '', label: 'As the names say' },
+    { value: 'seasons', label: 'By season' },
+    { value: 'absolute', label: 'One running count' },
+  ] as const
+  const so = $derived(offset(seasonOffset))
+  const eo = $derived(offset(episodeOffset))
+  const valid = $derived(!Number.isNaN(so) && !Number.isNaN(eo))
+  const choice = $derived<MatchChoice>({ provider: 'tmdb', value: candidate.id, numbering, season_offset: so, episode_offset: eo })
+
+  function say(e: unknown): string {
+    if (e instanceof ApiError) {
+      if (e.code === 'no_key') return 'There is no metadata key: matching needs one.'
+      if (e.code === 'upstream') return 'TMDB cannot be asked right now. Try again.'
+      if (e.status === 400) return 'TMDB has no series with that id.'
+      if (e.status === 404) return 'This item is not there any more.'
+      if (e.status === 0) return "Can't reach the server. Try again."
+      return e.message
+    }
+    return String(e)
+  }
+
+  // The preview follows the choices, a moment after the last change.
+  $effect(() => {
+    const c = choice
+    if (!valid) return
+    preview = null
+    problem = ''
+    const timer = setTimeout(() => {
+      api
+        .previewMatch(token, item.id, c)
+        .then((p) => c === choice && (preview = p))
+        .catch((e) => c === choice && (problem = say(e)))
+    }, 300)
+    return () => clearTimeout(timer)
+  })
+
+  async function match() {
+    if (busy || !valid) return
+    busy = true
+    try {
+      await api.match(token, item.id, choice)
+      open = false
+      onmatched(`${item.title} matched to ${candidate.title || `TMDB ${candidate.id}`}`)
+    } catch (e) {
+      problem = say(e)
+    } finally {
+      busy = false
+    }
+  }
+</script>
+
+<Dialog bind:open title="Match {item.title}" width={600}>
+  <div class="chosen">
+    {#if candidate.poster}<img src={candidate.poster} alt="" width="60" height="90" />{:else}<span class="poster"></span>{/if}
+    <span class="two">
+      <span class="t-title-s">{candidate.title || 'A series at TMDB'}</span>
+      <span class="t-body-m ink2 tnum">{candidate.year ?? 'No year'} · TMDB {candidate.id}</span>
+      {#if preview}<span class="t-body-m ink2">{mapped(preview)}</span>{/if}
+    </span>
+    <Button variant="text" onclick={() => (open = false)}>Change</Button>
+  </div>
+  <div class="numbering">
+    <span class="t-label-l" aria-hidden="true">How its files are numbered</span>
+    <ChoiceChips label="How its files are numbered" options={numberings} bind:value={numbering} />
+  </div>
+  <div class="offsets">
+    <TextField label="Season offset" bind:value={seasonOffset} width="160px" error={Number.isNaN(so) ? 'A whole number.' : ''} />
+    <TextField label="Episode offset" bind:value={episodeOffset} width="160px" error={Number.isNaN(eo) ? 'A whole number.' : ''} />
+  </div>
+  <div class="preview" aria-live="polite">
+    {#if problem}
+      <p class="t-body-m error">{problem}</p>
+    {:else if preview}
+      <ul class="t-body-m tnum">
+        {#each preview.samples as s (s.n)}<li>{sample(s)}</li>{/each}
+      </ul>
+    {:else}
+      <p class="t-body-m ink2">Working out how the files map…</p>
+    {/if}
+  </div>
+  <p class="t-body-m ink2">A match is kept by folder: rescans never undo it, and nothing overwrites it.</p>
+  {#snippet actions()}
+    <Button variant="text" onclick={() => (open = false)}>Cancel</Button>
+    <Button variant="primary" {busy} disabled={!valid} onclick={match}>Match</Button>
+  {/snippet}
+</Dialog>
+
+<style>
+  .chosen {
+    display: flex;
+    align-items: center;
+    gap: var(--space-4);
+    padding: var(--space-3);
+    border-radius: var(--radius-s);
+    background: var(--surface-2);
+  }
+  img,
+  .poster {
+    width: 60px;
+    height: 90px;
+    border-radius: var(--radius-xs, 4px);
+    background: var(--surface-3);
+    object-fit: cover;
+    flex: none;
+  }
+  .two {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .numbering {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+  }
+  .offsets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-4);
+  }
+  .preview {
+    padding: var(--space-3) var(--space-4);
+    border-radius: var(--radius-s);
+    background: var(--surface-2);
+    min-height: 48px;
+  }
+  ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    overflow-wrap: anywhere;
+  }
+  p {
+    margin: 0;
+  }
+  .ink2 {
+    color: var(--ink-2);
+  }
+  .error {
+    color: var(--error);
+  }
+</style>

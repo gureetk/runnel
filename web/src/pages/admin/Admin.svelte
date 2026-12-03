@@ -14,41 +14,60 @@
   import Libraries from './Libraries.svelte'
   import Names from './Names.svelte'
   import People from './People.svelte'
+  import Review from './Review.svelte'
   import { api, type Stats } from '../../lib/api.ts'
   import { adminPages, uptime } from '../../lib/admin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { server } from '../../lib/server.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
-  import { library as libraryIcon, person as personIcon, stats as statsIcon } from '../../lib/icons.ts'
+  import { check as reviewIcon, library as libraryIcon, person as personIcon, stats as statsIcon } from '../../lib/icons.ts'
 
   let { section, rest }: { section: string; rest: string[] } = $props()
 
-  const icons = { '': statsIcon, libraries: libraryIcon, people: personIcon } as const
+  const icons = { '': statsIcon, libraries: libraryIcon, people: personIcon, review: reviewIcon } as const
   // A page of the list, or under one: How names were read is
   // /server/libraries/{id}/names, under Libraries.
-  const names = $derived(section === 'libraries' && rest.length === 2 && /^[1-9][0-9]*$/.test(rest[0]) && rest[1] === 'names' ? Number(rest[0]) : 0)
-  const page = $derived(adminPages.find((p) => p.key === section && (!rest.length || names)))
+  const id = /^[1-9][0-9]{0,15}$/
+  const names = $derived(section === 'libraries' && rest.length === 2 && id.test(rest[0]) && rest[1] === 'names' ? Number(rest[0]) : 0)
+  // One item of Review and match: /server/review/{id}.
+  const reviewed = $derived(section === 'review' && rest.length === 1 && id.test(rest[0]) ? Number(rest[0]) : 0)
+  const page = $derived(adminPages.find((p) => p.key === section && (!rest.length || names || reviewed)))
 
-  // The server's numbers, for the list's line and for Overview, every 5 s
-  // while a page of it is open.
+  // The server's numbers, for the list's line and for Overview, and how
+  // many wait for review, for its badge, every 5 s while a page of it is
+  // open.
   let stats = $state<Stats | null>(null)
+  let waiting = $state(0)
+  function counts() {
+    const token = session.current?.token
+    if (token)
+      api
+        .review(token, undefined, undefined, 1)
+        .then((r) => (waiting = r.counts.unmatched + r.counts.review))
+        .catch(() => {})
+  }
   $effect(() => {
     const token = session.current?.token
     if (!token) return
     const load = () => {
-      if (!document.hidden) api.stats(token).then((s) => (stats = s)).catch(() => {})
+      if (document.hidden) return
+      api.stats(token).then((s) => (stats = s)).catch(() => {})
+      counts()
     }
     load()
     const timer = setInterval(load, 5000)
     return () => clearInterval(timer)
   })
 
+  // Which page is open, as a value: a prop read in an effect follows every
+  // change of address, and this changes only with the page.
+  const where = $derived(`${section}/${names}`)
+
   // The frame arrives after App has moved the focus for a new address, so
   // it puts the focus on its heading itself, when the tab came from another
   // address.
   $effect(() => {
-    void section
-    void names
+    void where
     if (here.moved) tick().then(() => document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus())
   })
 
@@ -67,6 +86,7 @@
           <a class="li" href={href(p.key)} aria-current={page?.key === p.key ? 'page' : undefined}>
             <Icon shape={icons[p.key]} />
             <span class="t-body-l">{p.name}</span>
+            {#if p.key === 'review' && waiting}<span class="badge tnum" aria-label="{waiting} waiting">{waiting > 999 ? '999+' : waiting}</span>{/if}
           </a>
         </li>
       {/each}
@@ -87,6 +107,8 @@
     {:else}
       {#if names}
         {#key names}<Names id={names} />{/key}
+      {:else if page.key === 'review'}
+        <Review id={reviewed} oncounts={counts} />
       {:else if page.key === 'libraries'}
         <Libraries />
       {:else if page.key === 'people'}
@@ -146,6 +168,18 @@
     border-radius: var(--radius-s);
     color: var(--ink);
     text-decoration: none;
+  }
+  .badge {
+    margin-left: auto;
+    min-width: 20px;
+    padding: 0 6px;
+    border-radius: var(--radius-full);
+    background: var(--error-c);
+    color: var(--on-error-c);
+    font-size: 12px;
+    line-height: 20px;
+    font-weight: 600;
+    text-align: center;
   }
   .li :global(svg) {
     color: var(--ink-2);

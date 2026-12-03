@@ -94,6 +94,52 @@ export interface Pairing {
   expires_in: number
 }
 
+// ReviewItem is a film or series to match, or an episode without a
+// number, as the review list gives it (section 8.4).
+export interface ReviewItem {
+  id: number
+  type: 'movie' | 'series' | 'episode'
+  library_id: number
+  library: string
+  title: string
+  year: number | null
+  path: string
+  state: 'unmatched' | 'review'
+  confidence: number | null
+  why: { reason: string; candidates?: number; best?: number; second?: number; files?: number }
+  series_id?: number
+  series_title?: string
+  season?: number | null
+}
+
+// Candidate is a match a provider offers for an item (section 8.4).
+export interface Candidate {
+  provider: string
+  id: string
+  title: string
+  original_title: string | null
+  year: number | null
+  poster: string | null
+  score: number
+}
+
+// MatchChoice is what PUT /admin/items/{id}/match takes.
+export interface MatchChoice {
+  provider: 'tmdb' | 'none'
+  value?: string
+  season_offset?: number
+  episode_offset?: number
+  numbering?: '' | 'seasons' | 'absolute'
+}
+
+// MatchPreview is how a series' files would map (section 8.4, dry_run).
+export interface MatchPreview {
+  files: number
+  mapped: number
+  unmapped: number
+  samples: { n: number; file: string; season: number | null; episode: number | null; title: string | null }[]
+}
+
 // Prefs are a choice of tracks: the person's defaults, or one series' own
 // (section 7.8).
 export interface Prefs {
@@ -446,6 +492,22 @@ export const api = {
   tokens: (token: string) => call<{ devices: AdminDevice[] }>('GET', '/admin/tokens', { token }),
   signOutToken: (token: string, id: number) => call<void>('DELETE', `/admin/tokens/${id}`, { token }),
   pairings: (token: string) => call<{ pairings: Pairing[] }>('GET', '/admin/pairings', { token }),
+  review: (token: string, state?: string, cursor?: string, limit = 200) =>
+    call<{ items: ReviewItem[]; counts: { unmatched: number; review: number }; next: string | null }>('GET', '/admin/review', {
+      token,
+      query: { state, cursor, limit },
+    }),
+  // An empty year asks without one, which call() would leave out of the
+  // query: it is written into the address itself.
+  candidates: (token: string, id: number, q?: string, year?: string) =>
+    call<{ query: string; year: number | null; candidates: Candidate[] }>(
+      'GET',
+      `/admin/items/${id}/candidates${year === '' ? '?year=' : ''}`,
+      { token, query: { q, year: year || undefined } },
+    ),
+  match: (token: string, id: number, m: MatchChoice) => call<object>('PUT', `/admin/items/${id}/match`, { token, body: m }),
+  previewMatch: (token: string, id: number, m: MatchChoice) => call<MatchPreview>('PUT', `/admin/items/${id}/match?dry_run=1`, { token, body: m }),
+  forgetMatch: (token: string, id: number) => call<void>('DELETE', `/admin/items/${id}/match`, { token }),
   myDevices: (token: string) => call<{ devices: MyDevice[] }>('GET', '/auth/me/devices', { token }),
   signOutDevice: (token: string, id: number) => call<void>('DELETE', `/auth/me/devices/${id}`, { token }),
   changePassword: (token: string, current: string, next: string) =>
