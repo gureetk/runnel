@@ -105,3 +105,67 @@ export function writeList(f: ListFilters): string {
 export function listQuery(f: ListFilters): ItemsQuery {
   return { list: 1, type: f.type || undefined, sort: f.sort, order: f.sort === 'title' ? 'asc' : 'desc' }
 }
+
+// A home-videos library's view by folder (A3): the folder, Unwatched, and
+// the order, as its address carries them.
+export interface VideoFilters {
+  folder: string
+  unwatched: boolean
+  sort: 'date' | 'date-asc' | 'title'
+}
+
+export const videoSorts = [
+  { value: 'date', label: 'Date, newest first' },
+  { value: 'date-asc', label: 'Date, oldest first' },
+  { value: 'title', label: 'Title, A to Z' },
+] as const
+
+// folderPath tidies a folder as an address gives it: no slash at either
+// end, none twice.
+export function folderPath(p: string | null): string {
+  return (p ?? '').split('/').filter(Boolean).join('/')
+}
+
+export function readVideos(q: URLSearchParams): VideoFilters {
+  const s = q.get('sort')
+  const o = q.get('order')
+  return {
+    folder: folderPath(q.get('folder')),
+    unwatched: q.get('unwatched') === '1',
+    sort: s === 'title' ? 'title' : o === 'asc' ? 'date-asc' : 'date',
+  }
+}
+
+export function writeVideos(f: VideoFilters): string {
+  const q = new URLSearchParams()
+  if (f.folder) q.set('folder', f.folder)
+  if (f.unwatched) q.set('unwatched', '1')
+  if (f.sort === 'title') q.set('sort', 'title')
+  if (f.sort === 'date-asc') {
+    q.set('sort', 'date')
+    q.set('order', 'asc')
+  }
+  const out = q.toString().replace(/%2F/g, '/')
+  return out ? `?${out}` : ''
+}
+
+// videosQuery is what GET /items is asked for the videos directly in a
+// folder (docs/04-api.md, section 4.3). The top is asked for as "/": a query
+// leaves an empty value out, which would ask for the whole library, and the
+// API ignores a slash at either end.
+export function videosQuery(library: number, f: VideoFilters): ItemsQuery {
+  return {
+    library,
+    folder: folderPath(f.folder) || '/',
+    played: f.unwatched ? 0 : undefined,
+    sort: f.sort === 'title' ? 'title' : 'date',
+    order: f.sort === 'date-asc' || f.sort === 'title' ? 'asc' : 'desc',
+  }
+}
+
+// crumbs are the folders above and including one, for the line of links
+// at the top: "2019/Summer" is 2019, then 2019/Summer.
+export function crumbs(folder: string): { name: string; path: string }[] {
+  const parts = folderPath(folder).split('/').filter(Boolean)
+  return parts.map((name, i) => ({ name, path: parts.slice(0, i + 1).join('/') }))
+}

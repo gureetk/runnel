@@ -40,6 +40,7 @@ test('second lines by row', () => {
   assert.equal(sub({ ...base, year: 2014 }, 'search'), 'Film · 2014')
   assert.equal(sub({ ...base, type: 'series', counts: { seasons: 2 } }, 'search'), 'Series · 2 seasons')
   assert.equal(sub({ ...base, type: 'video', date: '2019-03-12' }, 'grid'), '12 March 2019')
+  assert.equal(sub({ ...base, type: 'video', date: '2019-03-12', runtime_ms: 125_000 }, 'folder'), '12 March 2019 · 2 min')
 })
 
 test('a hero card says what is new', () => {

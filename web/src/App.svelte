@@ -27,6 +27,7 @@
   import { hooks } from './lib/api.ts'
   import { route } from './lib/router.ts'
   import { here } from './lib/location.svelte.ts'
+  import { crumbs } from './lib/browse.ts'
   import { session } from './lib/session.svelte.ts'
   import { libraries } from './lib/libraries.svelte.ts'
   import { connection } from './lib/connection.svelte.ts'
@@ -76,9 +77,15 @@
 
   const titles: Record<string, string> = { home: 'Home', 'sign-in': 'Sign in', who: "Who's watching", libraries: 'Libraries', search: 'Search', 'my-list': 'My list' }
   const rowTitles: Record<string, string> = { continue: 'Continue watching', 'next-up': 'Next up', recent: 'Recently added' }
+  // A folder of home videos is named before its library.
+  function libraryName(id: number): string | undefined {
+    const l = libraries.list.find((l) => l.id === id)
+    const folder = l?.kind === 'videos' ? crumbs(here.query.get('folder') ?? '').at(-1)?.name : undefined
+    return folder && l ? `${folder} · ${l.name}` : l?.name
+  }
   $effect(() => {
     const name =
-      r.page === 'library' ? libraries.list.find((l) => l.id === r.id)?.name
+      r.page === 'library' ? libraryName(r.id)
       : r.page === 'setup' ? steps.find((s) => s.step === r.step)?.label
       : r.page === 'genre' ? r.name
       : r.page === 'home-row' ? rowTitles[r.row]

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { query, read, sortText, write, listQuery, readList, writeList } from './browse.ts'
+import { query, read, sortText, write, listQuery, readList, writeList, crumbs, readVideos, videosQuery, writeVideos } from './browse.ts'
 
 test('filters go to the address and back', () => {
   const f = read(new URLSearchParams('type=series&unwatched=1&genre=Drama&sort=added&order=asc'), 'mixed')
@@ -34,4 +34,18 @@ test('My list in the address', () => {
   assert.equal(writeList({ type: '', sort: 'listed' }), '')
   assert.equal(writeList({ type: 'video', sort: 'title' }), '?type=video&sort=title')
   assert.deepEqual(listQuery({ type: '', sort: 'listed' }), { list: 1, type: undefined, sort: 'listed', order: 'desc' })
+})
+
+test('a home-videos library by folder', () => {
+  assert.deepEqual(readVideos(new URLSearchParams('folder=/2019//Summer/&unwatched=1&sort=date&order=asc')), { folder: '2019/Summer', unwatched: true, sort: 'date-asc' })
+  assert.deepEqual(readVideos(new URLSearchParams('')), { folder: '', unwatched: false, sort: 'date' })
+  assert.equal(writeVideos({ folder: '2019/Summer', unwatched: false, sort: 'date' }), '?folder=2019/Summer')
+  assert.equal(writeVideos({ folder: '', unwatched: true, sort: 'title' }), '?unwatched=1&sort=title')
+  assert.deepEqual(videosQuery(4, { folder: '', unwatched: true, sort: 'date' }), { library: 4, folder: '/', played: 0, sort: 'date', order: 'desc' })
+  assert.deepEqual(videosQuery(4, { folder: '2019/Summer', unwatched: false, sort: 'title' }), { library: 4, folder: '2019/Summer', played: undefined, sort: 'title', order: 'asc' })
+  assert.deepEqual(crumbs('2019/Summer'), [
+    { name: '2019', path: '2019' },
+    { name: 'Summer', path: '2019/Summer' },
+  ])
+  assert.deepEqual(crumbs(''), [])
 })
