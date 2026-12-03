@@ -84,10 +84,15 @@ type running struct {
 	stop func() error // stops the server and returns what runServer returned
 }
 
-func startServer(t *testing.T) *running {
+// startServer starts a server, with the changes given made to its
+// configuration.
+func startServer(t *testing.T, change ...func(*config.Config)) *running {
 	t.Helper()
 	data := filepath.Join(t.TempDir(), "data")
 	cfg := config.Config{Listen: "127.0.0.1:0", DataDir: data, Name: "Test", LogLevel: slog.LevelInfo}
+	for _, c := range change {
+		c(&cfg)
+	}
 	logs := &logBuffer{}
 	log := slog.New(slog.NewTextHandler(logs, nil))
 

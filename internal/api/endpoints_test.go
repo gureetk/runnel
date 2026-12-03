@@ -15,7 +15,6 @@ import (
 // (docs/01-roadmap.md, section 4, exit criterion 1), with the stage, and
 // the one call of Jellyfin's that the document names.
 var laterStages = map[string]string{
-	"GET /admin/update":                          "5: a newer release",
 	"GET /files/{id}/video.mp4":                  "7: playing in a browser",
 	"GET /files/{id}/audio.mp4":                  "7: playing in a browser",
 	"GET /files/{id}/subs/{idx}.ass":             "7: playing in a browser",

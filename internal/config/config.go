@@ -46,6 +46,9 @@ type Config struct {
 	FFmpegMaxRSSMB int
 	// LogLevel is the lowest level that is logged.
 	LogLevel slog.Level
+	// UpdateCheck is whether the server asks GitHub once a day for a newer
+	// release (D47).
+	UpdateCheck bool
 }
 
 // Defaults, as docs/02-architecture.md, section 6, gives them.
@@ -67,6 +70,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		TranscodeSlots: 1,
 		FFmpegMaxRSSMB: 1024,
 		LogLevel:       slog.LevelInfo,
+		UpdateCheck:    true,
 	}
 
 	if v := getenv("RUNNEL_LISTEN"); v != "" {
@@ -140,6 +144,17 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			c.LogLevel = slog.LevelError
 		default:
 			return Config{}, fmt.Errorf("RUNNEL_LOG=%q: want debug, info, warn or error", v)
+		}
+	}
+
+	if v := getenv("RUNNEL_UPDATE_CHECK"); v != "" {
+		switch strings.ToLower(v) {
+		case "on":
+			c.UpdateCheck = true
+		case "off":
+			c.UpdateCheck = false
+		default:
+			return Config{}, fmt.Errorf("RUNNEL_UPDATE_CHECK=%q: want on or off", v)
 		}
 	}
 
