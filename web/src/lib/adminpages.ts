@@ -8,4 +8,6 @@ export const adminPages = [
   { key: 'people', name: 'People and devices' },
   { key: 'review', name: 'Review and match' },
   { key: 'import', name: 'Import from Jellyfin' },
+  { key: 'playback', name: 'Playback' },
+  { key: 'about', name: 'About' },
 ] as const

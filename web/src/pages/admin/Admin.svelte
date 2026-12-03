@@ -16,16 +16,18 @@
   import People from './People.svelte'
   import Review from './Review.svelte'
   import Import from './Import.svelte'
+  import Playback from './Playback.svelte'
+  import ServerAbout from './ServerAbout.svelte'
   import { api, type Stats } from '../../lib/api.ts'
   import { adminPages, uptime } from '../../lib/admin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { server } from '../../lib/server.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
-  import { check as reviewIcon, importIcon, library as libraryIcon, person as personIcon, stats as statsIcon } from '../../lib/icons.ts'
+  import { check as reviewIcon, importIcon, info as aboutIcon, library as libraryIcon, person as personIcon, play as playIcon, stats as statsIcon } from '../../lib/icons.ts'
 
   let { section, rest }: { section: string; rest: string[] } = $props()
 
-  const icons = { '': statsIcon, libraries: libraryIcon, people: personIcon, review: reviewIcon, import: importIcon } as const
+  const icons = { '': statsIcon, libraries: libraryIcon, people: personIcon, review: reviewIcon, import: importIcon, playback: playIcon, about: aboutIcon } as const
   // A page of the list, or under one: How names were read is
   // /server/libraries/{id}/names, under Libraries.
   const id = /^[1-9][0-9]{0,15}$/
@@ -116,6 +118,10 @@
         <People />
       {:else if page.key === 'import'}
         <Import />
+      {:else if page.key === 'playback'}
+        <Playback {stats} />
+      {:else if page.key === 'about'}
+        <ServerAbout {stats} />
       {:else}
         <Overview {stats} />
       {/if}

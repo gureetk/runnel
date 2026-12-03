@@ -116,3 +116,45 @@ test('an import from Jellyfin as an admin reads it', async () => {
   assert.equal(statesLine({}), 'Nobody mapped')
   assert.equal(typeName('episode'), 'Episode')
 })
+
+test('playback and about as an admin reads them', async () => {
+  const s = await import('./serveradmin.ts')
+  const hevc = { v: 'hevc' as const, depth: 10, how: 'hardware' as const, encoder: 'hevc_vaapi', works: true, error: null }
+  assert.equal(s.target(hevc), 'HEVC, 10-bit')
+  assert.equal(s.encoderHow(hevc), 'Hardware (VAAPI)')
+  assert.equal(s.encoderHow({ ...hevc, how: 'software', encoder: 'libx265' }), 'Software')
+  const l = s.limits({ slots: 1, warmups: 1, child_memory: 1_073_741_824 })
+  assert.deepEqual(l.map((x) => x.value), ['1', '1', '1,024 MB'])
+  assert.equal(s.howPlayed({ mode: 'direct', warmed: false }), 'As it is')
+  assert.equal(s.howPlayed({ mode: 'transcode', warmed: true }), 'Re-encoded, warm')
+  assert.equal(s.howPlayed({ mode: 'transcode', warmed: false }), 'Re-encoded, cold')
+  assert.equal(s.howPlayed({ mode: 'remux', warmed: false }), 'Video copied')
+  assert.equal(s.ms(140), '140 ms')
+  assert.equal(s.ms(1240), '1.2 s')
+  assert.equal(s.ms(null), '–')
+  assert.equal(s.median([3, null, 1, 2]), 2)
+  assert.equal(s.median([4, 1, 2, 3]), 2.5)
+  assert.equal(s.median([null]), null)
+  const now = new Date(2026, 11, 3, 18, 0).getTime()
+  const row = (at: number, total: number | null, first: number | null) => ({
+    id: 1, at, user: { id: 1, name: 'ada' }, device: 'Den TV', client: 'runnel-androidtv/1.0.0', item_id: 1, title: 'A',
+    mode: 'transcode', warmed: true, server_first_byte_ms: first, client_loaded_ms: null, client_playing_ms: total,
+    decoder: null, hardware: null, dropped_frames: null, encoder: null,
+  })
+  const rows = [row(now - 3_600_000, 600, 100), row(now - 7_200_000, 800, 200), row(now - 86_400_000, 5000, 4000)]
+  assert.equal(s.today(rows, now).length, 2)
+  assert.equal(s.medians(rows, now), "Today, 2 starts. Medians: 700 ms from Play to the picture, the server's first byte in 150 ms.")
+  assert.equal(s.medians([], now), 'Nothing started today.')
+  assert.equal(s.who(rows[0]), 'ada · Den TV')
+  assert.equal(s.who({ user: null, device: null, client: 'runnel-web/1' }), 'Someone removed · runnel-web/1')
+  const key = { set: true, hint: 'c41f', ok: true, checked_at: now - 60_000, locked: false }
+  assert.equal(s.keyLine(key, now), 'TMDB · ends in c41f · checked today')
+  assert.equal(s.keyLine({ ...key, ok: false }, now), 'TMDB · ends in c41f · TMDB refused it when asked today')
+  assert.equal(s.keyLine({ ...key, hint: null, checked_at: null, ok: null }, now), 'TMDB · a key is set · not used yet')
+  assert.equal(s.keyLine({ set: false, hint: null, ok: null, checked_at: null, locked: false }, now), 'No key: titles come from the files’ names.')
+  const f = { name: 'a.jsonl', url: 'https://example.org/a', source: 'https://example.org', licence: null, every_days: 7, version: '2026-48', entries: 38214, fetched_at: now - 60_000, error: null }
+  assert.equal(s.animeLine(f, now), 'Version 2026-48 · 38,214 entries · read today')
+  assert.equal(s.animeLine({ ...f, version: null, fetched_at: null }, now), 'Not downloaded yet')
+  assert.equal(s.every(1), 'At most once a day')
+  assert.equal(s.every(7), 'At most once every 7 days')
+})
