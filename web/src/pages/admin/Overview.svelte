@@ -12,7 +12,7 @@
   import StatTile from '../../components/StatTile.svelte'
   import Status from '../../components/Status.svelte'
   import { api, ApiError, type AdminLibrary, type Stats, type UpdateState } from '../../lib/api.ts'
-  import { HOW_TO_UPDATE } from '../../lib/serveradmin.ts'
+  import HowToUpdate from './HowToUpdate.svelte'
   import { how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
   import { session as signedIn } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
@@ -132,7 +132,7 @@
   <div class="banner">
     <Banner kind="info">
       Runnel {update.newest} is out; this server runs {update.current}.
-      <a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new</a>. {HOW_TO_UPDATE}
+      <a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new</a>. <HowToUpdate install={update.install} />
     </Banner>
   </div>
 {/if}

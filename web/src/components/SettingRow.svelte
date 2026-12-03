@@ -4,13 +4,13 @@
 <script lang="ts">
   import type { Snippet } from 'svelte'
 
-  let { label, line, trail }: { label: string; line?: string; trail?: Snippet } = $props()
+  let { label, line, trail, children }: { label: string; line?: string; trail?: Snippet; children?: Snippet } = $props()
 </script>
 
-<div class="row" class:two={!!line}>
+<div class="row" class:two={!!line || !!children}>
   <span class="text">
     <span class="t-body-l">{label}</span>
-    {#if line}<span class="t-body-m ink2">{line}</span>{/if}
+    {#if children}<span class="t-body-m ink2">{@render children()}</span>{:else if line}<span class="t-body-m ink2">{line}</span>{/if}
   </span>
   {#if trail}<span class="trail t-body-m">{@render trail()}</span>{/if}
 </div>

@@ -288,6 +288,8 @@ export interface UpdateState {
   url: string | null
   checked_at: number | null
   error: string | null
+  // How the server was installed, which says how to update it (D46, D57).
+  install: 'service' | 'container'
 }
 
 // PlayRow is one row of the start-time log (section 8.7).
