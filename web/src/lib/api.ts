@@ -160,6 +160,73 @@ export interface Card {
   seq: number
 }
 
+export interface Stream {
+  idx: number | null
+  codec: string | null
+  lang: string | null
+  title: string | null
+  default: boolean
+  forced: boolean
+  external_id?: string | null
+}
+
+export interface MediaFile {
+  id: number
+  label: string | null
+  part: number
+  available: boolean
+  container: string | null
+  size: number
+  duration_ms: number | null
+  bit_rate: number | null
+  video: { codec: string; profile: string | null; width: number; height: number; bit_depth: number | null; fps: number | null; hdr: string | null } | null
+  audio: (Stream & { channels: number | null; layout: string | null })[]
+  subtitles: (Stream & { hearing_impaired: boolean })[]
+  chapters?: { start_ms: number; title: string | null }[]
+}
+
+export interface CreditEntry {
+  person_id: number
+  name: string
+  role: string
+  department?: string
+  episodes?: number | null
+  image?: Image
+}
+
+// Detail is everything about an item that its page needs (section 2.2),
+// or a collection's detail (section 2.3).
+export interface Detail extends Card {
+  original_title?: string | null
+  external_ids?: Record<string, string>
+  match?: { state: 'unmatched' | 'matched' | 'manual' | 'review' | 'ignored'; confidence?: number | null }
+  files?: MediaFile[]
+  numbering?: 'seasons' | 'absolute'
+  seasons?: { id: number; season: number; title: string; counts: { episodes: number; unplayed: number } }[]
+  resume?: { id: number; season?: number; episode?: number | null; position_ms: number }
+  credits?: { cast: CreditEntry[]; crew: CreditEntry[] }
+  collection?: { id: number; title: string }
+  items?: Card[]
+  prev?: { id: number } | null
+  next?: { id: number; title: string; season: number; episode: number | null } | null
+}
+
+export interface PersonDetail {
+  id: number
+  name: string
+  department: string | null
+  titles: number
+  image?: Image
+}
+
+export interface Previous {
+  item_id: number
+  position_ms: number
+  played: boolean
+  play_count: number
+  last_played_at: number | null
+}
+
 export interface HomeRows {
   continue: Card[]
   next_up: Card[]
@@ -278,6 +345,15 @@ export const api = {
   letters: (token: string, q: ItemsQuery) => call<Letters>('GET', '/items/letters', { token, query: q }),
   search: (token: string, q: string, limit = 60) => call<{ items: Card[] }>('GET', '/search', { token, query: { q, limit } }),
   genres: (token: string, library?: number) => call<{ genres: Genre[] }>('GET', '/genres', { token, query: { library } }),
+  item: (token: string, id: number) => call<Detail>('GET', `/items/${id}`, { token }),
+  person: (token: string, id: number) => call<PersonDetail>('GET', `/people/${id}`, { token }),
+  // played marks one item, or with ids several, and says what it replaced.
+  played: (token: string, id: number, on: boolean) =>
+    call<{ previous: Previous[] }>(on ? 'PUT' : 'DELETE', `/items/${id}/played`, { token, query: { return: 'previous' } }),
+  playedMany: (token: string, ids: number[], on: boolean) =>
+    call<{ previous: Previous[] }>(on ? 'PUT' : 'DELETE', '/items/played', { token, body: { ids }, query: { return: 'previous' } }),
+  restore: (token: string, states: Previous[]) => call<void>('PUT', '/items/state', { token, body: { states } }),
+  list: (token: string, id: number, on: boolean) => call<void>(on ? 'PUT' : 'DELETE', `/items/${id}/list`, { token }),
 }
 
 // img is the address of a picture at a width the server keeps: the

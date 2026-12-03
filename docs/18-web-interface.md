@@ -19,11 +19,11 @@ Every page has its own address, so that Back, reload and links work. An address 
 | Libraries | `/libraries` | Everyone signed in | Built: every library as a tile, where the navigation leads when the libraries do not fit in it by name |
 | First run | `/setup`, then `/setup/library`, `/setup/key`, `/setup/encoding`, `/setup/done` | `/setup`: anyone holding the setup code, while the server has no person; the later steps: admins | Built |
 | A library | `/library/{id}`, with `type`, `unwatched`, `genre`, `sort`, `order`, and `folder` in a home-videos library | Everyone signed in | Built for films, shows and mixed libraries; by folder for home videos planned |
-| A film, a series, a collection, a home video | `/item/{id}`; a series with `season` | Everyone signed in | Planned |
-| A person | `/person/{id}` | Everyone signed in | Planned |
+| A film, a series, a collection, a home video | `/item/{id}`; a series with `season` | Everyone signed in | Built |
+| A person | `/person/{id}` | Everyone signed in | Built |
 | Search | `/search`, with `q` | Everyone signed in | Built |
 | A genre | `/genre/{name}` | Everyone signed in | Built |
-| My list | `/my-list`, with `type` and `sort` | Everyone signed in | Planned |
+| My list | `/my-list`, with `type` and `sort` | Everyone signed in | Built |
 | Settings | `/settings/account`, `/settings/languages`, `/settings/appearance`, `/settings/pair`, `/settings/about` | Everyone signed in | Planned |
 | Approve a pairing code | `/pair`, with `code` | Anyone; approving needs a sign-in | Planned |
 | Overview | `/server` | Admins | Planned |
@@ -35,7 +35,7 @@ Every page has its own address, so that Back, reload and links work. An address 
 | Playback | `/server/playback` | Admins | Planned |
 | About | `/server/about` | Admins | Planned |
 
-- A season or an episode has no page of its own (D30). Its address is its series' page with the season chosen.
+- A season or an episode has no page of its own (D30). Its address is its series' page with the season chosen; `/item/{id}` with a season's or an episode's id goes there, leaving no step in the history.
 - An address that no page has shows "Nothing at this address", inside the shell, with a way back to Home.
 - An address that needs someone signed in, opened by a browser that holds no one, goes to sign-in and comes back after it (`next`). One opened by a tab that has chosen no one of several goes to Who's watching first. While the server has no person, every address goes to the first run's first step, `/setup`. Once it has one, `/setup` goes to Home, and the first run's later steps are pages for admins, which an admin may open again.
 - Links among the page's own addresses change the page without loading it again; Back and Forward work. After a change of page, the focus is on the new page's heading, so that a screen reader says where the person is, and the browser's title names the page and the server: "Films · Larkspur · Runnel".
@@ -60,8 +60,12 @@ Every page tells the truth about what it can and cannot do (`10-clients.md`, sec
 - **Style variables** (`web/src/styles/tokens.css`), written from the design's tokens (D55): the colour roles in both colourways, the type styles of the web as classes (`t-display` to `t-label-s`), space, radius, the focus ring, sizes of controls, durations, easing and opacities. Lagoon, the light colourway, is the page's when the system is light, and Paper, the dark one, when it is dark; a person's choice in Settings sets `data-theme` on the root and wins. Only the roles are there, not the steps of the teal scale they are drawn from, and nothing of the TV's or of touch.
 - **The typeface:** Figtree in weights 400, 500 and 600, which are all the design uses, as WOFF2 files of its Latin and extended Latin subsets, under the SIL Open Font License 1.1 (`web/src/fonts/OFL.txt`). The extended Latin files load only for a character in them. Other scripts fall back to the system's typeface.
 - **Brand files,** as the brand's own script makes them, unchanged: the favicon as SVG and ICO, the Apple touch icon, the manifest with its three PNG icons in `web/public/`, which are served at fixed addresses; and in `web/src/brand/` the lockup in both colourways, which sign-in shows at 40 px, the one for the colourway in use.
-- **Icons** (`web/src/lib/icons.ts`): the design system's, as data, each the same as the design's own file (checked by its SHA-256 when it was brought in), drawn inline in the colour of the text around them. Only those the pages use are there. A library's icon says its kind: films and shows have their own; a mixed library has the libraries icon, and a home-videos library the folder icon, which the design does not draw for a library.
-- **Components** (`web/src/components/`) are built from the design system's: sizes and states from it, written as each page needs them. So far: the button (primary, tonal, text, danger; disabled; busy with a ring and what is happening), the round icon button (standard or tonal, its label for screen readers and as a tooltip), the outlined text field (its label in the border; focused, in error with what is wrong under it, disabled), the icon, the avatar (a person's initial on their colour, the same on every device), the banner (warning or error, with at most one action), the empty state (the one-colour mark, a title, a sentence, at most one action), filter chips for one choice of a few (a radio group to the keyboard), the switch (a whole row that turns it, with a line under its label), the data table (on `surface-1`; under 600 px each row a block, each cell with its column's name), the status pill, the progress bar, a row that opens a page, a library's tile, the folder browser, what a library holds, the person menu, the shell, and the first run's frame with its steps. For browsing: the card (poster or wide, below), the hero card, the row, the search field, a filter chip that is on or off, a filter chip with a menu of one choice, and the letter column.
+- **Icons** (`web/src/lib/icons.ts`): the design system's, as data, each the same as the design's own file (checked by its SHA-256 when it was brought in), drawn inline in the colour of the text around them. Only those the pages use are there. The play glyph on a main action is not a stroke icon: it is the brand's island, filled, from the simple icon's own path. A library's icon says its kind: films and shows have their own; a mixed library has the libraries icon, and a home-videos library the folder icon, which the design does not draw for a library.
+- **Components** (`web/src/components/`) are built from the design system's: sizes and states from it, written as each page needs them. So far: the button (primary, tonal, text, danger; disabled; busy with a ring and what is happening), the round icon button (standard or tonal, its label for screen readers and as a tooltip), the outlined text field (its label in the border; focused, in error with what is wrong under it, disabled), the icon, the avatar (a person's initial on their colour, the same on every device), the banner (warning or error, with at most one action), the empty state (the one-colour mark, a title, a sentence, at most one action), filter chips for one choice of a few (a radio group to the keyboard), the switch (a whole row that turns it, with a line under its label), the data table (on `surface-1`; under 600 px each row a block, each cell with its column's name), the status pill, the progress bar, a row that opens a page, a library's tile, the folder browser, what a library holds, the person menu, the shell, and the first run's frame with its steps. For browsing: the card (poster or wide, below), the hero card, the row, the search field, a filter chip that is on or off, a filter chip with a menu of one choice, and the letter column. For items: the backdrop with Back on it, the info chips, File details, the person card (a 3:4 photo, or the person icon on `surface-3`, the name and the character or job), the episode item, the dialog, the menu and the snackbar, below.
+- **The dialog** is the browser's own modal dialog (`<dialog>` opened with `showModal()`): 480 px, File details 560, on `surface-3` over the scrim, its title, what it asks or shows, and its actions at the foot, Cancel before the action. The page behind it cannot be reached; Escape closes it, and the focus goes back to what opened it.
+- **The menu** opens at a point, on its first item: the arrows, Home and End move; Enter chooses; Escape and Tab close it, and Escape puts the focus back where it was. An action not built yet, such as Play, is in it and says so to a screen reader (`aria-disabled`), as on the pages.
+- **The snackbar** says what an action did, at the foot of the page in the middle (above the bottom bar under 600 px), on `inverse`, with at most one action, such as Undo. It stays 4 s, and longer while the pointer or the focus is on it; a screen reader reads it as it appears (`role="status"`).
+- **A card's menu:** a right click on a card, or the Menu key or Shift+F10 while it has the focus, opens a menu of what can be done with the item without opening it: Resume or Play and Play from the beginning (disabled until the web player, A12), Mark as played or unplayed, Add to My list or Remove from My list, File details, and on an episode Go to series. On a series or a collection, Mark as played asks first. A mark from a menu shows at once on every card of the item on the page.
 - **Cards.** A card is a link to its item's page, named for a screen reader by its title and its second line, and "played" or "its file is away" where that is so. Its picture is in a box of its shape (2:3 for a poster, 16:9 for a wide card) in its placeholder colour until it loads, lazily, from `GET /img` at the narrowest stored width the browser needs (`srcset`). Without a picture the box shows the title on `surface-3`. On the picture: the played mark (a check), or on a series in Recently added how many episodes are new ("2 new"); the folder-away mark instead of either when the item is away; and a progress bar while it is started. An item is away when its card says so or its library folder is away (`04-api.md`, section 4.1); its picture is then dimmed. A home video has a frame and no poster: in a poster box the frame is shown whole, on its placeholder colour. Hovering dims the picture.
 - **The second line of a card** says what the row or grid needs: in Continue watching where it is and what is left ("S1 E5 · 16 min left", "Film · 1 h 11 min left"); in Next up the episode ("S1 E3 · The Second Frost", or "S1 · The Lighthouse" for an episode without a number, A5); in Recently added the year, or for a series "2 new episodes"; in a grid the year, a series' seasons ("2 seasons"), a home video's date ("12 March 2019"); in search and in a mixed library its kind first ("Film · 2014", "Series · 2 seasons"). An episode's card is titled with its series and opens the series' page with its season chosen (D30).
 - **Rows and grids to the keyboard.** In a row the left and right arrows move from card to card, and Home and End to its ends; in a grid the four arrows move by where the cards are drawn. Tab still reaches every card. A row scrolls sideways; with a pointer, round buttons at its ends scroll it a screen at a time.
@@ -71,11 +75,12 @@ Every page tells the truth about what it can and cannot do (`10-clients.md`, sec
 Every page of someone signed in sits in it.
 
 - **From 600 px wide:** the navigation rail on the left, 96 px: the simple icon; Home; each library by name, with its kind's icon, at most five and fewer in a short window, or else one Libraries item; and at the bottom the person's avatar. The current page's item has its indicator filled. The content starts 32 px from the rail from 1240 px wide, 24 px below that.
-- **Under 600 px:** a top bar with the simple icon and the avatar, the content 16 px from the edges, and a bottom bar of Home and Libraries.
+- **Under 600 px:** a top bar with the simple icon and the avatar, the content 16 px from the edges, and a bottom bar of Home, Libraries, My list and Search.
 - **The avatar's menu:** the person's name, Switch person (with two or more people on the browser), Add person, Sign out. With the keyboard: Enter opens it with the focus on its first item, the arrows, Home and End move, Escape closes it and puts the focus back on the avatar.
 - **The keyboard:** "Skip to content" is the first thing Tab reaches. Every control is reached with Tab and works with Enter.
 - **Search** is in the rail after the libraries, and in the bottom bar after Libraries. The `/` key, pressed anywhere but in a field, puts the focus in the page's own search field when it has one (Home, a library), and otherwise opens Search.
-- Settings, the administration pages and My list join the navigation in the pull requests that build them.
+- **My list** is in the rail after the libraries, before Search, and in the bottom bar before Search. A library by name needs a window 64 px taller than before for each, since My list takes one place.
+- Settings and the administration pages join the navigation in the pull requests that build them.
 
 ## 5. The pages
 
@@ -143,14 +148,14 @@ Opened when the browser holds two or more people and this tab has not chosen one
 "Home" with the search field, 320 px, on the right; typing in it opens Search with what was typed, the focus still in the field. Then, from `GET /home`:
 
 - **The hero row:** the first items of Recently added as large cards, 16:7, two side by side, three from 1600 px wide. A card shows the wide picture (the backdrop, or a home video's frame) with a line above the title ("New film · Drama, Comedy", "2 new episodes · Drama", "New series"), the title, and two lines of the overview. A home video's line is "New video" and its date, and it has no overview (A13).
-- **Continue watching** and **Next up**, wide cards 300 px; **Recently added** and **My list**, posters 150 px; each row's heading with "See all" at its end, which opens the row in full as a grid (`/home/continue`, `/home/next-up`, `/home/recent`, up to 200 items). My list's opens My list, when that page is built.
+- **Continue watching** and **Next up**, wide cards 300 px; **Recently added** and **My list**, posters 150 px; each row's heading with "See all" at its end, which opens the row in full as a grid (`/home/continue`, `/home/next-up`, `/home/recent`, up to 200 items). My list's opens My list.
 - **Libraries:** one tile each, 300 × 72 px on `surface-1`, with the kind's icon, the name, how much it holds ("103 films", "13 series", "1 video", "253 titles" for a mixed library), and a chevron.
 - A row with nothing in it is left out. With no library: "There are no libraries yet", and for an admin "Add a folder of films or shows as a library."
 - Home asks again when the browser tab comes back into view.
 - A card opens its item's page, also in Continue watching and Next up, where the design plays at once: there is no player until stage 7 (A12).
 - Under 600 px: the hero row is one card at a time, 16:9 without the overview, and scrolls sideways; wide cards are 240 px, posters 110 px; the search field is not on the page (Search is in the bottom bar).
 
-The design's menu on a card (a right click, the Menu key or Shift+F10) comes with the item pages, whose actions it repeats.
+A card's menu (section 3) has the actions of its item's page.
 
 ### A library
 
@@ -181,6 +186,54 @@ A home-videos library is browsed by folder (A3), which comes in its own pull req
 ### A genre
 
 `/genre/{name}`: the genre as the heading, then for each library that holds it a row of its first 20 titles, whose "See all" opens that library with the genre chosen.
+
+### An item's page
+
+`/item/{id}` is a film's, a series', a collection's or a home video's page, from `GET /items/{id}` (`04-api.md`, sections 2.2 and 2.3). It draws at once from what the tab has: a detail fetched before in this tab (the last 40 are kept, for the person who fetched them), or else the card that was opened, which has the title, the artwork, the overview, the genres, the rating and the progress. The facts of the file and the credits come with the detail: until then the row of info chips keeps its height and is empty, and Cast and crew is not drawn, so nothing else moves when they arrive (D36). The page asks again after every mark, so that a series' counts and what plays next stay true. The browser's title is the item's.
+
+Until the web player exists (stage 7), the main action is drawn and disabled, and the line under the actions says "Playing in a browser comes with a later version." Play from the beginning and an episode's Play are disabled in the same way. My list, the played toggle and File details work (A12).
+
+**A film.** The backdrop across the content, 540 px tall, faded into the page downwards and to the left, with Back on it at the top left. From 300 px down, in a column 760 px wide: the title; the year, the runtime, the certificate and the rating with a star; the info chips; the actions; the overview. Beside it, from 1100 px wide (under it otherwise), a short list: Genres, Director or Directors, Writer or Writers, Original title where it differs, Added.
+
+- **The main action** says what it would do: "Play", or "Resume · 1 h 11 min left" for a film that is started, with Play from the beginning beside it. Then My list (a toggle, "Add to My list", on: "On My list") and Mark as played (a toggle).
+- **The info chips** are one button, named "File details: 1080p, H.264, SDR, 5.1, Subtitles, 2 versions" for a screen reader: the main version's picture, codec, range, the default audio track's channels, Subtitles when there are any, and the number of versions when there are several. It opens File details.
+- **File details**, a dialog 560 px: with several versions, a radio list of them first, each with its label (or "Version 2") and its picture, length and parts, which chooses the version the sections below describe; then Video (resolution, codec with profile and bit depth, range, frame rate), Audio and Subtitles (one line a track: language, title, codec, channels, Forced, SDH, Default, "Beside the file" for a file next to the video), and File (container, size, duration, bit rate, chapters). A version in parts is described by its first part, and says so. While the file is away, a warning banner says "The disk holding this file is away." above the facts.
+- **Below:** Cast and crew, a row of person cards 120 px: the cast in billing order, then those who directed, then those who wrote, each with the character (and on a series how many episodes) or the job. Then the film's collection, when the library shows one (D33): a row of its films in order, each with its place and year ("1 · 2019"), and "See all", which opens the collection's page.
+- **The file is away** (the item's card or its library folder says so): the backdrop at 40%, the main action "Not available", and the line under the actions in `warn`: "The disk holding this file is away."
+- **No details yet** (a film or a series without artwork whose match is not made): no backdrop; a plain tile 200 × 300 beside the title from its file's name, the actions, and for an admin "Match it", which opens Review and match on this item (`/server/review/{id}`).
+- Where it differs from the design: the Versions button is left out until the player, since it chooses what to play; File details lists the versions. The design system's text orders the chips picture, range, codec; its drawings, and this page, picture, codec, range.
+
+**A home video (A4).** Its frame at the left as a 16:9 picture at most 780 px wide, not across the page, with Back above it; beside it from 1100 px wide (under it otherwise): the title, the date it was recorded and the runtime, the info chips, the actions and the line under them. No overview, cast, genres or Match it.
+
+**A series.** The top as a film's: the year, the seasons, the certificate and the rating; the info chips of the episode the main action would play, which open its File details; the main action ("Resume S1 E5 · 16 min left", "Play S1 E6", "Play from start" when every episode is played; an episode without a number is "S1", A5), My list, Mark the series as played (a toggle that asks first) and Play from the first episode; the facts: Genres, Created by, Seasons ("2 · 24 episodes"), Unwatched.
+
+- **The seasons:** a chip for each, in order with the specials last, as one choice of several (a radio group to the keyboard); a season not chosen says what is left in it ("Season 2 · 3 unwatched") when it is started and not finished. The season chosen is in the address (`?season=2`), and a reload keeps it; without one, the season of the episode the main action would play. A series of one season has its name as a heading instead. On the right, "Mark season 1 as played", or "as unplayed" when every episode of it is played, which asks first.
+- **The episodes** of the season, from `GET /items?parent={season id}`: each with its frame 240 px wide and the played mark or its progress; "5. The Quiet Morning", or its title alone for an episode without a number (A5); its length, its date and what is left ("24 min · 12 Apr 2021 · 16 min left"); two lines of its overview; and at its end the played toggle and More. More is a menu: Play from the beginning (disabled), File details, and Mark earlier episodes as played, one request for every episode before it in the season that is not played (`PUT /items/played`). An episode has no page of its own (D30), and pressing it will play it once the player exists; until then the item itself does nothing.
+- Then Cast and crew, as on a film's page, with each person's episodes.
+- Under 600 px an episode's frame is 128 px and its overview is left out.
+
+**A collection.** Its backdrop, 440 px tall; "Collection" with its icon above the title; how many films, the years from first to last and how many are in progress ("2 films · 2019–2023 · 1 in progress"); the main action ("Resume Paper Comets": the first film in order not played, `04-api.md`, section 2.3) and Mark the collection as played, which asks first; the overview. Then "Films, in order": its films as posters 180 px wide, each with its place and year.
+
+### A person
+
+`/person/{id}`, from `GET /people/{id}` and `GET /items?person={id}`: Back; the photo, 220 px wide at 3:4 (the person icon on `surface-3` without one); beside its foot the name and what the person is known for with how many titles here credit them ("Acting · 5 titles in this library"). Then "In this library": the titles as a grid of posters, newest first, each with the person's credit on it as its second line: the character, with a series' episodes ("Edda · 12 episodes"), or the job. An id that is no one's: Nothing at this address.
+
+### My list
+
+`/my-list`, with `type` and `sort`: "My list" with its count; the chips All, Films, Shows, and Home videos where the person has a library of them; Sort, a menu of Date added (newest first, the default) and Title. Then the grid, as a library's, from `GET /items?list=1`, unavailable items included with their away mark. With All, each card says its kind first ("Film · 2014"). Taking an item off the list leaves its card on the page until the page is opened again, so that Undo has somewhere to put it back.
+
+| State | What the page shows |
+|---|---|
+| Nothing on the list | "Nothing on your list yet", "Add films, shows and home videos with the My list button on their pages, or from a card's menu." |
+| Nothing of the kind chosen | "No shows on your list", and "Show everything" |
+| The list could not be loaded | A warning banner with Try again |
+
+### Played, unplayed and Undo
+
+- Marking one film, episode or home video as played or unplayed does not ask. A season, a series or a collection asks first, in a dialog that says how many episodes or films it changes and that their progress is cleared: "Mark the whole series as played?", "All 24 episodes of Harbor Lantern will be marked as played, and their progress cleared.", Cancel, Mark as played.
+- Every mark asks the server what it replaced (`?return=previous`, `04-api.md`, section 7.7) and, when something changed, says so in the snackbar with Undo: "S1 E5 marked as played", "Season 1 marked as played", "3 earlier episodes marked as played". Undo sends back what was replaced (`PUT /items/state`, 2000 entries a request), which puts back the played mark, the position and the play count, and the snackbar says "Put back as it was".
+- My list says "Added to My list" or "Removed from My list", with Undo, which does the opposite. An item taken off and put back is listed anew (`04-api.md`, section 4.7).
+- A mark shows at once on every card of the item on the page, and the page then asks again for what it changes beyond the item, such as a series' counts. If the server refuses or cannot be reached, the snackbar says "That didn't work. Try again." and nothing on the page changes.
 
 ### Pages for admins, nothing at an address
 

@@ -733,7 +733,7 @@ All four return `204`. With `?return=previous` they return `200` and what they r
 ]}
 ```
 
-**Undo.** `PUT /items/state` with `{"states": [ … ]}` writes each entry as given, for the signed-in user, and returns `204`. Entries have the shape above, at most 2000 of them, so a longer `previous` goes back in several requests. An entry is for a film or an episode, and one with `played` true has `position_ms` 0: anything else is `400`. An entry for an item that no longer exists is skipped. A client asks for `previous`, keeps it while its Undo is on screen, and sends it back if Undo is pressed. Nothing else sets a position or a play count directly: playback uses `POST /progress`.
+**Undo.** `PUT /items/state` with `{"states": [ … ]}` writes each entry as given, for the signed-in user, and returns `204`. Entries have the shape above, at most 2000 of them, so a longer `previous` goes back in several requests. An entry is for a film, an episode or a home video, and one with `played` true has `position_ms` 0: anything else is `400`. An entry for an item that no longer exists is skipped. A client asks for `previous`, keeps it while its Undo is on screen, and sends it back if Undo is pressed. Nothing else sets a position or a play count directly: playback uses `POST /progress`.
 
 ### 7.8 Track preferences
 

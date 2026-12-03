@@ -4,7 +4,7 @@
 import { films, folder, library as libraryShape, shows, type Shape } from './icons.ts'
 import type { AdminLibrary, Library } from './api.ts'
 
-const nf = new Intl.NumberFormat('en')
+export const nf = new Intl.NumberFormat('en')
 
 // count says "1 film", "1,284 films".
 export function count(n: number, one: string, many: string): string {

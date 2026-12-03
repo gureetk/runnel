@@ -7,7 +7,9 @@
   import Banner from './Banner.svelte'
   import Icon from './Icon.svelte'
   import PersonMenu from './PersonMenu.svelte'
-  import { home, library as libraryShape, search } from '../lib/icons.ts'
+  import Snackbar from './Snackbar.svelte'
+  import CardMenu from './CardMenu.svelte'
+  import { home, library as libraryShape, list, search } from '../lib/icons.ts'
   import { kindIcon } from '../lib/words.ts'
   import { libraries } from '../lib/libraries.svelte.ts'
   import { connection } from '../lib/connection.svelte.ts'
@@ -21,7 +23,7 @@
   // At most five libraries by name, fewer in a short window; beyond that one
   // Libraries item (WB2).
   let height = $state(innerHeight)
-  const fit = $derived(Math.max(1, Math.min(5, Math.floor((height - 424) / 64))))
+  const fit = $derived(Math.max(1, Math.min(5, Math.floor((height - 488) / 64))))
   const byName = $derived(libraries.list.length <= fit)
 
   // "/" goes to search from anywhere but a field: the page's own search
@@ -71,6 +73,11 @@
         </li>
       {/if}
       <li>
+        <a class="item" href="/my-list" aria-current={active('/my-list') ? 'page' : undefined}>
+          <span class="ind"><Icon shape={list} /></span><span class="t-label-s label">My list</span>
+        </a>
+      </li>
+      <li>
         <a class="item" href="/search" aria-current={active('/search') || here.path.startsWith('/genre/') ? 'page' : undefined}>
           <span class="ind"><Icon shape={search} /></span><span class="t-label-s label">Search</span>
         </a>
@@ -102,11 +109,17 @@
     <a class="item" href="/libraries" aria-current={active('/libraries') || here.path.startsWith('/library/') ? 'page' : undefined}>
       <span class="ind"><Icon shape={libraryShape} /></span><span class="t-label-s label">Libraries</span>
     </a>
+    <a class="item" href="/my-list" aria-current={active('/my-list') ? 'page' : undefined}>
+      <span class="ind"><Icon shape={list} /></span><span class="t-label-s label">My list</span>
+    </a>
     <a class="item" href="/search" aria-current={active('/search') || here.path.startsWith('/genre/') ? 'page' : undefined}>
       <span class="ind"><Icon shape={search} /></span><span class="t-label-s label">Search</span>
     </a>
   </nav>
 </div>
+
+<Snackbar />
+<CardMenu />
 
 <style>
   .skip {
@@ -200,11 +213,14 @@
     white-space: nowrap;
   }
   main {
+    position: relative;
     min-width: 0;
     padding: var(--space-6) var(--space-8) var(--space-16);
     outline: none;
   }
   .banner {
+    position: relative;
+    z-index: 2;
     margin-bottom: var(--space-6);
   }
   .top,

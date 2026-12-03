@@ -69,7 +69,7 @@
       </Row>
     {/if}
     {#if home?.list.length}
-      <Row title="My list" id="row-list">
+      <Row title="My list" id="row-list" all="/my-list">
         {#each home.list as c (c.id)}<li class="poster"><Card card={c} /></li>{/each}
       </Row>
     {/if}
