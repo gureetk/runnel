@@ -262,7 +262,41 @@ export interface Folders {
 export interface Settings {
   server_name: { value: string | null; locked: boolean }
   tmdb_key: { set: boolean; hint: string | null; ok: boolean | null; checked_at: number | null; locked: boolean }
-  anime_files: { enabled: boolean }
+  anime_files: { enabled: boolean; files?: AnimeFile[] }
+}
+
+// AnimeFile is one of the anime profile's two files, as GET /admin/settings
+// names it (section 8.1; D54).
+export interface AnimeFile {
+  name: string
+  url: string
+  source: string
+  licence: string | null
+  every_days: number
+  version: string | null
+  entries: number
+  fetched_at: number | null
+  error: string | null
+}
+
+// PlayRow is one row of the start-time log (section 8.7).
+export interface PlayRow {
+  id: number
+  at: number
+  user: { id: number | null; name: string } | null
+  device: string | null
+  client: string | null
+  item_id: number | null
+  title: string | null
+  mode: 'direct' | 'transcode' | 'sidecar' | 'remux' | string
+  warmed: boolean
+  server_first_byte_ms: number | null
+  client_loaded_ms: number | null
+  client_playing_ms: number | null
+  decoder: string | null
+  hardware: boolean | null
+  dropped_frames: number | null
+  encoder: string | null
 }
 
 export interface SettingsChange {
@@ -563,6 +597,8 @@ export const api = {
   changeSettings: (token: string, change: SettingsChange) => call<Settings>('PATCH', '/admin/settings', { token, body: change }),
   encoders: (token: string) => call<Encoders>('GET', '/admin/encoders', { token }),
   checkEncoders: (token: string) => call<Encoders>('POST', '/admin/encoders/check', { token }),
+  playlog: (token: string, cursor?: string, limit = 100) =>
+    call<{ rows: PlayRow[]; next: string | null }>('GET', '/admin/playlog', { token, query: { limit, cursor } }),
   home: (token: string, q: { limit?: number; library?: number } = {}) => call<HomeRows>('GET', '/home', { token, query: q }),
   items: (token: string, q: ItemsQuery) => call<ItemsPage>('GET', '/items', { token, query: q }),
   letters: (token: string, q: ItemsQuery) => call<Letters>('GET', '/items/letters', { token, query: q }),

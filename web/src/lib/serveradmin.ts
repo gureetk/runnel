@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The words of Playback and About for admins (docs/18-web-interface.md,
+// section 5): what the server encodes, its limits, the start-time log, the
+// metadata key and the anime files. Pure, so that it is tested without a
+// browser.
+import type { AnimeFile, Encoders, PlayRow, Settings, Stats } from './api.ts'
+import { n } from './admin.ts'
+import { day } from './words.ts'
+
+type Encoder = Encoders['encoders'][number]
+
+// target is "HEVC, 10-bit" or "H.264".
+export const target = (r: Encoder): string => (r.v === 'hevc' ? `HEVC, ${r.depth}-bit` : 'H.264')
+
+// encoderHow is "Hardware (VAAPI)", "Hardware" or "Software".
+export const encoderHow = (r: Encoder): string =>
+  r.how === 'software' ? 'Software' : /_vaapi$/.test(r.encoder) ? 'Hardware (VAAPI)' : 'Hardware'
+
+// limits are the three limits, each with what it means and what sets it
+// (02-architecture.md, section 6; 05-playback.md, section 4.4). Memory is in
+// MB of 2^20 bytes, as RUNNEL_FFMPEG_MAX_RSS_MB counts it.
+export function limits(l: Stats['limits']): { label: string; value: string; line: string }[] {
+  return [
+    {
+      label: 'Streams re-encoded at once',
+      value: n(l.slots),
+      line: 'Another is refused as busy, unless the device asking has a stream running, which it then replaces. Set by RUNNEL_TRANSCODE_SLOTS.',
+    },
+    {
+      label: 'Warm-ups held',
+      value: n(l.warmups),
+      line: 'A re-encoding begun as a device gets ready to play, held until Play. It takes a slot, which a stream that needs one takes back.',
+    },
+    {
+      label: 'Memory for one encoder',
+      value: `${n(Math.round(l.child_memory / 1_048_576))} MB`,
+      line: 'An encoder above it is stopped and its stream ends. Memory on the GPU is not counted. Set by RUNNEL_FFMPEG_MAX_RSS_MB.',
+    },
+  ]
+}
+
+// howPlayed is "As it is", "Re-encoded, warm", "Re-encoded, cold", or the
+// same with "audio from a sidecar", or "Video copied".
+export function howPlayed(r: Pick<PlayRow, 'mode' | 'warmed'>): string {
+  switch (r.mode) {
+    case 'direct':
+      return 'As it is'
+    case 'remux':
+      return 'Video copied'
+    case 'transcode':
+      return r.warmed ? 'Re-encoded, warm' : 'Re-encoded, cold'
+    case 'sidecar':
+      return r.warmed ? 'Re-encoded, warm, audio from a sidecar' : 'Re-encoded, cold, audio from a sidecar'
+    default:
+      return r.mode
+  }
+}
+
+// ms is "140 ms", "1.2 s", or a dash for a time the row does not carry.
+export function ms(v: number | null | undefined): string {
+  if (v === null || v === undefined) return '–'
+  if (v < 1000) return `${n(Math.round(v))} ms`
+  return `${(Math.round(v / 100) / 10).toLocaleString('en-GB')} s`
+}
+
+// median of the numbers given, or null for none.
+export function median(values: (number | null | undefined)[]): number | null {
+  const v = values.filter((x): x is number => typeof x === 'number').sort((a, b) => a - b)
+  if (!v.length) return null
+  const m = Math.floor(v.length / 2)
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2
+}
+
+// today keeps the rows of the local day of now.
+export function today(rows: PlayRow[], now: number = Date.now()): PlayRow[] {
+  const d = new Date(now)
+  const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+  return rows.filter((r) => r.at >= start && r.at < start + 86_400_000)
+}
+
+// medians is today's line: "Today, 12 starts: 640 ms to the picture, the
+// server's first byte in 140 ms", or that none started today.
+export function medians(rows: PlayRow[], now: number = Date.now()): string {
+  const t = today(rows, now)
+  if (!t.length) return 'Nothing started today.'
+  const total = median(t.map((r) => r.client_playing_ms))
+  const first = median(t.map((r) => r.server_first_byte_ms))
+  const parts = [`Today, ${n(t.length)} ${t.length === 1 ? 'start' : 'starts'}`]
+  const medianParts: string[] = []
+  if (total !== null) medianParts.push(`${ms(total)} from Play to the picture`)
+  if (first !== null) medianParts.push(`the server's first byte in ${ms(first)}`)
+  return medianParts.length ? `${parts[0]}. Medians: ${medianParts.join(', ')}.` : `${parts[0]}.`
+}
+
+// who is "ada · Living room TV", with the device or the client as named.
+export function who(r: Pick<PlayRow, 'user' | 'device' | 'client'>): string {
+  const name = r.user?.name ?? 'Someone removed'
+  const on = r.device ?? r.client
+  return on ? `${name} · ${on}` : name
+}
+
+// keyLine is the metadata key in words: "TMDB · ends in c41f · checked
+// today", "TMDB refused it when asked today", or that none is set.
+export function keyLine(k: Settings['tmdb_key'] | undefined, now: number = Date.now()): string {
+  if (!k?.set) return 'No key: titles come from the files’ names.'
+  const which = k.hint ? `TMDB · ends in ${k.hint}` : 'TMDB · a key is set'
+  if (k.checked_at === null) return `${which} · not used yet`
+  return k.ok === false ? `${which} · TMDB refused it when asked ${day(k.checked_at, new Date(now))}` : `${which} · checked ${day(k.checked_at, new Date(now))}`
+}
+
+// animeLine is what the server holds of an anime file: "Version 2026-48 ·
+// 38,214 entries · read today", or that it has none yet, or its error.
+export function animeLine(f: AnimeFile, now: number = Date.now()): string {
+  const parts: string[] = []
+  if (f.version) parts.push(`Version ${f.version}`)
+  if (f.fetched_at !== null) parts.push(`${n(f.entries)} ${f.entries === 1 ? 'entry' : 'entries'}`, `read ${day(f.fetched_at, new Date(now))}`)
+  else parts.push('Not downloaded yet')
+  return parts.join(' · ')
+}
+
+// every is "at most once a day" or "at most once every 7 days".
+export const every = (days: number): string => (days === 1 ? 'At most once a day' : `At most once every ${n(days)} days`)

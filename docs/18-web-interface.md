@@ -33,8 +33,8 @@ Every page has its own address, so that Back, reload and links work. An address 
 | People and devices | `/server/people` | Admins | Built |
 | Review and match | `/server/review`, with `state`; one item `/server/review/{id}` | Admins | Built |
 | Import from Jellyfin | `/server/import` | Admins | Built |
-| Playback | `/server/playback` | Admins | Planned |
-| About | `/server/about` | Admins | Planned |
+| Playback | `/server/playback` | Admins | Built |
+| About | `/server/about` | Admins | Built |
 
 - A season or an episode has no page of its own (D30). Its address is its series' page with the season chosen; `/item/{id}` with a season's or an episode's id goes there, leaving no step in the history.
 - An address that no page has shows "Nothing at this address", inside the shell, with a way back to Home.
@@ -321,7 +321,6 @@ Where it differs from the design, and why:
 - **The memory meter** is against 35 MB, the budget under load in `02-architecture.md`, section 8, rather than the 30 MB the design shows: the document's budget is the one the server is held to.
 - **Stop** is only on a playback the server re-encodes, as above.
 - **A scan** is shown in Background work, though it is not a task: it is the work an admin is most likely to wait for.
-- **The second list** holds the pages built so far; Review and match's badge comes with that page.
 
 ### Libraries
 
@@ -441,6 +440,52 @@ Where it differs from the design, and why:
 
 - **Find its people** is a step of its own before the people are shown: the server lists Jellyfin's users from the address and the key (`04-api.md`, section 8.5), and the design leaves open how they arrive.
 - **Not joined's** second line counts the series not joined; the design gives that tile none.
+
+### Playback
+
+What the server can encode, the limits it started with, and how long playback took to start, for admins, at `/server/playback` (`04-api.md`, section 8.7; `05-playback.md`, sections 4.4 and 8).
+
+- **What the server can encode:** the four targets as a table, Encoding to (HEVC, H.264), Bit depth, How (Hardware (VAAPI), Software), and a pill, Works or Not available with the server's reason under it; "Checked today at 10:42."; Check again, which runs the check anew (`POST /admin/encoders/check`).
+- **Limits,** as `GET /admin/stats` gives them, each with what it means and what sets it: Streams re-encoded at once (`RUNNEL_TRANSCODE_SLOTS`), Warm-ups held (P2), Memory for one encoder in MB of 2^20 bytes (`RUNNEL_FFMPEG_MAX_RSS_MB`); "Set when the server starts, and read from it here."
+- **How long playback took to start,** from the start-time log, newest first, 100 at a time with Show more, and Read again: today's count and medians ("Today, 12 starts. Medians: 640 ms from Play to the picture, the server's first byte in 140 ms."), then a table: When, Who and on what (the person and the device as the row keeps them), What, How (As it is; Re-encoded, warm; Re-encoded, cold; with audio from a sidecar; Video copied), Server (its first byte, for a re-encoding), Player (its share: from the server's first byte to the first picture, or from Play when the server sent nothing of its own), Total (from Play to the first picture). A row's title opens its detail: the client, the encoder, whether a warm-up was used, the three times, the decoder in hardware or software, and the frames dropped.
+
+| State | What the page shows |
+|---|---|
+| Nothing can be re-encoded | A banner: devices then play only the files they decode as they are |
+| A transcode running during Check again | "Something is being re-encoded right now. Check again once it has finished." |
+| Nothing logged yet | "Nothing has been played yet. Each start is logged once its player reports how long it took." |
+| Nothing today | The table, with "Nothing started today." |
+| The log could not be read | A warning banner |
+
+Where it differs from the design, and why:
+
+- **Player and Total:** the design names the player's time and the total without saying how they part; the log keeps the player's times from Play (`04-api.md`, section 7.6), so the page subtracts the server's first byte to give the player's share.
+- **The detail** is a dialog opened from the row's title, a button, so that it is reached by keyboard; the design opens it by clicking the row.
+- **Read again** reads the log anew; the page is not read again by itself, as Overview is, since a start is logged only when its player reports.
+
+### About, for admins
+
+This server and Runnel, for admins, at `/server/about` (`04-api.md`, section 8.1; `06-library-and-metadata.md`, sections 6.4 and 6.5; D34, D54). Settings' About stays for everyone.
+
+- **This server:** Name, with Change: a dialog of one field, 1 to 40 characters, with Use the host name; Address, as this browser reaches it; Version; Metadata key, "TMDB · ends in c41f · checked today" (or "TMDB refused it when asked today", or "No key: titles come from the files' names."), with Change, a dialog whose key TMDB checks before the server keeps it, and Remove, asked first. Where the server's environment sets the name or the key, its line says "Set by the server's environment." and it has no button (D34).
+- **Anime files:** a switch, "Download the anime files", off until an admin turns it on (D54); turning it off is asked first, since what was read from them is dropped and anime libraries' series are numbered again without them. Each of the two files with its project's address, its licence or that it names none, and how often it is fetched; while on, its version, entries and when it was read, and its last error.
+- **Runnel:** Licence and source code; Open-source licences (`/licences.txt`).
+- **Details from TMDB:** "This product uses the TMDB API but is not endorsed or certified by TMDB.", with a link to TMDB.
+
+| State | What the page shows |
+|---|---|
+| A name of no characters or more than 40 | "A name has 1 to 40 characters." under the field |
+| A key TMDB refuses | "TMDB refused this key." under the field; nothing is kept |
+| TMDB cannot be reached | "TMDB could not be reached. Try again." under the field |
+| Set by the server's environment | The value, "Set by the server's environment.", no button |
+| An anime file that failed | Its error, in `error` |
+
+Where it differs from the design, and why:
+
+- **Data folder** is not shown: the API does not give it. `RUNNEL_DATA` sets it (`02-architecture.md`, section 6).
+- **TMDB's logo** is not shown yet. TMDB's developer FAQ asks for one of its approved logos beside the sentence (`06-library-and-metadata.md`, section 6.4); its file has not been taken from TMDB yet.
+- **The metadata key's Remove** and **the anime files** are here, as the API has them; the design's About draws neither.
+- **A newer release** joins This server with the update check (`04-api.md`, section 8.8).
 
 ### Pages for admins, nothing at an address
 
