@@ -62,7 +62,7 @@ A third-party module needs a reason written into `08-decisions.md`. The standard
 | `svelte-check` | 4.7.8 | Type and accessibility checks of the components | MIT |
 | `@types/node` | 26.6.6 | Node's types, for the build scripts, the tests and Vite's settings | MIT |
 
-They bring 41 more packages with them, for Vite's bundler (Rolldown) and its CSS tool (Lightning CSS, MPL-2.0), all used at build time only. The page also ships the Figtree typeface, under the SIL Open Font License 1.1 (D55). `licences.txt`, served with the page, carries Svelte's licence and the typeface's.
+They bring 41 more packages with them, for Vite's bundler (Rolldown) and its CSS tool (Lightning CSS, MPL-2.0), all used at build time only. The page also ships the Figtree typeface, under the SIL Open Font License 1.1 (D55). `licences.txt`, served with the page and linked from Settings, About, carries Svelte's licence and the typeface's, and the licences of what the server is built with: the SQLite driver, SQLite, and Go's own libraries. Those come from `web/scripts/server-licences.txt`, which a test holds to the licence of every module `go.mod` requires and to Go's.
 
 The pure-Go SQLite driver would remove cgo. It was not measured, because it could not be downloaded in the test sandbox. The driver is used through `database/sql` only, so trying it later is a small change.
 

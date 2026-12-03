@@ -9,7 +9,7 @@
   import PersonMenu from './PersonMenu.svelte'
   import Snackbar from './Snackbar.svelte'
   import CardMenu from './CardMenu.svelte'
-  import { home, library as libraryShape, list, search } from '../lib/icons.ts'
+  import { home, library as libraryShape, list, search, settings } from '../lib/icons.ts'
   import { kindIcon } from '../lib/words.ts'
   import { libraries } from '../lib/libraries.svelte.ts'
   import { connection } from '../lib/connection.svelte.ts'
@@ -21,9 +21,10 @@
   let { children }: { children: Snippet } = $props()
 
   // At most five libraries by name, fewer in a short window; beyond that one
-  // Libraries item (WB2).
+  // Libraries item (WB2). The rest of the rail takes 552 px: the icon, Home,
+  // My list, Search, Settings and the avatar.
   let height = $state(innerHeight)
-  const fit = $derived(Math.max(1, Math.min(5, Math.floor((height - 488) / 64))))
+  const fit = $derived(Math.max(1, Math.min(5, Math.floor((height - 552) / 64))))
   const byName = $derived(libraries.list.length <= fit)
 
   // "/" goes to search from anywhere but a field: the page's own search
@@ -83,12 +84,22 @@
         </a>
       </li>
     </ul>
-    <div class="foot"><PersonMenu /></div>
+    <div class="foot">
+      <a class="item" href="/settings" aria-current={active('/settings') ? 'page' : undefined}>
+        <span class="ind"><Icon shape={settings} /></span><span class="t-label-s label">Settings</span>
+      </a>
+      <PersonMenu />
+    </div>
   </nav>
 
   <header class="top">
     <img src={theme.current === 'paper' ? iconPaper : iconLagoon} alt="Runnel" width="32" height="32" />
-    <PersonMenu up />
+    <div class="end">
+      <a class="settings" href="/settings" aria-label="Settings" title="Settings" aria-current={active('/settings') ? 'page' : undefined}>
+        <Icon shape={settings} />
+      </a>
+      <PersonMenu up />
+    </div>
   </header>
 
   <main id="content" tabindex="-1">
@@ -166,6 +177,35 @@
   }
   .foot {
     margin-top: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: var(--space-5);
+  }
+  .end {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+  }
+  .settings {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--radius-full);
+    color: var(--ink-2);
+  }
+  .settings:hover {
+    background: color-mix(in srgb, var(--ink) 8%, transparent);
+  }
+  .settings[aria-current='page'] {
+    color: var(--ink);
+    background: var(--primary-c);
+  }
+  .settings:focus-visible {
+    outline: var(--focus-web) solid var(--focus);
+    outline-offset: var(--focus-web-gap);
   }
   .item {
     display: flex;

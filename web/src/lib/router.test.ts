@@ -46,4 +46,8 @@ test('item, person and My list', () => {
   assert.deepEqual(route('/item/12/x'), { page: 'not-found' })
   assert.deepEqual(route('/person/'), { page: 'not-found' })
   assert.deepEqual(route('/my-list/1'), { page: 'not-found' })
+  assert.deepEqual(route('/settings'), { page: 'settings', section: '' })
+  assert.deepEqual(route('/settings/languages'), { page: 'settings', section: 'languages' })
+  assert.deepEqual(route('/settings/nothing'), { page: 'not-found' })
+  assert.deepEqual(route('/settings/about/more'), { page: 'not-found' })
 })

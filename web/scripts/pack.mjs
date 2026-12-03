@@ -7,8 +7,10 @@
 // - Fonts and pictures are stored as they are: they are compressed already.
 // - index.json lists every file with its type of storage and its ETag, and
 //   the files of the first load, which scripts/size.mjs holds to its limit.
-// - licences.txt carries the licences of what the page ships besides its own
-//   code: Svelte's runtime and the Figtree typeface.
+// - licences.txt carries the licences of what Runnel ships besides its own
+//   code: in the page, Svelte's runtime and the Figtree typeface; in the
+//   server, what server-licences.txt holds (the SQLite driver, SQLite, and
+//   Go's own), which internal/web/licences_test.go holds to go.mod.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
@@ -41,11 +43,12 @@ export function licences(webDir) {
   const svelte = readFileSync(join(webDir, 'node_modules', 'svelte', 'LICENSE.md'), 'utf8').trim()
   const version = JSON.parse(readFileSync(join(webDir, 'node_modules', 'svelte', 'package.json'), 'utf8')).version
   const ofl = readFileSync(join(webDir, 'src', 'fonts', 'OFL.txt'), 'utf8').trim()
+  const server = readFileSync(join(webDir, 'scripts', 'server-licences.txt'), 'utf8').trim()
   return [
     'Runnel is free software under the GNU General Public License, version 3 or later.',
     'Its source code: https://github.com/gureetk/runnel',
     '',
-    'The web interface also ships the following, under their own licences.',
+    'Runnel also ships the following, under their own licences.',
     '',
     `== Svelte ${version} (its runtime, compiled into the page's script)`,
     '',
@@ -54,6 +57,8 @@ export function licences(webDir) {
     '== Figtree (the typeface)',
     '',
     ofl,
+    '',
+    server,
     '',
   ].join('\n')
 }

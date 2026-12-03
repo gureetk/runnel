@@ -22,6 +22,7 @@
   import Item from './pages/item/Item.svelte'
   import Person from './pages/Person.svelte'
   import MyList from './pages/MyList.svelte'
+  import Settings from './pages/settings/Settings.svelte'
   import NotFound from './pages/NotFound.svelte'
   import AdminsOnly from './pages/AdminsOnly.svelte'
   import { hooks } from './lib/api.ts'
@@ -34,6 +35,7 @@
   import { server } from './lib/server.svelte.ts'
   import { setup, steps } from './lib/setup.svelte.ts'
   import { pageName } from './lib/title.svelte.ts'
+  import { settingsNames } from './lib/settings.ts'
 
   hooks.refused = (token) => session.refused(token)
   server.load()
@@ -90,6 +92,7 @@
       : r.page === 'genre' ? r.name
       : r.page === 'home-row' ? rowTitles[r.row]
       : r.page === 'item' || r.page === 'person' ? pageName.text
+      : r.page === 'settings' ? (r.section ? `${settingsNames[r.section]} · Settings` : 'Settings')
       : titles[r.page]
     document.title = [name, server.info?.name, 'Runnel'].filter(Boolean).join(' · ')
   })
@@ -150,6 +153,8 @@
       {#key r.id}<Person id={r.id} />{/key}
     {:else if r.page === 'my-list'}
       <MyList />
+    {:else if r.page === 'settings'}
+      <Settings section={r.section} />
     {:else if (r.page === 'server' || r.page === 'setup') && !session.current.is_admin}
       <AdminsOnly server={server.info.name} />
     {:else}
