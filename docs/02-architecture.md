@@ -123,7 +123,7 @@ Rules for the code:
 - For direct play the request is `GET /files/{id}/raw`, and for a transcode `GET /files/{id}/transcode.mkv`. Each one holds the gate from its arrival until 10 seconds after its first byte. One that is refused, or sends no body, lets it go when it ends.
 - A `prepare` holds the gate from its arrival until the raw request for its file comes from the same token, which then holds it itself; until the token's next `prepare` replaces it; or for 30 seconds, when no playback follows.
 
-**Shutdown.** On SIGTERM or an interrupt: kill every ffmpeg child, which ends the streams it fed; stop accepting requests; stop the other children; let the writer finish its transaction; close the database. Within 5 seconds. A request still open after 3 seconds, such as a player's stream, is cut.
+**Shutdown.** On SIGTERM or an interrupt: kill every ffmpeg child, which ends the streams it fed, each with its connection reset (`04-api.md`, section 7.3); stop accepting requests; stop the other children; let the writer finish its transaction; close the database. Within 5 seconds. A request still open after 3 seconds, such as a player's stream, is cut.
 
 ## 6. Configuration
 
