@@ -23,6 +23,14 @@ body {
   min-height: 100vh;
 }
 
+/* Under 600 px the shell's bottom bar is fixed over the foot of the window:
+   what the keyboard moves to stops above it, not behind it. */
+@media (max-width: 599px) {
+  html {
+    scroll-padding-bottom: 96px;
+  }
+}
+
 h1,
 h2,
 h3,

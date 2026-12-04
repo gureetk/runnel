@@ -86,7 +86,7 @@
     {disabled}
     aria-haspopup="menu"
     aria-expanded={open}
-    aria-controls="{id}-menu"
+    aria-controls={open ? `${id}-menu` : undefined}
     aria-label="{label}: {text}"
     onclick={() => (open ? hide() : show())}
     onkeydown={(e) => {

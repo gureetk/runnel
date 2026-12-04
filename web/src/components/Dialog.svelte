@@ -42,7 +42,7 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="dialog" style:--w="{width}px" aria-labelledby={id} onclose={closed}>
+<dialog bind:this={dialog} class="dialog" style:--w="{width}px" aria-labelledby={open ? id : undefined} onclose={closed}>
   {#if open}
     <h2 class="t-title-l" {id}>{title}</h2>
     <div class="body">{@render children()}</div>

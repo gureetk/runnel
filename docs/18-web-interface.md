@@ -76,7 +76,7 @@ Every page tells the truth about what it can and cannot do (`10-clients.md`, sec
 Every page of someone signed in sits in it.
 
 - **From 600 px wide:** the navigation rail on the left, 96 px: the simple icon; Home; each library by name, with its kind's icon, at most five and fewer in a short window, or else one Libraries item; and at the bottom Settings and the person's avatar. The current page's item has its indicator filled. The content starts 32 px from the rail from 1240 px wide, 24 px below that.
-- **Under 600 px:** a top bar with the simple icon, Settings as a round button, and the avatar, the content 16 px from the edges, and a bottom bar of Home, Libraries, My list and Search.
+- **Under 600 px:** a top bar with the simple icon, Settings as a round button, and the avatar, the content 16 px from the edges, and a bottom bar of Home, Libraries, My list and Search. The bottom bar is fixed over the foot of the window, so the page scrolls what the keyboard moves to above it, not behind it (`scroll-padding-bottom`).
 - **The avatar's menu:** the person's name, Switch person (with two or more people on the browser), Add person, Sign out. With the keyboard: Enter opens it with the focus on its first item, the arrows, Home and End move, Escape closes it and puts the focus back on the avatar.
 - **The keyboard:** "Skip to content" is the first thing Tab reaches. Every control is reached with Tab and works with Enter.
 - **Search** is in the rail after the libraries, and in the bottom bar after Libraries. The `/` key, pressed anywhere but in a field, puts the focus in the page's own search field when it has one (Home, a library), and otherwise opens Search.
@@ -504,3 +504,16 @@ The web interface keeps no copy of the library (D58). A page asks the API for wh
 - the browser's own cache: Home, `GET /items` and an item's detail carry an `ETag`, so one asked for again is answered `304` when nothing changed (`04-api.md`, section 1).
 
 Measured before deciding, in the sandbox on 4 December 2026, against 20,000 generated items: a page drew in about two frames on the same machine, and within a request's time and a frame or two with 40 ms added to every request; a copy in IndexedDB drew a library no sooner, and its first sync took more than a second for each person on the browser. D58 has the figures. While the server is away, what is on screen stays (section 2); a page not opened yet cannot be drawn, and the web interface itself cannot be loaded again: without a service worker, which a page on a plain-HTTP address cannot have (D45), the browser asks the server for it.
+
+## 7. Phone width, the keyboard and screen readers
+
+Every page is built to work from 360 px wide, with a keyboard alone, and with a screen reader (exit criterion 4 of stage 5). What every page holds:
+
+- **At 360 px** nothing scrolls sideways but a row, which is meant to.
+- **Headings.** One `h1`, the page's name, which takes the focus when the page changes (section 1); below it `h2` for its sections and `h3` inside them, no level skipped. A dialog's title is its `h2`.
+- **Landmarks.** One `main`, and one `nav` named Main: the rail, or under 600 px the bottom bar. The page's language is set on its root.
+- **Names.** Every link, button, field, switch, radio, menu item and dialog has a name a screen reader can say: a card by its title and second line, a round button by its label (also its tooltip), a field by its label, a dialog by its title. Pictures that only repeat what the text says have an empty `alt`.
+- **The keyboard.** "Skip to content" is the first stop. Every control is reached with Tab and shows that it has the focus, and nothing fixed on the page covers it. Menus, rows, grids and the letter column move with the arrows (section 3). A dialog keeps the focus inside it while it is open, and Escape puts it back on what opened it.
+- **References** such as `aria-labelledby` and `aria-controls` name only what is on the page: a closed dialog or menu is named by nothing.
+
+Checked in the sandbox on 4 December 2026, in Chrome for Testing 158, headless, against a server with a generated library: every page of section 1 (44 addresses, as an admin and as someone who is not, with sign-in for a browser that holds no one, and the first run's first step on a server that has no one yet) at 360 px and at 1440 px, with Chrome's accessibility tree for the names; each Tab stop drawn with the focus and again once the focus had moved on, the two compared; and 11 dialogs opened from the keyboard. The colour roles, in both colourways, give text at least 4.5:1 against each surface it is drawn on, and the focus ring at least 3:1 against the ground. Not checked here: text over a picture, what a real screen reader says, a phone's own browser, and touch.

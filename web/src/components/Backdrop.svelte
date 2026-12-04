@@ -50,8 +50,11 @@
   .none .fade {
     display: none;
   }
+  /* Above the page's content, which starts over the backdrop: a click on
+     Back is Back's. */
   .btn {
     position: absolute;
+    z-index: 1;
     left: 16px;
     top: 20px;
   }
