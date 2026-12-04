@@ -24,6 +24,67 @@ var laterStages = map[string]string{
 	"GET /System/Info/Public":                    "Jellyfin's, not this server's",
 }
 
+// TestACallNotBuiltYetIsNoRoute: a call that docs/04-api.md describes and a
+// later stage builds answers 404 with the code no_route, behind the token as
+// the call will be. A thing that is not there is still not_found, and an
+// address that no document describes answers as before (D61).
+func TestACallNotBuiltYetIsNoRoute(t *testing.T) {
+	ts := newTestServer(t)
+	token := ts.signIn(t, "ada", false, "d")
+	// What laterStages lists, each with a number for its wildcards, and the
+	// one with .ass in the name that a pattern cannot say.
+	var calls []string
+	wildcard := regexp.MustCompile(`\{[^}/]+\}`)
+	for endpoint := range laterStages {
+		method, path, _ := strings.Cut(endpoint, " ")
+		if !strings.HasPrefix(path, "/files/") {
+			continue // Jellyfin's, not this server's
+		}
+		calls = append(calls, method+" "+Prefix+wildcard.ReplaceAllString(path, "1"))
+	}
+	if len(calls) != len(unbuilt)+1 {
+		t.Errorf("%d calls of later stages, and %d routes for them, and the .ass subtitles of a track's file", len(calls), len(unbuilt))
+	}
+	sort.Strings(calls)
+	for _, call := range calls {
+		method, target, _ := strings.Cut(call, " ")
+		for _, withToken := range []bool{true, false} {
+			var e apiError
+			tok := ""
+			if withToken {
+				tok = token
+			}
+			rec := ts.call(t, method, target, tok, "", nil, &e)
+			switch {
+			case withToken && (rec.Code != 404 || e.Error.Code != "no_route"):
+				t.Errorf("%s: %d %+v, want 404 no_route", call, rec.Code, e)
+			case !withToken && (rec.Code != 401 || e.Error.Code != "unauthorized"):
+				t.Errorf("%s without a token: %d %+v, want 401", call, rec.Code, e)
+			}
+		}
+	}
+	// A route that is built, with nothing there: not_found.
+	for _, c := range []struct{ method, target, code string }{
+		{"GET", "/api/v1/files/99999/raw", "not_found"},
+		{"GET", "/api/v1/files/1/external/3", "not_found"},
+		{"GET", "/api/v1/files/1/transcode.mkv?v=h264", "not_found"},
+		{"GET", "/api/v1/files/1/nothing", "not_found"}, // no document describes it
+		{"GET", "/api/v1/nothing", "not_found"},
+	} {
+		var e apiError
+		if rec := ts.call(t, c.method, c.target, token, "", nil, &e); rec.Code != 404 || e.Error.Code != c.code {
+			t.Errorf("%s %s: %d %+v, want 404 %s", c.method, c.target, rec.Code, e, c.code)
+		}
+	}
+	// A route of an unbuilt call is not one of the routes that the document
+	// is held to, and it is not a route of the web interface.
+	for _, p := range ts.patterns {
+		if strings.Contains(p, "sidecar") {
+			t.Errorf("%s is among the routes", p)
+		}
+	}
+}
+
 // TestTheRoutesAreTheDocumentsEndpoints: every endpoint that docs/04-api.md
 // names, in its sections or its examples, has a route, unless a later stage
 // builds it, and every route is one that the document names.

@@ -119,14 +119,20 @@ func TestServerInfo(t *testing.T) {
 	if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 		t.Errorf("Content-Type %q", ct)
 	}
+	// The names are held to the document by TestFeatureNames.
+	names := []any{}
+	for _, f := range features {
+		names = append(names, f)
+	}
 	want := map[string]any{
 		"product":     "runnel",
 		"name":        "Test",
 		"version":     "0.0.0-test",
 		"instance_id": ts.info.InstanceID,
 		"setup_done":  false,
-		"api":         map[string]any{"version": 1.0, "features": []any{"changes", "collections", "credits", "list", "pairing", "prepare"}},
-		"transcode":   map[string]any{"hw": "none", "video": []any{}, "depth10": []any{}, "slots": 0.0},
+		"api": map[string]any{"version": 1.0, "revision": float64(len(features)), "features": names, "min_client": map[string]any{
+			"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}},
+		"transcode": map[string]any{"hw": "none", "video": []any{}, "depth10": []any{}, "slots": 0.0},
 	}
 	gotJSON, _ := json.Marshal(got)
 	wantJSON, _ := json.Marshal(want)
