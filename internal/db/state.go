@@ -129,42 +129,55 @@ type Progress struct {
 
 // SaveProgress applies a report to the user's state of its item, and
 // reports whether the state changed. It returns ErrNotFound when there is
-// no such item or the item is gone, ErrNoState when the item is not a film or an episode, and
-// ErrWrongFile when the file is not one of the item's.
+// no such item, ErrNoState when the item is not a film, an episode or a
+// home video, and ErrWrongFile when the file is not one of the item's.
+//
+// An item that is gone is not found (D59), but for the file it played
+// when it went: a playback that began before a build made its item go
+// still reports, and its last position is kept on the item's row, which a
+// build can take back. Nothing of it is sent to clients while the item is
+// gone (Changes).
 func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (bool, error) {
 	changed := false
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var typ string
-		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`, p.ItemID).Scan(&typ)
+		var gone bool
+		err := tx.tx.QueryRowContext(ctx, `SELECT type, gone_since IS NOT NULL FROM items WHERE id = ?`, p.ItemID).Scan(&typ, &gone)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
-		if typ != "movie" && typ != "episode" && typ != "video" {
-			return ErrNoState
-		}
-		var label sql.NullString
-		err = tx.tx.QueryRowContext(ctx, `SELECT label FROM item_files WHERE item_id = ? AND file_id = ?`, p.ItemID, p.FileID).Scan(&label)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrWrongFile
-		}
-		if err != nil {
-			return err
-		}
-		// The runtime is the played version's: the file, or the parts that
-		// share its label. It is not known while one of them has no
-		// duration.
-		var files, known int
 		var runtime int64
-		if err := tx.tx.QueryRowContext(ctx, `SELECT count(*), count(f.duration_ms), COALESCE(sum(f.duration_ms), 0)
-			FROM item_files l JOIN files f ON f.id = l.file_id WHERE l.item_id = ? AND l.label IS ?`,
-			p.ItemID, label).Scan(&files, &known, &runtime); err != nil {
-			return err
-		}
-		if known < files {
-			runtime = 0
+		if gone {
+			if runtime, err = goneRuntime(ctx, tx, p.ItemID, p.FileID); err != nil {
+				return err
+			}
+		} else {
+			if typ != "movie" && typ != "episode" && typ != "video" {
+				return ErrNoState
+			}
+			var label sql.NullString
+			err = tx.tx.QueryRowContext(ctx, `SELECT label FROM item_files WHERE item_id = ? AND file_id = ?`, p.ItemID, p.FileID).Scan(&label)
+			if errors.Is(err, sql.ErrNoRows) {
+				return ErrWrongFile
+			}
+			if err != nil {
+				return err
+			}
+			// The runtime is the played version's: the file, or the parts that
+			// share its label. It is not known while one of them has no
+			// duration.
+			var files, known int
+			if err := tx.tx.QueryRowContext(ctx, `SELECT count(*), count(f.duration_ms), COALESCE(sum(f.duration_ms), 0)
+				FROM item_files l JOIN files f ON f.id = l.file_id WHERE l.item_id = ? AND l.label IS ?`,
+				p.ItemID, label).Scan(&files, &known, &runtime); err != nil {
+				return err
+			}
+			if known < files {
+				runtime = 0
+			}
 		}
 		cur, err := statesOf(ctx, tx.tx, userID, []int64{p.ItemID})
 		if err != nil {
@@ -189,6 +202,29 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (bool, 
 		return false, fmt.Errorf("db: save progress: %w", err)
 	}
 	return changed, nil
+}
+
+// goneRuntime is the runtime of an item that is gone, for a report of a
+// file it played when it went. ErrNotFound: the file was not one of
+// them, as for any other call that names a gone item. Which of its files
+// were versions and which were parts is not kept, so the runtime is
+// known only for an item that played one file: for any other it is 0,
+// and a stop keeps the position.
+func goneRuntime(ctx context.Context, tx *Tx, itemID, fileID int64) (int64, error) {
+	var files int
+	var played bool
+	var runtime sql.NullInt64
+	if err := tx.tx.QueryRowContext(ctx, `SELECT count(*), COALESCE(max(g.file_id = ?2), 0), sum(f.duration_ms)
+		FROM gone_files g JOIN files f ON f.id = g.file_id WHERE g.item_id = ?1`, itemID, fileID).Scan(&files, &played, &runtime); err != nil {
+		return 0, err
+	}
+	if !played {
+		return 0, ErrNotFound
+	}
+	if files != 1 {
+		return 0, nil
+	}
+	return runtime.Int64, nil
 }
 
 // progressed is a state after a report, by the rules of docs/04-api.md,
