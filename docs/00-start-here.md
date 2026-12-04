@@ -137,6 +137,7 @@ For anyone working on this, person or Claude session. `CLAUDE.md` at the top of 
 | Setup code | Printed in the server's log while no person exists. Making the first person needs it. |
 | Root | A folder that a library scans. |
 | Sequence | A counter that rises with every visible change. Clients sync by it. |
+| Epoch | A random value that names one unbroken run of the sequence. The server makes a new one at a start where it cannot vouch that the sequence carries on, and a client's copy of another epoch is built again (D60). |
 | Tombstone | A record that an item was deleted, kept so clients can drop it. |
 | Fingerprint | A file's size plus a hash of its first and last 64 KiB. Follows a file through a rename. |
 | Confidence class | How an episode number was found in a name: explicit, anchored, dash or guess; none when there is none. A film's name has a class too. |
