@@ -122,7 +122,7 @@ The whole screen, before anyone exists: the lockup at the top left, the steps on
 
 **2. Add a library** (`/setup/library`). One sentence on what a library is, the name, what it holds, the folder browser, and "Add library and continue" with "Skip for now".
 
-- **What it holds** (A1, which the design does not draw): four chips, Films, Shows, Mixed and Home videos, with one line under them on what the chosen one means: "Each film is a folder of its own, or a file.", "Each folder is a series, with its seasons.", "Each folder is read as a film or a series.", "Every video is its own item. Nothing is looked up." Shows and Mixed have a switch, "Match as anime", whose line says how folders are matched: "through the anime lists first, then by TMDB" when an admin has agreed to the anime files, and otherwise that the lists are off and TMDB matches alone until an admin turns them on in About (D54). The link to About comes with that page.
+- **What it holds** (A1, which the design does not draw): four chips, Films, Shows, Mixed and Home videos, with one line under them on what the chosen one means: "Each film is a folder of its own, or a file.", "Each folder is a series, with its seasons.", "Each folder is read as a film or a series.", "Every video is its own item. Nothing is looked up." Shows and Mixed have a switch, "Match as anime"; Films and Home videos have none (the server takes the profile for a Films library too, `04-api.md`, section 8.2, and then looks its films up among the anime files' film entries, `06-library-and-metadata.md`, section 6.5, but this page does not offer it there). The switch's line says how folders are matched: "through the anime lists first, then by TMDB" when an admin has agreed to the anime files, and otherwise that the lists are off and TMDB matches alone until an admin turns them on in About (D54). The link to About comes with that page.
 - **The name** follows the kind until it is typed: Films, Shows, Films and shows, Home videos.
 - **The folder browser:** the folder shown, with a button up, and the folders in it, each with what it holds ("103 files and folders", "Empty", or that the server cannot read it, which cannot be chosen), at most 500 and a line that says so. A click chooses a folder; a double click or its chevron goes in. To the keyboard it is a list: the arrows choose, Enter or the right arrow goes in, the left arrow or Backspace goes up, and going up chooses the folder just left. Under the browser, "The folder:" names the one that will be added: the chosen one, or else the one shown.
 - A name taken already is the name's error. A folder that is, holds or lies inside one that a library scans is a banner. After a library is added, coming back to this step lists the libraries there are, and offers "Add it and continue" and "Continue".
@@ -174,7 +174,7 @@ A card's menu (section 3) has the actions of its item's page.
 | The library is empty | "This library is empty", "Nothing has been found in its folders yet.", and for an admin, "Open Libraries" |
 | Filters match nothing | "Nothing unwatched in Films" (Unwatched alone) or "Nothing in Films matches these filters", and "Show everything" |
 | The list could not be loaded | An error banner with Try again |
-| No such library, or not this person's | Nothing at this address |
+| No such library | Nothing at this address |
 
 ### A home-videos library
 
