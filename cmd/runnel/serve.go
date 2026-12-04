@@ -75,6 +75,17 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
 	}
 
+	// The change feed's epoch, before anything can take a sequence value:
+	// the one of the run before, or a new one when this start cannot vouch
+	// that the sequence carries on from what the apps saw (D60). From here
+	// the record beside the database says that a server is running, until
+	// database.Close records a clean stop.
+	epoch, err := database.StartEpoch(ctx)
+	if err != nil {
+		return err
+	}
+	logEpoch(log, epoch)
+
 	started := time.Now()
 	instanceID, err := database.InstanceID(ctx)
 	if err != nil {
@@ -347,7 +358,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	server := api.New(database, log, api.Config{
-		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID},
+		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID, Epoch: epoch.ID},
 		AdminTokenHash: adminHash,
 		Scans:          scanner,
 		Gate:           gate,
@@ -422,6 +433,30 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	log.Info("stopped", "ms", time.Since(start).Milliseconds())
 	return nil
+}
+
+// logEpoch says which epoch the change feed has, and why when it is a new
+// one. A new one costs each app one full copy of the library, so one that
+// follows a stop that was not clean, or a database that is not the one the
+// server closed, is a warning: it is how an admin learns of either.
+func logEpoch(log *slog.Logger, e db.Epoch) {
+	const again = "the change feed has a new epoch, and every app fetches its copy of the library again: "
+	switch e.Why {
+	case db.EpochKept:
+		log.Debug("the change feed's epoch carries on", "epoch", e.ID, "seq", e.Seq)
+	case db.EpochFirst:
+		log.Info("the change feed has its first epoch", "epoch", e.ID)
+	case db.EpochNoRecord:
+		log.Info(again+"no "+db.StateFile+" is beside the database, as when it was moved here", "epoch", e.ID)
+	case db.EpochBadRecord:
+		log.Warn(again+db.StateFile+", beside the database, cannot be read", "epoch", e.ID)
+	case db.EpochUnclean:
+		log.Warn(again+"the server was not stopped cleanly, and its last changes may be lost", "epoch", e.ID, "seq", e.Seq)
+	case db.EpochOtherDatabase:
+		log.Warn(again+"the database is of another epoch than the server that last stopped here, as a copy put back is", "epoch", e.ID, "seq", e.Seq)
+	case db.EpochSequence:
+		log.Warn(again+"the database is not where the last stop left it, as a copy put back is", "epoch", e.ID, "seq", e.Seq, "stopped_at", e.StoppedAt)
+	}
 }
 
 // nightlyCopy copies the database into backup/ as each night's work begins,
