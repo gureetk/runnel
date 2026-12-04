@@ -32,12 +32,14 @@ type AdminRoot struct {
 }
 
 // AdminLibrary is a library as an admin sees it: Items counts its films
-// and series.
+// and series, without those that are gone. Held is the build of it that
+// is held for an admin, or nil (D59).
 type AdminLibrary struct {
 	ID                  int64
 	Name, Kind, Profile string
 	NewOnHome           bool
 	Items               int
+	Held                *Held
 	Roots               []AdminRoot
 }
 
@@ -45,7 +47,8 @@ type AdminLibrary struct {
 // folder's last scan, in id order.
 func (d *DB) AdminLibraries(ctx context.Context) ([]AdminLibrary, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT l.id, l.name, l.kind, l.profile, l.new_on_home,
-		  (SELECT count(*) FROM items i WHERE i.library_id = l.id AND i.type IN ('movie', 'series', 'video')),
+		  (SELECT count(*) FROM items i WHERE i.library_id = l.id AND i.type IN ('movie', 'series', 'video') AND i.gone_since IS NULL),
+		  l.held,
 		  r.id, r.path, r.available, r.last_scan_at, r.last_scan_ms, r.last_scan_added, r.last_scan_changed,
 		  r.last_scan_removed, r.last_scan_error
 		FROM libraries l LEFT JOIN roots r ON r.library_id = l.id ORDER BY l.id, r.id`)
@@ -57,13 +60,16 @@ func (d *DB) AdminLibraries(ctx context.Context) ([]AdminLibrary, error) {
 	for rows.Next() {
 		var l AdminLibrary
 		var rootID, at, ms, added, changed, removed sql.NullInt64
-		var path, msg sql.NullString
+		var path, msg, held sql.NullString
 		var available sql.NullBool
-		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.Profile, &l.NewOnHome, &l.Items, &rootID, &path, &available, &at, &ms,
+		if err := rows.Scan(&l.ID, &l.Name, &l.Kind, &l.Profile, &l.NewOnHome, &l.Items, &held, &rootID, &path, &available, &at, &ms,
 			&added, &changed, &removed, &msg); err != nil {
 			return nil, fmt.Errorf("db: read libraries: %w", err)
 		}
 		if len(out) == 0 || out[len(out)-1].ID != l.ID {
+			if l.Held, err = parseHeld(held); err != nil {
+				return nil, fmt.Errorf("db: library %d: %w", l.ID, err)
+			}
 			out = append(out, l)
 		}
 		if !rootID.Valid {
@@ -251,7 +257,9 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 
 // removeRoots deletes folders of a library with their files and what was
 // built from them, writing a tombstone for each item, episodes first,
-// then seasons, then films and series.
+// then seasons, then films and series. An admin asked for it, so the
+// items are deleted, not marked gone (D59). An item that was gone already
+// has its tombstone, and gets no other.
 func (t *Tx) removeRoots(ctx context.Context, libraryID int64, rootIDs []int64, now int64) error {
 	list, err := json.Marshal(rootIDs)
 	if err != nil {
@@ -259,41 +267,50 @@ func (t *Tx) removeRoots(ctx context.Context, libraryID int64, rootIDs []int64, 
 	}
 	rows, err := t.tx.QueryContext(ctx, `
 		WITH top(id) AS (SELECT id FROM items WHERE library_id = ?1 AND root_id IN (SELECT value FROM json_each(?2)))
-		SELECT i.id FROM items i
+		SELECT i.id, i.gone_since IS NOT NULL FROM items i
 		WHERE i.id IN (SELECT id FROM top) OR i.series_id IN (SELECT id FROM top)
 		ORDER BY CASE i.type WHEN 'episode' THEN 0 WHEN 'season' THEN 1 ELSE 2 END, i.id`, libraryID, string(list))
 	if err != nil {
 		return err
 	}
-	var gone []int64
+	type item struct {
+		id   int64
+		gone bool
+	}
+	var all []item
 	for rows.Next() {
-		var item int64
-		if err := rows.Scan(&item); err != nil {
+		var it item
+		if err := rows.Scan(&it.id, &it.gone); err != nil {
 			rows.Close()
 			return err
 		}
-		gone = append(gone, item)
+		all = append(all, it)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
 		return err
 	}
-	for _, item := range gone {
-		seq, err := t.Seq(ctx)
-		if err != nil {
-			return err
+	for _, it := range all {
+		if !it.gone {
+			seq, err := t.Seq(ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := t.tx.ExecContext(ctx, `INSERT INTO tombstones (seq, item_id, at) VALUES (?, ?, ?)`, seq, it.id, now); err != nil {
+				return err
+			}
 		}
-		if _, err := t.tx.ExecContext(ctx, `INSERT INTO tombstones (seq, item_id, at) VALUES (?, ?, ?)`, seq, item, now); err != nil {
-			return err
-		}
-		if _, err := t.tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid = ?`, item); err != nil {
+		if _, err := t.tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid = ?`, it.id); err != nil {
 			return err
 		}
 	}
 	// The folders' items, files, tracks and images go with them.
-	_, err = t.tx.ExecContext(ctx, `DELETE FROM roots WHERE library_id = ? AND id IN (SELECT value FROM json_each(?))`,
-		libraryID, string(list))
-	return err
+	if _, err = t.tx.ExecContext(ctx, `DELETE FROM roots WHERE library_id = ? AND id IN (SELECT value FROM json_each(?))`,
+		libraryID, string(list)); err != nil {
+		return err
+	}
+	// And so does what a build held of them.
+	return t.unholdRoots(ctx, libraryID, rootIDs)
 }
 
 // DeleteLibrary removes a library with its folders, files, items, watch

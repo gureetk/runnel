@@ -102,7 +102,9 @@ func (d *DB) LibraryFilesIn(ctx context.Context, libraryID int64, scope Scope) (
 // ItemsPlaying gives the roots and top names of the films and series whose
 // items play the given files now: an episode's series' among them. A
 // file that moved from another top folder is played by an item there
-// until the next build.
+// until the next build. An item that is gone plays no file; a build reads
+// those that played the files it reads whatever their folder
+// (builder.load).
 func (d *DB) ItemsPlaying(ctx context.Context, fileIDs []int64) (Scope, error) {
 	out := Scope{}
 	if len(fileIDs) == 0 {
@@ -152,12 +154,12 @@ func (d *DB) MissingBefore(ctx context.Context, rootID, before int64) ([]string,
 }
 
 // ScopeOfItem is the scope that holds a film's or a series' folder: its
-// top folder, which a build of it reads. ErrNotFound: no such item, or one
-// without a folder.
+// top folder, which a build of it reads. ErrNotFound: no such item, one
+// without a folder, or one that is gone.
 func (d *DB) ScopeOfItem(ctx context.Context, id int64) (Scope, error) {
 	var root int64
 	var key string
-	err := d.r.QueryRowContext(ctx, `SELECT root_id, path_key FROM items WHERE id = ? AND path_key IS NOT NULL`, id).Scan(&root, &key)
+	err := d.r.QueryRowContext(ctx, `SELECT root_id, path_key FROM items WHERE id = ? AND path_key IS NOT NULL AND gone_since IS NULL`, id).Scan(&root, &key)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -170,11 +172,11 @@ func (d *DB) ScopeOfItem(ctx context.Context, id int64) (Scope, error) {
 }
 
 // FolderOf is a film's or a series' root and key. ErrNotFound: no such
-// item, or one without a folder.
+// item, one without a folder, or one that is gone.
 func (d *DB) FolderOf(ctx context.Context, id int64) (int64, string, error) {
 	var root int64
 	var key string
-	err := d.r.QueryRowContext(ctx, `SELECT root_id, path_key FROM items WHERE id = ? AND path_key IS NOT NULL`, id).Scan(&root, &key)
+	err := d.r.QueryRowContext(ctx, `SELECT root_id, path_key FROM items WHERE id = ? AND path_key IS NOT NULL AND gone_since IS NULL`, id).Scan(&root, &key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, "", ErrNotFound
 	}

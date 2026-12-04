@@ -34,7 +34,7 @@ func (d *DB) ItemOfFile(ctx context.Context, rootID int64, rel string) (Joined, 
 		return Joined{}, fmt.Errorf("db: find a file: %w", err)
 	}
 	err = d.r.QueryRowContext(ctx, `SELECT i.id, i.type, i.match_state FROM item_files x JOIN items i ON i.id = x.item_id
-		WHERE x.file_id = ? ORDER BY i.id LIMIT 1`, j.FileID).Scan(&j.ItemID, &j.Type, &j.MatchState)
+		WHERE x.file_id = ? AND i.gone_since IS NULL ORDER BY i.id LIMIT 1`, j.FileID).Scan(&j.ItemID, &j.Type, &j.MatchState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Joined{}, ErrNoItem
 	}
@@ -48,7 +48,7 @@ func (d *DB) ItemOfFile(ctx context.Context, rootID int64, rel string) (Joined, 
 // ErrNotFound.
 func (d *DB) SeriesOfFolder(ctx context.Context, rootID int64, rel string) (Joined, error) {
 	j := Joined{Type: "series"}
-	err := d.r.QueryRowContext(ctx, `SELECT id, match_state FROM items WHERE root_id = ? AND path_key = ? AND type = 'series'`,
+	err := d.r.QueryRowContext(ctx, `SELECT id, match_state FROM items WHERE root_id = ? AND path_key = ? AND type = 'series' AND gone_since IS NULL`,
 		rootID, rel).Scan(&j.ItemID, &j.MatchState)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Joined{}, ErrNotFound

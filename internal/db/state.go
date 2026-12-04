@@ -129,13 +129,13 @@ type Progress struct {
 
 // SaveProgress applies a report to the user's state of its item, and
 // reports whether the state changed. It returns ErrNotFound when there is
-// no such item, ErrNoState when the item is not a film or an episode, and
+// no such item or the item is gone, ErrNoState when the item is not a film or an episode, and
 // ErrWrongFile when the file is not one of the item's.
 func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (bool, error) {
 	changed := false
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var typ string
-		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ?`, p.ItemID).Scan(&typ)
+		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`, p.ItemID).Scan(&typ)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -211,7 +211,8 @@ func progressed(cur State, p Progress, runtime int64) (State, bool) {
 // MarkPlayed marks played, or unplayed, every film and episode that ids
 // reach (docs/04-api.md, section 7.7): a film or an episode itself, a
 // season's episodes, a series' episodes with its specials, a collection's
-// films. An id that no item has is skipped. It returns the states it
+// films. An id that no item has is skipped, and so is an item that is
+// gone: its state stays as it is (D59). It returns the states it
 // replaced, in the order it reached them, for Undo.
 func (d *DB) MarkPlayed(ctx context.Context, userID int64, ids []int64, played bool, at int64) ([]State, error) {
 	var prev []State
@@ -275,7 +276,7 @@ func (t *Tx) reach(ctx context.Context, ids []int64) ([]int64, error) {
 		  UNION ALL
 		  SELECT a.ord, i.id FROM asked a JOIN items c ON c.id = a.id AND c.type = 'collection'
 		    JOIN items i ON i.collection_id = c.id AND i.type = 'movie')
-		SELECT r.id FROM reached r JOIN items i ON i.id = r.id
+		SELECT r.id FROM reached r JOIN items i ON i.id = r.id AND i.gone_since IS NULL
 		ORDER BY r.ord, i.season_number = 0, i.season_number, `+episodePlace("i")+`, COALESCE(i.absolute_number, 0),
 		  i.release_date, i.sort_title, i.id`, string(list))
 	if err != nil {
@@ -299,7 +300,7 @@ func (t *Tx) reach(ctx context.Context, ids []int64) ([]int64, error) {
 
 // RestoreStates writes states as they are given, for Undo
 // (docs/04-api.md, section 7.7). The state of an item that no longer
-// exists is skipped, and one that equals what is stored is not written. A
+// exists, or is gone, is skipped, and one that equals what is stored is not written. A
 // later state of the same item wins. ErrNoState: a state is for an item
 // that is not a film or an episode.
 func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) error {
@@ -344,7 +345,7 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) er
 	return nil
 }
 
-// typesOf reads the type of each item of ids that exists.
+// typesOf reads the type of each item of ids that exists and is not gone.
 func (t *Tx) typesOf(ctx context.Context, ids []int64) (map[int64]string, error) {
 	out := map[int64]string{}
 	if len(ids) == 0 {
@@ -354,7 +355,7 @@ func (t *Tx) typesOf(ctx context.Context, ids []int64) (map[int64]string, error)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := t.tx.QueryContext(ctx, `SELECT id, type FROM items WHERE id IN (SELECT value FROM json_each(?))`, string(list))
+	rows, err := t.tx.QueryContext(ctx, `SELECT id, type FROM items WHERE id IN (SELECT value FROM json_each(?)) AND gone_since IS NULL`, string(list))
 	if err != nil {
 		return nil, err
 	}
@@ -382,11 +383,11 @@ func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64
 	}{
 		{series, `SELECT e.series_id, count(*) FROM items e
 			WHERE e.series_id IN (SELECT value FROM json_each(?)) AND e.type = 'episode' AND e.season_number > 0
-			  AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
+			  AND e.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
 			GROUP BY e.series_id`},
 		{seasons, `SELECT e.parent_id, count(*) FROM items e
 			WHERE e.parent_id IN (SELECT value FROM json_each(?)) AND e.type = 'episode'
-			  AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
+			  AND e.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
 			GROUP BY e.parent_id`},
 	} {
 		if len(q.ids) == 0 {
@@ -409,11 +410,12 @@ func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64
 func (d *DB) UnplayedByLibrary(ctx context.Context, userID int64) (map[int64]int, error) {
 	out := map[int64]int{}
 	err := d.countInto(ctx, out, `SELECT i.library_id, count(*) FROM items i
-		WHERE (i.type IN ('movie', 'video')
+		WHERE i.gone_since IS NULL AND ((i.type IN ('movie', 'video')
 		       AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ?1 AND s.item_id = i.id AND s.played = 1))
 		   OR (i.type = 'series'
 		       AND EXISTS (SELECT 1 FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0
-		                   AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ?1 AND s.item_id = e.id AND s.played = 1)))
+		                   AND e.gone_since IS NULL
+		                   AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ?1 AND s.item_id = e.id AND s.played = 1))))
 		GROUP BY i.library_id`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("db: count unplayed: %w", err)
@@ -460,19 +462,21 @@ func (d *DB) ResumeOf(ctx context.Context, userID, seriesID int64) (Resume, bool
 		position bool
 	}{
 		{`SELECT e.id, e.season_number, COALESCE(e.episode_number, 0), e.episode_number IS NULL, s.position_ms FROM user_state s JOIN items e ON e.id = s.item_id
-			WHERE s.user_id = ?1 AND e.series_id = ?2 AND e.type = 'episode' AND s.played = 0 AND s.position_ms > 0
+			WHERE s.user_id = ?1 AND e.series_id = ?2 AND e.type = 'episode' AND e.gone_since IS NULL AND s.played = 0 AND s.position_ms > 0
 			ORDER BY s.last_played_at DESC, e.season_number DESC, ` + episodePlace("e") + ` DESC LIMIT 1`, true},
 		{`WITH last(s, n) AS (
 			  SELECT e.season_number, e.episode_number FROM user_state us JOIN items e ON e.id = us.item_id
 			  WHERE us.user_id = ?1 AND e.series_id = ?2 AND e.type = 'episode' AND us.played = 1 AND e.episode_number IS NOT NULL
+			    AND e.gone_since IS NULL
 			  ORDER BY us.last_played_at DESC, e.season_number DESC, e.episode_number DESC LIMIT 1)
 			SELECT c.id, c.season_number, c.episode_number, 0 FROM items c
 			WHERE c.series_id = ?2 AND c.type = 'episode' AND c.season_number > 0 AND c.episode_number IS NOT NULL
+			  AND c.gone_since IS NULL
 			  AND (c.season_number, c.episode_number) > (SELECT COALESCE((SELECT s FROM last), 0), COALESCE((SELECT n FROM last), 0))
 			  AND NOT EXISTS (SELECT 1 FROM user_state u WHERE u.user_id = ?1 AND u.item_id = c.id AND (u.played = 1 OR u.position_ms > 0))
 			ORDER BY c.season_number, c.episode_number, COALESCE(c.absolute_number, 0), c.id LIMIT 1`, false},
 		{`SELECT e.id, e.season_number, COALESCE(e.episode_number, 0), e.episode_number IS NULL FROM items e
-			WHERE e.series_id = ?2 AND e.type = 'episode'
+			WHERE e.series_id = ?2 AND e.type = 'episode' AND e.gone_since IS NULL
 			ORDER BY e.season_number = 0, e.season_number, ` + episodePlace("e") + `, COALESCE(e.absolute_number, 0), e.sort_title, e.id LIMIT 1`, false},
 	} {
 		row := d.r.QueryRowContext(ctx, q.query, userID, seriesID)

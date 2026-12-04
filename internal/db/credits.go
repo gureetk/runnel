@@ -172,12 +172,13 @@ func creditsOf(ctx context.Context, q interface {
 	return out, rows.Err()
 }
 
-// PersonOf reads one person, with how many films and series credit them.
-// ErrNotFound: no such person.
+// PersonOf reads one person, with how many films and series credit them,
+// without those that are gone (D59). ErrNotFound: no such person.
 func (d *DB) PersonOf(ctx context.Context, id int64) (Person, error) {
 	var p Person
 	err := d.r.QueryRowContext(ctx, `SELECT p.id, p.name, COALESCE(p.department, ''), COALESCE(p.image_key, ''),
-		COALESCE(p.image_color, ''), (SELECT count(DISTINCT c.item_id) FROM credits c WHERE c.person_id = p.id)
+		COALESCE(p.image_color, ''), (SELECT count(DISTINCT c.item_id) FROM credits c JOIN items i ON i.id = c.item_id AND i.gone_since IS NULL
+		   WHERE c.person_id = p.id)
 		FROM people p WHERE p.id = ?`, id).Scan(&p.ID, &p.Name, &p.Department, &p.PhotoKey, &p.PhotoColor, &p.Titles)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Person{}, ErrNotFound
