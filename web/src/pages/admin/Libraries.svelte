@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Libraries, for admins: every library with its folders, its last scan and
      what it is doing, read again every 5 s; add, edit, scan, refresh and
-     remove (docs/04-api.md, section 8.2; docs/18-web-interface.md,
-     section 5). -->
+     remove, and a scan whose changes are held, to look at and let through
+     (docs/04-api.md, section 8.2; docs/18-web-interface.md, section 5). -->
 <script lang="ts">
   import Banner from '../../components/Banner.svelte'
   import Button from '../../components/Button.svelte'
@@ -14,8 +14,8 @@
   import Menu, { type MenuItem } from '../../components/Menu.svelte'
   import Status from '../../components/Status.svelte'
   import LibraryDialog from './LibraryDialog.svelte'
-  import { api, ApiError, type AdminLibrary } from '../../lib/api.ts'
-  import { items, kindNames, lastScan, removing, state as libraryState } from '../../lib/libraryadmin.ts'
+  import { api, ApiError, type AdminLibrary, type HeldBuild } from '../../lib/api.ts'
+  import { heldExample, heldFolder, heldLine, heldSince, items, kindNames, lastScan, letThrough, removing, state as libraryState } from '../../lib/libraryadmin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { libraries as shellLibraries } from '../../lib/libraries.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
@@ -32,6 +32,25 @@
   let busy = $state(false)
   let menu = $state<{ x: number; y: number; items: MenuItem[]; label: string; back: HTMLElement } | null>(null)
   let opened = 0
+
+  // A scan whose changes are held: the library whose dialog is open, by
+  // id, so that the dialog shows what the server says now. Overview's
+  // banner opens it by the address.
+  type Held = AdminLibrary & { held: HeldBuild }
+  const heldOnes = $derived((list ?? []).filter((l): l is Held => l.held !== null))
+  let looking = $state<number | null>(null)
+  const looked = $derived(heldOnes.find((l) => l.id === looking) ?? null)
+  // Once nothing is held any more, the dialog does not open by itself
+  // when something is held again.
+  $effect(() => {
+    if (looking !== null && list && !looked) looking = null
+  })
+  $effect(() => {
+    const id = Number(here.query.get('held'))
+    if (!id || !list) return
+    if (list.some((l) => l.id === id && l.held)) looking = id
+    here.go('/server/libraries', { replace: true })
+  })
 
   function load() {
     if (!token || document.hidden) return
@@ -75,6 +94,24 @@
     }
   }
 
+  // Lets the held changes through, as far as the number shown: a scan
+  // that would remove or merge more by then is held again.
+  async function allow() {
+    const l = looked
+    if (!l) return
+    busy = true
+    try {
+      await api.scan(token, l.id, l.held.removes)
+      snack.show(letThrough(l))
+    } catch (e) {
+      snack.show(e instanceof ApiError && e.status === 404 ? `${l.name} was removed already.` : 'The scan could not be started. Try again.')
+    } finally {
+      busy = false
+      looking = null
+      load()
+    }
+  }
+
   async function refresh(l: AdminLibrary) {
     try {
       await api.refreshLibrary(token, l.id)
@@ -110,6 +147,7 @@
       back: b,
       label: `More for ${l.name}`,
       items: [
+        ...(l.held ? [{ label: 'Look at the held scan', run: () => (looking = l.id) }] : []),
         { label: 'Edit', run: () => edit(l) },
         { label: 'How names were read', run: () => here.go(`/server/libraries/${l.id}/names`) },
         { label: 'Refresh all details', run: () => refresh(l), disabled: l.kind === 'videos' },
@@ -135,6 +173,10 @@
 {#if failed}
   <div class="banner"><Banner action="Try again" onaction={load}>The libraries could not be read.</Banner></div>
 {/if}
+
+{#each heldOnes as l (l.id)}
+  <div class="banner"><Banner action="Look at it" onaction={() => (looking = l.id)}>{heldLine(l)}</Banner></div>
+{/each}
 
 {#if list && !list.length}
   <EmptyState title="There are no libraries yet" heading="h2">A library is a folder of films, of shows, of both, or of home videos on this server.</EmptyState>
@@ -188,6 +230,33 @@
   {/snippet}
 </Dialog>
 
+<Dialog open={looked !== null} title="A scan of {looked?.name ?? ''} is held" width={560} onclose={() => (looking = null)}>
+  {#if looked}
+    <p class="t-body-l">
+      {heldLine(looked)} Most often a file or a folder was put where it does not belong, and moving it back ends this: the next scan then goes
+      through by itself.
+    </p>
+    <p class="t-label-l held-head">Where <span class="sub">· {heldSince(looked.held)}</span></p>
+    <ul class="held">
+      {#each looked.held.folders as f (f.root_id + f.path)}<li class="path">{heldFolder(f)}</li>{/each}
+    </ul>
+    <p class="t-label-l held-head">Such as</p>
+    <ul class="held">
+      {#each looked.held.examples as x (x.path)}
+        {@const e = heldExample(x)}
+        <li><span class="t-title-s">{e.title}</span> <span class="sub path">{e.fate}</span></li>
+      {/each}
+    </ul>
+    <p class="t-body-m sub">
+      Let through, these items leave the library. They are kept for 30 days, and come back with what everyone watched if their files or folders do.
+    </p>
+  {/if}
+  {#snippet actions()}
+    <Button variant="text" onclick={() => (looking = null)}>Leave it held</Button>
+    <Button variant="danger" {busy} onclick={allow}>Let it through</Button>
+  {/snippet}
+</Dialog>
+
 {#if menu}
   <Menu {...menu} onclose={() => (menu = null)} />
 {/if}
@@ -234,5 +303,15 @@
   .note {
     margin: var(--space-3) var(--space-4) 0;
     color: var(--ink-2);
+  }
+  .held-head {
+    margin: var(--space-4) 0 var(--space-1);
+  }
+  .held {
+    margin: 0;
+    padding-left: var(--space-5);
+  }
+  .held li {
+    margin-bottom: var(--space-1);
   }
 </style>
