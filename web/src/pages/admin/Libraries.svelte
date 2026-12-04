@@ -15,7 +15,19 @@
   import Status from '../../components/Status.svelte'
   import LibraryDialog from './LibraryDialog.svelte'
   import { api, ApiError, type AdminLibrary, type HeldBuild } from '../../lib/api.ts'
-  import { heldExample, heldFolder, heldLine, heldSince, items, kindNames, lastScan, letThrough, removing, state as libraryState } from '../../lib/libraryadmin.ts'
+  import {
+    heldChanged,
+    heldExample,
+    heldFolder,
+    heldLine,
+    heldSince,
+    items,
+    kindNames,
+    lastScan,
+    letThrough,
+    removing,
+    state as libraryState,
+  } from '../../lib/libraryadmin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { libraries as shellLibraries } from '../../lib/libraries.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
@@ -94,8 +106,10 @@
     }
   }
 
-  // Lets the held changes through, as far as the number shown: a scan
-  // that would remove or merge more by then is held again.
+  // Lets the held changes through. The number shown stands for what was
+  // shown: the server refuses it when what is held has changed since, and
+  // lets through, folder by folder, no more than was shown. The list is
+  // read again either way.
   async function allow() {
     const l = looked
     if (!l) return
@@ -104,7 +118,13 @@
       await api.scan(token, l.id, l.held.removes)
       snack.show(letThrough(l))
     } catch (e) {
-      snack.show(e instanceof ApiError && e.status === 404 ? `${l.name} was removed already.` : 'The scan could not be started. Try again.')
+      snack.show(
+        e instanceof ApiError && e.status === 404
+          ? `${l.name} was removed already.`
+          : e instanceof ApiError && e.status === 409
+            ? heldChanged
+            : 'The scan could not be started. Try again.',
+      )
     } finally {
       busy = false
       looking = null
@@ -233,8 +253,8 @@
 <Dialog open={looked !== null} title="A scan of {looked?.name ?? ''} is held" width={560} onclose={() => (looking = null)}>
   {#if looked}
     <p class="t-body-l">
-      {heldLine(looked)} Most often a file or a folder was put where it does not belong, and moving it back ends this: the next scan then goes
-      through by itself.
+      {heldLine(looked)} The rest of the library is scanned as ever. Most often a file or a folder was put where it does not belong, and moving
+      it back ends this: the next scan then goes through by itself.
     </p>
     <p class="t-label-l held-head">Where <span class="sub">· {heldSince(looked.held)}</span></p>
     <ul class="held">

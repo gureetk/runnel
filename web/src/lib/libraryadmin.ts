@@ -58,13 +58,14 @@ export function state(l: Pick<AdminLibrary, 'scan' | 'roots'> & { held?: HeldBui
 
 // A scan whose changes are held (docs/18-web-interface.md, section 5): it
 // would remove or merge more than a few items at once, so the server
-// changed nothing and waits for an admin.
+// changed nothing in the folders they are in, and waits for an admin. The
+// library's other folders are scanned and built as ever.
 
 const itemsOf = (c: number) => `${n(c)} ${c === 1 ? 'item' : 'items'}`
 
 // heldLine is the banner's sentence for a library.
 export function heldLine(l: Pick<AdminLibrary, 'name'> & { held: HeldBuild }): string {
-  return `A scan of ${l.name} would remove or merge ${itemsOf(l.held.removes)} at once. Nothing has been changed.`
+  return `A scan of ${l.name} would remove or merge ${itemsOf(l.held.removes)} at once. The folders they are in are left as they were.`
 }
 
 // heldSince is when the scan was first held: "Held 2 hours ago".
@@ -88,6 +89,12 @@ export function heldExample(x: HeldBuild['examples'][number]): { title: string; 
 export function letThrough(l: Pick<AdminLibrary, 'name'>): string {
   return `${l.name} is being scanned again, and its changes let through`
 }
+
+// heldChanged is what the snackbar says when the server refuses to let a
+// held scan through, because what is held is no longer what was shown
+// (docs/04-api.md, section 8.2).
+export const heldChanged = 'What the scan would change is not what was shown any more. Look at it again.'
+
 
 // removing says what removing a library takes with it.
 export function removing(l: Pick<AdminLibrary, 'kind' | 'items'>): string {
