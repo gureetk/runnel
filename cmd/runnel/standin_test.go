@@ -117,6 +117,7 @@ func TestTheUpdateCheck(t *testing.T) {
 		Current string  `json:"current"`
 		Newest  *string `json:"newest"`
 		Newer   *bool   `json:"newer"`
+		Install string  `json:"install"`
 	}
 	read := func(srv *running) state {
 		t.Helper()
@@ -133,7 +134,7 @@ func TestTheUpdateCheck(t *testing.T) {
 
 	off := startServer(t)
 	time.Sleep(100 * time.Millisecond)
-	if st := read(off); st.Check || st.Current != version || st.Newest != nil {
+	if st := read(off); st.Check || st.Current != version || st.Newest != nil || st.Install != "service" {
 		t.Errorf("off: %+v", st)
 	}
 	off.stop()
@@ -144,12 +145,13 @@ func TestTheUpdateCheck(t *testing.T) {
 		t.Fatalf("with the check off, %d requests", n)
 	}
 
-	on := startServer(t, func(c *config.Config) { c.UpdateCheck = true })
+	// Runnel's image sets RUNNEL_INSTALL=container.
+	on := startServer(t, func(c *config.Config) { c.UpdateCheck, c.Install = true, config.InstallContainer })
 	on.waitFor(t, `level=WARN msg="this is a development build: it asks a stand-in for GitHub for releases, not GitHub" address=`+gh.URL)
 	on.waitFor(t, `msg="checked for a newer release"`)
 	st := read(on)
 	// A build that is not a release counts pre-releases, and has no order.
-	if !st.Check || st.Current != "dev" || st.Newest == nil || *st.Newest != "v9.0.0-rc.1" || st.Newer != nil {
+	if !st.Check || st.Current != "dev" || st.Newest == nil || *st.Newest != "v9.0.0-rc.1" || st.Newer != nil || st.Install != "container" {
 		t.Errorf("on: %+v", st)
 	}
 	mu.Lock()

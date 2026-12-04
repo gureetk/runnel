@@ -91,6 +91,9 @@ type Config struct {
 	// Updates is the check for a newer release (D47). Nil is a check the
 	// environment turned off.
 	Updates Updates
+	// Install is how the server was installed, as RUNNEL_INSTALL says:
+	// "service" when empty, or "container".
+	Install string
 	// ProviderImages is where the posters of candidates in a match by hand
 	// are, before a size and the poster's path: TMDB's image address when
 	// empty, a stand-in's in a development build (section 12 there).
@@ -112,6 +115,7 @@ type Server struct {
 	imports    Imports
 	encoders   Encoders
 	updates    Updates
+	install    string
 	slots      int
 	transcodes Transcodes
 	metadata   Metadata
@@ -170,6 +174,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		imports:       c.Imports,
 		encoders:      c.Encoders,
 		updates:       c.Updates,
+		install:       cmp.Or(c.Install, "service"),
 		slots:         max(c.Slots, 1),
 		transcodes:    c.Transcodes,
 		metadata:      c.Metadata,

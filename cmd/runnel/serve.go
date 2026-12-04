@@ -364,6 +364,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Web:            pages,
 		ProviderImages: standin.images,
 		Updates:        updates,
+		Install:        cfg.Install,
 	}).Handler()
 	srv := &http.Server{
 		Handler:           handler,
