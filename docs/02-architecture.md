@@ -211,7 +211,7 @@ After a batch of scans, after a probe pass, after a Jellyfin import, at the end 
 
 Set `GOMEMLIMIT=64MiB` in the service. In the prototype a 16 MiB limit with `GOGC=50` held the server at 21.8 MB after load.
 
-Goal for stage 2: under 30 MB resident with a real library loaded and a client browsing.
+The goal is one figure: under 30 MB resident at rest, which is a real library loaded, nothing playing, no request being answered and no background work running (D68). A megabyte here is 2^20 bytes, as the server's own figures are. The table above is the budget for everything else: up to 35 MB while clients are served, and more only in the rows that say so and for as long as they say. A check under load is held to its row of the table, and a figure from the table is not quoted as the goal. Until 4 December 2026 this line read "under 30 MB resident with a real library loaded and a client browsing", which the table's own row for a server under API load did not promise.
 
 ## 9. HTTP
 
