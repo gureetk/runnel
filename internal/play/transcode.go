@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +22,9 @@ import (
 // Defaults of docs/05-playback.md, section 4.4.
 const (
 	DefaultMaxRSS = 1024 << 20
+	// DefaultFirstOutput is how long a rung has to give its first output
+	// before it is killed and the next is tried (D63).
+	DefaultFirstOutput = 10 * time.Second
 	// rssEvery is how often a child's memory is read.
 	rssEvery = 2 * time.Second
 	// readSize is how much of ffmpeg's output is read at once.
@@ -47,6 +51,17 @@ type FailedError struct {
 
 func (e *FailedError) Error() string { return "ffmpeg stopped before its first output: " + e.Message }
 
+// InputError is a transcode whose ffmpeg could not open the file: the
+// file is to blame, not the rung, and no rung below is tried.
+type InputError struct {
+	// Missing is a file that the server cannot find or read either.
+	Missing bool
+	// Message is what ffmpeg said.
+	Message string
+}
+
+func (e *InputError) Error() string { return "ffmpeg could not open the file: " + e.Message }
+
 // Capabilities is what the last check found, and the GPU to use.
 type Capabilities interface {
 	Last() Result
@@ -65,6 +80,8 @@ type Transcoder struct {
 	// rssEvery is how often a child's memory is read: rssEvery outside
 	// tests.
 	rssEvery time.Duration
+	// firstOutput is how long each rung has to give its first output.
+	firstOutput time.Duration
 
 	failures Failures
 
@@ -78,7 +95,10 @@ type TranscoderConfig struct {
 	FFmpeg string
 	Slots  int   // at least 1
 	MaxRSS int64 // bytes; DefaultMaxRSS when zero
-	Log    *slog.Logger
+	// FirstOutput is how long a rung has to give its first output:
+	// DefaultFirstOutput when zero.
+	FirstOutput time.Duration
+	Log         *slog.Logger
 }
 
 // NewTranscoder makes a transcoder that encodes what caps says works.
@@ -86,16 +106,20 @@ func NewTranscoder(c TranscoderConfig, caps Capabilities) *Transcoder {
 	if c.MaxRSS <= 0 {
 		c.MaxRSS = DefaultMaxRSS
 	}
+	if c.FirstOutput <= 0 {
+		c.FirstOutput = DefaultFirstOutput
+	}
 	if c.Log == nil {
 		c.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	t := &Transcoder{
-		ffmpeg:   c.FFmpeg,
-		caps:     caps,
-		log:      c.Log,
-		slots:    make(chan struct{}, max(c.Slots, 1)),
-		rssEvery: rssEvery,
-		children: map[*Child]bool{},
+		ffmpeg:      c.FFmpeg,
+		caps:        caps,
+		log:         c.Log,
+		slots:       make(chan struct{}, max(c.Slots, 1)),
+		rssEvery:    rssEvery,
+		firstOutput: c.FirstOutput,
+		children:    map[*Child]bool{},
 	}
 	t.maxRSS.Store(c.MaxRSS)
 	return t
@@ -111,10 +135,15 @@ func (t *Transcoder) Running() int { return len(t.slots) }
 func (t *Transcoder) MaxRSS() int64 { return t.maxRSS.Load() }
 
 // Start takes a slot and starts ffmpeg on the first rung of the ladder
-// that produces output. A rung whose ffmpeg stops before its first output
-// is remembered as failed for this kind of source and target, and the
-// next is tried. It answers ErrNoSlot, ErrUnsupported, ErrClosed, a
-// *FailedError, or ctx's error when ctx ends first.
+// that produces output, skipping the rungs that failed lately for this
+// kind of source and target (docs/05-playback.md, section 4.3). A rung
+// fails when its ffmpeg stops before its first output, or gives none in
+// firstOutput; the next is then tried. A failure is remembered only when
+// a rung below it then works, so the last rung is never remembered, and
+// nothing is when every rung fails or when ffmpeg cannot open the file:
+// the file is to blame then, not the rungs. It answers ErrNoSlot,
+// ErrUnsupported, ErrClosed, a *FailedError, an *InputError, or ctx's
+// error when ctx ends first.
 func (t *Transcoder) Start(ctx context.Context, src Source, tg Target) (*Child, error) {
 	hw, sw := t.caps.Last().Can(tg.V, tg.Depth)
 	ladder := Ladder(tg, hw, sw)
@@ -127,36 +156,73 @@ func (t *Transcoder) Start(ctx context.Context, src Source, tg Target) (*Child, 
 		return nil, ErrNoSlot
 	}
 	release := func() { <-t.slots }
-	rungs := t.failures.Skip(src, tg, ladder)
-	if len(rungs) == 0 {
-		release()
-		return nil, &FailedError{Message: "every way to encode this failed earlier"}
+	type blamed struct {
+		r       Rung
+		message string
+	}
+	var failed []blamed
+	// remember keeps the failures of this request's rungs: a rung below
+	// worked, or the request ended before it could tell.
+	remember := func() {
+		for _, f := range failed {
+			t.failures.Failed(src, tg, f.r, f.message)
+		}
 	}
 	var last error
-	for _, r := range rungs {
+	// The last rung is never skipped, so something is always tried.
+	for _, r := range t.failures.Skip(src, tg, ladder) {
 		c, err := t.start(ctx, src, tg, r, release)
 		if err == nil {
+			remember()
 			return c, nil
 		}
-		if ctx.Err() != nil || errors.Is(err, ErrClosed) {
+		var input *InputError
+		switch {
+		case ctx.Err() != nil || errors.Is(err, ErrClosed):
+			remember()
 			release()
 			return nil, err
-		}
-		// Memory is not the rung's fault, and the next would hold as much.
-		if errors.Is(err, errOverRSS) {
+		case errors.Is(err, errOverRSS):
+			// Memory is not the rung's fault, and the next would hold as
+			// much.
+			remember()
 			release()
 			return nil, &FailedError{Message: err.Error()}
+		case errors.As(err, &input):
+			release()
+			t.log.Warn("ffmpeg could not open the file; no rung is blamed", "rung", r.String(),
+				"missing", input.Missing, "err", input.Message)
+			return nil, input
 		}
-		t.failures.Failed(src, tg, r)
 		t.log.Warn("a transcode failed before its first output; the next is tried", "rung", r.String(),
 			"encoder", Encoder(tg, r), "codec", src.Codec, "profile", src.Profile, "depth", src.Depth, "err", err)
+		failed = append(failed, blamed{r, err.Error()})
 		last = err
 	}
 	release()
+	if len(failed) > 1 {
+		t.log.Warn("every rung failed for this file; none is blamed", "codec", src.Codec, "profile", src.Profile,
+			"depth", src.Depth, "v", tg.V, "vdepth", tg.Depth)
+	}
 	return nil, &FailedError{Message: last.Error()}
 }
 
-// start runs ffmpeg for one rung and reads its first output.
+// Failures lists the rungs that transcodes skip now, and why.
+func (t *Transcoder) Failures() []Tripped { return t.failures.Tripped() }
+
+// ClearFailures forgets every rung that failed: the next transcode of any
+// kind starts at the top of its ladder.
+func (t *Transcoder) ClearFailures() { t.failures.Clear() }
+
+// errNoOutput is a rung that gave no output in its time.
+type errNoOutput time.Duration
+
+func (e errNoOutput) Error() string {
+	return "ffmpeg gave no output in " + time.Duration(e).String() + ", and was killed"
+}
+
+// start runs ffmpeg for one rung and reads its first output, for at most
+// t.firstOutput.
 func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, release func()) (*Child, error) {
 	// A pipe of our own, not StdoutPipe: Wait closes that one, and a
 	// child is waited for while its output is still being read.
@@ -206,6 +272,8 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 		n, err := out.Read(buf)
 		first <- read{n, err}
 	}()
+	limit := time.NewTimer(t.firstOutput)
+	defer limit.Stop()
 	select {
 	case got := <-first:
 		if got.n > 0 {
@@ -218,7 +286,15 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 		if c.overRSS.Load() {
 			return nil, errOverRSS
 		}
+		if missing, ok := c.inputFailed(src); ok {
+			return nil, &InputError{Missing: missing, Message: c.said()}
+		}
 		return nil, errors.New(c.said())
+	case <-limit.C:
+		c.kill()
+		<-c.exited
+		c.forget()
+		return nil, errNoOutput(t.firstOutput)
 	case <-ctx.Done():
 		c.kill()
 		<-c.exited
@@ -339,6 +415,24 @@ func (c *Child) forget() {
 	c.t.mu.Lock()
 	delete(c.t.children, c)
 	c.t.mu.Unlock()
+}
+
+// inputFailed reports whether ffmpeg stopped because it could not open its
+// input, and whether the server cannot see the file either. ffmpeg 6.1
+// and later say "Error opening input"; earlier versions begin the line
+// with the input's name (fftools' print_error).
+func (c *Child) inputFailed(src Source) (missing, failed bool) {
+	if filepath.IsAbs(src.Path) {
+		if _, err := os.Stat(src.Path); err != nil {
+			return true, true
+		}
+	}
+	for _, line := range strings.Split(c.stderr.String(), "\n") {
+		if strings.Contains(line, "Error opening input") || strings.HasPrefix(line, src.Path+": ") {
+			return false, true
+		}
+	}
+	return false, false
 }
 
 // said is ffmpeg's last line of error, or how it ended.

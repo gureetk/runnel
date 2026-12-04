@@ -27,6 +27,10 @@ type Transcodes interface {
 	Warm(ctx context.Context, src play.Source, t play.Target, limit int) (*play.Warm, error)
 	// Running is how many transcodes hold a slot now, warm-ups too.
 	Running() int
+	// Failures lists the rungs of the ladder that transcodes skip now,
+	// and ClearFailures forgets them (docs/05-playback.md, section 4.3).
+	Failures() []play.Tripped
+	ClearFailures()
 	// MaxRSS is the memory limit of one ffmpeg child, in bytes.
 	MaxRSS() int64
 }
@@ -382,6 +386,7 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 // reports whether there was such an error.
 func (s *Server) startFailed(w http.ResponseWriter, r *http.Request, id int64, t play.Target, err error) bool {
 	var failed *play.FailedError
+	var input *play.InputError
 	switch {
 	case err == nil:
 		return false
@@ -392,6 +397,13 @@ func (s *Server) startFailed(w http.ResponseWriter, r *http.Request, id int64, t
 		s.unsupported(w, "this server cannot encode "+t.V+" at "+strconv.Itoa(t.Depth)+" bits")
 	case errors.Is(err, play.ErrClosed):
 		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the server is stopping")
+	case errors.As(err, &input) && input.Missing:
+		// As a direct play's (docs/04-api.md, section 7.2): the next scan
+		// marks it missing.
+		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file cannot be opened")
+	case errors.As(err, &input):
+		s.log.Warn("a transcode could not open its file", "file", id, "err", input.Message)
+		s.fail(w, r, http.StatusInternalServerError, "encode_failed", input.Message)
 	case errors.As(err, &failed):
 		s.log.Warn("a transcode could not start", "file", id, "v", t.V, "depth", t.Depth, "err", failed.Message)
 		s.fail(w, r, http.StatusInternalServerError, "encode_failed", failed.Message)
