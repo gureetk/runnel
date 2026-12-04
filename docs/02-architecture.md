@@ -123,7 +123,7 @@ Rules for the code:
 - For direct play the request is `GET /files/{id}/raw`, and for a transcode `GET /files/{id}/transcode.mkv`. Each one holds the gate from its arrival until 10 seconds after its first byte. One that is refused, or sends no body, lets it go when it ends.
 - A `prepare` holds the gate from its arrival until the raw request for its file comes from the same token, which then holds it itself; until the token's next `prepare` replaces it; or for 30 seconds, when no playback follows.
 
-**Shutdown.** On SIGTERM or an interrupt: kill every ffmpeg child, which ends the streams it fed, each with its connection reset (`04-api.md`, section 7.3); stop accepting requests; stop the other children; let the writer finish its transaction; close the database. Within 5 seconds. A request still open after 3 seconds, such as a player's stream, is cut.
+**Shutdown.** On SIGTERM or an interrupt: kill every ffmpeg child, which ends the streams it fed, each with its connection reset (`04-api.md`, section 7.3); stop accepting requests; stop the other children; let the writer finish its transaction; close the database; record beside it, in `sync.state`, that the stop was clean and where the change sequence stood (`03-data-model.md`, section 4). Within 5 seconds. A request still open after 3 seconds, such as a player's stream, is cut. A server that is killed before it has recorded its stop, or that loses power, leaves a record that says it was running, and its next start makes a new epoch for the change feed (D60).
 
 ## 6. Configuration
 
@@ -177,6 +177,7 @@ Subcommands that change data talk to the running server over its API on localhos
 
 ```
 runnel.db, runnel.db-wal, runnel.db-shm   the database
+sync.state                                the server's record of its change sequence: that it is running, or where a clean stop left it (03 §4)
 admin.token                               for the subcommands, readable by the service user only; new at every start (section 6)
 images/ab/<key>_<width>.jpg               artwork; a logo is .png
 sidecar/<file id>-<fingerprint>.mkv       audio-and-subtitle files, a capped cache
@@ -185,7 +186,7 @@ import/jellyfin-report.json               the report of the last import or dry r
 backup/                                   copies of the whole database: before each migration (the newest three), when asked for (three) and each night (seven) (03 §7)
 ```
 
-The server makes the directory at its first start, readable by its own user only, if it is not there. Everything except the database can be deleted and will be rebuilt. `images/` also holds people's photos, which arrive only when a client first asks for one (D33).
+The server makes the directory at its first start, readable by its own user only, if it is not there. Everything except the database can be deleted and will be rebuilt. Deleting `sync.state` gives the change feed a new epoch at the next start, so every app fetches its copy of the library again (D60; `03-data-model.md`, section 4): it is not part of the database, and a copy of the database put back leaves it where it is. `images/` also holds people's photos, which arrive only when a client first asks for one (D33).
 
 The server's instance id, its settings and the setup code are rows in the database (`03-data-model.md`, section 4), not files here.
 

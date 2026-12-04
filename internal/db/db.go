@@ -41,6 +41,12 @@ type DB struct {
 	// before the migrations it applied, or "" when none was made.
 	Backup string
 	path   string
+
+	// epoch and statePath are set by StartEpoch, for the server: the
+	// change feed's epoch of this run, and the file beside the database
+	// that Close records a clean stop in. Read and written only while
+	// holding lock.
+	epoch, statePath string
 }
 
 // ErrClosed is returned by a write after Close.
@@ -93,6 +99,12 @@ func Open(ctx context.Context, path string) (*DB, error) {
 // Close waits for a write in progress to finish, then closes every
 // connection. A write after Close returns ErrClosed. Closing twice is
 // harmless.
+//
+// For a server, one that called StartEpoch, this is the clean stop: once
+// the connections are closed, it records beside the database where the
+// sequence stood, and the next start carries the epoch on from there. If
+// anything here fails, the record goes on saying that the server is
+// running, and the next start makes a new epoch.
 func (d *DB) Close() error {
 	d.lock <- struct{}{}
 	defer func() { <-d.lock }()
@@ -101,11 +113,27 @@ func (d *DB) Close() error {
 	}
 	d.closed = true
 	var errs []error
+	var stop record
+	if d.statePath != "" {
+		// No write follows this read: closed is set, and the lock is held.
+		var err error
+		if stop, err = d.stopEpoch(); err != nil {
+			errs = append(errs, err)
+		}
+	}
 	if d.r != nil {
 		errs = append(errs, d.r.Close())
 	}
 	errs = append(errs, d.w.Close())
-	return errors.Join(errs...)
+	if err := errors.Join(errs...); err != nil {
+		return err
+	}
+	if d.statePath != "" {
+		if err := writeRecord(d.statePath, stop); err != nil {
+			return fmt.Errorf("db: record the clean stop beside the database: %w", err)
+		}
+	}
+	return nil
 }
 
 // checkFTS5 fails with an explanation when the driver was built without

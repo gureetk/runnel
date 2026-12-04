@@ -61,11 +61,17 @@ type pageOf struct {
 
 func readPage(t *testing.T, d *DB, user, since int64, limit int) pageOf {
 	t.Helper()
-	ctx := context.Background()
-	c, err := d.Changes(ctx, user, since, limit)
+	c, err := d.Changes(context.Background(), user, since, limit)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return readAll(t, c)
+}
+
+// readAll reads a page that was opened, and closes it.
+func readAll(t *testing.T, c *Changes) pageOf {
+	t.Helper()
+	ctx := context.Background()
 	defer c.Close()
 	p := pageOf{since: c.Since, upto: c.Upto, latest: c.Latest, reset: c.Reset}
 	if err := c.Items(ctx, func(card Card) error {
@@ -141,6 +147,21 @@ func TestChangesPages(t *testing.T) {
 	}
 	if p = readPage(t, d, 1, 5, 100); p.reset {
 		t.Fatal("a copy at the floor was told to reset")
+	}
+
+	// A copy of another epoch starts again from wherever it is, even from
+	// a value that a page would otherwise carry on from (D60): the page
+	// holds nothing but the latest value and the libraries that exist.
+	for _, since := range []int64{5, 9, 10} {
+		c, err := d.StartAgain(context.Background(), 1, since)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p = readAll(t, c)
+		if !p.reset || p.since != since || p.upto != since || p.latest != 10 || !slices.Equal(p.all, []int64{1}) ||
+			len(p.items)+p.states+p.prefs+p.list+len(p.deleted)+len(p.libraries) != 0 {
+			t.Fatalf("told to start again from %d: %+v", since, p)
+		}
 	}
 }
 
