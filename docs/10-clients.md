@@ -37,7 +37,7 @@ How a browser is fed: two MP4 streams made on request, video and audio, which th
 
 These come from how the server is built. A design that fights them cannot be made fast.
 
-1. **Screens draw from a local copy.** Every app keeps the library on the device and asks the server only for what changed. Home, a library and a detail page appear at once, with no spinner for anything already known. The first sync after sign-in is the one place a progress screen belongs.
+1. **Screens draw from a local copy.** Every app keeps the library on the device and asks the server only for what changed. Home, a library and a detail page appear at once, with no spinner for anything already known. The first sync after sign-in is the one place a progress screen belongs. The web interface keeps no copy: it asks the server for each page, which measured as fast, and a browser on a plain-HTTP address cannot open a page while the server is away (D58).
 2. **Artwork arrives into a prepared space.** For every image the server supplies its aspect ratio and a placeholder colour. Nothing jumps when an image loads.
 3. **Focus is a signal.** When an item has rested in focus for about half a second, the app tells the server to get ready to play it. Do not hang anything heavy on focus: no trailers that start by themselves, no moving backdrops.
 4. **Play is one press.** A detail page has one main action. It resumes where the person left off, or plays the next unwatched episode, or starts from the beginning, and says which.

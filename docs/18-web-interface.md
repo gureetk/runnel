@@ -494,3 +494,13 @@ Where it differs from the design, and why:
 
 - An address under `/server/` opened by someone who is not an admin: "Only admins can see this", "Ask the person who runs Larkspur."
 - An address no page has: "Nothing at this address", "It may have been removed, or the address is not quite right.", Go to Home.
+
+## 6. No copy of the library
+
+The web interface keeps no copy of the library (D58). A page asks the API for what it shows when it is opened, and again after a change it makes, such as a mark. What a tab does keep:
+
+- the people signed in on the browser, and which of them the tab is for (`02-architecture.md`, section 10);
+- the card that was opened, which an item's page draws from until its detail arrives, and the last 40 details fetched, for the person who fetched them (section 5, An item's page);
+- the browser's own cache: Home, `GET /items` and an item's detail carry an `ETag`, so one asked for again is answered `304` when nothing changed (`04-api.md`, section 1).
+
+Measured before deciding, in the sandbox on 4 December 2026, against 20,000 generated items: a page drew in about two frames on the same machine, and within a request's time and a frame or two with 40 ms added to every request; a copy in IndexedDB drew a library no sooner, and its first sync took more than a second for each person on the browser. D58 has the figures. While the server is away, what is on screen stays (section 2); a page not opened yet cannot be drawn, and the web interface itself cannot be loaded again: without a service worker, which a page on a plain-HTTP address cannot have (D45), the browser asks the server for it.

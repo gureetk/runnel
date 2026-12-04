@@ -69,7 +69,7 @@ Which one wins when they disagree: `08-decisions.md`, then the other documents. 
 6. Files are scanned by walking and comparing, probed once, and playable before any metadata exists.
 7. Names are parsed with the folders as anchors. Uncertain results go to a review list.
 8. Metadata can be imported from Jellyfin once, and otherwise comes from TMDB.
-9. Clients keep a local copy of the library and ask what changed since a sequence number.
+9. The apps keep a local copy of the library and ask what changed since a sequence number. The web interface asks for each page (D58).
 10. Nothing in the background competes with the first seconds of a playback.
 
 A browser is the one client that cannot take a file as it is. It is fed two MP4 streams made on request, and draws subtitles itself (`05-playback.md`, section 13).
