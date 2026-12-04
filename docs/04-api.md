@@ -652,7 +652,7 @@ Behaviour:
 
 - `Content-Type: video/x-matroska`, chunked, `Cache-Control: no-store`. No `Range`: the stream cannot seek.
 - Timestamps are the original file's. A stream that starts at 12:45 says 12:45. With mpv, set `rebase-start-time=no` so the position it reports is the real one.
-- The stream has no duration in it. The client takes the duration from `files[].duration_ms`.
+- The stream may carry a duration, and may not. ffmpeg writes one into the stream's header from the `DURATION` tags of the source's streams, the longest of them, so a Matroska file that has them gives the whole file's duration, whatever `start_ms` is, and an MP4, or a Matroska file without them, gives none [checked with ffmpeg 6.1.1 in a development sandbox on 4 December 2026, on generated files, by running the software command of `05-playback.md`, section 4.1 and probing what it wrote]. The client never relies on either: it takes the duration from `files[].duration_ms`.
 - A seek outside what the player has buffered is a new request with a new `start_ms`. So is an audio switch when the sidecar is not in use. A device's new request that finds every slot taken ends that device's own running transcode and takes its slot, so that it never waits for a stream its player is leaving to notice.
 - The stream ends cleanly only at the file's end (below). On disconnect the server kills ffmpeg at once.
 - Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`1` when a warm-up was claimed, `0` otherwise).
@@ -675,6 +675,8 @@ So a stream that ends anywhere but the file's end is an error, never the end of 
 Checked in a development sandbox, with clients that read slowly, as a player does once it is ahead: Go 1.24's HTTP client over HTTP/1.1 and HTTP/1.0, and curl and ffmpeg 6.1.1 over HTTP/1.1. A stream whose ffmpeg is killed part way, one stopped by an admin, one replaced by its device's next request, and one cut by the server's shutdown end in a reset: curl says `Recv failure: Connection reset by peer`, and ffmpeg `Error during demuxing: Connection reset by peer`, though the `ffmpeg` command still exits with 0. Before, curl read the killed stream as a clean end, and ffmpeg said only `File ended prematurely`, a warning. A stream that reaches the file's end still ends cleanly, and an MP4 with `mov_text` subtitles answers `500` where it answered `200` with 282 bytes. What mpv and ExoPlayer do with the reset is untested.
 
 ### 7.4 `GET /files/{id}/sidecar.mkv`
+
+Built in stage 10. Until then this call answers `404` with the code `no_route` (1).
 
 The original file minus its video: every audio stream, every subtitle stream, every attachment, copied into a small Matroska file with its own index. The player adds it as a second source and switches audio and subtitles locally while the video comes from a transcode.
 
@@ -794,6 +796,8 @@ The next episode of that series then arrives with these in `prefs`, so it starts
 ### 7.9 Playing in a browser
 
 A browser cannot open the Matroska stream of 7.3, and most cannot open the files themselves. For a page the server makes fragmented MP4, and the page plays it through Media Source Extensions (D39). This was tested in Chrome only: `05-playback.md`, section 13.
+
+Stage 7 builds the two stream calls below, `video.mp4` and `audio.mp4`. Until then they answer `404` with the code `no_route` (1). The subtitle and font calls answer the same until they are built, which D67 puts before the TV app.
 
 **The page decides**, as every client does (7.1), from `files[]` and from what the browser says it can decode (`MediaSource.isTypeSupported`, or `ManagedMediaSource` on an iPhone):
 
