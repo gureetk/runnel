@@ -134,7 +134,8 @@ For anyone working on this, person or Claude session. `CLAUDE.md` at the top of 
 | Setup code | Printed in the server's log while no person exists. Making the first person needs it. |
 | Root | A folder that a library scans. |
 | Sequence | A counter that rises with every visible change. Clients sync by it. |
-| Tombstone | A record that an item was deleted, kept so clients can drop it. |
+| Tombstone | A record that an item left the library, gone or deleted, kept so clients can drop it. |
+| Gone | An item that no file makes any more. It is out of every list and kept for 30 days, with everyone's watch state, in case its files come back. |
 | Fingerprint | A file's size plus a hash of its first and last 64 KiB. Follows a file through a rename. |
 | Confidence class | How an episode number was found in a name: explicit, anchored, dash or guess; none when there is none. A film's name has a class too. |
 | Playback gate | The rule that background work pauses while a playback starts. |
