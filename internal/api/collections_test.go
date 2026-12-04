@@ -129,7 +129,7 @@ func TestCollectionsInTheAPI(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes.Items, changes.Deleted = nil, nil
-	b.call(t, "GET", "/api/v1/changes?since="+idStr(since), b.token, "", nil, &changes)
+	b.call(t, "GET", "/api/v1/changes?since="+idStr(since)+"&epoch="+testEpoch, b.token, "", nil, &changes)
 	if len(changes.Deleted) != 1 || changes.Deleted[0] != coll {
 		t.Errorf("deleted %v, want the collection", changes.Deleted)
 	}

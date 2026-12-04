@@ -248,7 +248,7 @@ func TestHomeVideos(t *testing.T) {
 		t.Errorf("GET /libraries: %+v", libs.Libraries[0])
 	}
 	var delta changesPage
-	v.call(t, "GET", "/api/v1/changes?since="+strconv.FormatInt(copied.Latest, 10), v.token, "", nil, &delta)
+	v.call(t, "GET", "/api/v1/changes?since="+strconv.FormatInt(copied.Latest, 10)+"&epoch="+copied.Epoch, v.token, "", nil, &delta)
 	if len(delta.Libraries) != 1 || !strings.Contains(string(delta.Libraries[0]), `"new_on_home":false`) || len(delta.Items) != 0 {
 		t.Errorf("/changes after the change: %d libraries %s, %d items", len(delta.Libraries), delta.Libraries, len(delta.Items))
 	}

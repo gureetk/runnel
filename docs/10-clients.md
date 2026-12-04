@@ -38,6 +38,15 @@ How a browser is fed: two MP4 streams made on request, video and audio, which th
 These come from how the server is built. A design that fights them cannot be made fast.
 
 1. **Screens draw from a local copy.** Every app keeps the library on the device and asks the server only for what changed. Home, a library and a detail page appear at once, with no spinner for anything already known. The first sync after sign-in is the one place a progress screen belongs. The web interface keeps no copy: it asks the server for each page, which measured as fast, and a browser on a plain-HTTP address cannot open a page while the server is away (D58).
+
+   **A local copy belongs to one instance id, one epoch and one person, and is built again when any of them is another** (D60; `04-api.md`, sections 3.1 and 5). The instance id says which server, the epoch which run of its change sequence, and the person whose watch state, list and track choices are in it. So every app:
+   - keeps the three with its copy, and never reads a copy made under one of them as a copy under another: an app that two people use, or that knows two servers, keeps a copy for each or builds its copy again at each change;
+   - takes the `instance_id` and the `epoch` from the pages of `/changes` that it applied, and sends that `epoch` with every `since` above 0;
+   - on a page with `reset` true, and on a `GET /server` or a page that gives another `instance_id` or `epoch` than its copy's, drops the copy and builds it again from `since=0`, with the first sync's progress screen if it takes long enough to need one. It does not try to keep the rows that look the same: ids may name other items now;
+   - drops with the copy everything else it kept by id, the details it fetched among it, and sends nothing it had still to send that names an id of the old copy. Its images stay: they are kept by a key that names their content;
+   - treats the epoch as text that is equal or not, and reads nothing from it.
+
+   A new epoch is not an error and needs no word to the person: the server was stopped uncleanly, or an admin put a copy of its database back (`03-data-model.md`, sections 4 and 7). It costs one full sync, which for 20,000 generated items was 3.8 MiB (D58). An app that keeps its place on a screen by id checks that the item is still there after the sync.
 2. **Artwork arrives into a prepared space.** For every image the server supplies its aspect ratio and a placeholder colour. Nothing jumps when an image loads.
 3. **Focus is a signal.** When an item has rested in focus for about half a second, the app tells the server to get ready to play it. Do not hang anything heavy on focus: no trailers that start by themselves, no moving backdrops.
 4. **Play is one press.** A detail page has one main action. It resumes where the person left off, or plays the next unwatched episode, or starts from the beginning, and says which.

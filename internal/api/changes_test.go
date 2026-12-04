@@ -19,6 +19,8 @@ import (
 )
 
 type changesPage struct {
+	InstanceID string            `json:"instance_id"`
+	Epoch      string            `json:"epoch"`
 	Since      int64             `json:"since"`
 	Upto       int64             `json:"upto"`
 	Latest     int64             `json:"latest"`
@@ -45,12 +47,20 @@ type row struct {
 }
 
 // localCopy is a client's copy of the library, built from /changes as
-// docs/04-api.md, section 5, tells a client to build it.
+// docs/04-api.md, section 5, tells a client to build it. It belongs to one
+// instance id and one epoch, which its pages carried, and one person.
 type localCopy struct {
+	instance, epoch           string
 	latest                    int64
 	items, state, prefs, list map[int64]json.RawMessage
 	libraries                 map[int64]json.RawMessage
 	rows                      map[int64]row // items
+
+	// startsAgain lets sync do what a client does when a page says reset:
+	// drop the copy and build it again from 0. Without it such a page
+	// fails the test. resets counts them.
+	startsAgain bool
+	resets      int
 }
 
 func newCopy() *localCopy {
@@ -69,7 +79,8 @@ func decodeRow(t *testing.T, raw json.RawMessage) row {
 
 // sync brings a copy up to date a page at a time, and checks every page:
 // whole sequence values only, its size, and that it leaves no episode or
-// season without its parents. It returns how many pages it took.
+// season without its parents. It returns how many pages it took. Above 0
+// it sends the epoch the copy was made in, as a client does.
 func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 	t.Helper()
 	pageOfSeq := map[int64]int{}
@@ -77,13 +88,31 @@ func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 	for {
 		var p changesPage
 		target := "/api/v1/changes?since=" + strconv.FormatInt(c.latest, 10) + "&limit=" + strconv.Itoa(limit)
+		if c.latest > 0 {
+			target += "&epoch=" + c.epoch
+		}
 		if rec := b.call(t, "GET", target, token, "", nil, &p); rec.Code != 200 {
 			t.Fatalf("%s: %d", target, rec.Code)
 		}
 		pages++
-		if p.Reset {
-			t.Fatalf("a page from %d was reset", c.latest)
+		if p.InstanceID != b.info.InstanceID || p.Epoch != b.info.Epoch {
+			t.Fatalf("%s: a page of instance %q and epoch %q, and the server is %q in %q", target, p.InstanceID, p.Epoch, b.info.InstanceID, b.info.Epoch)
 		}
+		if p.Reset {
+			if !c.startsAgain {
+				t.Fatalf("a page from %d was reset", c.latest)
+			}
+			if len(p.Items)+len(p.State)+len(p.Prefs)+len(p.List)+len(p.Deleted)+len(p.Libraries) != 0 {
+				t.Fatalf("%s: a reset page that holds rows", target)
+			}
+			resets := c.resets + 1
+			*c = *newCopy()
+			c.startsAgain, c.resets = true, resets
+			pageOfSeq = map[int64]int{}
+			continue
+		}
+		// The copy is of the epoch its pages carry.
+		c.instance, c.epoch = p.InstanceID, p.Epoch
 		if p.Since != c.latest || p.Upto < p.Since || p.Upto > p.Latest {
 			t.Fatalf("page %d: since %d upto %d latest %d", pages, p.Since, p.Upto, p.Latest)
 		}
@@ -358,10 +387,66 @@ func TestChangesRefusals(t *testing.T) {
 	}
 	// Ahead of this database's sequence: the copy came from another.
 	var p changesPage
-	b.call(t, "GET", "/api/v1/changes?since=999999", b.token, "", nil, &p)
+	b.call(t, "GET", "/api/v1/changes?since=999999&epoch="+testEpoch, b.token, "", nil, &p)
 	if !p.Reset || len(p.Items) != 0 || len(p.LibraryIDs) != 2 {
 		t.Fatalf("a page from the future %+v", p)
 	}
+}
+
+// TestChangesEpoch: the feed carries the server's instance id and the epoch
+// of its sequence, and a copy carries on from its since only when it names
+// that epoch (docs/04-api.md, section 5; D60).
+func TestChangesEpoch(t *testing.T) {
+	b := newBrowse(t)
+	film := b.film(t, "Paper Comets")
+	get := func(query string) changesPage {
+		t.Helper()
+		var p changesPage
+		if rec := b.call(t, "GET", "/api/v1/changes?"+query, b.token, "", nil, &p); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", query, rec.Code, rec.Body.String())
+		}
+		if p.InstanceID != b.info.InstanceID || p.Epoch != testEpoch {
+			t.Fatalf("%s: instance %q, epoch %q", query, p.InstanceID, p.Epoch)
+		}
+		return p
+	}
+
+	// From 0 there is nothing to carry on from: never reset, whatever
+	// epoch is named.
+	var first changesPage
+	for _, query := range []string{"since=0", "since=0&epoch=" + testEpoch, "since=0&epoch=0000000000000000", "since=0&epoch="} {
+		if first = get(query); first.Reset || len(first.Items) == 0 || first.Upto != first.Latest {
+			t.Fatalf("%s: %+v", query, first)
+		}
+	}
+	b.call(t, "PUT", "/api/v1/items/"+idStr(film.ID)+"/list", b.token, "", nil, nil)
+	since := "since=" + strconv.FormatInt(first.Latest, 10)
+
+	// In the server's epoch, a copy carries on.
+	if p := get(since + "&epoch=" + testEpoch); p.Reset || len(p.List) != 1 || p.Upto != p.Latest || p.Latest <= first.Latest {
+		t.Fatalf("in the server's epoch: %+v", p)
+	}
+	// Without an epoch, or in any other, it starts again, though the
+	// sequence alone would have let it carry on. The page holds nothing
+	// but the latest value and the libraries, and says the epoch that the
+	// copy made from 0 will be of.
+	for _, query := range []string{since, since + "&epoch=", since + "&epoch=0000000000000000", since + "&epoch=" + strings.ToUpper(testEpoch),
+		since + "&epoch=" + testEpoch + "0", since + "&epoch=%00", "epoch=" + testEpoch + "&" + since + "&epoch=0000000000000000&limit=1",
+		since + "&epoch=" + testEpoch + "&epoch=" + testEpoch} {
+		p := get(query)
+		if !p.Reset || p.Since != first.Latest || p.Upto != first.Latest || p.Latest <= first.Latest || len(p.LibraryIDs) != 2 ||
+			len(p.Items)+len(p.State)+len(p.Prefs)+len(p.List)+len(p.Deleted)+len(p.Libraries) != 0 {
+			t.Errorf("%s: %+v, want a reset page", query, p)
+		}
+	}
+	// A server built without an epoch vouches for no copy.
+	epoch := b.info.Epoch
+	b.startAgain("")
+	var p changesPage
+	if b.call(t, "GET", "/api/v1/changes?"+since+"&epoch=", b.token, "", nil, &p); !p.Reset {
+		t.Errorf("a server without an epoch let a copy carry on: %+v", p)
+	}
+	b.startAgain(epoch)
 }
 
 func TestETags(t *testing.T) {
@@ -404,6 +489,52 @@ func TestETags(t *testing.T) {
 	// Other calls are not to be stored.
 	if cc := b.call(t, "GET", "/api/v1/libraries", b.token, "", nil, nil).Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("libraries: %q", cc)
+	}
+}
+
+// TestAnETagOfAnotherEpochIsNotAnswered304: the same instance, the same
+// sequence value and the same user can stand for other content, once the
+// sequence has gone back and come forward again. The epoch is in the tag,
+// so a tag from before is never taken for the page as it is now (D60).
+func TestAnETagOfAnotherEpochIsNotAnswered304(t *testing.T) {
+	b := newBrowse(t)
+	film := b.film(t, "Paper Comets")
+	seq, err := b.db.Seq(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/api/v1/home", "/api/v1/items?library=1", "/api/v1/items/" + idStr(film.ID)} {
+		get := func(inm string) *httptest.ResponseRecorder {
+			req := httptest.NewRequest("GET", target, nil)
+			req.Header.Set("Authorization", "Bearer "+b.token)
+			if inm != "" {
+				req.Header.Set("If-None-Match", inm)
+			}
+			out := httptest.NewRecorder()
+			b.Handler().ServeHTTP(out, req)
+			return out
+		}
+		b.startAgain(testEpoch)
+		before := get("").Header().Get("ETag")
+		if !strings.Contains(before, "-"+testEpoch+"-"+strconv.FormatInt(seq, 10)+"-") || get(before).Code != 304 {
+			t.Fatalf("%s: tag %q, and %d with it", target, before, get(before).Code)
+		}
+		b.startAgain("0123456789abcdef")
+		if now, _ := b.db.Seq(context.Background()); now != seq {
+			t.Fatalf("the sequence moved: %d, was %d", now, seq)
+		}
+		r := get(before)
+		after := r.Header().Get("ETag")
+		if r.Code != 200 || r.Body.Len() == 0 || after == before {
+			t.Fatalf("%s in another epoch, with the tag from before: %d, tag %q", target, r.Code, after)
+		}
+		// Nothing but the epoch differs between the two.
+		if strings.Replace(after, "0123456789abcdef", testEpoch, 1) != before {
+			t.Errorf("%s: tags %q and %q differ in more than the epoch", target, before, after)
+		}
+		if get(after).Code != 304 {
+			t.Errorf("%s: the new tag is not answered 304", target)
+		}
 	}
 }
 

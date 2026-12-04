@@ -14,23 +14,24 @@ import (
 )
 
 // etag sets the ETag of what a request reads now, built from the server's
-// instance, the change sequence and the user (docs/04-api.md, section 1),
-// and extra, for what else the response depends on, and answers 304 when
-// the request's If-None-Match holds it. It reads the sequence before the
-// response's data, so that a change made while the response is built
-// moves the tag of the next request. It reports whether the handler is to
-// go on.
+// instance, the change feed's epoch, the change sequence and the user
+// (docs/04-api.md, section 1), and extra, for what else the response
+// depends on, and answers 304 when the request's If-None-Match holds it. It
+// reads the sequence before the response's data, so that a change made
+// while the response is built moves the tag of the next request. It
+// reports whether the handler is to go on.
+//
+// The epoch is in it because the sequence can come to the same value again
+// for other content, with the instance and the user the same: after a copy
+// of the database was put back, or a stop that was not clean (D60). A tag
+// from before then must not be answered 304.
 func (s *Server) etag(w http.ResponseWriter, r *http.Request, extra string) bool {
 	seq, err := s.db.Seq(r.Context())
 	if err != nil {
 		s.internal(w, r, err)
 		return false
 	}
-	instance := s.info.InstanceID
-	if len(instance) > 8 {
-		instance = instance[:8]
-	}
-	tag := `W/"` + instance + "-" + strconv.FormatInt(seq, 10) + "-" + strconv.FormatInt(callerOf(r.Context()).user.ID, 10) + extra + `"`
+	tag := s.tag(seq, callerOf(r.Context()).user.ID, extra)
 	h := w.Header()
 	h.Set("ETag", tag)
 	h.Set("Cache-Control", "private, no-cache")
@@ -39,6 +40,17 @@ func (s *Server) etag(w http.ResponseWriter, r *http.Request, extra string) bool
 		return false
 	}
 	return true
+}
+
+// tag is the weak ETag of what a user reads at a sequence value. Which
+// sequence it is built from is the caller's to say: every part that says
+// which server, and which run of its sequence, is put in here.
+func (s *Server) tag(seq, userID int64, extra string) string {
+	instance := s.info.InstanceID
+	if len(instance) > 8 {
+		instance = instance[:8]
+	}
+	return `W/"` + instance + "-" + s.info.Epoch + "-" + strconv.FormatInt(seq, 10) + "-" + strconv.FormatInt(userID, 10) + extra + `"`
 }
 
 // etagMatches compares the tags of an If-None-Match header with one tag,
@@ -134,8 +146,8 @@ func (st *stream) array(name string, each func(put func(any) error) error) error
 func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	for k := range q {
-		if k != "since" && k != "limit" {
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameters are since and limit")
+		if k != "since" && k != "epoch" && k != "limit" {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameters are since, epoch and limit")
 			return
 		}
 	}
@@ -157,7 +169,19 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 	ctx := r.Context()
-	page, err := s.db.Changes(ctx, callerOf(ctx).user.ID, since, limit)
+	// A copy carries on from since only in the epoch it was made in. One
+	// that names no epoch, or another than this server's, starts again,
+	// wherever the sequence stands: the sequence went back, and may have
+	// passed since again with other rows (D60). The epoch is any text,
+	// and is never a bad request: it is this server's, given once, or the
+	// copy is not of this epoch. From 0 there is nothing to carry on.
+	var page *db.Changes
+	var err error
+	if epoch := q["epoch"]; since > 0 && (s.info.Epoch == "" || len(epoch) != 1 || epoch[0] != s.info.Epoch) {
+		page, err = s.db.StartAgain(ctx, callerOf(ctx).user.ID, since)
+	} else {
+		page, err = s.db.Changes(ctx, callerOf(ctx).user.ID, since, limit)
+	}
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -173,7 +197,11 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	st := &stream{w: bufio.NewWriterSize(w, 16<<10)}
-	st.raw(`{"since":` + strconv.FormatInt(page.Since, 10) + `,"upto":` + strconv.FormatInt(page.Upto, 10) +
+	st.raw(`{"instance_id":`)
+	st.value(s.info.InstanceID)
+	st.raw(`,"epoch":`)
+	st.value(s.info.Epoch)
+	st.raw(`,"since":` + strconv.FormatInt(page.Since, 10) + `,"upto":` + strconv.FormatInt(page.Upto, 10) +
 		`,"latest":` + strconv.FormatInt(page.Latest, 10) + `,"reset":` + strconv.FormatBool(page.Reset))
 	st.array("items", func(put func(any) error) error {
 		return page.Items(ctx, func(c db.Card) error { return put(cardJSON(c, personal{})) })

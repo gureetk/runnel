@@ -34,6 +34,10 @@ type Info struct {
 	NameFromEnv bool
 	Version     string
 	InstanceID  string
+	// Epoch is the change feed's epoch, as this start found or made it
+	// (db.StartEpoch; D60). A copy of the library carries on from its
+	// sequence value only within the epoch it was made in.
+	Epoch string
 }
 
 // Config is what the API is built from.

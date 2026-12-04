@@ -10,6 +10,7 @@ type serverBody struct {
 	Name       string        `json:"name"`
 	Version    string        `json:"version"`
 	InstanceID string        `json:"instance_id"`
+	Epoch      string        `json:"epoch"`
 	SetupDone  bool          `json:"setup_done"`
 	API        apiBody       `json:"api"`
 	Transcode  transcodeBody `json:"transcode"`
@@ -34,6 +35,7 @@ var features = []string{
 	"encoder_trips",   // GET /admin/encoders lists the rungs that are skipped (tripped)
 	"transcode_ended", // GET /admin/sessions says why a session's transcode ended
 	"backup",          // POST /admin/backup and runnel backup
+	"epoch",           // the feed takes and returns an epoch, with the instance id; GET /server and the ETags carry it
 }
 
 // revision is api.revision: it rises by one with each name in features, so
@@ -65,6 +67,7 @@ func (s *Server) handleServer(w http.ResponseWriter, r *http.Request) {
 		Name:       name,
 		Version:    s.info.Version,
 		InstanceID: s.info.InstanceID,
+		Epoch:      s.info.Epoch,
 		SetupDone:  done,
 		API: apiBody{
 			Version:   1,
