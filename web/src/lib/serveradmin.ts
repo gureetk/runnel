@@ -134,9 +134,16 @@ export function updateLine(u: UpdateState, now: number = Date.now()): string {
 // A part of a sentence: words, or a command, which is drawn whole.
 export type Part = { text: string } | { code: string }
 
+// isPrerelease says whether a server's version is a pre-release: its tag has
+// a - part, before any build metadata (a hyphen after + does not make one),
+// as the server reads its own version (docs/02-architecture.md, section 12.1).
+export const isPrerelease = (version: string): boolean => /^v?\d+\.\d+\.\d+-/.test(version.split('+')[0])
+
 // howToUpdate is what an admin does to update, as the server was
-// installed (D46, D57): the server never replaces itself (D47).
-export function howToUpdate(install: UpdateState['install']): Part[] {
+// installed (D46, D57): the server never replaces itself (D47). The install
+// script takes full releases unless it is given --pre, so a server that runs
+// a pre-release is updated with it (D66).
+export function howToUpdate(install: UpdateState['install'], current = ''): Part[] {
   const never = { text: ' The server never replaces itself.' }
   if (install === 'container') {
     return [
@@ -144,6 +151,16 @@ export function howToUpdate(install: UpdateState['install']): Part[] {
       { code: 'docker compose pull' },
       { text: ', then ' },
       { code: 'docker compose up -d' },
+      { text: '.' },
+      never,
+    ]
+  }
+  if (isPrerelease(current)) {
+    return [
+      { text: 'To update, run ' },
+      { code: 'deploy/install.sh --pre' },
+      { text: ' again, as when Runnel was installed. This server runs a pre-release, and the script takes full releases only unless it is given ' },
+      { code: '--pre' },
       { text: '.' },
       never,
     ]

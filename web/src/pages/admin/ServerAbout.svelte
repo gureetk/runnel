@@ -183,7 +183,7 @@
   </SettingRow>
   {#if update}
     <SettingRow label="Newer release">
-      {updateLine(update)}{#if update.newer}. <HowToUpdate install={update.install} />{/if}
+      {updateLine(update)}{#if update.newer}. <HowToUpdate install={update.install} current={update.current} />{/if}
       {#snippet trail()}
         {#if update?.newer && update.url}<a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new<Icon shape={external} size={18} /></a>{/if}
       {/snippet}
