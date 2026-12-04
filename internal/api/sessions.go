@@ -6,6 +6,8 @@ import (
 	"cmp"
 	"net/http"
 	"slices"
+
+	"github.com/gureetk/runnel/internal/play"
 )
 
 type personRef struct {
@@ -37,21 +39,29 @@ type transcodeBodyOfSession struct {
 	Since       int64  `json:"since"`
 }
 
+// transcodeEndBody is why a session's last transcode ended, and when
+// (docs/05-playback.md, section 5).
+type transcodeEndBody struct {
+	Reason string `json:"reason"`
+	At     int64  `json:"at"`
+}
+
 type sessionBody struct {
-	Session     string                  `json:"session"`
-	User        *personRef              `json:"user"`
-	Device      *deviceRef              `json:"device"`
-	Item        *itemRef                `json:"item"`
-	FileID      int64                   `json:"file_id"`
-	State       *string                 `json:"state"`
-	PositionMS  *int64                  `json:"position_ms"`
-	Mode        string                  `json:"mode"`
-	ReportedAt  *int64                  `json:"reported_at"`
-	StartedInMS *int64                  `json:"started_in_ms"`
-	Transcode   *transcodeBodyOfSession `json:"transcode"`
-	since       int64
-	tokenID     int64
-	itemID      int64
+	Session        string                  `json:"session"`
+	User           *personRef              `json:"user"`
+	Device         *deviceRef              `json:"device"`
+	Item           *itemRef                `json:"item"`
+	FileID         int64                   `json:"file_id"`
+	State          *string                 `json:"state"`
+	PositionMS     *int64                  `json:"position_ms"`
+	Mode           string                  `json:"mode"`
+	ReportedAt     *int64                  `json:"reported_at"`
+	StartedInMS    *int64                  `json:"started_in_ms"`
+	Transcode      *transcodeBodyOfSession `json:"transcode"`
+	TranscodeEnded *transcodeEndBody       `json:"transcode_ended"`
+	since          int64
+	tokenID        int64
+	itemID         int64
 }
 
 // sessionRows gathers the playbacks in progress: those that report
@@ -67,6 +77,12 @@ func (s *Server) sessionRows() []*sessionBody {
 		st, pos, at := se.last.state, se.last.positionMS, se.seen
 		row := &sessionBody{Session: key.id, FileID: se.last.fileID, State: &st, PositionMS: &pos, Mode: se.last.mode,
 			ReportedAt: &at, StartedInMS: se.last.playingMS, since: se.since, tokenID: se.last.tokenID, itemID: se.last.itemID}
+		// Why its last transcode ended, until another starts.
+		if last := s.streams.of(key); last != nil {
+			if ended, why := last.ended.Load(), last.endedFor(); ended != 0 && why != "" {
+				row.TranscodeEnded = &transcodeEndBody{Reason: string(why), At: ended}
+			}
+		}
 		rows = append(rows, row)
 		byKey[key] = row
 	}
@@ -145,7 +161,7 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	}
 	stopped := len(streams) > 0
 	for _, st := range streams {
-		st.stop()
+		st.stop(play.EndStopped)
 	}
 	s.warm.mu.Lock()
 	var warm []*warmup

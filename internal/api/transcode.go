@@ -5,6 +5,8 @@ package api
 import (
 	"context"
 	"errors"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -56,8 +58,16 @@ type transcodeStream struct {
 	ended       atomic.Int64 // unix ms; 0 while it runs
 	// abort ends the request's write in progress, so that a stream that is
 	// stopped ends at once also for a client that reads slowly or not at
-	// all, which would hold the write until it read on.
+	// all, which would hold the write until it read on. It resets the
+	// connection (resetter).
 	abort func()
+
+	// mu keeps abort from a connection that its request has left: once
+	// the handler is done with the response, the connection may carry
+	// the client's next request.
+	mu       sync.Mutex
+	finished bool
+	end      play.End // why it ended, once it has
 }
 
 // transcodeStreams are the transcodes that run, and the last one of each
@@ -102,12 +112,30 @@ func (ss *transcodeStreams) list() []*transcodeStream {
 	return out
 }
 
-// stop ends a stream: its ffmpeg, its slot, and its request's write.
-func (st *transcodeStream) stop() {
-	st.child.Stop()
-	if st.abort != nil {
+// stop ends a stream for a reason: its ffmpeg, its slot, and its
+// request's write in progress. The client sees its connection reset.
+func (st *transcodeStream) stop(why play.End) {
+	st.child.StopFor(why)
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.finished && st.abort != nil {
 		st.abort()
 	}
+}
+
+// finish records why the stream ended, before its handler ends the
+// response. stop leaves the connection alone from then on.
+func (st *transcodeStream) finish(why play.End) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.finished, st.end = true, why
+}
+
+// endedFor is why the stream ended, or "" while it runs.
+func (st *transcodeStream) endedFor() play.End {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return st.end
 }
 
 func (ss *transcodeStreams) end(st *transcodeStream, now int64) {
@@ -219,7 +247,9 @@ func (s *Server) unsupported(w http.ResponseWriter, message string) {
 // handleTranscode is GET /files/{id}/transcode.mkv: the file with its
 // video encoded again and everything else copied, as ffmpeg writes it
 // (docs/04-api.md, section 7.3; docs/05-playback.md, section 4). It has no
-// write deadline, and ffmpeg is killed the moment the client goes.
+// write deadline, and ffmpeg is killed the moment the client goes. The
+// body ends cleanly only at the file's end; a stream that ends for any
+// other reason resets its connection, so that the client sees an error.
 //
 // Like a raw request, it holds the playback gate from its arrival until
 // firstByteHold after its first byte.
@@ -273,13 +303,17 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	}
 	defer child.Stop()
 	// The client's going ends the stream at once, wherever it is.
-	stopWhenGone := context.AfterFunc(r.Context(), child.Stop)
+	stopWhenGone := context.AfterFunc(r.Context(), func() { child.StopFor(play.EndClient) })
 	defer stopWhenGone()
 
 	rc := http.NewResponseController(w)
+	reset := resetter(r)
+	abort := reset
+	if abort == nil {
+		abort = func() { _ = rc.SetWriteDeadline(time.Now()) }
+	}
 	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: q.Get("session")}, child: child, tokenID: c.tokenID, fileID: id,
-		target: t, encoder: child.Encoder, warmed: warmed, started: arrived,
-		abort: func() { _ = rc.SetWriteDeadline(time.Now()) }}
+		target: t, encoder: child.Encoder, warmed: warmed, started: arrived, abort: abort}
 	st.firstByteMS.Store(-1)
 	s.streams.add(st, s.now().UnixMilli())
 	// Listed until its slot is free, so that the device's next request
@@ -310,13 +344,74 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 			time.AfterFunc(s.firstByteHold, release)
 		}
 	})
+	why := play.EndOf(err)
+	st.finish(why)
 	if warmed {
 		// The warm-up's buffer was megabytes: give them back
 		// (docs/02-architecture.md, section 8).
 		defer debug.FreeOSMemory()
 	}
-	s.log.Debug("transcode ended", "file", id, "encoder", child.Encoder, "warmed", warmed,
-		"client_went", err != nil || r.Context().Err() != nil)
+	if why == play.EndEOF {
+		// net/http ends the body with its last chunk.
+		s.log.Debug("a transcode reached the file's end", "file", id, "encoder", child.Encoder, "warmed", warmed)
+		return
+	}
+	level := slog.LevelInfo
+	switch why {
+	case play.EndFailed, play.EndMemory:
+		level = slog.LevelWarn
+	case play.EndClient:
+		level = slog.LevelDebug
+	}
+	s.log.Log(r.Context(), level, "a transcode ended before the file's end; its connection is reset", "file", id,
+		"encoder", child.Encoder, "end", why, "err", err)
+	if reset == nil {
+		// No connection to reset: net/http ends it without the body's
+		// end, which some clients read as the end all the same.
+		panic(http.ErrAbortHandler)
+	}
+	reset()
+}
+
+// connKey keeps a request's connection in its context.
+type connKey struct{}
+
+// ConnContext is for the http.Server's ConnContext. It keeps each
+// connection with its requests, so that a transcode that ends before the
+// file's end can reset its connection (docs/04-api.md, section 7.3).
+func ConnContext(ctx context.Context, c net.Conn) context.Context {
+	return context.WithValue(ctx, connKey{}, c)
+}
+
+// resetter is how a transcode's response is cut so that its client sees
+// an error, not the end of the body (docs/04-api.md, section 7.3): its TCP
+// connection is reset, from any goroutine, also while a write to a client
+// that reads slowly is under way. Neither a chunked body without its last
+// chunk nor an orderly close will do: ffmpeg's HTTP client, which players
+// use, read both as the end in a development sandbox, and a body that ends
+// with its connection, as HTTP/1.0's does, has no other way to say it.
+// A write's deadline cannot cut a write under way for it: net/http closes
+// a connection whose write failed, in order, before the handler can reset
+// it. nil for a request whose connection is not known, or not TCP.
+func resetter(r *http.Request) func() {
+	tc, ok := r.Context().Value(connKey{}).(*net.TCPConn)
+	if !ok {
+		return nil
+	}
+	return func() {
+		_ = tc.SetLinger(0) // a reset, not an orderly close
+		_ = tc.Close()
+	}
+}
+
+// EndStreams ends every transcode's stream at once, for the server's
+// shutdown, as an admin's stop does: its ffmpeg, its slot, and its
+// connection, which is reset also where a write to a client that reads
+// slowly is under way (docs/05-playback.md, section 5).
+func (s *Server) EndStreams() {
+	for _, st := range s.streams.list() {
+		st.stop(play.EndShutdown)
+	}
 }
 
 // stopStreamsOf ends a token's transcodes, and reports whether there were
@@ -325,7 +420,7 @@ func (s *Server) stopStreamsOf(tokenID int64) bool {
 	stopped := false
 	for _, st := range s.streams.list() {
 		if st.tokenID == tokenID {
-			st.stop()
+			st.stop(play.EndReplaced)
 			stopped = true
 		}
 	}
