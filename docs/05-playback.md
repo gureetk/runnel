@@ -97,13 +97,22 @@ Choices behind these:
 
 ### 4.3 The fallback ladder
 
-For each request the server tries, in order, and moves down when ffmpeg exits before its first output. Nothing has been sent to the client by then:
+For each request the server tries, in order, and moves down when a rung fails: its ffmpeg exits before its first output, or gives none within 10 seconds and is killed. Nothing has been sent to the client by then, and the next rung runs in the same slot:
 
 1. Hardware decode and hardware encode.
 2. Software decode and hardware encode (`-vf format=nv12,hwupload`, or `format=p010,hwupload` for 10-bit output, in place of `scale_vaapi`). Ran on real hardware for HEVC 10-bit (section 12).
 3. Software decode and software H.264, if the client asked for `h264`. A request names one codec (`04-api.md`, section 7.3), so a request for HEVC never gets H.264.
 
-A failure is remembered for the process's life by the source's codec, profile and bit depth and the target asked for, so the next request starts on the rung that works. When no rung is left, the request is refused with `500 encode_failed` and what ffmpeg said last, and the server logs each rung that failed. A child killed for its memory before its first output fails the request without blaming its rung, since the next would hold as much.
+**What is remembered** (D63). A rung's failure is remembered for 10 minutes, by the source's codec, profile and bit depth and the target asked for, so that the next requests of that kind start on a rung that works and do not wait on one that hangs. Then it is tried again. The rule is to blame a rung only when the rung is the cause:
+
+- **Only when a rung below it then worked**, or the request ended before it could tell. So the last rung of a ladder is never remembered, and nothing is when every rung fails: one file that fails on every rung, such as one with a stream the output cannot hold, is that file's fault, and the next file of its kind is tried from the top.
+- **Not when ffmpeg could not open the file.** ffmpeg 6.1 and later say `Error opening input`, and earlier versions begin the line with the input's name; a file the server cannot see either counts too. No rung is blamed and none below is tried. The request answers `503 unavailable` when the file is not there, as a direct play does (section 3), and `500 encode_failed` with what ffmpeg said when it is there but ffmpeg cannot read it.
+- **Not for memory.** A child killed for its memory before its first output fails the request without blaming its rung, since the next would hold as much.
+- **A check of the encoders clears every failure** (section 8). What the check finds working is tried again at once, and what it finds not working is off the ladder anyway.
+
+A rung that gives no output within its 10 seconds is blamed like one that stopped, whatever held it: a GPU that hangs, or a disk that is slow to wake. A disk that wakes in time for the next rung costs that kind of source its first rung for 10 minutes, which is slower but plays. When every rung failed, the request is refused with `500 encode_failed` and what ffmpeg said last, and the server logs each rung that failed. `GET /admin/encoders` lists what is remembered, with what ffmpeg said and until when (`04-api.md`, section 8.7).
+
+Checked in a development sandbox with ffmpeg 6.1.1, by the package's tests: a file that is not there blames no rung, and a healthy file of the same codec, profile and bit depth then plays; a failure is tried again 10 minutes later; a file that fails on every rung leaves nothing remembered; and an ffmpeg that stalls before its first output, on an input that never answers, is killed when its time is up while the next rung plays. Hardware rungs were stood in for by a render device that is not one, which fails at once: how a real GPU fails or hangs is untested.
 
 ### 4.4 Memory and limits
 
@@ -112,6 +121,8 @@ A failure is remembered for the process's life by the source's codec, profile an
 | Transcode slots | 1 | Streams running at once. A request beyond that is `503 busy`, unless the device that asks has a stream of its own running: a seek or a change of track ends it and takes its slot. |
 | Warm-ups held | 1 | A held warm-up takes a transcode slot. A real request without its ticket that finds every slot taken evicts it, and a newer `prepare` replaces it. |
 | ffmpeg resident memory | 1024 MB | Read from `/proc/<pid>/statm` every 2 s, from the child's start. Above the limit the child is killed, the stream ends, and the server logs it. This does not see GPU memory. |
+| Time to a rung's first output | 10 s | From ffmpeg's start. A rung that gives no output in that time is killed with SIGKILL, and the next rung runs in the same slot (4.3). Not a setting. |
+| A rung's failure remembered | 10 minutes | Section 4.3. Cleared by a check of the encoders. Not a setting. |
 
 What one ffmpeg held in the tests, same 1080p 10-bit input, software codecs:
 
@@ -195,7 +206,7 @@ At start, before the server listens, and when an admin asks (`POST /admin/encode
 
 3. Hardware decoding is not probed. It is discovered per file through the fallback ladder.
 
-The result is cached in memory, with the time of the check. A target that does not work says why: ffmpeg's first line of error, an encoder this ffmpeg lacks, a render device that is not there, or `RUNNEL_HWACCEL=none`, which skips the GPU and offers software H.264 only. `auto` and `vaapi` differ only in the log: with `vaapi`, a GPU that encodes nothing is a warning. A check on request is refused while a transcode runs. `runnel doctor` asks no running server, and also says whether its user can open the render device.
+The result is cached in memory, with the time of the check. A check on request also clears the rungs that failed lately (section 4.3). A target that does not work says why: ffmpeg's first line of error, an encoder this ffmpeg lacks, a render device that is not there, or `RUNNEL_HWACCEL=none`, which skips the GPU and offers software H.264 only. `auto` and `vaapi` differ only in the log: with `vaapi`, a GPU that encodes nothing is a warning. A check on request is refused while a transcode runs. `runnel doctor` asks no running server, and also says whether its user can open the render device.
 
 On Intel GPUs both VAAPI and QSV are available. Jellyfin's guide prefers QSV on recent generations. One FFmpeg bug report measured QSV holding more than twice the GPU memory of VAAPI for the same 4K transcode. Run by hand on real hardware, QSV was the slower of the two and held more memory (section 12). The server uses VAAPI, and QSV is not built (D50).
 

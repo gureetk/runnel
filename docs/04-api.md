@@ -637,7 +637,7 @@ Behaviour:
 - Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`1` when a warm-up was claimed, `0` otherwise).
 - The answer starts with ffmpeg's first output. Until then nothing is sent, so an error is still an ordinary answer.
 
-Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use. `503` with code `unavailable` when the file is, or while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output on every rung of the ladder left to try (`05-playback.md`, section 4.3), with what ffmpeg said last.
+Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use. `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with what ffmpeg said last.
 
 ### 7.4 `GET /files/{id}/sidecar.mkv`
 
@@ -1022,8 +1022,8 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | Endpoint | Purpose |
 |---|---|
 | `GET /admin/sessions`, `DELETE /admin/sessions/{session}` | Playbacks in progress: who, on which device, what and how far in, how (`mode`, and for a transcode its target, its encoder and the memory of its ffmpeg child), and how long it took to start. Deleting one stops it. |
-| `GET /admin/encoders` | What the server found it can encode, and when it checked. |
-| `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8) and returns the result. It takes a few seconds. `503` with code `busy` while a transcode is running. |
+| `GET /admin/encoders` | What the server found it can encode, and when it checked, and the rungs of the ladder that failed lately. |
+| `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds. `503` with code `busy` while a transcode is running. |
 | `GET /admin/stats` | Memory, the database, counts and limits. |
 | `GET /admin/playlog` | The start-time log, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 rows (P7). |
 
@@ -1054,6 +1054,9 @@ The import itself is in `06-library-and-metadata.md`, section 7.
   {"v": "hevc", "depth": 8, "how": "hardware", "encoder": "hevc_vaapi", "works": true, "error": null},
   {"v": "h264", "depth": 8, "how": "hardware", "encoder": "h264_vaapi", "works": true, "error": null},
   {"v": "h264", "depth": 8, "how": "software", "encoder": "libx264", "works": true, "error": null}
+], "tripped": [
+  {"source": {"codec": "av1", "profile": "Main", "depth": 10}, "v": "hevc", "depth": 10, "decode": "hardware", "encoder": "hevc_vaapi",
+   "failed_at": 1795200000000, "until": 1795200600000, "error": "ffmpeg gave no output in 10s, and was killed"}
 ]}
 ```
 
@@ -1062,7 +1065,8 @@ A target that has no row, such as AV1, is one this version of the server does no
 - The four rows are always there, in this order. `error` is null for a row that works, and otherwise says why it does not: ffmpeg's first line of error, `this ffmpeg has no hevc_vaapi`, `no render device at /dev/dri/renderD128`, `RUNNEL_HWACCEL is none`, or `ffmpeg is not on PATH` (`05-playback.md`, section 8).
 - `hw` is `vaapi` when a hardware row works, and `none` otherwise.
 - The first check runs before the server listens, so `checked_at` is always set.
-- `POST /admin/encoders/check` answers as `GET` does, with the new result.
+- `tripped` lists the rungs of the ladder that transcodes skip now, the oldest first, and is empty when none are (`05-playback.md`, section 4.3): for which kind of source (its video's codec and profile as ffprobe names them, and its bit depth) and which target (`v`, `depth`), the rung by how it decodes (`hardware` for the first rung, `software` for the second) and its encoder, when it failed, when it is tried again (10 minutes later), and what ffmpeg said or why it was killed. The last rung of a ladder is never listed: it is never remembered.
+- `POST /admin/encoders/check` answers as `GET` does, with the new result. A check that runs clears every rung that failed, so `tripped` is empty in its answer.
 
 `GET /admin/stats`:
 
