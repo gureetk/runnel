@@ -360,7 +360,7 @@ for _ in $(seq 150); do
 done
 if [ "$running" != "$new" ]; then
   as_root systemctl status "$service" --no-pager -n 20 || true
-  fail "Runnel $new did not start, and the lines above say why. The old binary is not put back, since the new one may have changed the database; a copy of it from before is in $data/backup when a migration rebuilt tables."
+  fail "Runnel $new did not start, and the lines above say why. The old binary is not put back, since the new one may have changed the database; a copy of the database from before is in $data/backup."
 fi
 
 if [ -n "$old" ] && [ "$old" != "$new" ]; then

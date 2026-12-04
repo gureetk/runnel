@@ -1114,6 +1114,18 @@ From stage 5 (D47). `GET /admin/update`:
 - `install` says how the server was installed, so that a client says how to update it: `service`, the systemd service of `deploy/install.sh`, updated by running the script again (D46), with `--pre` on a pre-release, since the script takes full releases unless it is given that (D66; `02-architecture.md`, section 11.1); or `container`, Runnel's image, updated by starting the container again from the newer image (D57). It is `RUNNEL_INSTALL` (`02-architecture.md`, section 6), which the image sets, and it is given whether the check is on or off. The server never replaces its own binary.
 - It is not in `GET /server` (3.1), which needs no sign-in: how far behind a server is, is for its admins.
 
+### 8.9 A copy of the database
+
+From D65. The server copies its whole database file into `backup/` in its data directory before every migration and each night (`03-data-model.md`, section 7). `POST /admin/backup` makes a copy at once, for an admin who is about to do something that is hard to undo, and `runnel backup` calls it (`02-architecture.md`, section 6). The body is empty.
+
+```json
+{"path": "/var/lib/runnel/backup/runnel-schema9-20261204-101500-requested.db", "size": 4194304, "schema": 9}
+```
+
+- `path` is where the copy is, on the server's disk, and `size` its size in bytes. `schema` is the schema version it holds: a release that knows it opens the copy, put in place of `runnel.db` with the server stopped and the `-wal` and `-shm` files removed.
+- The copy is the whole database, written before the answer, while writes wait for it; reads go on. It is readable by the server's own user only. The newest three copies asked for are kept, and the ones made before a migration and each night are kept apart from them.
+- Without room for the copy and as much again in the data directory it answers `507` with `no_room` (section 9), and makes nothing.
+
 ## 9. Status and error codes
 
 | HTTP | `code` | When |
@@ -1139,6 +1151,7 @@ From stage 5 (D47). `GET /admin/update`:
 | 502 | `upstream` | TMDB or Jellyfin could not be reached, or answered with something unexpected. |
 | 503 | `unavailable` | The file is missing or its disk is away. |
 | 503 | `busy` | Every transcode slot is in use, or the encoders' check is asked for while a transcode runs, or a person's photo cannot be fetched now (6). |
+| 507 | `no_room` | The data directory has no room for the copy of the database that was asked for (8.9). |
 | 500 | `internal` | A bug. The message carries an id that is also in the server's log. |
 
 ## 10. Worked examples

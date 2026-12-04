@@ -49,6 +49,10 @@ type Config struct {
 	// UpdateCheck is whether the server asks GitHub once a day for a newer
 	// release (D47).
 	UpdateCheck bool
+	// NightlyBackup is whether the server copies its database into backup/
+	// each night, before the walk (D65). The copy before a migration, and
+	// the ones an admin asks for, do not depend on it.
+	NightlyBackup bool
 	// Install is how the server was installed, for the notice of a newer
 	// release: InstallService or InstallContainer.
 	Install string
@@ -82,6 +86,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		FFmpegMaxRSSMB: 1024,
 		LogLevel:       slog.LevelInfo,
 		UpdateCheck:    true,
+		NightlyBackup:  true,
 		Install:        InstallService,
 	}
 
@@ -167,6 +172,17 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			c.UpdateCheck = false
 		default:
 			return Config{}, fmt.Errorf("RUNNEL_UPDATE_CHECK=%q: want on or off", v)
+		}
+	}
+
+	if v := getenv("RUNNEL_NIGHTLY_BACKUP"); v != "" {
+		switch strings.ToLower(v) {
+		case "on":
+			c.NightlyBackup = true
+		case "off":
+			c.NightlyBackup = false
+		default:
+			return Config{}, fmt.Errorf("RUNNEL_NIGHTLY_BACKUP=%q: want on or off", v)
 		}
 	}
 
