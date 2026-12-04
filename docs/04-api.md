@@ -315,7 +315,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "api": {
     "version": 1,
     "revision": 13,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders"],
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -341,6 +341,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `backup`: `POST /admin/backup`, a copy of the database on request (8.9).
   - `held_builds`: a build never deletes an item (D59). An id in `deleted` of `/changes` can come back, with the rows that hang on it (5); `held` in `GET /admin/libraries` and `allow_removes` in `POST /admin/scan`, for a scan whose changes wait for an admin (8.2); `stray` in the review list (8.4).
   - `busy_holders`: `holders` in a transcode's `503 busy`, who holds each slot, and a stream stalled for a minute that gives its slot up, `evicted` in `transcode_ended` (7.3, 8.7).
+  - `prepare_limit`: a token starts one transcode's warm-up every 3 seconds, and a `prepare` sooner is `429 too_many`; another device's transcode `prepare` is `503 busy` while a warm-up is held, and does not replace it (7.5).
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
@@ -712,7 +713,7 @@ For a file that will be played as it is:
 {"mode": "direct", "start_ms": 512000}
 ```
 
-The server answers `204` at once, and reads the file's header and index in the background, which also wakes a sleeping disk (`05-playback.md`, section 3). Background work waits until the file's playback starts, or for 30 seconds when none does (`02-architecture.md`, section 5). `404` for a file that does not exist, and `503 unavailable` for one that is missing or whose disk is away.
+The server answers `204` at once, and reads the file's header and index in the background, which also wakes a sleeping disk (`05-playback.md`, section 3). Background work that uses the CPU or the disks waits until the file's playback starts, or for 5 seconds when none does; fetching from the metadata provider goes on (`02-architecture.md`, section 5). `404` for a file that does not exist, and `503 unavailable` for one that is missing or whose disk is away.
 
 For a file that will be transcoded, the body carries the transcode parameters:
 
@@ -720,7 +721,7 @@ For a file that will be transcoded, the body carries the transcode parameters:
 {"mode": "transcode", "v": "hevc", "depth": 10, "start_ms": 512000, "seek": "key", "audio": "all", "subs": "all", "fonts": 1}
 ```
 
-The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `start_ms` and `fonts` are numbers, `audio` is `"all"`, `"none"` or a stream index as a number, and `seek` and `subs` are strings. The server starts ffmpeg now, holds its first output in memory, and answers once that output has come. A server that cannot encode what is asked answers `409 unsupported`, as one that encodes nothing does to any transcode. The other errors are those of 7.3. `200`:
+The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `start_ms` and `fonts` are numbers, `audio` is `"all"`, `"none"` or a stream index as a number, and `seek` and `subs` are strings. The server starts ffmpeg now, holds its first output in memory, and answers once that output has come. A server that cannot encode what is asked answers `409 unsupported`, as one that encodes nothing does to any transcode. A token that started a transcode's warm-up less than 3 seconds before is answered `429` with the code `too_many` and `Retry-After` in whole seconds, whatever the file, and nothing starts. The other errors are those of 7.3. `200`:
 
 ```json
 {"ticket": "p_7c1e4a90b2d3", "expires_in": 30, "sidecar": {"ready": false}}
@@ -729,8 +730,10 @@ The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `star
 - The transcode request that carries the ticket gets the held output at once and then the live stream.
 - A ticket is good for one request and for 30 seconds. A transcode request with a ticket that is gone, or with different parameters, starts fresh. It never fails because of the ticket.
 - One warm-up per token. A new `prepare` replaces the one before it, of either mode.
-- One transcode's warm-up is held on the server at a time, and it takes a transcode slot while it waits. A newer transcode `prepare`, from anyone, replaces it. A transcode request that finds every slot taken puts it aside and takes its slot.
-- A `prepare` never ends a stream, not even a stalled one: a warm-up is a guess, and a paused film is given up only for a real request (7.3). With every slot held by streams it answers `503 busy`, with who holds them.
+- One transcode's warm-up a token every 3 seconds. Someone who moves through a row asks for a warm-up of each item that keeps the focus for half a second, and each would start an ffmpeg and kill the one before it. A `prepare` refused with `429` leaves the token's warm-up as it was.
+- One transcode's warm-up is held on the server at a time, and it takes a transcode slot from before its ffmpeg starts. Only its own token's next `prepare` replaces it: another device's transcode `prepare` is answered `503 busy`, since two people who browse at once would otherwise cancel each other's. A transcode request that finds every slot taken puts it aside, also while it is still starting, and takes its slot; its `prepare`, if it has not answered yet, answers `503 busy`.
+- A `prepare` never ends a stream, not even a stalled one: a warm-up is a guess, and a paused film is given up only for a real request (7.3). With every slot held by streams it answers `503 busy`, with who holds them. `holders` lists streams only, so a `503` for another device's warm-up has none.
+- A `prepare` holds the playback gate for 5 seconds at most: until its file's playback starts, the token's next `prepare` replaces it, or 5 seconds pass. The warm-up itself waits for its ticket for 30 (`02-architecture.md`, section 5).
 - `X-Runnel-Warmed: 1` on the transcode says that the ticket was claimed.
 - `prepare` is always optional. A client that never calls it still works.
 
@@ -973,7 +976,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 
 ```json
 {"work": [
-  {"kind": "probe", "library_id": 2, "state": "running", "paused_by": null, "done": 1108, "total": 1790, "failed": 0, "error": null, "since": 1795189000000},
+  {"kind": "probe", "library_id": 2, "state": "paused", "paused_by": "playback", "done": 1108, "total": 1790, "failed": 0, "error": null, "since": 1795189000000},
   {"kind": "image", "library_id": 1, "state": "paused", "paused_by": "playback", "done": 0, "total": 212, "failed": 0, "error": null, "since": 1795189500000},
   {"kind": "fetch", "library_id": 1, "state": "failed", "paused_by": null, "done": 40, "total": 43, "failed": 3, "error": "TMDB answered 401", "since": 1795180000000}
 ]}
@@ -981,7 +984,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 
 - One entry for each kind of work in each library, not one for each file. The kinds are in `06-library-and-metadata.md`, section 9.
 - `state` is `running`, `queued`, `paused`, or `failed` when nothing is left to run and some of it failed after its retries.
-- `paused_by` is `playback` while something is starting to play, or `provider` while a provider has asked the server to wait.
+- `paused_by` is `playback` while something is starting to play, for every kind but `match` and `fetch`, which wait on the provider and go on then (`02-architecture.md`, section 5); or `provider` while a provider has asked the server to wait.
 - `done` and `total` count the units since that entry's queue was last empty. `error` is the last failure's message: of a task that failed, or else of one that waits to be tried again.
 - `POST /admin/tasks/cancel` with `{"kind": "image", "library_id": 1}` drops what is queued and what failed. What is running finishes. The next scan or refresh finds cancelled work again.
 - `POST /admin/tasks/retry` with the same body queues what failed again.
@@ -1226,7 +1229,7 @@ From D65. The server copies its whole database file into `backup/` in its data d
 | 409 | `last_admin` | The change would leave the server without an admin. |
 | 409 | `conflict` | It is already running, as a second import while one runs, or it exists already, as a name that is taken, or it answers something that is no longer so, as an `allow_removes` for changes that are not held now (8.2). |
 | 410 | `expired` | A pairing code that ran out or was spent. |
-| 429 | `too_many` | Too many wrong sign-ins, setup codes or code lookups, or too many pairings started. |
+| 429 | `too_many` | Too many wrong sign-ins, setup codes or code lookups, too many pairings started, or a transcode's warm-up asked for within 3 seconds of the token's last (7.5). |
 | 502 | `upstream` | TMDB or Jellyfin could not be reached, or answered with something unexpected. |
 | 503 | `unavailable` | The file is missing or its disk is away. |
 | 503 | `busy` | Every transcode slot is in use, with who holds each (7.3), or the encoders' check is asked for while a transcode runs, or a person's photo cannot be fetched now (6). |

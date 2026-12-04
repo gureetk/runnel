@@ -119,7 +119,8 @@ Checked in a development sandbox with ffmpeg 6.1.1, by the package's tests: a fi
 | Limit | Default | Notes |
 |---|---|---|
 | Transcode slots | 1 | Streams running at once. A request beyond that is `503 busy`, which says who holds each slot (`04-api.md`, section 7.3), unless a slot gives way: the asking device's own stream (a seek or a change of track ends it and takes its slot), then a warm-up, then a stalled stream. |
-| Warm-ups held | 1 | A held warm-up takes a transcode slot. A real request without its ticket that finds every slot taken evicts it, and a newer `prepare` replaces it. |
+| Warm-ups held | 1 | A transcode's warm-up takes a transcode slot, from before its ffmpeg starts. A real request without its ticket that finds every slot taken evicts it, also while it starts, and only its own token's next `prepare` replaces it: another device's is answered `503 busy` (section 6). |
+| Transcode warm-ups started | 1 a token every 3 s | A transcode `prepare` that comes sooner is answered `429` and starts nothing (section 6). Not a setting. |
 | A stream is stalled after | 60 s | Of its client taking no byte: a write to it has waited that long, as one to a paused player does once its buffers are full. A transcode request that finds every slot taken, and no stream of its device's or warm-up to end, ends the stream stalled longest, if one has stalled this long, and takes its slot (D63; section 5, `evicted`). With nobody waiting, a stalled stream keeps its slot for as long as it is paused. A `prepare` never ends one. Not a setting. |
 | A client that does not acknowledge | 30 s | What a transcode's client leaves unacknowledged for this long ends its stream (`TCP_USER_TIMEOUT`), lifted while the client is paused and answers (section 5). Not a setting. |
 | ffmpeg resident memory | 1024 MB | Read from `/proc/<pid>/statm` every 2 s, from the child's start. Above the limit the child is killed, the stream ends with its connection reset (section 5), and the server logs it. This does not see GPU memory. |
@@ -146,7 +147,7 @@ A session is one playback as the client sees it. The client makes its id and sen
 | State | Meaning | Leaves when |
 |---|---|---|
 | `warming` | ffmpeg is running for a `prepare`. Its output goes to a buffer. | The buffer fills (`held`), it is claimed, or 30 s pass. |
-| `held` | The buffer is full and ffmpeg is blocked on its pipe. No CPU is used. | Claimed, replaced by another `prepare`, evicted, or 30 s pass. |
+| `held` | The buffer is full and ffmpeg is blocked on its pipe. No CPU is used. | Claimed, replaced by its token's next `prepare`, evicted, or 30 s pass. |
 | `streaming` | Output is going to a client. | ffmpeg exits or is killed, for one of the reasons below. |
 | `ended` | ffmpeg is gone. | — |
 
@@ -201,6 +202,10 @@ Rules:
 - **Buffer size is `attachments_bytes` plus 4 MiB.** A buffer smaller than the attachments blocks ffmpeg before it has written any video. With a 742 KiB font and a 512 KiB buffer the gain shrank from about 350 ms to about 120 ms.
 - **The buffer is the server's own memory.** It is kept as the pieces ffmpeg wrote, so that nothing is copied as it grows, and handed back when the warm-up ends, claimed or not. A file with tens of megabytes of fonts makes a warm-up hold that much (`02-architecture.md`, section 8): with 30 MB of fonts the server reached 50 MiB in the sandbox, a known exception to stage 3's memory criterion.
 - **A waiting ffmpeg keeps its memory.** 372–376 MB in the software 1080p test. That is why one warm-up is held at a time and for 30 seconds at most.
+- **A warm-up is listed before its ffmpeg starts.** A start takes the slot first and then waits for ffmpeg's first output, half a second or more. A playback that needs the slot in that time finds the warm-up, ends its start, and is served; the `prepare` answers `503 busy`. Listed only once it had started, a warm-up that was starting could not be found, and the playback was refused `503 busy`, as when someone moves from one poster to the next and presses Play (`internal/api/warmup_test.go`).
+- **Only its own token's next `prepare` replaces a warm-up.** Another device's is answered `503 busy` while one is held. With a newer `prepare` from anyone replacing it, two people who browse at once would cancel each other's warm-ups and neither would gain.
+- **One transcode's warm-up a token every 3 seconds.** A TV asks for a warm-up after half a second of focus, so someone who moves through a row would start and kill an ffmpeg, with a hardware encoder's set-up, at each item. A `prepare` that comes sooner is answered `429 too_many` with `Retry-After`, starts nothing and leaves the token's warm-up as it was. Ten `prepare`s within a second start one ffmpeg (`internal/api/warmup_test.go`). A direct play's `prepare` reads two pieces of the file and is not limited.
+- **The gate for 5 seconds.** A `prepare` holds the playback gate until its file's playback starts, the token's next `prepare` replaces it, or 5 seconds pass, and the warm-up waits for its ticket after that. While the gate is held only work that uses the CPU or the disks waits; fetching from the metadata provider goes on (`02-architecture.md`, section 5). Someone who browses keeps the gate held while they browse, and it opens 5 seconds after the last item they stopped on.
 - **Matching is exact.** The ticket is tied to the file and the normalised parameters. A request that differs starts fresh.
 - **No time limits.** The warm-up is held back by its full pipe. Rule 7.
 - **It needs about a second of dwell** to pay off in full with a hardware encoder, which can take most of a second to produce its first output. That figure is to be measured (section 12).

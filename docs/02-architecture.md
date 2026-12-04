@@ -118,10 +118,10 @@ Rules for the code:
 | Discovery responder | One goroutine | Answers multicast DNS for one service. Stage 6. |
 | Update check | One goroutine | One request to GitHub five minutes after start, then one a day, unless `RUNNEL_UPDATE_CHECK=off` (D47; section 12.1). Stage 5. |
 
-**The playback gate.** A counter of sessions that are starting. While it is above zero, task workers finish what they hold and take nothing new. A session counts as starting from its request, or its `prepare`, until 10 seconds after its first byte.
+**The playback gate.** A counter of sessions that are starting. While it is above zero, task workers finish what they hold and take no new work that uses the CPU or the disks: probes, images and frames, the anime profile's files, the Jellyfin import and the nightly copy of the database wait. Work that waits on the metadata provider over the network goes on: `match` and `fetch` (`06-library-and-metadata.md`, section 9). A session counts as starting from its request, or its `prepare`, until 10 seconds after its first byte.
 
 - For direct play the request is `GET /files/{id}/raw`, and for a transcode `GET /files/{id}/transcode.mkv`. Each one holds the gate from its arrival until 10 seconds after its first byte. One that is refused, or sends no body, lets it go when it ends.
-- A `prepare` holds the gate from its arrival until the raw request for its file comes from the same token, which then holds it itself; until the token's next `prepare` replaces it; or for 30 seconds, when no playback follows.
+- A `prepare` holds the gate for 5 seconds at most: until the request for its file comes from the same token, which then holds it itself; until the token's next `prepare` replaces it; or until 5 seconds have passed. A `prepare` that is refused holds nothing. Someone who browses asks for a warm-up of each item that keeps the focus, so the gate stays held while they browse and opens 5 seconds after the last; that is why work that only waits on the provider goes on meanwhile, among it the details of the items being browsed.
 
 **Shutdown.** On SIGTERM or an interrupt: kill every ffmpeg child, which ends the streams it fed, each with its connection reset (`04-api.md`, section 7.3); stop accepting requests; stop the other children; let the writer finish its transaction; close the database. Within 5 seconds. A request still open after 3 seconds, such as a player's stream, is cut.
 
