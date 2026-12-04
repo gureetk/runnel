@@ -131,6 +131,9 @@ type Server struct {
 	patterns   []string      // the routes, as added
 	deadline   time.Duration // for JSON routes: jsonDeadline, shorter in tests
 
+	minClient     map[string]clientMin // the oldest version of each official client that is served
+	minClientText map[string]string    // the same, as GET /server gives it
+
 	warm          warmups
 	sessions      sessions         // playbacks that report progress
 	streams       transcodeStreams // transcodes
@@ -203,6 +206,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 	if s.startedAt.IsZero() {
 		s.startedAt = now()
 	}
+	s.setMinClient(minClients)
 	s.routes()
 	return s
 }
@@ -289,6 +293,12 @@ func (s *Server) routes() {
 	s.handle("POST "+Prefix+"/admin/backup", s.json(s.admin(s.handleBackup)))
 
 	s.handle("GET "+healthPath, http.HandlerFunc(s.handleHealth))
+
+	// What docs/04-api.md describes and a later stage builds (D61). Not
+	// kept in s.patterns: a test holds those to the document.
+	for _, pattern := range unbuilt {
+		s.mux.Handle(pattern, s.media(s.noRoute))
+	}
 }
 
 // handle adds a route, and keeps its pattern, which a test holds to the
@@ -304,6 +314,9 @@ func (s *Server) Handler() http.Handler {
 	return s.base(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if s.web != nil && !web.Reserved(r.URL.Path) {
 			s.web.ServeHTTP(w, r)
+			return
+		}
+		if s.refuseOldClient(w, r) {
 			return
 		}
 		// A request no route takes, under /api/, gets the API's error

@@ -1,6 +1,6 @@
 # API, version 1
 
-The contract between the server and its clients. The clients are Runnel's own: the web interface, the Android TV app, the phone and tablet apps and the desktop apps (`10-clients.md`). Nothing here is private to them, so any other client can use the same calls. The server implements it stage by stage, as `01-roadmap.md` lists, and answers `404` for a call that its stage has not brought yet.
+The contract between the server and its clients. The clients are Runnel's own: the web interface, the Android TV app, the phone and tablet apps and the desktop apps (`10-clients.md`). Nothing here is private to them, so any other client can use the same calls. The server implements it stage by stage, as `01-roadmap.md` lists, and answers `404` with the code `no_route` for a call that its stage has not brought yet.
 
 Table and column names refer to `03-data-model.md`. This document and the database say `user` where the interfaces say person.
 
@@ -24,12 +24,15 @@ Added the same day, after the research on browsers (D39, D40): playing in a brow
 | Identifiers | Integers, as stored. Stable for the life of one server database. |
 | Time | Unix milliseconds. Durations and positions are milliseconds. Dates are `YYYY-MM-DD`. |
 | Authentication | `Authorization: Bearer <token>`. Media and image URLs also take `?t=<token>`, for players that cannot send headers; other calls do not. The server never logs a query string. A token is one person on one device. The subcommands use the server's local admin token instead (section 8). |
-| Errors | An HTTP status and a body `{"error":{"code":"…","message":"…"}}`. Codes are in section 9. |
+| Errors | An HTTP status and a body `{"error":{"code":"…","message":"…"}}`. Codes are in section 9. A client that does not know a code reads the answer by its status (Values, below). |
 | Wrong tries | A call that takes a secret (a password, a setup code, a pairing code) answers `429` with code `too_many` and a `Retry-After` header after too many wrong tries. The limit is given with each call. |
 | Paging | `limit` and `cursor`. A response carries `next`, a cursor for the following page, or `null`. Cursors are opaque. |
 | Caching | `GET /home`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. Other JSON is sent with `Cache-Control: no-store`. Images are immutable and cache forever. |
 | Compression | JSON is gzip-compressed when the request allows it. Media is never compressed. |
-| Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields. Anything else is `/api/v2`. `GET /server` lists `features` so a client can ask before it uses something newer. |
+| Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields, new values in a list that may grow (Values, below). Anything else is `/api/v2`. Every addition has one name in `api.features`, added in the change that builds it, and `api.revision` rises by one with each name, so a client can ask before it uses something newer, and can tell a server that is too old for it (3.1). A call described here that this server has not built answers `404` with the code `no_route`; `not_found` is for a thing that is not there (section 9). |
+| Client | Every official client names itself and its version in `X-Runnel-Client`, on every request it can put a header on: `<app>/<version> (<platform>)`, such as `runnel-androidtv/1.0.0 (android-tv)`. `<app>/<version>` is what the client sends as `device.client` when it signs in (3.2). The version is `MAJOR.MINOR.PATCH`, with a `v` before it allowed, as a release's tag has one, and what follows a `-` or a `+` is left out when versions are compared. `<platform>` is one lower-case word for what the app runs on, such as `web`, `android-tv`, `android`, `ios`, `linux`, `windows` or `macos`. It is for a log and a bug report, and nothing is decided by it. A call from an app below its `api.min_client` (3.1) is refused with `400`, the code `client_too_old`, and in the body the version it needs: `{"error": {…}, "min_client": {"runnel-androidtv": "1.2.0"}}`. The app tells the person that it must be updated. `GET /server` is never refused, since it is where a client reads what it needs. A request without the header, one whose header does not read this way, and a client that is not one of Runnel's are served as before: the API is private to nobody. A raised minimum stops every copy of that app until someone updates it, so it is not a way around "only grows". It is for what growing cannot do, such as a fix to what a token may do. |
+| Values | A list of values in an answer grows as a list of fields does. A client that meets a value it does not know takes it as `other`: it shows the item or the row plainly, or leaves it out, and goes on. It never fails a page, or a sync of section 5, on one. That holds for every list this document gives for a field of an answer: the `type` of a card, a library's `kind`, a video's `hdr`, the names of codecs and containers, a playback's `mode`, the `kind` and `state` of a task, the reasons of the review list, and the `code` of an error, for which the answer is read by its HTTP status. The lists that are closed are those of values a client sends and the server checks, answering `400` for any other, such as `sort`, `seek`, `sub_mode` and the `state` of a progress report: a new value of one would be a new parameter. |
+| Upgrades | An upgrade of the server stamps no row, so what it adds to a card reaches an app's copy (section 5) only as rows change. An app that needs a new field on every row builds its copy again once `api.revision` has passed the number it was built from. |
 
 The client decides how to play a file. The server states facts about files and does what it is asked. There is no playback negotiation call and no device profile on the server.
 
@@ -309,7 +312,12 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "version": "v0.4.0",
   "instance_id": "b6c1f0a2-5d3e-4c8a-9a51-2e7f6d1c0b34",
   "setup_done": true,
-  "api": {"version": 1, "features": ["pairing", "changes", "prepare", "sidecar", "list", "collections", "credits", "browser"]},
+  "api": {
+    "version": 1,
+    "revision": 11,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup"],
+    "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
+  },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
 }
 ```
@@ -319,7 +327,20 @@ No authentication. What a client reads first, to check an address it found (3.6)
 - `name` is the server's name, which an admin sets (8.1). Until one is set it is the machine's host name. Clients show it where a server is chosen and on the server chip.
 - `setup_done` is false while no person exists. The web interface then opens the first run (3.4).
 - `transcode` is what the server found it can encode when it last checked (see `05-playback.md`, section 8). A client asks only for what is listed. A server that can encode nothing answers `{"hw": "none", "video": [], "depth10": [], "slots": 0}`.
-- `api.features` lists only what this server implements, so a client can tell an older server from a newer one.
+- `api.features` lists only what this server has built, so a client can tell an older server from a newer one. Each addition to the API has one name, added in the change that builds it. The names so far:
+  - `changes`: the change feed (5).
+  - `collections`: collections as items (2.3).
+  - `credits`: cast and crew, and a person's page (2.4, 4.8).
+  - `list`: My list (4.7).
+  - `pairing`: pairing by code (3.3).
+  - `prepare`: the hint that a file is about to be played (7.5).
+  - `min_client`: the `X-Runnel-Client` header, `api.min_client`, `api.revision` and the code `client_too_old` (1).
+  - `no_route`: the code `no_route` for a call that is not built yet (9).
+  - `encoder_trips`: `tripped` in `GET /admin/encoders`, the rungs that transcodes skip now (8.7).
+  - `transcode_ended`: `transcode_ended` in `GET /admin/sessions`, why a session's transcode ended (8.7).
+  - `backup`: `POST /admin/backup`, a copy of the database on request (8.9).
+- `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
+- `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
 ### 3.2 Password sign-in
 
@@ -1152,13 +1173,15 @@ From D65. The server copies its whole database file into `backup/` in its data d
 |---|---|---|
 | 400 | `bad_request` | A parameter is missing or malformed. |
 | 400 | `weak_password` | A password under ten characters. |
+| 400 | `client_too_old` | `X-Runnel-Client` names an official client below `api.min_client` (1). The body says the version it needs. |
 | 400 | `bad_key` | TMDB or Jellyfin refused the key it was given. |
 | 401 | `unauthorized` | No token, or one that is unknown or revoked. |
 | 401 | `wrong_login` | Name or password is wrong. |
 | 403 | `forbidden` | The user may not do this. |
 | 403 | `wrong_code` | The setup code is wrong. |
 | 404 | `not_found` | No such item, file, image, person or pairing code. |
-| 404 | `not_ready` | The sidecar is not built yet. |
+| 404 | `no_route` | A call this document describes, and that this server has not built yet, such as `GET /files/{id}/sidecar.mkv` before stage 10 (1). |
+| 404 | `not_ready` | The sidecar of this file is not built yet (7.4), on a server that has the call. |
 | 409 | `unsupported` | The server cannot encode what was asked. |
 | 500 | `encode_failed` | ffmpeg stopped before its first output, on every way the server has to encode the file (7.3). |
 | 409 | `setup_done` | The first person already exists. |

@@ -16,9 +16,29 @@ type serverBody struct {
 }
 
 type apiBody struct {
-	Version  int      `json:"version"`
-	Features []string `json:"features"`
+	Version   int               `json:"version"`
+	Revision  int               `json:"revision"`
+	Features  []string          `json:"features"`
+	MinClient map[string]string `json:"min_client"`
 }
+
+// features names each addition to the API, in the order it was made, and
+// holds only what this server has built (docs/04-api.md, section 3.1; D61).
+// The first six were its names when version 1 was written. An addition adds
+// its name here, in the change that builds it, and to the list of section
+// 3.1 there, which a test holds to this one.
+var features = []string{
+	"changes", "collections", "credits", "list", "pairing", "prepare",
+	"min_client",      // X-Runnel-Client, api.min_client, api.revision and client_too_old
+	"no_route",        // a call that is not built yet answers 404 with no_route
+	"encoder_trips",   // GET /admin/encoders lists the rungs that are skipped (tripped)
+	"transcode_ended", // GET /admin/sessions says why a session's transcode ended
+	"backup",          // POST /admin/backup and runnel backup
+}
+
+// revision is api.revision: it rises by one with each name in features, so
+// that a client built against a number knows a server below it is too old.
+func revision() int { return len(features) }
 
 type transcodeBody struct {
 	HW      string   `json:"hw"`
@@ -47,9 +67,10 @@ func (s *Server) handleServer(w http.ResponseWriter, r *http.Request) {
 		InstanceID: s.info.InstanceID,
 		SetupDone:  done,
 		API: apiBody{
-			Version: 1,
-			// A feature is listed once this server implements it.
-			Features: []string{"changes", "collections", "credits", "list", "pairing", "prepare"},
+			Version:   1,
+			Revision:  revision(),
+			Features:  features,
+			MinClient: s.minClientText,
 		},
 		Transcode: s.transcodeInfo(),
 	})
