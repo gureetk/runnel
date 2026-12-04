@@ -346,7 +346,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		go checker.Run(background, first)
 	}
 
-	handler := api.New(database, log, api.Config{
+	server := api.New(database, log, api.Config{
 		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID},
 		AdminTokenHash: adminHash,
 		Scans:          scanner,
@@ -368,9 +368,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		ProviderImages: standin.images,
 		Updates:        updates,
 		Install:        cfg.Install,
-	}).Handler()
+	})
 	srv := &http.Server{
-		Handler:           handler,
+		Handler: server.Handler(),
+		// A transcode that ends before the file's end resets its
+		// connection (docs/04-api.md, section 7.3).
+		ConnContext:       api.ConnContext,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		// No WriteTimeout: a player keeps a file's stream open for as long
@@ -394,8 +397,10 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	log.Info("stopping")
 	start := time.Now()
-	// Every ffmpeg child goes first, which ends the streams it fed.
+	// Every ffmpeg child goes first, which ends the streams it fed, and
+	// their connections are reset.
 	transcoder.Close()
+	server.EndStreams()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownHTTP)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
