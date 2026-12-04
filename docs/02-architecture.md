@@ -140,10 +140,10 @@ Three settings can also be changed while the server runs, by an admin in the web
 | `RUNNEL_VAAPI_DEVICE` | `/dev/dri/renderD128` | The render device, an absolute path. |
 | `RUNNEL_TRANSCODE_SLOTS` | `1` | Transcodes at once, 1 to 16. |
 | `RUNNEL_FFMPEG_MAX_RSS_MB` | `1024` | A child above this is killed, 64 to 65536. |
-| `RUNNEL_SIDECAR_CACHE_MB` | `4096` | Size cap of the sidecar cache. |
+| `RUNNEL_SIDECAR_CACHE_MB` | `4096` | Size cap of the sidecar cache. From stage 10, with the sidecar: nothing reads it yet. |
 | `RUNNEL_TMDB_KEY` | none | The metadata key: TMDB's API read access token or its API key (`06-library-and-metadata.md`, section 6.4). It can be set in the web interface instead. Of the wrong form, the server does not start; the error does not repeat it. Without a key nothing is fetched and items keep the titles from their names. |
 | `RUNNEL_NAME` | none | The server's name, shown by clients. It can be set in the web interface instead. Without one it is the machine's host name. |
-| `RUNNEL_DISCOVERY` | `on` | `off` stops the server from announcing itself on the local network. |
+| `RUNNEL_DISCOVERY` | `on` | `off` stops the server from announcing itself on the local network. Proposed (P6), from stage 6, with the responder: nothing reads it yet. |
 | `RUNNEL_UPDATE_CHECK` | `on` | `off` stops the daily check for a newer release (D47, from stage 5). |
 | `RUNNEL_NIGHTLY_BACKUP` | `on` | `off` stops the copy of the database that the server makes each night, before the walk, and keeps the newest seven (D65; `03-data-model.md`, section 7). The copy before a migration, and the ones an admin asks for with `runnel backup`, do not depend on it. |
 | `RUNNEL_INSTALL` | `service` | How the server was installed, for the notice of a newer release: `service`, the systemd service of `deploy/install.sh`, or `container`, which Runnel's image sets (section 11.2; `04-api.md`, section 8.8). From stage 5. |
@@ -167,7 +167,7 @@ Subcommands of the one binary:
 
 Subcommands that change data talk to the running server over its API on localhost, with a token kept in the data directory. They never open the database behind the server's back.
 
-- **The local admin token.** At every start the server makes a new random token, writes it to `admin.token` in the data directory, readable by its own user only, and keeps only its hash, in memory. The token is not a row in `tokens`: it belongs to no user, so it also works before the first user exists. The server takes it for the calls of `04-api.md`, section 8, and only from its own host: a loopback address, or the address the request arrived at.
+- **The local admin token.** At every start the server makes a new random token, writes it to `admin.token` in the data directory, readable by its own user only, and keeps only its hash, in memory. The token is not a row in `tokens`: it belongs to no user, so it also works before the first user exists. The server takes it for the calls of `04-api.md`, section 8, for `GET /admin/setup-code`, which takes nothing else (3.4 there), and for looking up and approving a pairing code, `GET /auth/pair/{code}` and `POST /auth/pair/approve` (3.3 there). It takes it only from its own host: a loopback address, or the address the request arrived at, and not on a request that carries `Forwarded` or `X-Forwarded-For` (section 10).
 - **Finding the server.** A subcommand reads the same `RUNNEL_LISTEN` and `RUNNEL_DATA` as the server. It connects to `127.0.0.1` when the server listens on every address. It has to run as the server's user, or as root, to read the token: `sudo -u runnel runnel user add ada`.
 - **`runnel user add`** and **`runnel user passwd`** ask for the password twice, without echo, on a terminal. Otherwise they read the first line of standard input. `passwd` finds the user by name, compared without case, before it asks.
 - **`runnel library add`** takes `--root` once for each folder, and makes a relative path absolute. **`runnel library remove`** asks on a terminal before it removes anything, and needs `--yes` elsewhere. So does **`runnel library change`** before a change of kind, which cannot be undone: a folder read as the other kind is a new item, without the watch state of the old one.
@@ -222,7 +222,7 @@ The goal is one figure: under 30 MB resident at rest, which is a real library lo
 - `/files/…/raw`, `/files/…/sidecar.mkv`, `/files/…/transcode.mkv`, `/files/…/video.mp4`, `/files/…/audio.mp4`: no write deadline. They last as long as the player keeps them.
 - The API is under `/api/v1`. The web interface is served from `/`, as files compressed at build time, with names that change when their content does.
 - Middleware, in order: recover, request id, log (method, path, status, time; never the query string), the client check (an official client below `api.min_client` is refused, `04-api.md`, section 1; it reads one header and keeps nothing between requests), authenticate, gzip for JSON. A `GET /healthz` that answers `200` is logged at debug level, so that a health check every few seconds does not fill the log. Gzip runs at its fastest level, with writers kept between requests: a writer at the default level holds much more memory.
-- No CORS headers unless an origin is configured.
+- The server sends no CORS headers, and no setting adds them. The web interface is served by the server and calls it at the address that served the page (`18-web-interface.md`, the API client), so it needs none; the apps are not pages.
 
 ### 9.1 The web interface
 
