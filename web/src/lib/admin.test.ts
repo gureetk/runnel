@@ -177,4 +177,25 @@ test('how to update, as the server was installed', async () => {
   assert.equal(sentence(howToUpdate('container')), "To update, start the container again from the newer image: with Runnel's compose file, docker compose pull, then docker compose up -d. The server never replaces itself.")
   assert.deepEqual(howToUpdate('container').flatMap((p) => ('code' in p ? [p.code] : [])), ['docker compose pull', 'docker compose up -d'])
   assert.deepEqual(howToUpdate('service').flatMap((p) => ('code' in p ? [p.code] : [])), ['deploy/install.sh'])
+  assert.equal(sentence(howToUpdate('service', 'v0.4.0')), 'To update, run deploy/install.sh again, as when Runnel was installed. The server never replaces itself.')
+})
+
+test('a server on a pre-release is updated with --pre (D66)', async () => {
+  const { howToUpdate, isPrerelease, sentence } = await import('./serveradmin.ts')
+  const pre = howToUpdate('service', 'v0.4.0-rc.1')
+  assert.equal(
+    sentence(pre),
+    'To update, run deploy/install.sh --pre again, as when Runnel was installed. This server runs a pre-release, and the script takes full releases only unless it is given --pre. The server never replaces itself.',
+  )
+  assert.deepEqual(pre.flatMap((p) => ('code' in p ? [p.code] : [])), ['deploy/install.sh --pre', '--pre'])
+  // Only the version says so: a full release, a build from source, and a hyphen in build metadata do not.
+  assert.equal(isPrerelease('v0.4.0-rc.1'), true)
+  assert.equal(isPrerelease('v0.4.0-rc.1+build-7'), true)
+  assert.equal(isPrerelease('0.4.0-rc.1'), true)
+  assert.equal(isPrerelease('v0.4.0'), false)
+  assert.equal(isPrerelease('v0.4.0+build-7'), false)
+  assert.equal(isPrerelease('dev'), false)
+  assert.equal(isPrerelease(''), false)
+  // A container is updated from its image, whatever it runs.
+  assert.equal(sentence(howToUpdate('container', 'v0.4.0-rc.1')), sentence(howToUpdate('container', 'v0.4.0')))
 })
