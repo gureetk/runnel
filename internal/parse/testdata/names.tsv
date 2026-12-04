@@ -3,6 +3,9 @@
 #
 # kind	path below the root	class	title	year	season	episode	episode_end
 #
+# The class "extra" is a file that a word in its name makes an extra of its
+# series: class none, which makes no item, and left out of the parse report.
+#
 # Films: a folder "Name (year) [ids]", or a lone file at the top.
 film	Paper Comets (2019)/Paper Comets (2019).mkv	explicit	Paper Comets	2019	-	-	-
 film	Paper Comets (2019) [imdbid-tt0000001]/Paper Comets (2019).mkv	explicit	Paper Comets	2019	-	-	-
@@ -102,9 +105,108 @@ episode	Harbor Lantern (2021)/Season 01/Harbor Lantern.mkv	unnumbered	Harbor Lan
 episode	Harbor Lantern (2021)/Season 01/Pilot.mkv	unnumbered	Harbor Lantern	2021	1	0	0
 episode	[Group]/Season 01/Something - S01E01.mkv	none		0	-	-	-
 # Not handled in version 1 (docs/06-library-and-metadata.md, section 4.3):
-# 1x02, dates, numbers inside brackets. They fall to a lower class.
+# 1x02 and numbers inside brackets. They fall to a lower class.
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x02.mkv	unnumbered	Harbor Lantern	2021	1	0	0
 episode	Harbor Lantern (2021)/Season 01/Other Title [05].mkv	unnumbered	Harbor Lantern	2021	1	0	0
+# Words between the title and the number that say a file is not an episode
+# (section 4.3). NCOP, NCED, PV, CM, Menu, Trailer and Preview make an extra;
+# OVA, OAD, Special, SP, Movie, Recap, Extra and Bonus a special without a
+# number, among the specials. The first nine were read in a trusted class, as
+# the episode of their number, which they joined as a version; NCOP1 as an
+# episode without a number; and the date as episode 2024.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - NCED 01.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OVA 2.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - PV 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Special 3.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Movie 2.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Recap 1.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Menu 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - NCOP1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Lantern Quay - 2024-05-17.mkv	unnumbered	Lantern Quay	2015	1	0	0
+# The other words of the two lists.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - NCOP 2.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - CM 2.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Trailer 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Preview 05.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OAD 3.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - SP 1.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Extra 1.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Bonus 2.mkv	unnumbered	Lantern Quay	2015	0	0	0
+# Glued to the number, with a version suffix, in any case, with dots between
+# the words, and in the specials' folder, where OVA 1 would join Special 1.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - SP02.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Ncop2v2.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] lantern quay - ncop 2.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] LANTERN QUAY - NCED 2.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - oVa 3.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/lantern.quay.ova.02.1080p.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Specials/Lantern Quay - OVA 1.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Specials/Lantern Quay - Trailer 1.mkv	extra	Lantern Quay	2015	-	-	-
+# After the season's own title or number, with a dash before the number, with
+# Episode between, or with no number: the word after the title or the dash.
+episode	Lantern Quay (2015)/Season 02/[Grp] Lantern Quay 2 - NCOP 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 02/[Grp] Lantern Quay 2 - NCOP.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 02/[Grp] Lantern Quay S2 - NCED [1080p].mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 02/[Grp] Lantern Quay 2nd Season - NCED 01.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/[Grp] Lantern Quay OVA - 02 [1080p].mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay - OVA Episode 2.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay - The Movie 2 - Tide Runner.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay Movie - Tide Runner.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - NCOP [1080p].mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - NCOP - Lantern Song.mkv	extra	Lantern Quay	2015	-	-	-
+# A name that does not begin with the series' title: the word begins the name
+# or follows a dash. Otherwise it may end the file's own title: a guess.
+episode	Lantern Quay (2015)/Season 01/NCOP1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/NCED 02.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Quay of Lanterns - NCOP 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Quay of Lanterns - OVA 2.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/Quay of Lanterns OVA 2.mkv	guess	Lantern Quay	2015	1	2	0
+# The word after the episode's number or after a token is not read, nor one in
+# brackets, where a group's name or a tag can be any word. (OVA) is a shape the
+# rule does not catch.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 - The Movie 2.mkv	anchored	Lantern Quay	2015	1	5	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 - Preview.mkv	anchored	Lantern Quay	2015	1	5	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 [NCOP].mkv	anchored	Lantern Quay	2015	1	5	0
+episode	Lantern Quay (2015)/Season 01/[PV] Lantern Quay - 05.mkv	anchored	Lantern Quay	2015	1	5	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay (OVA) - 01.mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/Season 01/Lantern Quay - S01E05 - Preview.mkv	explicit	Lantern Quay	2015	1	5	0
+# The word as part of a title: the series' own, which step 3 cuts first, or a
+# file's own title before a dash; and a word that more words follow.
+episode	Special Orchard (2019)/Season 01/Special Orchard - 03.mkv	anchored	Special Orchard	2019	1	3	0
+episode	Special Orchard (2019)/Season 01/[Grp] Special Orchard 03 [1080p].mkv	anchored	Special Orchard	2019	1	3	0
+episode	Special Orchard (2019)/Season 01/Special Orchard - SP 1.mkv	unnumbered	Special Orchard	2019	0	0	0
+episode	Paper Comets Movie (2015)/Season 01/Paper Comets Movie - 03.mkv	anchored	Paper Comets Movie	2015	1	3	0
+episode	Copper Preview (2014)/Season 01/Copper Preview - 03.mkv	anchored	Copper Preview	2014	1	3	0
+episode	Harbor Lantern (2021)/Season 01/Lantern Movie - 03.mkv	dash	Harbor Lantern	2021	1	3	0
+episode	Harbor Lantern (2021)/Season 01/Sneak Preview 03.mkv	guess	Harbor Lantern	2021	1	3	0
+episode	Copper Tower (2007)/Season 01/Copper Tower - Special Lanterns.mkv	unnumbered	Copper Tower	2007	1	0	0
+film	Special Orchard (1999)/Special Orchard (1999).mkv	explicit	Special Orchard	1999	-	-	-
+film	Lantern Movie (2003)/Lantern Movie (2003).mkv	explicit	Lantern Movie	2003	-	-	-
+# Dates give no number, in the forms 2024-05-17, 2024.05.17, 2024_05_17 and
+# 2024 05 17, with or without the series' title, and with the series' year.
+episode	Lantern Quay (2015)/Season 01/Lantern Quay - 2024.05.17.mkv	unnumbered	Lantern Quay	2015	1	0	0
+episode	Lantern Quay (2015)/Season 01/Lantern Quay 2024_05_17.mkv	unnumbered	Lantern Quay	2015	1	0	0
+episode	Lantern Quay (2015)/Season 01/Lantern Quay 2024 05 17.mkv	unnumbered	Lantern Quay	2015	1	0	0
+episode	Lantern Quay (2015)/Lantern Quay 2015-05-17.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/News of the Quay - 2024-05-17.mkv	unnumbered	Lantern Quay	2015	1	0	0
+episode	Daily Notes (2019)/Season 2019/Daily Notes - 2019-05-17.mkv	unnumbered	Daily Notes	2019	2019	0	0
+episode	Lantern Quay (2015)/Season 01/Lantern Quay - 05 - 2024-05-17.mkv	anchored	Lantern Quay	2015	1	5	0
+# A year alone after the title is a year, not an episode: the series' own, or
+# another. With a number after the dash, the series' year is passed over, and
+# another year is a number that differs from it.
+episode	Salt Road (2010)/Salt Road 2010.mkv	unnumbered	Salt Road	2010	0	0	0
+episode	Lantern Quay (2015)/Season 01/Lantern Quay - 2024.mkv	unnumbered	Lantern Quay	2015	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Lantern of the Harbor - 2023.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Salt Road (2010)/Salt Road 2010 - 07.mkv	anchored	Salt Road	2010	1	7	0
+episode	Lantern Quay (2015)/Lantern Quay 2024 - 07.mkv	guess	Lantern Quay	2015	1	7	0
+# Release shapes of the same series that are episodes, as before.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 01v2 [1080p][ABCD1234].mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 12 (BD 1080p) [ABCD1234].mkv	anchored	Lantern Quay	2015	1	12	0
+episode	Lantern Quay (2015)/Season 01/[Grp]_Lantern_Quay_-_03_[720p].mkv	anchored	Lantern Quay	2015	1	3	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 - The Kite Festival [1080p].mkv	anchored	Lantern Quay	2015	1	5	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 END [1080p].mkv	anchored	Lantern Quay	2015	1	5	0
+episode	Lantern Quay (2015)/Season 02/[Grp] Lantern Quay S2 - 05 [1080p].mkv	anchored	Lantern Quay	2015	2	5	0
+episode	Lantern Quay (2015)/Season 02/[Grp] Lantern Quay 2nd Season - 05 [1080p].mkv	anchored	Lantern Quay	2015	2	5	0
 # Episodes without a number (D51): in a series' folder, a name with no number or only a decimal.
 episode	Quiet Station (2012)/Season 00/[Grp] Quiet Station S1 - S02.mkv	unnumbered	Quiet Station	2012	0	0	0
 episode	Copper Tower (2007)/Season 01/[Grp]Copper Tower_-_08.5_(1080p).mkv	unnumbered	Copper Tower	2007	1	0	0

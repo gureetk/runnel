@@ -49,7 +49,14 @@ func TestNames(t *testing.T) {
 			}
 		case "episode":
 			got := ParseEpisode(rel)
-			bad := got.Class != class || got.SeriesTitle != title || got.SeriesYear != year
+			// "extra" is a file that a word in its name makes an extra:
+			// class none, marked as an extra.
+			bad := got.SeriesTitle != title || got.SeriesYear != year || got.Extra != (class == "extra")
+			if class == "extra" {
+				bad = bad || got.Class != None
+			} else {
+				bad = bad || got.Class != class
+			}
 			if s, ok := num(c[5]); ok && got.Season != s {
 				bad = true
 			}
@@ -60,8 +67,8 @@ func TestNames(t *testing.T) {
 				bad = true
 			}
 			if bad {
-				t.Errorf("line %d: %s\n got %s %q %d S%d E%d-%d\nwant %s %q %s S%s E%s-%s",
-					line, rel, got.Class, got.SeriesTitle, got.SeriesYear, got.Season, got.Episode, got.EpisodeEnd,
+				t.Errorf("line %d: %s\n got %s (extra %v) %q %d S%d E%d-%d\nwant %s %q %s S%s E%s-%s",
+					line, rel, got.Class, got.Extra, got.SeriesTitle, got.SeriesYear, got.Season, got.Episode, got.EpisodeEnd,
 					class, title, c[4], c[5], c[6], c[7])
 			}
 		default:
@@ -98,6 +105,13 @@ func TestNotes(t *testing.T) {
 		"Harbor Lantern (2021)/Harbor Lantern - 05.mkv":                         "",
 		"Harbor Lantern (2021)/Specials/Harbor Lantern - 05.mkv":                "",
 		"Winter Kitchen (2019)/Season 02/[Grp] Winter Kitchen 2 - 05.mkv":       "",
+		// Words that say a file is not an episode, a date and a year.
+		"Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OVA 2.mkv":   `the word "OVA": a special without a number, among the specials`,
+		"Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - NCOP1.mkv":   `the word "NCOP": an extra of the series, which makes no item`,
+		"Lantern Quay (2015)/Extra Disc/[Grp] Lantern Quay - ncop 2.mkv": `in the folder "Extra Disc", which is not a season folder; the word "ncop": an extra of the series, which makes no item`,
+		"Lantern Quay (2015)/Season 01/Lantern Quay - 2024-05-17.mkv":    "a date, not an episode number: an episode without a number, after the season's numbered ones",
+		"Salt Road (2010)/Salt Road 2010.mkv":                            "a year, not an episode number: an episode without a number, after the season's numbered ones",
+		"Special Orchard (2019)/Season 01/Special Orchard - SP 1.mkv":    `the word "SP": a special without a number, among the specials`,
 	} {
 		if got := ParseEpisode(rel).Note; got != want {
 			t.Errorf("%s\n note %q\n want %q", rel, got, want)
@@ -255,6 +269,15 @@ func TestLeadingNumbers(t *testing.T) {
 			"Paper Comets (2005)/Season 02/001 - The Kite Returns.mkv",
 			"Paper Comets (2005)/Season 03/Paper Comets 4.mkv",
 		}, []want{{Anchored, 1}, {Anchored, 1}, {Anchored, 4}}},
+		{"an extra told by a word in its name is not one of the folder's videos", []string{
+			"Paper Comets (2005)/Season 01/001 - The Kite.mkv",
+			"Paper Comets (2005)/Season 01/002 - The Lost Lantern.mkv",
+			"Paper Comets (2005)/Season 01/NCOP1.mkv",
+		}, []want{{Anchored, 1}, {Anchored, 2}, {None, 0}}},
+		{"a special is one, and keeps what its name gives", []string{
+			"Paper Comets (2005)/Season 01/001 - The Kite.mkv",
+			"Paper Comets (2005)/Season 01/OVA 2.mkv",
+		}, []want{{Guess, 1}, {Unnumbered, 0}}},
 		{"no dash after the number: as before", []string{
 			"Paper Comets (2005)/Season 01/001 The Kite.mkv",
 			"Paper Comets (2005)/Season 01/002 The Lost Lantern.mkv",
@@ -293,6 +316,12 @@ func TestUnnumbered(t *testing.T) {
 		{"Copper Tower (2007)/Copper Tower - Behind the Lighthouse.mkv", 0, 0, "Copper Tower - Behind the Lighthouse"},
 		{"Copper Tower (2007)/Copper Tower - 08.5.mkv", 1, 8.5, "Copper Tower - 08.5"},
 		{"Copper Tower (2007)/Season 03/[Grp].mkv", 3, 0, "[Grp]"},
+		// A special, told by a word in its name, is among the specials,
+		// whatever its folder; a date or a year gives no number.
+		{"Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OVA 2 [1080p].mkv", 0, 0, "Lantern Quay - OVA 2"},
+		{"Lantern Quay (2015)/Season 02/[Grp]_Lantern_Quay_-_Recap_1.mkv", 0, 0, "Lantern Quay - Recap 1"},
+		{"Lantern Quay (2015)/Lantern Quay - 2024.05.17.mkv", 0, 0, "Lantern Quay - 2024.05.17"},
+		{"Lantern Quay (2015)/Season 01/Lantern Quay - 2024.mkv", 1, 0, "Lantern Quay - 2024"},
 	}
 	for _, c := range cases {
 		e := ParseEpisode(c.rel)
