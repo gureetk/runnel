@@ -144,7 +144,7 @@
   <div class="banner">
     <Banner kind="info">
       Runnel {update.newest} is out; this server runs {update.current}.
-      <a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new</a>. <HowToUpdate install={update.install} />
+      <a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new</a>. <HowToUpdate install={update.install} current={update.current} />
     </Banner>
   </div>
 {/if}

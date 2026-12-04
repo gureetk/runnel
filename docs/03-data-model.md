@@ -666,7 +666,7 @@ ALTER TABLE libraries ADD COLUMN held TEXT;  -- JSON: the build that is held for
 
 - State hangs on items, never on files, so replacing a file with a better copy keeps the position. `file_id` is the file the position was saved from: its version, and for an item in parts the part that was playing.
 - `played = 1` sets `position_ms = 0`, and a position that is kept sets `played = 0`. The play count stays either way. The thresholds that turn progress into `played` are in `04-api.md`, section 7.6.
-- Only films and episodes have rows. A series' and a season's `unplayed` counts are the user's and are counted when asked for, so a row changes nothing on any item, and no item's `updated_seq` moves for it.
+- Only films, episodes and home videos have rows (`04-api.md`, section 7.6). A series' and a season's `unplayed` counts are the user's and are counted when asked for, so a row changes nothing on any item, and no item's `updated_seq` moves for it.
 - Every row written is stamped like any other (section 5). Marking a series played writes a row for each of its episodes, so it can take several sequence values.
 
 **My list**
@@ -853,9 +853,11 @@ LIMIT :limit;
 SELECT e.id, e.episode_number, e.episode_number_end, e.absolute_number, e.title, e.runtime_ms,
        COALESCE(s.position_ms, 0) AS position_ms, COALESCE(s.played, 0) AS played
 FROM items e LEFT JOIN user_state s ON s.item_id = e.id AND s.user_id = :user
-WHERE e.parent_id = :season
-ORDER BY e.episode_number;
+WHERE e.parent_id = :season AND e.type = 'episode'
+ORDER BY COALESCE(e.episode_number, e.episode_order, 1e9), COALESCE(e.absolute_number, 0), e.sort_title, e.id;
 ```
+
+An episode without a number (D51) comes after the numbered ones, or right after the whole number its decimal follows (section 4).
 
 **Unplayed count of a series:**
 
@@ -963,10 +965,12 @@ WHERE e.library_id = :library AND e.type = 'episode' AND e.season_number > 0
 ```sql
 SELECT i.id, i.type, i.title, i.year
 FROM items_fts f JOIN items i ON i.id = f.rowid
-WHERE items_fts MATCH :q AND i.type IN ('movie','series')
-ORDER BY rank
+WHERE items_fts MATCH :q AND i.type IN (:types)  -- the call's `types`: 'movie','series','video' unless it names others
+ORDER BY rank, i.sort_title, i.id
 LIMIT :limit;
 ```
+
+A query of one or two characters does not use the index: it matches the start of `title` or `sort_title` with `LIKE`, and orders by `sort_title` (`04-api.md`, section 4.5).
 
 **What changed since a sequence**: one read for each kind of row. `series_prefs` and `libraries` are read the same way.
 

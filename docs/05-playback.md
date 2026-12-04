@@ -262,7 +262,7 @@ For an mpv-based client, which every Runnel app is.
 | `demuxer-readahead-secs` | 10 or more | 3 to 5 | Rule 9. |
 | `rebase-start-time` | default | `no` | The stream keeps the file's timestamps. Without this mpv reports the position from zero. |
 | `demuxer-max-back-bytes` | default | 32 MiB or more | Lets short backward seeks stay inside the buffer. |
-| Duration | from the file | from `files[].duration_ms` | A piped Matroska stream carries no duration. |
+| Duration | from the file | from `files[].duration_ms` | A piped Matroska stream may carry the source's whole duration and may carry none (`04-api.md`, section 7.3), so it is never read from the stream. |
 | Second source | none | `audio-add <sidecar url>` and subtitles from the same file, when ready | Section 9. |
 | Decoding | hardware where the device has a decoder, software for what it has none for, where the device's setting allows that (D37) | hardware | When hardware decoding draws straight to the surface there is no software fallback, so a codec without a hardware decoder must be opened in software directly. |
 
