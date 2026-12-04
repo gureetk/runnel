@@ -161,3 +161,56 @@ func TestProbeBumpsItsItems(t *testing.T) {
 		t.Fatalf("item seq %d, sequence %d: the item of a probed file takes the next value", seq, now)
 	}
 }
+
+// TestProbeFactsReadBack: what the second version of the probe keeps is
+// stored and read back as it was: the start time, a video's rotation,
+// field order, transfer, Dolby Vision record and HDR10+, and a stream's
+// commentary, original and dub flags (docs/03-data-model.md, section 3).
+// A record with compatibility 0, as profile 5 has, keeps its 0.
+func TestProbeFactsReadBack(t *testing.T) {
+	d, _ := openTemp(t)
+	ctx := context.Background()
+	target := oneFile(t, d)
+	p := sampleProbe()
+	p.StartMS = -522
+	p.Streams[0].Rotation, p.Streams[0].FieldOrder = 270, "tb"
+	p.Streams[0].HDR, p.Streams[0].Transfer, p.Streams[0].HDR10Plus = "dv", "pq", true
+	p.Streams[0].DolbyVision = &model.DolbyVision{Profile: 5, Compat: 0}
+	p.Streams[1].Original = true
+	p.Streams = append(p.Streams, model.Stream{Index: 4, Kind: "audio", Codec: "opus", Lang: "eng", Comment: true, Dub: true, Channels: 2})
+	if saved, err := d.SaveProbe(ctx, target, p, "1000-00112233445566778899aabbccddeeff", 2, 5000); err != nil || !saved {
+		t.Fatalf("saved %v, %v", saved, err)
+	}
+	f, err := d.FileDetailOf(ctx, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f.StartMS != -522 || len(f.Streams) != 5 {
+		t.Fatalf("start %d ms, %d streams", f.StartMS, len(f.Streams))
+	}
+	v := f.Streams[0]
+	if v.Rotation != 270 || v.FieldOrder != "tb" || v.HDR != "dv" || v.Transfer != "pq" || !v.HDR10Plus ||
+		v.DolbyVision == nil || *v.DolbyVision != (model.DolbyVision{Profile: 5, Compat: 0}) || v.Comment || v.Original || v.Dub {
+		t.Errorf("video %+v, dolby vision %+v", v, v.DolbyVision)
+	}
+	if a := f.Streams[1]; !a.Original || a.Comment || a.Dub || a.DolbyVision != nil || a.Rotation != 0 || a.FieldOrder != "" {
+		t.Errorf("first audio %+v", a)
+	}
+	if a := f.Streams[4]; !a.Comment || !a.Dub || a.Original {
+		t.Errorf("second audio %+v", a)
+	}
+
+	// A file probed again without them loses them: nothing is left over.
+	if saved, err := d.SaveProbe(ctx, target, sampleProbe(), "1000-00112233445566778899aabbccddeeff", 2, 6000); err != nil || !saved {
+		t.Fatalf("saved %v, %v", saved, err)
+	}
+	f, _ = d.FileDetailOf(ctx, 1)
+	if v := f.Streams[0]; f.StartMS != 0 || v.Rotation != 0 || v.FieldOrder != "" || v.Transfer != "" || v.DolbyVision != nil || v.HDR10Plus {
+		t.Errorf("after a probe without them: start %d, video %+v", f.StartMS, v)
+	}
+	var start sql.NullInt64
+	d.r.QueryRowContext(ctx, `SELECT start_ms FROM files WHERE id = 1`).Scan(&start)
+	if start.Valid {
+		t.Errorf("start_ms %v, want NULL", start)
+	}
+}

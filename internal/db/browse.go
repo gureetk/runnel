@@ -390,6 +390,7 @@ type FileDetail struct {
 	DurationMS       int64
 	BitRate          int64
 	AttachmentsBytes int64
+	StartMS          int64 // the container's start time; 0 when 0 or not known
 	Streams          []model.Stream
 	Chapters         []model.Chapter
 	Tracks           []ExternalTrack // files beside it
@@ -438,7 +439,7 @@ func (d *DB) FileDetailOf(ctx context.Context, fileID int64) (FileDetail, error)
 
 // fileColumns reads a FileDetail, from files f, roots r and item_files l.
 const fileColumns = `f.id, l.label, COALESCE(l.part, 0), f.missing_since IS NULL AND r.available = 1, f.container, f.size,
-  f.duration_ms, f.bit_rate, f.attachments_bytes`
+  f.duration_ms, f.bit_rate, f.attachments_bytes, COALESCE(f.start_ms, 0)`
 
 // fileDetails runs a query of fileColumns and reads each file's streams
 // and chapters.
@@ -452,7 +453,7 @@ func (d *DB) fileDetails(ctx context.Context, query string, args ...any) ([]File
 		var f FileDetail
 		var label, container sql.NullString
 		var duration, bitRate sql.NullInt64
-		if err := rows.Scan(&f.ID, &label, &f.Part, &f.Available, &container, &f.Size, &duration, &bitRate, &f.AttachmentsBytes); err != nil {
+		if err := rows.Scan(&f.ID, &label, &f.Part, &f.Available, &container, &f.Size, &duration, &bitRate, &f.AttachmentsBytes, &f.StartMS); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -505,8 +506,9 @@ func compareLabels(a, b string) int {
 
 func (d *DB) streams(ctx context.Context, fileID int64) ([]model.Stream, error) {
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT idx, kind, codec, profile, lang, title, is_default, is_forced, is_hearing_impaired,
+		`SELECT idx, kind, codec, profile, lang, title, is_default, is_forced, is_hearing_impaired, is_comment, is_original, is_dub,
 		   width, height, pix_fmt, bit_depth, level, fps_num, fps_den, hdr,
+		   COALESCE(rotation, 0), COALESCE(field_order, ''), COALESCE(transfer, ''), dv_profile, dv_compat, hdr10plus,
 		   channels, channel_layout, sample_rate, bit_rate, filename, mime, size
 		 FROM streams WHERE file_id = ? ORDER BY idx`, fileID)
 	if err != nil {
@@ -517,11 +519,16 @@ func (d *DB) streams(ctx context.Context, fileID int64) ([]model.Stream, error) 
 	for rows.Next() {
 		var s model.Stream
 		var codec, profile, lang, title, pix, hdr, layout, filename, mime sql.NullString
-		var width, height, depth, level, fpsNum, fpsDen, channels, rate, bitRate, size sql.NullInt64
+		var width, height, depth, level, fpsNum, fpsDen, dvProfile, dvCompat, channels, rate, bitRate, size sql.NullInt64
 		if err := rows.Scan(&s.Index, &s.Kind, &codec, &profile, &lang, &title, &s.Default, &s.Forced, &s.HearingImpaired,
+			&s.Comment, &s.Original, &s.Dub,
 			&width, &height, &pix, &depth, &level, &fpsNum, &fpsDen, &hdr,
+			&s.Rotation, &s.FieldOrder, &s.Transfer, &dvProfile, &dvCompat, &s.HDR10Plus,
 			&channels, &layout, &rate, &bitRate, &filename, &mime, &size); err != nil {
 			return nil, err
+		}
+		if dvProfile.Valid {
+			s.DolbyVision = &model.DolbyVision{Profile: int(dvProfile.Int64), Compat: int(dvCompat.Int64)}
 		}
 		s.Codec, s.Profile, s.Lang, s.Title, s.PixFmt, s.HDR = codec.String, profile.String, lang.String, title.String, pix.String, hdr.String
 		s.ChannelLayout, s.Filename, s.MIME = layout.String, filename.String, mime.String
