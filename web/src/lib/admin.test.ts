@@ -162,11 +162,19 @@ test('playback and about as an admin reads them', async () => {
 test('a newer release in words', async () => {
   const { updateLine } = await import('./serveradmin.ts')
   const now = new Date(2026, 11, 3, 18, 0).getTime()
-  const u = { check: true, current: 'v0.4.0', newest: 'v0.5.0', newer: true, url: 'https://github.com/gureetk/runnel/releases/tag/v0.5.0', checked_at: now - 60_000, error: null }
+  const u = { check: true, current: 'v0.4.0', newest: 'v0.5.0', newer: true, url: 'https://github.com/gureetk/runnel/releases/tag/v0.5.0', checked_at: now - 60_000, error: null, install: 'service' as const }
   assert.equal(updateLine(u, now), 'v0.5.0 is out · checked today')
   assert.equal(updateLine({ ...u, newest: 'v0.4.0', newer: false }, now), 'Up to date · checked today')
   assert.equal(updateLine({ ...u, current: 'dev', newer: null }, now), 'This build is not a release. The newest is v0.5.0 · checked today')
   assert.equal(updateLine({ ...u, checked_at: null, newer: null, newest: null }, now), 'Not checked yet: the server asks GitHub five minutes after it starts.')
   assert.equal(updateLine({ ...u, checked_at: null, newer: null, newest: null, error: 'GitHub answered HTTP 500' }, now), 'Not checked yet: GitHub answered HTTP 500.')
   assert.equal(updateLine({ ...u, check: false }, now), 'The check for a newer release is off: RUNNEL_UPDATE_CHECK=off.')
+})
+
+test('how to update, as the server was installed', async () => {
+  const { howToUpdate, sentence } = await import('./serveradmin.ts')
+  assert.equal(sentence(howToUpdate('service')), 'To update, run deploy/install.sh again, as when Runnel was installed. The server never replaces itself.')
+  assert.equal(sentence(howToUpdate('container')), "To update, start the container again from the newer image: with Runnel's compose file, docker compose pull, then docker compose up -d. The server never replaces itself.")
+  assert.deepEqual(howToUpdate('container').flatMap((p) => ('code' in p ? [p.code] : [])), ['docker compose pull', 'docker compose up -d'])
+  assert.deepEqual(howToUpdate('service').flatMap((p) => ('code' in p ? [p.code] : [])), ['deploy/install.sh'])
 })

@@ -131,6 +131,27 @@ export function updateLine(u: UpdateState, now: number = Date.now()): string {
   return u.newest ? `This build is not a release. The newest is ${u.newest} · ${when}` : `This build is not a release · ${when}`
 }
 
-// HOW_TO_UPDATE is what an admin does to update (D46, D47): the server
-// never replaces itself.
-export const HOW_TO_UPDATE = 'To update, run deploy/install.sh again, as when Runnel was installed. The server never replaces itself.'
+// A part of a sentence: words, or a command, which is drawn whole.
+export type Part = { text: string } | { code: string }
+
+// howToUpdate is what an admin does to update, as the server was
+// installed (D46, D57): the server never replaces itself (D47).
+export function howToUpdate(install: UpdateState['install']): Part[] {
+  const never = { text: ' The server never replaces itself.' }
+  if (install === 'container') {
+    return [
+      { text: 'To update, start the container again from the newer image: with Runnel\'s compose file, ' },
+      { code: 'docker compose pull' },
+      { text: ', then ' },
+      { code: 'docker compose up -d' },
+      { text: '.' },
+      never,
+    ]
+  }
+  return [{ text: 'To update, run ' }, { code: 'deploy/install.sh' }, { text: ' again, as when Runnel was installed.' }, never]
+}
+
+// sentence is the parts as plain words.
+export function sentence(parts: Part[]): string {
+  return parts.map((p) => ('code' in p ? p.code : p.text)).join('')
+}
