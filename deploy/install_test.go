@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"io/fs"
 	"net"
 	"net/http"
@@ -30,15 +31,16 @@ import (
 	"time"
 )
 
-// TestInstall builds two releases, v0.4.0 and v0.4.1, serves them from a
-// stand-in for GitHub, and runs install.sh on a machine made in a folder:
+// TestInstall builds four releases, v0.4.0, v0.4.1 and two pre-releases of
+// v0.4.2, serves them from a stand-in for GitHub, and runs install.sh on a
+// machine made in a folder:
 // the paths it writes are under RUNNEL_INSTALL_ROOT, and stand-ins for
 // systemctl, useradd, userdel, getent, id, sudo and runuser
 // (testdata/bin) keep their state there. The stand-in for systemctl starts
 // the installed binary for real.
 func TestInstall(t *testing.T) {
 	if testing.Short() {
-		t.Skip("builds the binary twice")
+		t.Skip("builds the binary four times")
 	}
 	if runtime.GOARCH != "amd64" {
 		t.Skip("releases are built for x86_64 only, and the script refuses others")
@@ -49,6 +51,7 @@ func TestInstall(t *testing.T) {
 		}
 	}
 	gh := newGitHub(t)
+	source := newSource(t)
 
 	t.Run("a first install, then an update to the newest", func(t *testing.T) {
 		m := newMachine(t, gh)
@@ -158,21 +161,52 @@ func TestInstall(t *testing.T) {
 		m.nothingChanged(t, before)
 	})
 
-	t.Run("the render or video group missing", func(t *testing.T) {
+	t.Run("the groups the unit asks for", func(t *testing.T) {
+		// The unit asks for render and video. A group the machine lacks
+		// stops the service from starting, so the drop-in names the ones
+		// that are there, and only those.
+		for _, c := range []struct{ name, have, want string }{
+			{"both", "render\nvideo\n", "render video"},
+			{"only video", "video\n", "video"},
+			{"only render", "render\n", "render"},
+			{"neither", "", ""},
+		} {
+			t.Run(c.name, func(t *testing.T) {
+				m := newMachine(t, gh)
+				m.write(t, ".standin/groups", c.have)
+				m.ok()
+				if m.version() != "v0.4.1" {
+					t.Fatalf("the server did not start with the groups %q:\n%s", c.have, m.read(t, ".standin/log"))
+				}
+				if got := strings.TrimSpace(m.read(t, ".standin/supplementary")); got != c.want {
+					t.Errorf("the service started with the supplementary groups %q, want %q", got, c.want)
+				}
+				drop := m.read(t, "etc/systemd/system/runnel.service.d/install-groups.conf")
+				if c.name == "both" && drop != "" {
+					t.Errorf("install-groups.conf is written with both groups there:\n%s", drop)
+				}
+				if c.name != "both" && !strings.Contains(drop, "\n[Service]\nSupplementaryGroups=\n") {
+					t.Errorf("install-groups.conf does not reset the list first:\n%s", drop)
+				}
+				if c.want != "" && c.name != "both" && !strings.HasSuffix(drop, "\nSupplementaryGroups="+c.want+"\n") {
+					t.Errorf("install-groups.conf does not name %q last:\n%s", c.want, drop)
+				}
+				if c.want == "" && strings.Count(drop, "SupplementaryGroups=") != 1 {
+					t.Errorf("install-groups.conf names a group where there is none:\n%s", drop)
+				}
+			})
+		}
+		// A group that arrives later: the next run takes the drop-in away.
 		m := newMachine(t, gh)
 		m.write(t, ".standin/groups", "video\n")
 		m.ok()
-		if got := m.read(t, "etc/systemd/system/runnel.service.d/install-groups.conf"); !strings.Contains(got, "\nSupplementaryGroups=\n") {
-			t.Errorf("install-groups.conf:\n%s", got)
-		}
-		if m.version() != "v0.4.1" {
-			t.Fatal("the server did not start without the render group")
-		}
-		// With both groups there, the drop-in goes.
 		m.write(t, ".standin/groups", "render\nvideo\n")
 		m.ok()
 		if m.exists("etc/systemd/system/runnel.service.d/install-groups.conf") {
 			t.Error("install-groups.conf stays with both groups there")
+		}
+		if got := strings.TrimSpace(m.read(t, ".standin/supplementary")); got != "render video" {
+			t.Errorf("the service started with the supplementary groups %q, want render video", got)
 		}
 	})
 
@@ -276,16 +310,142 @@ func TestInstall(t *testing.T) {
 		}
 	})
 
+	t.Run("a source install without Node", func(t *testing.T) {
+		m := newMachine(t, gh)
+		m.fromSource(t, source, "node", "npm", "npx", "corepack")
+		out := m.ok("--source")
+		for _, want := range []string{
+			"Warning: Node and npm are not here, so this build has no web interface",
+			"Building Runnel " + source.tag + ".",
+			"Runnel " + source.tag + " is running.",
+		} {
+			if !strings.Contains(out, want) {
+				t.Errorf("the output has no %q:\n%s", want, out)
+			}
+		}
+		if m.version() != source.tag {
+			t.Fatalf("the server says %s, not %s", m.version(), source.tag)
+		}
+		m.wrote(t, source.tag)
+
+		// The placeholder the embed needs is kept, and the clone is not
+		// left changed.
+		cache := "home/.cache/runnel-src"
+		if !m.exists(cache + "/internal/web/dist/README.md") {
+			t.Error("the build deleted internal/web/dist/README.md")
+		}
+		if b, err := exec.Command("git", "-C", filepath.Join(m.root, cache), "status", "--porcelain").CombinedOutput(); err != nil || len(b) != 0 {
+			t.Errorf("the clone is left changed (%v):\n%s", err, b)
+		}
+		res, err := http.Get("http://" + m.addr + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if !strings.Contains(string(page), "built without its web interface") {
+			t.Errorf("the server's address does not say it has no web interface:\n%s", page)
+		}
+
+		// A web interface built into the clone earlier is not carried into
+		// a build without Node: everything but the placeholder goes.
+		m.write(t, cache+"/internal/web/dist/index.json", "{}")
+		m.write(t, cache+"/internal/web/dist/assets/app.js", "")
+		m.ok("--source")
+		for _, p := range []string{"index.json", "assets"} {
+			if m.exists(cache + "/internal/web/dist/" + p) {
+				t.Errorf("a second build left internal/web/dist/%s", p)
+			}
+		}
+		if !m.exists(cache + "/internal/web/dist/README.md") {
+			t.Error("the second build deleted internal/web/dist/README.md")
+		}
+		if m.version() != source.tag {
+			t.Errorf("after the second build the server says %s", m.version())
+		}
+	})
+
+	t.Run("curl missing", func(t *testing.T) {
+		// The script asks the new server with curl whether it started, so
+		// both ways need it, and it must say so before anything is done:
+		// not after a build, with "did not start" for a server that is
+		// healthy.
+		for _, args := range [][]string{{"--source"}, nil} {
+			m := newMachine(t, gh)
+			m.fromSource(t, source, "curl")
+			before := m.everything()
+			m.fails("curl is needed", args...)
+			m.nothingChanged(t, before)
+		}
+	})
+
 	t.Run("the newest release", func(t *testing.T) {
+		// Lists with none of their files: what the script chose is what
+		// its download then fails to find. A plain run takes the newest
+		// full release, and a pre-release only while there is no full one;
+		// --pre takes the newest of all.
 		m := newMachine(t, gh)
 		for _, c := range newestCases() {
 			m.env = append(m.env, "RUNNEL_RELEASES="+gh.URL+"/lists/"+url.PathEscape(c.name))
-			if c.want == "" {
-				m.fails("found no release of Runnel")
-				continue
+			for _, mode := range []struct {
+				args []string
+				want string
+			}{{nil, c.want}, {[]string{"--pre"}, c.wantPre}} {
+				if mode.want == "" {
+					m.fails("found no release of Runnel", mode.args...)
+					continue
+				}
+				m.fails(fmt.Sprintf("could not download runnel-linux-amd64 of %[1]s: is %[1]s a release?", mode.want), mode.args...)
 			}
-			m.fails(fmt.Sprintf("could not download runnel-linux-amd64 of %[1]s: is %[1]s a release?", c.want))
 		}
+	})
+
+	t.Run("a stable release by default, a pre-release when asked", func(t *testing.T) {
+		m := newMachine(t, gh)
+		m.env = append(m.env, "RUNNEL_RELEASES="+gh.URL+"/lists/"+url.PathEscape("published, a stable release and a newer pre-release"))
+		out := m.ok()
+		if !strings.Contains(out, "Downloading Runnel v0.4.1.") || m.version() != "v0.4.1" {
+			t.Fatalf("a plain install, with v0.4.1 and a newer pre-release published, took %s:\n%s", m.version(), out)
+		}
+		// A run with --pre takes the pre-release.
+		out = m.ok("--pre")
+		if !strings.Contains(out, "Runnel is updated from v0.4.1 to v0.4.2-rc.1, and running.") || m.version() != "v0.4.2-rc.1" {
+			t.Fatalf("--pre took %s:\n%s", m.version(), out)
+		}
+		// A plain run does not take a pre-release back to the older full
+		// release: the older server could not open a database the newer one
+		// migrated. It says what to do and changes nothing.
+		bin := m.read(t, "usr/local/bin/runnel")
+		m.fails("Runnel v0.4.2-rc.1 is installed, which is newer than v0.4.1, the newest full release. Nothing was changed. " +
+			"To follow pre-releases, run this with --pre; to go back to v0.4.1, run it with --tag v0.4.1.")
+		if m.read(t, "usr/local/bin/runnel") != bin || m.version() != "v0.4.2-rc.1" {
+			t.Error("a plain run changed the installed pre-release")
+		}
+		// Going back is a choice that --tag makes.
+		m.ok("--tag", "v0.4.1")
+		if m.version() != "v0.4.1" {
+			t.Errorf("--tag v0.4.1 left %s", m.version())
+		}
+
+		// With nothing but pre-releases published, a plain run takes the
+		// newest of them.
+		m = newMachine(t, gh)
+		m.env = append(m.env, "RUNNEL_RELEASES="+gh.URL+"/lists/"+url.PathEscape("published, only pre-releases"))
+		if out = m.ok(); !strings.Contains(out, "Downloading Runnel v0.4.2-rc.2.") || m.version() != "v0.4.2-rc.2" {
+			t.Errorf("a plain install with only pre-releases published took %s:\n%s", m.version(), out)
+		}
+		// And on that, a plain run keeps it: it is the newest there is.
+		if out = m.ok(); !strings.Contains(out, "Runnel v0.4.2-rc.2 is running.") {
+			t.Errorf("a second plain run:\n%s", out)
+		}
+	})
+
+	t.Run("--pre with --tag or --source", func(t *testing.T) {
+		m := newMachine(t, gh)
+		before := m.everything()
+		m.fails("--pre and --tag do not go together", "--pre", "--tag", "v0.4.0")
+		m.fails("--pre and --source do not go together", "--source", "--pre")
+		m.nothingChanged(t, before)
 	})
 }
 
@@ -299,38 +459,47 @@ type release struct {
 	Tag        string `json:"tag_name"`
 }
 
+// newestCase is a list of releases with none of their files, the tag a
+// plain run of the script must choose from it, and the tag --pre must.
+type newestCase struct {
+	name          string
+	list          []release
+	want, wantPre string
+}
+
 // newestCases are lists of releases with none of their files, and the tag
 // the script must choose from each: the download of that tag's files is
-// then what fails.
-func newestCases() []struct {
-	name string
-	list []release
-	want string
-} {
-	type c = struct {
-		name string
-		list []release
-		want string
-	}
+// then what fails. A plain run takes the newest full release, and the
+// newest pre-release only while no full release is published; --pre takes
+// the newest of all.
+func newestCases() []newestCase {
 	// SemVer's own example of precedence (semver.org, 2.0.0, item 11), as
 	// tags; each case is a part of it, in an order of its own.
 	chain := []string{"v1.0.0-alpha", "v1.0.0-alpha.1", "v1.0.0-alpha.beta", "v1.0.0-beta", "v1.0.0-beta.2", "v1.0.0-beta.11", "v1.0.0-rc.1", "v1.0.0"}
-	var cases []c
+	var cases []newestCase
 	for i := range chain {
 		var list []release
 		for _, tag := range append(slices.Clone(chain[i/2:i+1]), chain[:i/2]...) {
 			list = append(list, release{Tag: tag})
 		}
 		slices.Reverse(list[:len(list)/2])
-		cases = append(cases, c{fmt.Sprintf("chain-%d", i), list, chain[i]})
+		cases = append(cases, newestCase{fmt.Sprintf("chain-%d", i), list, chain[i], chain[i]})
 	}
 	return append(cases,
-		c{"numbers", []release{{Tag: "v0.9.0"}, {Tag: "v0.10.0"}, {Tag: "v0.10.0-rc.3"}}, "v0.10.0"},
-		c{"rc", []release{{Tag: "v0.5.0-rc.10"}, {Tag: "v0.4.1"}, {Tag: "v0.5.0-rc"}, {Tag: "v0.5.0-rc.2"}}, "v0.5.0-rc.10"},
-		c{"build", []release{{Tag: "v0.4.1+linux"}, {Tag: "v0.4.0"}}, "v0.4.1+linux"},
-		c{"draft", []release{{Tag: "v2.0.0", Draft: true}, {Tag: "v1.1.0", Draft: true}, {Tag: "v1.0.0"}, {Tag: "nightly"}, {Tag: "1.5.0"}}, "v1.0.0"},
-		c{"none", nil, ""},
-		c{"only drafts", []release{{Tag: "v1.0.0", Draft: true}}, ""},
+		newestCase{"numbers", []release{{Tag: "v0.9.0"}, {Tag: "v0.10.0"}, {Tag: "v0.10.0-rc.3"}}, "v0.10.0", "v0.10.0"},
+		newestCase{"rc", []release{{Tag: "v0.7.0-rc.10"}, {Tag: "v0.6.1"}, {Tag: "v0.7.0-rc"}, {Tag: "v0.7.0-rc.2"}}, "v0.6.1", "v0.7.0-rc.10"},
+		newestCase{"build", []release{{Tag: "v0.4.1+linux"}, {Tag: "v0.4.0"}}, "v0.4.1+linux", "v0.4.1+linux"},
+		// A hyphen in build metadata does not make a pre-release.
+		newestCase{"build with a hyphen", []release{{Tag: "v0.6.1+build-7"}, {Tag: "v0.6.2-rc.1"}, {Tag: "v0.6.0"}}, "v0.6.1+build-7", "v0.6.2-rc.1"},
+		newestCase{"draft", []release{{Tag: "v2.0.0", Draft: true}, {Tag: "v1.1.0", Draft: true}, {Tag: "v1.0.0"}, {Tag: "nightly"}, {Tag: "1.5.0"}}, "v1.0.0", "v1.0.0"},
+		// GitHub's own mark counts as the tag's suffix does.
+		newestCase{"marked", []release{{Tag: "v1.0.0", Prerelease: true}, {Tag: "v0.9.0"}}, "v0.9.0", "v1.0.0"},
+		newestCase{"only marked", []release{{Tag: "v1.0.0", Prerelease: true}}, "v1.0.0", "v1.0.0"},
+		newestCase{"a stable release and a newer pre-release", []release{{Tag: "v0.6.0"}, {Tag: "v0.6.1"}, {Tag: "v0.7.0-rc.1", Prerelease: true}}, "v0.6.1", "v0.7.0-rc.1"},
+		newestCase{"only pre-releases", []release{{Tag: "v0.7.0-rc.1", Prerelease: true}, {Tag: "v0.7.0-rc.2", Prerelease: true}, {Tag: "v0.6.9-rc.3", Prerelease: true}}, "v0.7.0-rc.2", "v0.7.0-rc.2"},
+		newestCase{"a pre-release and a draft", []release{{Tag: "v0.5.0", Draft: true}, {Tag: "v0.5.0-rc.1"}}, "v0.5.0-rc.1", "v0.5.0-rc.1"},
+		newestCase{"none", nil, "", ""},
+		newestCase{"only drafts", []release{{Tag: "v1.0.0", Draft: true}}, "", ""},
 	)
 }
 
@@ -349,8 +518,9 @@ func newGitHub(t *testing.T) *gitHub {
 	}
 	builds := t.TempDir()
 	var wg sync.WaitGroup
-	errs := make([]error, 2)
-	for i, tag := range []string{"v0.4.0", "v0.4.1"} {
+	tags := []string{"v0.4.0", "v0.4.1", "v0.4.2-rc.1", "v0.4.2-rc.2"}
+	errs := make([]error, len(tags))
+	for i, tag := range tags {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -376,8 +546,9 @@ func newGitHub(t *testing.T) *gitHub {
 		gh.files["/download/"+tag+"/runnel.service"] = unit
 		gh.files["/download/"+tag+"/SHA256SUMS"] = []byte(sums)
 	}
-	serve("v0.4.0", "v0.4.0", false)
-	serve("v0.4.1", "v0.4.1", false)
+	for _, tag := range tags {
+		serve(tag, tag, false)
+	}
 	serve("v0.3.9", "v0.4.0", true)
 	gh.lists["releases"] = []release{
 		{Tag: "v0.4.0", Body: `Notes that quote JSON: "tag_name":"v9.0.0", "draft":false.`},
@@ -387,6 +558,9 @@ func newGitHub(t *testing.T) *gitHub {
 		{Tag: "v0.3.9"},
 		{Tag: "nightly"},
 	}
+	// Lists whose releases can be installed.
+	gh.lists["published, a stable release and a newer pre-release"] = []release{{Tag: "v0.4.0"}, {Tag: "v0.4.1"}, {Tag: "v0.4.2-rc.1", Prerelease: true}}
+	gh.lists["published, only pre-releases"] = []release{{Tag: "v0.4.2-rc.1", Prerelease: true}, {Tag: "v0.4.2-rc.2", Prerelease: true}}
 	for _, c := range newestCases() {
 		gh.lists[c.name] = c.list
 	}
@@ -481,6 +655,108 @@ func newMachine(t *testing.T, gh *gitHub) *machine {
 		}
 	})
 	return m
+}
+
+// source is a repository to build from.
+type source struct {
+	dir string // its address, as RUNNEL_SOURCE takes it
+	tag string // the version a build of it says
+}
+
+// newSource makes a repository of the working tree as it is, one commit
+// with a tag, to stand where GitHub's does for --source: tracked files and
+// those not ignored, so a web interface built in the working tree is left
+// out, as in a clone. It is empty when the tools are not there.
+func newSource(t *testing.T) source {
+	for _, tool := range []string{"git", "go", "cc"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return source{}
+		}
+	}
+	top, err := filepath.Abs("..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := exec.Command("git", "-C", top, "ls-files", "-co", "--exclude-standard", "-z").Output()
+	if err != nil {
+		return source{}
+	}
+	dir := t.TempDir()
+	for _, name := range strings.Split(strings.TrimRight(string(list), "\x00"), "\x00") {
+		b, err := os.ReadFile(filepath.Join(top, name))
+		if err != nil {
+			continue // listed, and deleted in the working tree
+		}
+		to := filepath.Join(dir, name)
+		if err := os.MkdirAll(filepath.Dir(to), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		info, err := os.Stat(filepath.Join(top, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(to, b, info.Mode().Perm()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"init", "-q", "-b", "main"},
+		{"add", "-A"},
+		{"-c", "user.name=test", "-c", "user.email=test@example.invalid", "commit", "-q", "-m", "the tree as it is"},
+		{"tag", "v0.5.0-src"},
+	} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		if b, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, b)
+		}
+	}
+	return source{dir, "v0.5.0-src"}
+}
+
+// fromSource makes the machine one that builds from src and has none of the
+// programs named. Its PATH is the test's own, with a folder of links in the
+// place of each folder that holds one of them, leaving the others out. The
+// build keeps the test's caches, which HOME would otherwise leave behind,
+// and asks for no module.
+func (m *machine) fromSource(t *testing.T, src source, without ...string) {
+	t.Helper()
+	if src.dir == "" {
+		t.Skip("git, go and a C compiler are needed to build from source")
+	}
+	path := []string{m.bin}
+	for _, dir := range filepath.SplitList(os.Getenv("PATH")) {
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			continue
+		}
+		if !slices.ContainsFunc(entries, func(e os.DirEntry) bool { return slices.Contains(without, e.Name()) }) {
+			path = append(path, dir)
+			continue
+		}
+		links := t.TempDir()
+		for _, e := range entries {
+			if slices.Contains(without, e.Name()) {
+				continue
+			}
+			if err := os.Symlink(filepath.Join(dir, e.Name()), filepath.Join(links, e.Name())); err != nil {
+				t.Fatal(err)
+			}
+		}
+		path = append(path, links)
+	}
+	m.env = append(m.env,
+		"PATH="+strings.Join(path, string(os.PathListSeparator)),
+		"RUNNEL_SOURCE="+src.dir,
+		"GOPROXY=off",
+	)
+	for _, name := range []string{"GOCACHE", "GOMODCACHE", "GOPATH"} {
+		out, err := exec.Command("go", "env", name).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.env = append(m.env, name+"="+strings.TrimSpace(string(out)))
+	}
 }
 
 func (m *machine) command(name string, args ...string) *exec.Cmd {

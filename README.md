@@ -9,9 +9,13 @@ A lean, fast media server for a home library, built together with its own client
 
 ## Status
 
-Stages 1 to 4 of the roadmap are built: a server that indexes a library, probes its files and serves them by byte range, with everything a client needs for browsing, watch state and direct play, a one-time import of the watch history in Jellyfin, a piped transcode with its warm-up for players that cannot decode a file, and metadata and artwork from TMDB, with matching, a review list, collections, cast and crew, and libraries of mixed films and series and of home videos. Stage 5 is built too: a web interface served by the server itself, for setting up a new server, browsing the libraries and marking what was watched, each person's settings, and all of the administration; an install script for systemd; a container image; and a notice in the web interface when a newer release exists. The checks of all five stages pass in a development sandbox and are still to be run on real hardware. Builds for Linux on amd64, the install script and the image are attached to the [releases](https://github.com/gureetk/runnel/releases); a pre-release is a build for testing.
+Stages 1 to 4 of the roadmap are built: a server that indexes a library, probes its files and serves them by byte range, with everything a client needs for browsing, watch state and direct play, a one-time import of the watch history in Jellyfin, a piped transcode with its warm-up for players that cannot decode a file, and metadata and artwork from TMDB, with matching, a review list, collections, cast and crew, and libraries of mixed films and series and of home videos. Stage 5 is built too: a web interface served by the server itself, for setting up a new server, browsing the libraries and marking what was watched, each person's settings, and all of the administration; an install script for systemd; a container image; and a notice in the web interface when a newer release exists. The checks of all five stages pass in a development sandbox and are still to be run on real hardware.
 
-The design is in [`docs/`](docs/00-start-here.md). The [roadmap](docs/01-roadmap.md) lists the stages in which it gets built, and what each stage must prove before it is done.
+Next is a pass of fixes to the server, before the first app: what a rebuild of the library may remove, what an app's local copy can trust after a restore, backups, tokens, and what the server does when it is busy. The Android TV app starts once those are merged and the checks of the five stages have run on real hardware. The [roadmap](docs/01-roadmap.md) has the list in its section 7a.
+
+Builds for Linux on amd64 are attached to the [releases](https://github.com/gureetk/runnel/releases). Every release so far is a pre-release, which is a build for testing, and none is of stage 5's code yet. The install script and the container image are published with the next one, which waits for the first five of those fixes.
+
+The design is in [`docs/`](docs/00-start-here.md). The roadmap lists the stages in which it gets built, and what each stage must prove before it is done.
 
 ## Goals
 
