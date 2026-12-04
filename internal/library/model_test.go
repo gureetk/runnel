@@ -5,9 +5,12 @@ package library
 import (
 	"context"
 	"fmt"
+	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/gureetk/runnel/internal/db"
@@ -384,5 +387,65 @@ func TestEpisodesWithoutANumberKeepTheirIDs(t *testing.T) {
 	ten := episodeAt(eps, 1, 10)
 	if ten == nil || ten.ID != decimal.ID || ten.Title != "Episode 10" {
 		t.Fatalf("the renamed file's episode: %+v, want id %d", ten, decimal.ID)
+	}
+}
+
+// TestWordsThatSayNotAnEpisode builds a series whose folder holds, beside
+// its episodes, files that a word in their names says are not episodes
+// (docs/06-library-and-metadata.md, section 4.3): creditless openings and
+// endings, which are extras and make no item, and an OVA and a recap,
+// which are specials without a number. None of them joins the episode of
+// its number, and a date gives no number.
+func TestWordsThatSayNotAnEpisode(t *testing.T) {
+	e := newEnv(t, "shows")
+	e.put("Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 01 [1080p].mkv")
+	e.put("Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 02 [1080p].mkv")
+	e.put("Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - NCOP1 [1080p].mkv")
+	e.put("Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - NCED 01 [1080p].mkv")
+	e.put("Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OVA 2 [1080p].mkv")
+	e.put("Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Recap 1 [1080p].mkv")
+	e.put("Lantern Quay (2015)/Season 01/Lantern Quay - 2024-05-17.mkv")
+	e.scan()
+	series := byTitle(e.items(), "series", "Lantern Quay")
+	if series == nil {
+		t.Fatal("no series")
+	}
+	_, eps := children(e.items(), series.ID)
+	got := map[string]int{}
+	for _, ep := range eps {
+		got[fmt.Sprintf("S%d E%d %s", ep.Season, ep.Episode, ep.Title)] = len(ep.Files)
+	}
+	want := map[string]int{
+		"S1 E1 Episode 1": 1, "S1 E2 Episode 2": 1,
+		"S0 E0 Lantern Quay - OVA 2": 1, "S0 E0 Lantern Quay - Recap 1": 1,
+		"S1 E0 Lantern Quay - 2024-05-17": 1,
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("episodes and their files:\n got %v\nwant %v", got, want)
+	}
+
+	rows, err := Report(context.Background(), e.db, []model.Library{e.lib})
+	if err != nil {
+		t.Fatal(err)
+	}
+	classes := map[string]string{}
+	for _, r := range rows {
+		classes[path.Base(r.Path)] = r.Class
+		if strings.Contains(r.Note, "do not tell them apart") {
+			t.Errorf("%s: %q", r.Path, r.Note)
+		}
+	}
+	wantClasses := map[string]string{
+		"[Grp] Lantern Quay - 01 [1080p].mkv": parse.Anchored, "[Grp] Lantern Quay - 02 [1080p].mkv": parse.Anchored,
+		"[Grp] Lantern Quay - OVA 2 [1080p].mkv": parse.Unnumbered, "[Grp] Lantern Quay - Recap 1 [1080p].mkv": parse.Unnumbered,
+		"Lantern Quay - 2024-05-17.mkv": parse.Unnumbered,
+	}
+	if !maps.Equal(classes, wantClasses) {
+		t.Fatalf("the report, which leaves the extras out:\n got %v\nwant %v", classes, wantClasses)
+	}
+	before := e.seq()
+	e.scan()
+	if e.seq() != before {
+		t.Fatal("a build that found nothing changed took a sequence value")
 	}
 }
