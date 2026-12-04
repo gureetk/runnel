@@ -516,3 +516,21 @@ func TestNoWriterReachesAGoneItem(t *testing.T) {
 		t.Errorf("a gone film was stamped with its collection")
 	}
 }
+
+// TestAHeldRecordThatCannotBeRead: a library whose held record is not
+// what a build writes is a library with none, to the list of libraries
+// and to the next build.
+func TestAHeldRecordThatCannotBeRead(t *testing.T) {
+	ctx := context.Background()
+	d := goneFixture(t)
+	for _, raw := range []string{"not json", "{}", `{"since": 5}`, `[1, 2]`} {
+		exec(t, d, `UPDATE libraries SET held = ? WHERE id = 2`, raw)
+		if h, err := d.HeldOf(ctx, 2); err != nil || h != nil {
+			t.Errorf("the record %q reads as %+v (%v), want none", raw, h, err)
+		}
+		libs, err := d.AdminLibraries(ctx)
+		if err != nil || len(libs) != 3 || libs[1].Held != nil {
+			t.Errorf("the libraries with the record %q: %v (%v)", raw, libs, err)
+		}
+	}
+}

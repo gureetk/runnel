@@ -139,7 +139,9 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 	for _, e := range going {
 		t := b.titleOf(e)
 		if t == nil {
-			continue
+			// No build reads an episode without its series; if one did,
+			// the episode is counted all the same, under no folder.
+			t = e
 		}
 		folders[HeldFolder{Root: t.rootID, Top: Top(t.key)}]++
 		x := examples[t.id]
@@ -236,13 +238,17 @@ func (b *builder) readHeld() (*Held, error) {
 	return parseHeld(raw)
 }
 
+// parseHeld reads a library's held build. A record that cannot be read
+// is no record: it is an admin's notice, and neither a build nor the
+// list of libraries may fail for it. The next build that is held writes
+// it anew.
 func parseHeld(raw sql.NullString) (*Held, error) {
 	if !raw.Valid || raw.String == "" {
 		return nil, nil
 	}
 	var h Held
-	if err := json.Unmarshal([]byte(raw.String), &h); err != nil {
-		return nil, fmt.Errorf("the held build on the library's row: %w", err)
+	if err := json.Unmarshal([]byte(raw.String), &h); err != nil || len(h.Folders) == 0 {
+		return nil, nil
 	}
 	return &h, nil
 }
