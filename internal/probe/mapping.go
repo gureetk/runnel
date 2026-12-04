@@ -17,6 +17,7 @@ import (
 type output struct {
 	Format *struct {
 		FormatName flex              `json:"format_name"`
+		StartTime  flex              `json:"start_time"`
 		Duration   flex              `json:"duration"`
 		BitRate    flex              `json:"bit_rate"`
 		Tags       map[string]string `json:"tags"`
@@ -34,6 +35,7 @@ type stream struct {
 	Width         flex              `json:"width"`
 	Height        flex              `json:"height"`
 	PixFmt        flex              `json:"pix_fmt"`
+	FieldOrder    flex              `json:"field_order"`
 	AvgFrameRate  flex              `json:"avg_frame_rate"`
 	ColorTransfer flex              `json:"color_transfer"`
 	Channels      flex              `json:"channels"`
@@ -43,9 +45,20 @@ type stream struct {
 	ExtradataSize flex              `json:"extradata_size"`
 	Disposition   map[string]flex   `json:"disposition"`
 	Tags          map[string]string `json:"tags"`
-	SideData      []struct {
-		Type flex `json:"side_data_type"`
-	} `json:"side_data_list"`
+	SideData      []sideData        `json:"side_data_list"`
+}
+
+// sideData is one entry of a stream's side_data_list. Which fields are
+// there depends on its type.
+type sideData struct {
+	Type flex `json:"side_data_type"`
+	// A display matrix: the matrix as ffprobe prints it, nine numbers in
+	// three rows, and the angle it turns the picture counter-clockwise.
+	DisplayMatrix string `json:"displaymatrix"`
+	Rotation      flex   `json:"rotation"`
+	// A Dolby Vision configuration record.
+	DVProfile flex `json:"dv_profile"`
+	DVCompat  flex `json:"dv_bl_signal_compatibility_id"`
 }
 
 type chapter struct {
@@ -95,6 +108,16 @@ func (f flex) Int() (int64, bool) {
 func (f flex) Millis() (int64, bool) {
 	x, err := strconv.ParseFloat(string(f), 64)
 	if err != nil || math.IsNaN(x) || math.IsInf(x, 0) || x < 0 {
+		return 0, false
+	}
+	return int64(math.Round(x * 1000)), true
+}
+
+// SignedMillis reads seconds as milliseconds, below zero too: a start
+// time may be.
+func (f flex) SignedMillis() (int64, bool) {
+	x, err := strconv.ParseFloat(string(f), 64)
+	if err != nil || math.IsNaN(x) || math.IsInf(x, 0) {
 		return 0, false
 	}
 	return int64(math.Round(x * 1000)), true
@@ -171,21 +194,124 @@ func MediaType(container string) string {
 
 // hdr reads the kind of high dynamic range of a video stream. A Dolby
 // Vision configuration record wins over the transfer function, which a
-// Dolby Vision file may also carry. HDR10+ is carried frame by frame and
-// cannot be seen from -show_streams; such a file reads as HDR10.
+// Dolby Vision file may also carry. An HDR10+ file reads as HDR10 here:
+// HDR10+ is carried frame by frame, and HDR10Plus says it is there.
 func hdr(s stream) string {
-	for _, sd := range s.SideData {
-		if strings.HasPrefix(strings.ToLower(sd.Type.String()), "dovi configuration") {
-			return "dv"
-		}
+	if dolbyVision(s) != nil {
+		return "dv"
 	}
+	switch transfer(s) {
+	case "pq":
+		return "hdr10"
+	case "hlg":
+		return "hlg"
+	}
+	return ""
+}
+
+// transfer names a stream's transfer function of high dynamic range: PQ
+// (SMPTE ST 2084) or HLG (ARIB STD-B67). Any other is "".
+func transfer(s stream) string {
 	switch s.ColorTransfer {
 	case "smpte2084":
-		return "hdr10"
+		return "pq"
 	case "arib-std-b67":
 		return "hlg"
 	}
 	return ""
+}
+
+// dolbyVision reads a stream's Dolby Vision configuration record, which
+// ffprobe 6.1 and 8.0 print as side data of the type "DOVI configuration
+// record" with dv_profile and dv_bl_signal_compatibility_id among its
+// fields; 8.0 adds dv_md_compression, a word, which is not read.
+func dolbyVision(s stream) *model.DolbyVision {
+	for _, sd := range s.SideData {
+		if strings.HasPrefix(strings.ToLower(sd.Type.String()), "dovi configuration") {
+			return &model.DolbyVision{Profile: sd.DVProfile.int(), Compat: sd.DVCompat.int()}
+		}
+	}
+	return nil
+}
+
+// fieldOrder keeps the field order of interlaced video: "tt" and "bb"
+// (the top or the bottom field first, coded and shown), "tb" and "bt"
+// (coded in one order, shown in the other). "progressive", "unknown" and
+// none are "".
+func fieldOrder(s stream) string {
+	switch v := s.FieldOrder.String(); v {
+	case "tt", "bb", "tb", "bt":
+		return v
+	}
+	return ""
+}
+
+// rotation reads a stream's display matrix: the clockwise turn, in whole
+// degrees from 0 to 359, that shows the decoded picture upright; 90, 180
+// or 270 as phones write it. ffprobe prints the matrix, and beside it its
+// angle, counter-clockwise, from -180 to 180, cut to a whole degree. That
+// angle alone misleads for a mirrored picture: a matrix that only flips
+// the picture prints -180. So the matrix is read when it can be, and a
+// mirrored one as a horizontal flip first, then a turn, which is what
+// ffmpeg's own rotation of the picture does with it. The flip is not kept.
+func rotation(s stream) int {
+	for _, sd := range s.SideData {
+		if !strings.EqualFold(sd.Type.String(), "display matrix") {
+			continue
+		}
+		cw, _, ok := matrixTurn(sd.DisplayMatrix)
+		if !ok {
+			ccw, err := strconv.ParseFloat(sd.Rotation.String(), 64)
+			if err != nil || math.IsNaN(ccw) || math.IsInf(ccw, 0) {
+				return 0
+			}
+			cw = -ccw
+		}
+		return wholeDegrees(cw)
+	}
+	return 0
+}
+
+// matrixTurn reads a display matrix as ffprobe prints it, three rows of
+// three numbers after a row number ("00000000:  0  65536  0"), into the
+// clockwise angle it turns the picture by, in degrees, and whether it
+// mirrors the picture first. It computes the angle as libavutil's
+// av_display_rotation_get does, with the opposite sign.
+func matrixTurn(text string) (cw float64, mirrored, ok bool) {
+	var m []float64
+	for _, line := range strings.Split(text, "\n") {
+		_, nums, found := strings.Cut(line, ":")
+		if !found {
+			continue
+		}
+		for _, f := range strings.Fields(nums) {
+			n, err := strconv.ParseInt(f, 10, 64)
+			if err != nil {
+				return 0, false, false
+			}
+			m = append(m, float64(n))
+		}
+	}
+	if len(m) != 9 {
+		return 0, false, false
+	}
+	// A negative determinant mirrors: undo the flip in the first row,
+	// and what is left is a turn.
+	if m[0]*m[4]-m[1]*m[3] < 0 {
+		mirrored = true
+		m[0], m[1] = -m[0], -m[1]
+	}
+	sx, sy := math.Hypot(m[0], m[3]), math.Hypot(m[1], m[4])
+	if sx == 0 || sy == 0 {
+		return 0, false, false
+	}
+	return math.Atan2(m[1]/sy, m[0]/sx) * 180 / math.Pi, mirrored, true
+}
+
+// wholeDegrees is an angle in degrees, rounded, from 0 to 359.
+func wholeDegrees(a float64) int {
+	d := int(math.Round(math.Mod(a, 360)))
+	return (d%360 + 360) % 360
 }
 
 // mapOutput turns ffprobe's output into what the database keeps.
@@ -194,6 +320,7 @@ func mapOutput(raw output, path string, depths map[string]int) model.Probe {
 	p.Container = Container(raw.Format.FormatName.String(), path)
 	p.DurationMS, _ = raw.Format.Duration.Millis()
 	p.BitRate = raw.Format.BitRate.int64()
+	p.StartMS, _ = raw.Format.StartTime.SignedMillis()
 	// When the video was recorded: the container's creation_time, or else
 	// its first video stream's, which phones and cameras write too.
 	p.CreatedAt = createdAt(tag(raw.Format.Tags, "creation_time"))
@@ -223,6 +350,9 @@ func mapOutput(raw output, path string, depths map[string]int) model.Probe {
 			Default:         disposition(s.Disposition, "default"),
 			Forced:          disposition(s.Disposition, "forced"),
 			HearingImpaired: disposition(s.Disposition, "hearing_impaired"),
+			Comment:         disposition(s.Disposition, "comment"),
+			Original:        disposition(s.Disposition, "original"),
+			Dub:             disposition(s.Disposition, "dub"),
 		}
 		switch kind {
 		case "video":
@@ -241,6 +371,10 @@ func mapOutput(raw output, path string, depths map[string]int) model.Probe {
 				}
 			}
 			st.HDR = hdr(s)
+			st.Transfer = transfer(s)
+			st.DolbyVision = dolbyVision(s)
+			st.Rotation = rotation(s)
+			st.FieldOrder = fieldOrder(s)
 		case "audio":
 			st.Channels = s.Channels.int()
 			st.ChannelLayout = s.ChannelLayout.String()

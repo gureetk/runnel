@@ -22,8 +22,10 @@ import (
 )
 
 // Version is the probe_version written with every result. Raising it
-// probes every file again once, after a change to the mapping below.
-const Version = 1
+// probes every file again once, after a change to the mapping below. 2
+// keeps the start time, rotation, field order, transfer, Dolby Vision
+// record and HDR10+, and the commentary, original and dub flags.
+const Version = 2
 
 // Timeout is the longest one probe may take. A disk that has to spin up
 // takes seconds; a probe that takes longer than this is stopped, and the
@@ -76,7 +78,62 @@ func (p *Prober) Probe(ctx context.Context, path string) (model.Probe, error) {
 	if raw.Format == nil || len(raw.Streams) == 0 {
 		return model.Probe{}, &UnreadableError{Msg: "ffprobe found no streams"}
 	}
-	return mapOutput(raw, path, p.depths), nil
+	res := mapOutput(raw, path, p.depths)
+	if v := mainVideo(res); v != nil && v.Transfer == "pq" {
+		if v.HDR10Plus, err = p.hdr10Plus(ctx, path, v.Index); err != nil {
+			return model.Probe{}, err
+		}
+	}
+	return res, nil
+}
+
+// mainVideo is the video stream a file is played by: its first, cover
+// art left out, as the detail shows it. nil when it has none.
+func mainVideo(p model.Probe) *model.Stream {
+	for i := range p.Streams {
+		if p.Streams[i].Kind == "video" {
+			return &p.Streams[i]
+		}
+	}
+	return nil
+}
+
+// hdr10Plus reports whether the first frame of the video stream idx
+// carries HDR10+ metadata (SMPTE ST 2094-40). It is carried frame by
+// frame, so -show_streams cannot see it: a second ffprobe decodes the
+// stream's first packet and lists its frame's side data. It is asked
+// only of a stream whose transfer is PQ, the only one HDR10+ is made for.
+// A frame that cannot be decoded is not HDR10+; a probe stopped by its
+// context or its timeout returns that error, as the first does.
+func (p *Prober) hdr10Plus(ctx context.Context, path string, idx int) (bool, error) {
+	out, _, err := p.run(ctx, Timeout, "-v", "error", "-select_streams", strconv.Itoa(idx), "-read_intervals", "%+#1",
+		"-show_entries", "frame_side_data=side_data_type", "-of", "json", path)
+	var exit *exec.ExitError
+	switch {
+	case errors.As(err, &exit) && ctx.Err() == nil:
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	var raw struct {
+		Frames []struct {
+			SideData []struct {
+				Type string `json:"side_data_type"`
+			} `json:"side_data_list"`
+		} `json:"frames"`
+	}
+	if json.Unmarshal(out, &raw) != nil {
+		return false, nil
+	}
+	for _, f := range raw.Frames {
+		for _, sd := range f.SideData {
+			// "HDR Dynamic Metadata SMPTE2094-40 (HDR10+)" in ffprobe 6.1 and 8.0.
+			if strings.Contains(strings.ToUpper(sd.Type), "SMPTE2094-40") {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
 }
 
 // run runs ffprobe with args under one of the slots, and returns what it

@@ -37,8 +37,12 @@ type Probe struct {
 	// CreatedAt is when the video was recorded, as its container's
 	// creation_time tag says, in ms since 1970 UTC; 0 when it gives none.
 	CreatedAt int64
-	Streams   []Stream
-	Chapters  []Chapter
+	// StartMS is the container's start time: the earliest timestamp of
+	// any stream, which a transport stream or a camera's file may start
+	// well past 0, and which may be below 0. 0 when it is 0 or unknown.
+	StartMS  int64
+	Streams  []Stream
+	Chapters []Chapter
 }
 
 // Stream is one stream of a file. Which fields mean something depends on
@@ -53,14 +57,29 @@ type Stream struct {
 	Default         bool
 	Forced          bool
 	HearingImpaired bool
+	Comment         bool // a commentary
+	Original        bool // in the work's original language
+	Dub             bool // dubbed: not in the work's original language
 
 	// Video.
-	Width, Height  int
+	Width, Height  int // as coded, before Rotation
 	PixFmt         string
 	BitDepth       int
 	Level          *int // nil when unknown; 0 is a level
 	FPSNum, FPSDen int
 	HDR            string // "hdr10", "hlg", "dv" or ""
+	// Rotation is how far the picture is turned clockwise to be shown
+	// upright, in whole degrees from 0 to 359: 90, 180 or 270 as phones
+	// write it.
+	Rotation int
+	// FieldOrder is "tt", "bb", "tb" or "bt" for interlaced video, as
+	// ffprobe names it, and "" for progressive video or when unknown.
+	FieldOrder string
+	// Transfer is "pq" or "hlg" for the transfer function of high dynamic
+	// range, and "" otherwise. For Dolby Vision it is the base layer's.
+	Transfer    string
+	DolbyVision *DolbyVision // nil without a Dolby Vision record
+	HDR10Plus   bool         // HDR10+ metadata on the first frame
 
 	// Audio.
 	Channels      int
@@ -72,6 +91,16 @@ type Stream struct {
 	Filename string
 	MIME     string
 	Size     int64
+}
+
+// DolbyVision is a video stream's Dolby Vision configuration record.
+type DolbyVision struct {
+	Profile int // such as 5, 7 or 8
+	// Compat is the record's dv_bl_signal_compatibility_id: what a player
+	// without Dolby Vision sees in the base layer. 0 is none, as in
+	// profile 5; 1 is HDR10, 2 SDR, 4 HLG, as ffmpeg's own Dolby Vision
+	// encoder sets it.
+	Compat int
 }
 
 // Chapter is one chapter of a file.
