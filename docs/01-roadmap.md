@@ -4,16 +4,16 @@ The stages in which the server and its clients get built, what each one must pro
 
 Nothing here is to be started until it is asked for.
 
-**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55).
+**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55). Revised on 4 December 2026: a hardening pass comes between stages 5 and 6 (section 7a; D59 to D69), stage 6 waits for it and for the checks on real hardware (D70), and stages 6 to 10 gain what the pass leaves to them.
 
 ## 1. Order
 
 ```
 Design    done, from 10-clients.md ─────────────────────► needed before stage 5
 
-Server    0 prepare ─► 1 files ─► 2 library ─► 3 transcoding ─► 4 metadata
+Server    0 prepare ─► 1 files ─► 2 library ─► 3 transcoding ─► 4 metadata ─► the hardening pass
 
-Clients                             5 web interface ─► 6 TV app ─► 7 web player ─► 8 phones and tablets ─► 9 desktop apps
+Clients                             5 web interface ────────────────────────────────────────────► 6 TV app ─► 7 web player ─► 8 phones and tablets ─► 9 desktop apps
 
 Later     10 polish
 ```
@@ -21,7 +21,7 @@ Later     10 polish
 What depends on what:
 
 - Stage 5 needs stage 2 and the web design.
-- Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right.
+- Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right. It also waits for the hardening pass, and for the checks of stages 1 to 5 on real hardware (D70; sections 7a and 8).
 - Stage 7 needs stage 3. How a browser is fed is designed (D39, D40).
 - Stage 8 starts with a spike (D43) and, for iOS, with O13. Stage 9 starts with the choice of a shell (O12).
 - The designs for every client exist and were reviewed (D29). They are kept outside the repository (D55). No stage waits for design any more, except the iOS drawings before the iOS half of stage 8. What the web design does not draw yet, such as the two kinds of library of D49, stage 5 builds from the design system's components and writes into `18-web-interface.md`.
@@ -30,6 +30,7 @@ Why this order:
 
 - **Transcoding is stage 3 in every case** (D22). Browsers, older phones and any player without the right decoder need it, whatever one TV can do.
 - **The web interface comes first among the clients** (D25). Setup and administration are needed by everything, and it is the smallest client.
+- **The hardening pass comes before the first app.** An app on a TV is the client that is updated least, and it bakes in the change feed, the playback contract and the tokens. What a second reading of the built server found wrong in those is fixed while no app depends on them (section 7a).
 - **The TV app is second.** It is where most watching happens.
 - **The web player is third.** Once it exists, every device with a browser can watch. The apps after it make that better. They are no longer the only way in.
 
@@ -54,7 +55,7 @@ Seven client surfaces are more work than the server. Each stage is meant to leav
 | Revise the remaining documents for the official clients and the design review | Done |
 | First pull request: public editions of the server documents, a README, the licence, a `CLAUDE.md`, and a CI workflow that builds an empty module | Done with the pull request that added this file |
 | Second pull request: the design documents, the design review and the brand files | Dropped (D55, 29 November 2026). They stay outside the repository. Each client's stage brings in what that client ships: stage 5 the web interface's style variables, brand files and typeface. |
-| Tests on real hardware: software decoding on a TV (`00-start-here.md`, section 6), and the memory of one hardware transcode (`05-playback.md`, section 12, item 1) | To do. The results are kept outside the repository (D28). |
+| Tests on real hardware: software decoding on a TV (`00-start-here.md`, section 6), and the memory of one hardware transcode (`05-playback.md`, section 12, item 1) | The second ran on 27 November 2026 (section 5). The first is to do, and is run before stage 6 starts (D70; section 7a). The results are kept outside the repository (D28). |
 
 **Exit:** the licence is chosen, the designs for the web interface and the TV app exist, and the public editions of the documents are merged.
 
@@ -125,11 +126,11 @@ Where one call carries data that a later stage brings, stage 2 builds the part i
 
 **Exit:**
 
-1. Every endpoint of `04-api.md` is implemented and has a test, except those that belong to later stages. Stage 3: transcoding, sessions and `GET /admin/sessions` (a session is an ffmpeg child's, `05-playback.md`, section 5), `prepare` for transcodes, the encoder check. Stage 4: the metadata key, matching and review, fetching details again (`POST /admin/libraries/{id}/refresh`), collections, credits and people. Stage 5: `GET /admin/update` (`04-api.md`, section 8.8). Stage 6, with the TV app: discovery. Stage 7: playing in a browser (`04-api.md`, section 7.9). Stage 10: the sidecar.
+1. Every endpoint of `04-api.md` is implemented and has a test, except those that belong to later stages. Stage 3: transcoding, sessions and `GET /admin/sessions` (a session is an ffmpeg child's, `05-playback.md`, section 5), `prepare` for transcodes, the encoder check. Stage 4: the metadata key, matching and review, fetching details again (`POST /admin/libraries/{id}/refresh`), collections, credits and people. Stage 5: `GET /admin/update` (`04-api.md`, section 8.8). The hardening pass: a file's attached fonts and its text subtitle tracks as files (`04-api.md`, section 7.9; D67). Stage 6, with the TV app: discovery. Stage 7: the rest of playing in a browser (section 7.9 there). Stage 10: the sidecar.
 2. The import's dry run joins at least 99% of Jellyfin's films and episodes to local items by path. What is left is explained.
 3. After the import, played flags and positions equal Jellyfin's for a sample of 50 items per user.
 4. A copy built from `GET /changes?since=0` equals a copy built later from zero, after a day of scans and playback in between.
-5. Resident memory stays under 30 MB while a client browses. `GET /home` answers in under 20 ms on real hardware.
+5. While a client browses, resident memory stays within the budget under load of `02-architecture.md`, section 8, and is under 30 MB at rest again afterwards (D68; until 4 December 2026 this read "stays under 30 MB while a client browses"). `GET /home` answers in under 20 ms on real hardware.
 6. A new file dropped into a library is playable through the API within 15 seconds, without a manual scan.
 
 State on 22 November 2026: built (D48). Everything on the list is merged, and the six criteria pass in a development sandbox, on generated files and with a stand-in Jellyfin for the import. None has been run on real hardware yet. That check is an open issue of the stage's milestone, run together with stage 1's, and the milestone stays open until it is met.
@@ -149,7 +150,7 @@ Build: the argument builder with its fallback ladder, sessions, relaying, killin
 3. Restarting the stream at the current position with another audio track: within 1.5 s.
 4. No ffmpeg process is left one second after a player disconnects, in 20 tries.
 5. A transcode with every hazard file from the test set (a subtitle track with long gaps, tens of megabytes of fonts, image-based subtitles) starts within the same limits or is listed as a known exception.
-6. The server's own memory stays under 30 MB during a transcode. The child's memory is measured. A figure from a development sandbox goes into `05-playback.md`, and the one from real hardware stays outside the repository (D28).
+6. During a transcode the server's own memory stays within the budget under load of `02-architecture.md`, section 8, and is under 30 MB at rest again after it (D68; until 4 December 2026 this read "stays under 30 MB during a transcode"). The child's memory is measured. A figure from a development sandbox goes into `05-playback.md`, and the one from real hardware stays outside the repository (D28).
 
 State on 27 November 2026: built (D48). Everything on the list is merged, and the six criteria pass in a development sandbox with software encoding, mpv 0.37 standing in for a client, and generated 1080p 10-bit files with the hazards of criterion 5. There is one known exception: a warm-up of the file with 30 MB of fonts holds them in the server's memory, which reached 50 MiB (`05-playback.md`, section 6). None of the criteria has run on real hardware yet. That check is an open issue of the stage's milestone, and the milestone stays open until it is met.
 
@@ -207,9 +208,109 @@ Installing and updating come with it:
 
 State on 4 December 2026: built (D48). Everything on the list is merged, and the seven criteria pass in a development sandbox, in a headless Chrome on a plain-HTTP address, against a server with a generated library and stand-ins for TMDB, Jellyfin and GitHub's releases: the first run from the setup code alone; every subcommand's work in the pages; browsing, played with Undo and My list; every page at 360 px and with the keyboard alone, with the names a screen reader reads; the memory with and without the pages served; an install updated by the script against stand-ins for systemd and GitHub; and a container updated from a newer image in the sandbox's Docker, on a stand-in for its base image, keeping its data. The copy of the library in the browser was measured and left out (D58). None of the criteria has run on real hardware yet: real browsers, a phone, a screen reader, a real systemd, the published image and the GPU in it. That check is an open issue of the stage's milestone, and needs two published pre-releases; the milestone stays open until it is met.
 
+## 7a. The hardening pass
+
+Between stages 5 and 6. Fixes to the server as built, and nothing new. Five stages were built one after another, each checked against its own criteria, and before the first app was written against the server it was read again as a whole, documents and code. This is what that reading found that would lose a household's data, leave a hole open, or be baked into every app. It is numbered 7a so that the sections after it keep their numbers.
+
+Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites.
+
+Build, each line an issue of the milestone "Hardening pass" (number 6), with a pull request that closes it:
+
+1. A build never deletes an item: it is marked gone and kept for 30 days, a mass change is held for an admin, and a folder that fits no rule is a title of its own on the review list (D59; #171).
+2. The transcode ladder forgets a failed start: ten minutes for a rung, nothing for the last rung or for a file that could not be opened, and ten seconds for a rung to give its first output (D63; #172).
+3. A transcode that ends abnormally cuts the connection, so that a player never takes it for the end of the file. A first output of a few hundred bytes followed by ffmpeg's exit is a failed start (#173).
+4. A backup before every migration, each night, and on request with `runnel backup` (D65; #174).
+5. The install script: a build from source without Node, the check for `curl`, the GPU's groups, and full releases by default (D66; #175).
+6. An epoch on the change feed, on `GET /server` and in the `ETag`s (D60; #176).
+7. Rules for clients older or newer than the server: the client's header, `min_client`, `api.revision`, `no_route`, a feature name for each addition, and a test that decodes as a client would (D61; #177).
+8. The fields the apps need: an episode's place and `sort_title` on cards and in the feed, the file on watch state, a `play` object on a card that can be played, a total on a first sync, and the formats a library holds (#178).
+9. Who loses the transcode slot: the stream stalled longest, and only when someone waits. `503 busy` says who holds it (D63; #179).
+10. Warm-ups that a real Play can always replace, at most one every three seconds from a token, and a gate that a `prepare` holds for seconds and that only CPU and disk work waits at (#180).
+11. Fonts out of the stream: a file's attached fonts and its text subtitle tracks as files, and warm-ups that never carry fonts (D67; #181).
+12. One change to the probe, so that a library is probed again once and not three times: rotation, field order, start time, the streams' flags, and the Dolby Vision profile (#182).
+13. The transcode command on files that are not Matroska: the video stream the probe chose, subtitles mapped by codec, rotation, deinterlacing, and a start time that is not zero (#183).
+14. The progress contract: the order of its rules, a session that goes silent, the number that orders a session's reports, a seek written at once, and the figures taken again at the stop (D64; #184).
+15. Watch state through housekeeping: a file moved between a library's folders, or between libraries, keeps its item, and a library's folder can be moved to another path with nothing deleted (#185).
+16. A media token for addresses, and a scope on tokens (D62; #186).
+17. The parser: the words between a title and a number that mean "not an episode", and dates (#187).
+18. Next up and the unplayed counts: no Next up for a series whose next episode is in progress, a special is not "last played", and an episode without a number is not counted unplayed (#188).
+19. Track choices remembered by more than language: the chosen track's title, channels and forced flag (#189).
+20. The small changes to the API that are renames, made while no app depends on them: milliseconds in names, no body on `DELETE`, `/items/{id}/prefs`, one way to write a boolean, the season on an episode's card, a limit on a request's body, and an Undo that skips what has changed since (#190).
+
+How it is built:
+
+- Small pull requests, one for a line. A change in behaviour updates its document in the same pull request, as always.
+- The first five come first: before the checks on real hardware add real libraries, and before the first pre-release of stage 5's code is tagged, which is the first to carry the install script and the image.
+- Each proof below is a test in the repository, on generated files and invented names. A check made by hand along the way becomes a test too.
+- Lines 1, 6, 15 and 16, where a mistake loses data or opens a hole, are read by a second reviewer before they merge.
+- A migration takes the next free number when its line is merged.
+- After a change to cards or to the probe (lines 8 and 12), the server's memory is measured again (`02-architecture.md`, section 8).
+
+**Exit, in a development sandbox, each as a test in the repository:**
+
+1. 30 film folders under `films/`, all played. A folder with one video and no year is added beside them: the 30 titles stay, and the new one is on the review list. A grouping folder taken away and brought back leaves every id and every played mark as it was. A second build changes nothing.
+2. A start on a file that is not there, then one on a healthy file of the same kind: the second plays. A child that writes nothing is killed after ten seconds, and the next rung runs.
+3. With ffmpeg killed mid-stream, the client sees a broken connection, not the end of the body. An MP4 with `mov_text` subtitles answers an error, not `200` with a few hundred bytes.
+4. A migration that only adds a column leaves a copy in `backup/`. `runnel backup` answers a path and a size.
+5. An install from source without Node builds and starts. With one full release and a newer pre-release published, a plain install takes the full release.
+6. An older copy of the database is put back and the sequence passes a client's `since`: the client is reset at its next sync. The same after a stop that was not clean. An `ETag` from before gets no `304`.
+7. A decoder shaped as a client's takes an unknown `type`, an unknown field and an unknown error code without failing. A route that is not built answers `no_route`.
+8. A decimal episode's card carries its place. A state written on one version of a film reads back that file. Each of Home's cards that can be played carries `play`. The server's memory is measured after.
+9. With one stream paused and a second asked for, the second plays, and the first ends with an error it can resume from. With nobody waiting, a paused stream stays.
+10. A Play that arrives while another file's warm-up is starting is served, not answered `503`. Ten `prepare` calls in a second start one ffmpeg. Provider fetches go on while someone browses.
+11. A font is fetched once and is byte for byte the file's attachment. A warm-up of a file with 30 MB of fonts holds about 4 MiB. A replaced file has a new address.
+12. Generated files with each property read back right. An unchanged library is probed again once after the upgrade, and not a second time.
+13. A phone's portrait video, an interlaced file and an MP4 with text subtitles each transcode and play upright, in the generated library.
+14. A `playing` report that arrives after `stopped` changes nothing. A 20-second clip watched to its end is played. A session that goes silent at 97% is played five minutes later.
+15. A watched series moved to a second folder of its library has the same id and the same state. A library's folder moved to another path: nothing is deleted.
+16. A device's token in an address is refused. A `playback` token is refused on every route of administration, by a test that walks the routes. A media token ends when its device signs out.
+17. Names of each new shape, with invented titles, are in the parser's table, and the whole table still passes.
+18. With episode 6 half watched, its series is under Continue watching only. A special watched last does not move Next up back.
+19. With two English subtitle tracks, the next episode starts on the one chosen.
+20. The test of the endpoints and the web interface's tests pass on the new names. An Undo after another device's report skips that item.
+
+The pass is built when the twenty are merged with their tests. What it changes is then checked on real hardware, in one run with what stages 1 to 5 still owe (D48), and stage 6 starts after that run (D70). The run needs the first five merged, and is best made once all twenty are, so that it checks the server stage 6 is written against. It gains:
+
+- a folder that fits no rule, added to a copy of a real library;
+- a transcode on the GPU through the server, which stage 3's criteria have not had yet;
+- two transcodes at once, to see whether a second slot fits (P2, D63);
+- one run with the collector set tighter (D68);
+- the time a request takes from a TV to the server, and the decoding test on that TV (`00-start-here.md`, section 6), both before stage 6's sync layer is written;
+- the upgrade of a database made by the stage 2 pre-release, with its copy in `backup/`: stage 4's criterion 13, on a real database;
+- an ffmpeg child killed for its memory, with a player attached.
+
+State on 4 December 2026: the decisions are written (D59 to D70), and the milestone holds an issue for each line.
+
 ## 8. Stage 6: the Android TV app
 
-The screens are those of `design/tv.md`. Kotlin, Compose for TV and libmpv (D42). Do first: write the discovery responder and test it against Android's and Apple's browsers and against Avahi (P6), and decide whether the apps live in this repository.
+The screens are those of `design/tv.md`. Kotlin, Compose for TV and libmpv (D42). Under its screens sits the core that the phone and tablet apps will share: the API client, the local copy, sync and the player's state (D43).
+
+It does not start before the hardening pass is merged and the checks of stages 1 to 5 have run on real hardware (D70; section 7a).
+
+Do first:
+
+- The decoding test on the TV (`00-start-here.md`, section 6), which sets D37's default there, and the time a request takes from the TV to the server, which says how much the app's copy should hold. Both come before the sync layer is written. Criterion 5 needs a copy for Home while the server is away, so the question is how much is kept, not whether.
+- Write the discovery responder and test it against Android's and Apple's browsers and against Avahi (P6). Whether the TV needs Android's local-network permission, and a multicast lock to hear the server's answers, is tried on the real TV and not assumed.
+- Decide whether the apps live in this repository.
+- The words under which a contribution to the shared core is accepted, in the pull request that creates the core (D69). No pull request from outside is merged into it before.
+
+Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged:
+
+- Limits on signing in: a try is counted before its password is hashed, and a setup code is checked before anything is hashed; a slower limit for each name; a setting that names the proxies whose word on a client's address is taken; a cap on the pairings one address may have waiting; and a poll for a pairing that reads first and writes only once it is approved.
+- The codes of waiting pairings are no longer in the admin's list of them.
+- Series of one library that share a provider's id are on the review list, each named as the same series as the other.
+- A provider that cannot be reached answers a request for a person's photo with `503` and when to try again, and the photo is not marked failed. Scaling a photo waits while a playback starts, and one ffmpeg run makes every size.
+- The `ETag`s follow a sequence of the person's own and one of the catalogue, so that one person's progress leaves another's cached Home as it was.
+- The Jellyfin import keeps its key in memory only, a restart ends its run as failed, and its requests follow no redirect.
+- The playback log gains a row for a start that failed, a `503`, a fall down the ladder and a stream that died, each with how it ended and ffmpeg's last lines. A session shows its encode speed, and an admin can read the server's last log lines.
+- A cancelled encoder check keeps the last good result. The slow calls of administration have longer limits. The folder browser stops when its request ends and caps what it counts. A library's folder must be readable, not only there.
+- The nightly sweep of image files runs after the drops that orphan them, and a collection that was never fetched expires too.
+- An ffmpeg child is the first process the kernel takes when memory runs out, and the compose file sets a memory limit.
+- An image's key is made with a secret of the server's, and the images already kept are re-keyed once.
+- On a library's first scan an item was added when its file was last changed, not on the day of the scan. The Jellyfin import brings the day each item was added there, and favourites.
+- Accents are folded in sorting and in search, with the standard library or by a decision first (D19). A short search also reads original titles and aliases. A setting gives the provider's language and the country of its age ratings.
+- `hdr` says the transfer, the Dolby Vision profile and HDR10+. A re-encode of a Dolby Vision profile that the server cannot map is refused, with the reason.
+- `X-Content-Type-Options: nosniff` on the API and on media, and a health check in the image and in the compose file.
 
 **Exit, on a real TV:**
 
@@ -219,43 +320,58 @@ The screens are those of `design/tv.md`. Kotlin, Compose for TV and libmpv (D42)
 4. A position saved on the TV shows up on a second device after its next sync.
 5. With the server stopped, Home still draws from the local copy and says the server is away.
 6. A format the TV decodes only in software is re-encoded by default, and is played as it is once its switch is on (D37).
-7. The app finds the server on the local network without an address being typed, and takes a typed address where it cannot.
+7. The app finds the server on the local network without an address being typed, and takes a typed address where it cannot, as when the permission it needs for the local network is refused.
+8. A transcode that ends early, with an error or more than a few seconds short of the file's duration, is asked for again once from the position reached, and then a message is shown. The app never goes on to the next episode from an early end.
+9. With every transcode slot taken, the app says who is watching and on which device, and offers to play without converting where the TV can decode the file in software. It does not try again in silence.
+10. A file's fonts are fetched once and kept, and every transcode request asks for none. A start, a seek and an audio switch on a file with tens of megabytes of fonts meet criterion 3.
+11. After the server's database is put back from an older copy, and after a stop of the server that was not clean, the app's copy is built again at its next sync and equals the server's. A value the app does not know, in a card's type or wherever the API lists values, is shown plainly or left out, and the sync completes. A second person who signs in on the TV sees nothing of the first's.
+12. A film opened at a saved position and stopped at once keeps that position. Each report carries its number in the session, and the stop's report the count of dropped frames, which the playback log then shows.
+13. The next episode starts on the tracks chosen, by language, then title, then channels. A commentary is never chosen by default.
+14. The server work above is merged, each piece with its test.
 
 ## 9. Stage 7: the web player
 
-Playback inside the web interface: browser delivery on the server, a player page, subtitles drawn by the page.
+Playback inside the web interface: browser delivery on the server, a player page, subtitles drawn by the page. The calls that give a file's fonts and its subtitle tracks as files are there already, from the hardening pass (D67).
 
-Do first: the browser tests of `05-playback.md`, section 12, item 10, in Firefox and Safari, and the choice of the package that wraps libass (D40).
+Do first: the browser tests of `05-playback.md`, section 12, item 10, in Firefox and Safari, and the choice of the package that wraps libass (D40). And the page's security policy for the player: the policy of `02-architecture.md`, section 10, was written for pages that play nothing, and names no source for media, for workers or for WebAssembly. What the player needs is decided first, and nothing wider, and every test of this stage runs with it in force. Two more things are settled with those tests, each from memory until a browser has shown it: how Safari wants HEVC in MP4 tagged, and how many channels re-encoded audio should carry.
 
 **Exit:**
 
 1. An episode plays in current Firefox, Chromium and Safari, on a desktop and on a phone, with styled subtitles.
 2. On the home network: Play to first frame within 0.5 s with the video copied and 1.5 s re-encoded, a seek within 1.5 s, an audio switch within 0.5 s.
 3. Progress is reported as from any other client.
-4. All of it on a plain-HTTP address (D45).
+4. All of it on a plain-HTTP address (D45), with the page's security policy in force.
+5. After a seek, sound and picture start together, also when the audio is re-encoded. In a development sandbox on 4 December 2026, with ffmpeg 6.1, the commands of `05-playback.md`, section 13.2, and a seek to 15 s in a generated file with a keyframe every 10 s, copied video began at 10.0 s and copied audio with it, and audio re-encoded to AAC began at about 15.0 s: five seconds of picture without sound.
+6. A film whose only subtitles are pictures says so on its page (D40).
+7. A playback paused for ten minutes plays on, also behind a reverse proxy set up as `02-architecture.md` by then says one must be, for a stream that nobody reads while it is paused.
 
 ## 10. Stage 8: phones and tablets
 
-Android first, then iOS. Kotlin Multiplatform with Compose Multiplatform, on the core the TV app uses (D43). Do first: the spike of D43, mpv drawing inside a Compose screen on iOS. Settle O13 before anything goes to the App Store.
+Android first, then iOS. Kotlin Multiplatform with Compose Multiplatform, on the core the TV app uses (D43). Do first: the spike of D43, mpv drawing inside a Compose screen on iOS. What is left of O13 is settled before the iOS half is built: D69 settled what a contribution to the shared core needs, and the player's libraries and the App Store's terms are still open.
 
 The screens are those of `design/mobile.md`. iOS uses the same screens with its own manners, described in words (section 12 there): it needs drawings before it is built. Away from home the apps use whatever address reaches the server (D32).
+
+Before either app is called done: which addresses it allows over plain HTTP is written down for Android and for iOS, the range a VPN gives its devices among them, and tried on each system. A server reached at home, over a VPN, and through a reverse proxy with TLS each works, or the document says which does not and why.
 
 ## 11. Stage 9: desktop apps
 
 Linux first, then Windows and macOS. Until then a desktop has the web player, and mpv for anything a browser cannot play well.
 
-The screens are those of `design/desktop.md`. The desktop app is the web interface in a native window, with libmpv for playback (D44). Do first: choose the shell (O12).
+The screens are those of `design/desktop.md`. The desktop app is the web interface in a native window, with libmpv for playback (D44). Do first: choose the shell (O12). One thing is decided before that, in `08-decisions.md`: the web interface keeps no copy of the library and serves one origin (D58), while `10-clients.md`, section 3, has every app keep a copy. For the desktop app one of the two gives way. A small helper that plays with mpv beside the web interface in a browser is the cheap alternative to a shell, and is weighed with it.
 
 ## 12. Stage 10: polish
 
 In whatever order is wanted. Each is its own small project.
 
-- The sidecar file and local track switching during a transcode. Target: audio switch within 0.15 s.
+- The sidecar file and local track switching during a transcode. Target: audio switch within 0.15 s. Before any of it is written, the audio switch by restart is measured on real hardware. If that is quick enough, whether the sidecar and its cache are worth building is asked again, in `08-decisions.md`.
 - Preparing the next episode while the credits run.
 - A skip button from chapter names, where the files have them.
-- A font cache on the clients.
+- A font cache shared between files, keyed by a font's hash. From stage 6 an app already keeps each file's fonts (D67).
 - Watching away from home, beyond what D32 gives: a transcode mode with a bitrate cap and re-encoded audio, and downloads for offline viewing.
-- A memory cap on ffmpeg children through cgroups, counting GPU memory.
+- A memory cap on ffmpeg children through cgroups, counting GPU memory. Until then a child is the first process the kernel takes when memory runs out (stage 6's server work), which is a stopgap and not a limit.
+- Series of one library that share a provider's id, joined into one item. It merges items and the watch state on them, so its rules are designed and decided in `08-decisions.md` before any code.
+- A person's history written to a file and read back from one, and a read-only guest scope beside the two of D62.
+- A build and an image for Linux on arm64, encoding in software to begin with.
 
 ## 13. Running beside Jellyfin
 
@@ -267,11 +383,11 @@ Keeping these out is what keeps the project small: live TV, DLNA, plugins, devic
 
 ## 15. How work is tracked
 
-- One GitHub milestone per stage. One issue per task in the lists above. A pull request names the issue it closes.
+- One GitHub milestone per stage, and one for the hardening pass. One issue per task in the lists above. A pull request names the issue it closes.
 - Every change reaches `main` by pull request, merged with Squash and merge. The repository's rules are in `00-start-here.md`, section 7.
 - A change in behaviour updates the document that describes it, in the same pull request.
 - A decision that changes a document's premise is written into `08-decisions.md` first.
-- A stage is *built* when its list is merged and its exit criteria pass in a development sandbox. It is *done* when they are met on real hardware (D48). The next stage may start once a stage is built.
+- A stage is *built* when its list is merged and its exit criteria pass in a development sandbox. It is *done* when they are met on real hardware (D48). The next stage may start once a stage is built. Stage 6 is the exception: it waits for the hardening pass, and for the checks that stages 1 to 5 still owe on real hardware (D70).
 - The checks a built stage still owes on real hardware are an open issue of its milestone, and the milestone stays open until they are met. What they find is fixed first, in whatever stage is then in progress.
 - A release cut while a stage is built and not done is a pre-release.
 - The results from real hardware are kept outside the repository (D28).
