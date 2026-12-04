@@ -19,7 +19,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Listen != ":8610" || c.DataDir != "/var/lib/runnel" || c.Name != "" || c.LogLevel != slog.LevelInfo ||
-		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 1 || c.FFmpegMaxRSSMB != 1024 || !c.UpdateCheck {
+		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 1 || c.FFmpegMaxRSSMB != 1024 || !c.UpdateCheck || !c.NightlyBackup {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -36,6 +36,7 @@ func TestValues(t *testing.T) {
 		"RUNNEL_FFMPEG_MAX_RSS_MB": "512",
 		"RUNNEL_TMDB_KEY":          " an-invented-key-0123 ",
 		"RUNNEL_UPDATE_CHECK":      "Off",
+		"RUNNEL_NIGHTLY_BACKUP":    "Off",
 		"RUNNEL_INSTALL":           "Container",
 	}))
 	if err != nil {
@@ -59,6 +60,9 @@ func TestValues(t *testing.T) {
 	if c.UpdateCheck {
 		t.Error("UpdateCheck is on with RUNNEL_UPDATE_CHECK=Off")
 	}
+	if c.NightlyBackup {
+		t.Error("NightlyBackup is on with RUNNEL_NIGHTLY_BACKUP=Off")
+	}
 	if c.Install != InstallContainer {
 		t.Errorf("Install = %q with RUNNEL_INSTALL=Container", c.Install)
 	}
@@ -79,6 +83,7 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_FFMPEG_MAX_RSS_MB": "10"},
 		{"RUNNEL_TMDB_KEY": "an invented key"},
 		{"RUNNEL_UPDATE_CHECK": "daily"},
+		{"RUNNEL_NIGHTLY_BACKUP": "0"},
 		{"RUNNEL_INSTALL": "docker"},
 	} {
 		_, err := FromEnv(env(m))
