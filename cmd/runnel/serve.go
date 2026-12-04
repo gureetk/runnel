@@ -255,23 +255,17 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// At start and each night, first the database is copied, so that the
 	// copy holds what the rest of this is about to delete (D65). Then the
 	// delete markers older than 90 days go, with what only they could tell
-	// (docs/03-data-model.md, section 5), and so do the items that have
-	// been gone for 30 days, with their watch state (D59), the files of
-	// images whose items went, and the provider's answers and what was
-	// read from them onto items, when not fetched again for 180 days
-	// (section 4 there; D53). The walk that follows titles those items
-	// from their names again.
+	// (docs/03-data-model.md, section 5), and so do the files of images
+	// whose items went, and the provider's answers and what was read from
+	// them onto items, when not fetched again for 180 days (section 4
+	// there; D53). The walk that follows titles those items from their
+	// names again.
 	scanner.Nightly = func(ctx context.Context) {
 		nightlyCopy(ctx, database, gate, cfg.NightlyBackup, log)
 		if p, err := database.Prune(ctx, time.Now().UnixMilli()); err != nil {
 			log.Error("pruning failed", "err", err)
 		} else if p.Tombstones+p.Listings+p.Prefs > 0 {
 			log.Info("pruned", "tombstones", p.Tombstones, "listings", p.Listings, "prefs", p.Prefs, "floor", p.Floor)
-		}
-		if n, err := database.SweepGone(ctx, time.Now().Add(-db.KeptFor).UnixMilli()); err != nil && ctx.Err() == nil {
-			log.Error("cannot remove the items gone for 30 days", "err", err)
-		} else if n > 0 {
-			log.Info("removed the items gone for 30 days", "items", n)
 		}
 		if n, err := artwork.Sweep(ctx); err != nil && ctx.Err() == nil {
 			log.Error("cannot delete unused image files", "err", err)
@@ -307,6 +301,11 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			log.Info("fetches queued", "items", n)
 		}
 	}
+	// After that walk, the items that have been gone for 30 days are
+	// removed for good, with their watch state (D59). Not before it: a
+	// server that was stopped for a while first reads what was put right
+	// meanwhile, and takes those items back.
+	scanner.Walked = func(ctx context.Context) { sweepGone(ctx, database, time.Now(), log) }
 	background, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
 	scanning := make(chan struct{})
@@ -498,6 +497,16 @@ func logEncoders(log *slog.Logger, cfg config.Config, res play.Result, took time
 		log.Warn("this server can transcode nothing: run runnel doctor to see why")
 	case cfg.HWAccel == play.HWVAAPI && res.HW() != "vaapi":
 		log.Warn("RUNNEL_HWACCEL is vaapi, and the GPU encodes nothing: transcodes are in software; run runnel doctor to see why")
+	}
+}
+
+// sweepGone removes for good the items that have been gone for 30 days
+// at now (db.KeptFor).
+func sweepGone(ctx context.Context, database *db.DB, now time.Time, log *slog.Logger) {
+	if n, err := database.SweepGone(ctx, now.Add(-db.KeptFor).UnixMilli()); err != nil && ctx.Err() == nil {
+		log.Error("cannot remove the items gone for 30 days", "err", err)
+	} else if n > 0 {
+		log.Info("removed the items gone for 30 days", "items", n)
 	}
 }
 

@@ -45,6 +45,10 @@ type Scanner struct {
 	// build may make go without being held, for the build after a scan
 	// that an admin asked for with RequestApply, and nil otherwise (D59).
 	Built func(ctx context.Context, libraryID int64, scope db.Scope, allow db.Allowed) error
+	// Walked, when set, is called after a walk of every library, as at
+	// start and each night, once their items are built: what a walk can
+	// take back is back by then.
+	Walked func(ctx context.Context)
 	// Queued, when set, is called after probes were queued.
 	Queued func()
 	// Images, when set, is called after a library's items are built, for
@@ -159,7 +163,8 @@ func (s *Scanner) poke() {
 // Run scans when asked, until ctx ends. At start it queues the probes
 // that an earlier run left undone, or that a newer probe version needs,
 // and walks every library. It walks them all again each night at
-// nightlyAt.
+// nightlyAt. Nightly is called before each of these walks, and Walked
+// after it.
 func (s *Scanner) Run(ctx context.Context) {
 	if s.Nightly != nil {
 		s.Nightly(ctx)
@@ -255,11 +260,15 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 		return false
 	}
 	defer s.setWalking(0)
+	walked := asked[0]
 	for _, lib := range libs {
 		if asked[0] || asked[lib.ID] {
 			s.setWalking(lib.ID)
-			if _, err := s.scanLibrary(ctx, lib, apply[lib.ID]); err != nil && ctx.Err() == nil {
-				s.log.Error("scan failed", "library", lib.ID, "err", err)
+			if _, err := s.scanLibrary(ctx, lib, apply[lib.ID]); err != nil {
+				walked = false
+				if ctx.Err() == nil {
+					s.log.Error("scan failed", "library", lib.ID, "err", err)
+				}
 			}
 			s.setWalking(0)
 			continue
@@ -285,6 +294,12 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 			}
 		}
 		s.setWalking(0)
+	}
+	// Every library was walked and built. A walk that failed for one of
+	// them took back nothing there, so what follows a walk waits for the
+	// next.
+	if walked && ctx.Err() == nil && s.Walked != nil {
+		s.Walked(ctx)
 	}
 	return true
 }

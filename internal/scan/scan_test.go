@@ -5,6 +5,7 @@ package scan
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
@@ -528,5 +529,60 @@ func TestRequestApplyLetsOneBuildThrough(t *testing.T) {
 	want := []built{{e.lib.ID, 30}, {e.lib.ID, 0}, {e.lib.ID, 0}}
 	if !slices.Equal(got, want) {
 		t.Fatalf("builds: %+v, want %+v", got, want)
+	}
+}
+
+// TestWalkedFollowsAWalkOfEveryLibrary: Walked is called once every
+// library has been walked and its items built, as at start and each
+// night, so that what follows it, the sweep of the items gone for 30
+// days, finds what the walk took back already there. A scan of one
+// library or of some folders is no walk, and neither is a walk that
+// failed for a library.
+func TestWalkedFollowsAWalkOfEveryLibrary(t *testing.T) {
+	e := newEnv(t, "movies")
+	e.put("A Film (2001)/A Film (2001).mkv", 4000)
+	ctx := context.Background()
+	var order []string
+	fail := false
+	e.s.Built = func(context.Context, int64, db.Scope, db.Allowed) error {
+		order = append(order, "built")
+		if fail {
+			return errors.New("the build failed")
+		}
+		return nil
+	}
+	e.s.Walked = func(context.Context) { order = append(order, "walked") }
+	ran := func(want ...string) {
+		t.Helper()
+		if !e.s.runAsked(ctx) {
+			t.Fatal("the scan asked for did not run")
+		}
+		if !slices.Equal(order, want) {
+			t.Errorf("ran %q, want %q", order, want)
+		}
+		order = nil
+	}
+	e.s.Request(0)
+	ran("built", "walked")
+	e.s.Request(e.lib.ID)
+	ran("built")
+	e.s.RequestFolders(e.lib.Roots[0].ID, []string{"A Film (2001)"})
+	ran("built")
+	fail = true
+	e.s.Request(0)
+	ran("built")
+	fail = false
+
+	// At start: what is done each night, then the walk, then Walked.
+	run, stop := context.WithCancel(ctx)
+	defer stop()
+	e.s.Nightly = func(context.Context) { order = append(order, "nightly") }
+	e.s.Walked = func(context.Context) {
+		order = append(order, "walked")
+		stop()
+	}
+	e.s.Run(run)
+	if want := []string{"nightly", "built", "walked"}; !slices.Equal(order, want) {
+		t.Errorf("at start: ran %q, want %q", order, want)
 	}
 }
