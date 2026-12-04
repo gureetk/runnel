@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -21,9 +22,11 @@ type Scans interface {
 	// Request asks for a scan of a library, or of all with 0. It does
 	// not wait.
 	Request(libraryID int64)
-	// RequestApply asks for a scan of a library whose build may make up
-	// to removes items go without being held (D59). It does not wait.
-	RequestApply(libraryID int64, removes int)
+	// RequestApply asks for a scan of a library whose build may make go,
+	// without being held, what an admin read on its held build: below
+	// each folder of allow, as many items as it says (D59). It does not
+	// wait.
+	RequestApply(libraryID int64, allow db.Allowed)
 	// Walking reports whether a scan is going through a library's
 	// folders now, or building its items from them.
 	Walking(libraryID int64) bool
@@ -114,9 +117,11 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleScan is POST /admin/scan: {"library_id": 2}, or {} for every
-// library; and {"library_id": 2, "allow_removes": 30} to let through a
-// build of the library that is held, as far as the number the admin read
-// (docs/04-api.md, section 8.2).
+// library; and {"library_id": 2, "allow_removes": 30} to let through
+// the build of the library that is held, when 30 is what it says would
+// go: the number stands for the record the admin read, and the build is
+// let through as far as that record, folder by folder (docs/04-api.md,
+// section 8.2).
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		LibraryID    *int64 `json:"library_id"`
@@ -130,21 +135,38 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	id := int64(0)
+	var allow db.Allowed
 	if req.LibraryID != nil {
 		id = *req.LibraryID
-		if _, err := s.db.Library(r.Context(), id); errors.Is(err, db.ErrNotFound) {
+		held, err := s.db.HeldOf(r.Context(), id)
+		if errors.Is(err, db.ErrNotFound) {
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
 			return
 		} else if err != nil {
 			s.internal(w, r, err)
 			return
 		}
+		// Only what is held now is let through, and only by its own
+		// number: an answer to a record that has changed since it was
+		// read, or to none, lets nothing through.
+		switch {
+		case req.AllowRemoves == nil:
+		case held == nil:
+			s.fail(w, r, http.StatusConflict, "conflict", "nothing is held for this library")
+			return
+		case held.Removes() != *req.AllowRemoves:
+			s.fail(w, r, http.StatusConflict, "conflict",
+				fmt.Sprintf("what is held has changed: %d items would go now. Read it again", held.Removes()))
+			return
+		default:
+			allow = held.Folders
+		}
 	}
 	switch {
 	case s.scans == nil:
-	case req.AllowRemoves != nil:
+	case allow != nil:
 		s.log.Info("an admin lets a held build through", "library", id, "allow_removes", *req.AllowRemoves)
-		s.scans.RequestApply(id, *req.AllowRemoves)
+		s.scans.RequestApply(id, allow)
 	default:
 		s.scans.Request(id)
 	}

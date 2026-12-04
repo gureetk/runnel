@@ -8,6 +8,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
+	"path"
 	"slices"
 	"time"
 )
@@ -23,9 +25,10 @@ const KeptFor = 30 * 24 * time.Hour
 // A build that is held (D59; docs/06-library-and-metadata.md, section 5).
 
 // HoldAbove is how many items one build may make go while their files
-// are still known. A build that would make more go writes nothing, and is
-// held on its library until an admin lets it through, or until a later
-// build finds no more than this to go.
+// are still known. A build that would make more go writes nothing below
+// the top folders where they would, and is held there on its library
+// until an admin lets it through, or until a later build finds no more
+// than this to go.
 //
 // What counts is a film, a home video, a series or an episode that is
 // there and that the build would mark gone, though a file it plays is
@@ -35,10 +38,19 @@ const KeptFor = 30 * 24 * time.Hour
 //
 // Ten is above what one folder's change of kind makes go in a mixed
 // library, a film or a short series with its episodes, and far below a
-// category of a library. It is a count and not a share, so that a build
-// of some folders and a build of everything hold the same change, and a
-// large library gives no room for a larger loss.
+// category of a large library.
 const HoldAbove = 10
+
+// HoldTitles is how many titles of one grouping folder a build may not
+// make go when they are more than half of the titles in it: films, home
+// videos and series, counted as for HoldAbove, whose folders or lone
+// files sit in the same folder below the top of a root. A category of a
+// few films read as one title stays below HoldAbove, and loses as much of
+// itself as a large one. A build of some folders and a build of
+// everything read the same whole top folders, so both hold the same
+// change. Three, so that two versions of a film put into one folder, or
+// two folders of a series made one, need no admin.
+const HoldTitles = 3
 
 // heldExamples is how many titles a held build names.
 const heldExamples = 5
@@ -86,6 +98,15 @@ func (h Held) Removes() int {
 	return n
 }
 
+// Allowed is what an admin lets a held build do: the folders of the
+// record as the admin read it, each with how many items would go below
+// it (docs/04-api.md, section 8.2). A build may make that many go below
+// that folder, and no more, and nothing is let through anywhere else.
+type Allowed []HeldFolder
+
+// Removes is how many items the admin lets go, over all the folders.
+func (a Allowed) Removes() int { return Held{Folders: a}.Removes() }
+
 // counted reports whether an item that a build would make go counts
 // towards HoldAbove: a film, a home video, a series or an episode one of
 // whose files is still known.
@@ -103,20 +124,84 @@ func (b *builder) titleOf(e *existing) *existing {
 	return e
 }
 
-// hold decides whether the build is held: when it would make more than
-// HoldAbove items go though their files are still known, and more than
-// an admin allowed. A held build writes nothing but what it would do, on its
-// library's row, and that only when it differs from what the row says, so
-// that a second build changes nothing.
-func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []DesiredSeries) (bool, error) {
-	var going []*existing
+// topFolder is a folder, or a lone file, at the top of a root.
+type topFolder struct {
+	root int64
+	name string
+}
+
+// hold decides which top folders of the build are held: those where
+// items would go though their files are still known, when more than
+// HoldAbove would go in all, and otherwise those that hold a grouping
+// folder where HoldTitles titles or more would go that are more than
+// half of the titles in it. What
+// would go below a folder that an admin let through, no more of it than
+// the admin read, is not counted and not held. It returns the folders it
+// holds, nil when it holds none, and writes what the build would do
+// there on the library's row, only when that differs from what the row
+// says, so that a second build changes nothing.
+func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []DesiredSeries) (Scope, error) {
+	going := map[topFolder][]*existing{}
 	for _, e := range leaving {
-		if counted(e) {
-			going = append(going, e)
+		if !counted(e) {
+			continue
 		}
+		t := b.titleOf(e)
+		if t == nil {
+			// No build reads an episode without its series; if one did,
+			// the episode is counted all the same, under no folder.
+			t = e
+		}
+		k := topFolder{t.rootID, Top(t.key)}
+		going[k] = append(going[k], e)
 	}
-	if len(going) <= max(HoldAbove, b.allow) {
-		return false, nil
+	total := 0
+	for k, list := range going {
+		if n := b.allow[k]; n > 0 && len(list) <= n {
+			delete(going, k)
+			continue
+		}
+		total += len(list)
+	}
+	if total > HoldAbove {
+		// Every folder where something would go.
+	} else if total >= HoldTitles {
+		// The titles of each grouping folder, and those that would go:
+		// a title is in the folder that its own folder, or its lone file,
+		// sits in. One at the top of a root is in none.
+		in := func(e *existing) (topFolder, bool) {
+			dir := path.Dir(e.key)
+			return topFolder{e.rootID, dir}, dir != "." && (e.typ == "movie" || e.typ == "video" || e.typ == "series")
+		}
+		titles, leave := map[topFolder]int{}, map[topFolder]int{}
+		for _, e := range b.items {
+			if g, ok := in(e); ok && !e.gone {
+				titles[g]++
+			}
+		}
+		for _, list := range going {
+			for _, e := range list {
+				if g, ok := in(e); ok {
+					leave[g]++
+				}
+			}
+		}
+		most := map[topFolder]bool{}
+		for g, n := range leave {
+			if n >= HoldTitles && 2*n > titles[g] {
+				most[topFolder{g.root, Top(g.name)}] = true
+			}
+		}
+		for k := range going {
+			if !most[k] {
+				delete(going, k)
+			}
+		}
+	} else {
+		return nil, nil
+	}
+	if len(going) == 0 {
+		return nil, nil
 	}
 
 	// Where each file would go: the folder of the title it makes now.
@@ -133,29 +218,27 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 			}
 		}
 	}
-	folders := map[HeldFolder]int{}
+	held := Held{Since: b.now}
+	scope := Scope{}
 	examples := map[int64]*HeldExample{}
 	var order []int64
-	for _, e := range going {
-		t := b.titleOf(e)
-		if t == nil {
-			// No build reads an episode without its series; if one did,
-			// the episode is counted all the same, under no folder.
-			t = e
+	for k, list := range going {
+		held.Folders = append(held.Folders, HeldFolder{Root: k.root, Top: k.name, Removes: len(list)})
+		scope.Add(k.root, k.name)
+		b.res.Held += len(list)
+		for _, e := range list {
+			t := b.titleOf(e)
+			if t == nil {
+				t = e
+			}
+			x := examples[t.id]
+			if x == nil {
+				x = &HeldExample{Type: t.typ, Title: t.title, Root: t.rootID, Key: t.key, Into: into[e.lowest]}
+				examples[t.id] = x
+				order = append(order, t.id)
+			}
+			x.Removes++
 		}
-		folders[HeldFolder{Root: t.rootID, Top: Top(t.key)}]++
-		x := examples[t.id]
-		if x == nil {
-			x = &HeldExample{Type: t.typ, Title: t.title, Root: t.rootID, Key: t.key, Into: into[e.lowest]}
-			examples[t.id] = x
-			order = append(order, t.id)
-		}
-		x.Removes++
-	}
-	held := Held{Since: b.now}
-	for f, n := range folders {
-		f.Removes = n
-		held.Folders = append(held.Folders, f)
 	}
 	slices.Sort(order)
 	for _, id := range order[:min(len(order), heldExamples)] {
@@ -166,7 +249,7 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 	// stay held, and when the library was first held stays too.
 	old, err := b.readHeld()
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	if old != nil {
 		held.Since = old.Since
@@ -177,8 +260,57 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 		}
 	}
 	sortHeld(&held)
-	b.res.Held = len(going)
-	return true, b.writeHeld(old, &held)
+	return scope, b.writeHeld(old, &held)
+}
+
+// entangled widens the top folders a build holds by those that share a
+// file with them: a folder whose title would be made of a file that an
+// item of another folder plays now. Such a file moved from the one to the
+// other since the last build, and its item is to follow it, so neither
+// folder can be built without the other. With them left out, what is
+// built of the rest is what a build with nothing held would build there.
+func (b *builder) entangled(held Scope, films []DesiredFilm, series []DesiredSeries) Scope {
+	type edge struct{ a, b topFolder }
+	edges := map[edge]bool{}
+	note := func(root int64, key string, files []DesiredFile) {
+		to := topFolder{root, Top(key)}
+		for _, f := range files {
+			e := b.items[b.itemOf[f.ID]]
+			if e == nil {
+				continue
+			}
+			if t := b.titleOf(e); t != nil {
+				if from := (topFolder{t.rootID, Top(t.key)}); from != to {
+					edges[edge{from, to}] = true
+				}
+			}
+		}
+	}
+	for _, f := range films {
+		note(f.RootID, f.Key, f.Files)
+	}
+	for _, s := range series {
+		for _, ep := range s.Episodes {
+			note(s.RootID, s.Key, ep.Files)
+		}
+	}
+	out := maps.Clone(held)
+	for grown := true; grown && len(edges) > 0; {
+		grown = false
+		for e := range edges {
+			a, b := out.Has(e.a.root, e.a.name), out.Has(e.b.root, e.b.name)
+			if a == b {
+				continue
+			}
+			if a {
+				out.Add(e.b.root, e.b.name)
+			} else {
+				out.Add(e.a.root, e.a.name)
+			}
+			grown = true
+		}
+	}
+	return out
 }
 
 // release takes off the library's row what an earlier build held of the
@@ -208,7 +340,24 @@ func (b *builder) release() error {
 
 // reads reports whether the build reads a folder at the top of a root.
 func (b *builder) reads(root int64, top string) bool {
-	return b.scope == nil || b.scope.Has(root, top)
+	return (b.scope == nil || b.scope.Has(root, top)) && !b.without.Has(root, top)
+}
+
+// partial reports whether the build reads less than the whole library.
+func (b *builder) partial() bool { return b.scope != nil || b.without != nil }
+
+// where is the SQL condition that a row with the given root and path
+// columns is in what the build reads, and its arguments.
+func (b *builder) where(root, path string) (string, []any) {
+	cond, args := "1", []any(nil)
+	if b.scope != nil {
+		cond, args = b.scope.where(root, path)
+	}
+	if b.without != nil {
+		not, more := b.without.where(root, path)
+		cond, args = "("+cond+" AND NOT "+not+")", append(args, more...)
+	}
+	return cond, args
 }
 
 func sortHeld(h *Held) {

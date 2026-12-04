@@ -14,10 +14,13 @@ import (
 type folder struct {
 	name string
 	// video is whether it holds a video of its own that is there, and
-	// lost whether it holds one that is missing.
-	video, lost bool
-	// there is whether a video that is there lies in it or below it.
+	// lost when the last of its own videos that are missing went, or 0.
+	video bool
+	lost  int64
+	// there is whether a video that is there lies in it or below it, and
+	// last when the last of the missing videos in it or below it went.
 	there bool
+	last  int64
 	kids  map[string]*folder
 	// grouping is whether it is a grouping folder, once worked out.
 	grouping *bool
@@ -46,18 +49,20 @@ func hasYear(dir string) bool {
 // season folder all of whose videos are missing is not a season folder
 // of its own. So taking a stray file or folder away puts its folder right
 // at the next scan, and not when the file's row goes. A folder all of
-// whose videos are missing is read as it was when they were there, so
-// that a disk that goes away below a root changes no title.
+// whose videos are missing is read as it was while the last of them were
+// there: from those that went missing last, together, so that a disk that
+// goes away below a root changes no title, and neither does a video that
+// was taken out of the folder before that.
 
 // ownVideo reports whether a folder holds a video of its own.
 func (f *folder) ownVideo() bool {
-	return f.video || (!f.there && f.lost)
+	return f.video || (!f.there && f.lost != 0 && f.lost == f.last)
 }
 
 // holdsSeason reports whether a folder holds a season folder of its own.
 func (f *folder) holdsSeason() bool {
 	for n, k := range f.kids {
-		if _, ok := SeasonFolder(n); ok && (k.there || !f.there) {
+		if _, ok := SeasonFolder(n); ok && (k.there || (!f.there && k.last == f.last)) {
 			return true
 		}
 	}
@@ -112,23 +117,26 @@ type Placed struct {
 
 // Place reads the paths of a root's videos, below the root, and says
 // for each where it sits among the root's grouping folders. missing says
-// which of the videos are not there now; nil is none. A grouping folder
-// makes no item: the folders in it are read as if they were at the top of
-// the root. Folders that hold no video, nor any folder that does, are not
-// seen.
-func Place(rels []string, missing []bool) []Placed {
+// of each video when it went missing, 0 for one that is there now; nil is
+// all there. A grouping folder makes no item: the folders in it are read
+// as if they were at the top of the root. Folders that hold no video, nor
+// any folder that does, are not seen.
+func Place(rels []string, missing []int64) []Placed {
 	top := &folder{}
 	for i, rel := range rels {
-		gone := missing != nil && missing[i]
+		var since int64
+		if missing != nil {
+			since = missing[i]
+		}
 		f := top
 		dirs := strings.Split(path.Dir(rel), "/")
 		if dirs[0] != "." {
 			for _, d := range dirs {
 				f = f.kid(d)
-				f.there = f.there || !gone
+				f.there, f.last = f.there || since == 0, max(f.last, since)
 			}
 		}
-		f.video, f.lost = f.video || !gone, f.lost || gone
+		f.video, f.lost = f.video || since == 0, max(f.lost, since)
 	}
 	out := make([]Placed, len(rels))
 	for i, rel := range rels {

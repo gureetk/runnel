@@ -40,15 +40,16 @@ func Build(ctx context.Context, d *db.DB, libraryID int64, now int64) (db.BuildR
 // build there.
 //
 // A build never deletes an item, and one that would make many items go
-// at once is held: it writes nothing, and its result says how many would
-// go (D59; db.HoldAbove).
+// at once is held where they would go: it writes nothing below those top
+// folders, builds the rest of what it read, and its result says how many
+// would go (D59; db.HoldAbove, db.HoldTitles).
 func BuildIn(ctx context.Context, d *db.DB, libraryID int64, scope db.Scope, now int64) (db.BuildResult, error) {
 	return BuildWith(ctx, d, libraryID, db.BuildOptions{Scope: scope}, now)
 }
 
 // BuildWith builds as BuildIn does, with the options given: Allow lets
-// through a build that would be held, when it makes no more items go
-// than the admin who asks for it read.
+// through a build that would be held, where it makes no more items go
+// below a top folder than the admin who asks for it read there.
 func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions, now int64) (db.BuildResult, error) {
 	scope := o.Scope
 	lib, err := d.Library(ctx, libraryID)
@@ -147,9 +148,9 @@ func titlesOf(files []db.LibraryFile) (titles []*title, loose []int) {
 	}
 	for _, r := range roots {
 		at := byRoot[r]
-		rels, missing := make([]string, len(at)), make([]bool, len(at))
+		rels, missing := make([]string, len(at)), make([]int64, len(at))
 		for i, n := range at {
-			rels[i], missing[i] = files[n].RelPath, files[n].Missing
+			rels[i], missing[i] = files[n].RelPath, files[n].MissingSince
 		}
 		byKey := map[string]*title{}
 		for i, p := range parse.Place(rels, missing) {

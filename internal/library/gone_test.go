@@ -409,13 +409,18 @@ func TestStrayFileHoldsTheBuild(t *testing.T) {
 	}
 
 	// A scan an admin lets through for fewer items than would go is held
-	// as before.
-	e.allow = 28
-	e.scan()
-	if e.built.Held != 29 {
-		t.Errorf("allowed 28: %+v, want 29 held", e.built)
+	// as before, and so is one let through for another folder.
+	for _, allow := range []db.Allowed{
+		{{Root: e.lib.Roots[0].ID, Top: "films", Removes: 28}},
+		{{Root: e.lib.Roots[0].ID, Top: "Lone Lantern (1999)", Removes: 500}},
+	} {
+		e.allow = allow
+		e.scan()
+		if e.built.Held != 29 {
+			t.Errorf("allowed %+v: %+v, want 29 held", allow, e.built)
+		}
 	}
-	e.allow = 0
+	e.allow = nil
 
 	// The video taken out, the folder is a category again at the next
 	// scan, though the video's row stays for 30 days.
@@ -452,9 +457,7 @@ func TestLetThroughAndBack(t *testing.T) {
 	if e.built.Held != 29 {
 		t.Fatalf("held %d, want 29", e.built.Held)
 	}
-	e.allow = 29
-	e.scan()
-	e.allow = 0
+	e.letThrough()
 	if e.built.Held != 0 || e.built.Removed != 29 || e.held() != nil {
 		t.Fatalf("let through: built %+v, held %+v", e.built, e.held())
 	}
@@ -584,9 +587,7 @@ func TestStrayFileAmongSeries(t *testing.T) {
 		t.Errorf("held: %+v, want series of four items each going into series", h)
 	}
 
-	e.allow = 36
-	e.scan()
-	e.allow = 0
+	e.letThrough()
 	if e.built.Held != 0 {
 		t.Fatalf("let through: %+v", e.built)
 	}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net/http/httptest"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -599,7 +600,9 @@ func TestGoneItemsInChanges(t *testing.T) {
 // TestAHeldBuildIsShownAndLetThrough: a build that would make many items
 // go at once is in GET /admin/libraries with what it would do, in paths
 // on the server, and POST /admin/scan lets it through with the number the
-// admin read (docs/04-api.md, section 8.2).
+// admin read, which stands for the record as it is: another number, or a
+// library with nothing held, lets nothing through (docs/04-api.md,
+// section 8.2).
 func TestAHeldBuildIsShownAndLetThrough(t *testing.T) {
 	ts := newTestServer(t)
 	scans := &scansAsked{}
@@ -649,17 +652,34 @@ func TestAHeldBuildIsShownAndLetThrough(t *testing.T) {
 		t.Errorf("the first example: %+v, want the second film, going into the category", x)
 	}
 
-	// The confirmation is the number, and belongs to one library.
-	for name, body := range map[string]map[string]any{
-		"no library":      {"allow_removes": 11},
-		"zero":            {"library_id": lib.ID, "allow_removes": 0},
-		"below zero":      {"library_id": lib.ID, "allow_removes": -3},
-		"not a number":    {"library_id": lib.ID, "allow_removes": "all"},
-		"true":            {"library_id": lib.ID, "allow_removes": true},
-		"another library": {"library_id": lib.ID + 9, "allow_removes": 11},
+	// The confirmation is the number, and belongs to one library. It is
+	// the number of what is held now: one that the record does not say,
+	// as after the record changed, is refused, and so is any number for
+	// a library with nothing held.
+	calm, err := ts.db.CreateLibrary(ctx, "More films", "movies", "default", []string{"/calm"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		body map[string]any
+		code int
+	}{
+		"no library":      {map[string]any{"allow_removes": 11}, 400},
+		"zero":            {map[string]any{"library_id": lib.ID, "allow_removes": 0}, 400},
+		"below zero":      {map[string]any{"library_id": lib.ID, "allow_removes": -3}, 400},
+		"not a number":    {map[string]any{"library_id": lib.ID, "allow_removes": "all"}, 400},
+		"true":            {map[string]any{"library_id": lib.ID, "allow_removes": true}, 400},
+		"another library": {map[string]any{"library_id": lib.ID + 9, "allow_removes": 11}, 404},
+		"one fewer":       {map[string]any{"library_id": lib.ID, "allow_removes": 10}, 409},
+		"more":            {map[string]any{"library_id": lib.ID, "allow_removes": 5000}, 409},
+		"nothing held":    {map[string]any{"library_id": calm.ID, "allow_removes": 11}, 409},
 	} {
-		if rec := ts.call(t, "POST", "/api/v1/admin/scan", ts.adminToken, local, body, nil); rec.Code != 400 && rec.Code != 404 {
-			t.Errorf("allow_removes, %s: %d %s, want it refused", name, rec.Code, rec.Body.String())
+		var fail struct {
+			Error struct{ Code string } `json:"error"`
+		}
+		rec := ts.call(t, "POST", "/api/v1/admin/scan", ts.adminToken, local, c.body, &fail)
+		if rec.Code != c.code || (c.code == 409 && fail.Error.Code != "conflict") {
+			t.Errorf("allow_removes, %s: %d %s, want %d", name, rec.Code, rec.Body.String(), c.code)
 		}
 	}
 	if len(scans.applied) != 0 || len(scans.got()) != 0 {
@@ -675,8 +695,11 @@ func TestAHeldBuildIsShownAndLetThrough(t *testing.T) {
 	if rec := ts.call(t, "POST", "/api/v1/admin/scan", ts.adminToken, local, map[string]any{"library_id": lib.ID, "allow_removes": 11}, nil); rec.Code != 202 {
 		t.Fatalf("let it through: %d %s", rec.Code, rec.Body.String())
 	}
-	if len(scans.applied) != 1 || scans.applied[0] != [2]int64{lib.ID, 11} || len(scans.got()) != 0 {
-		t.Errorf("the scan asked for: %v, and plain ones %v; want one for the library that allows 11", scans.applied, scans.got())
+	// What the scan is given is the record, folder by folder, and not the
+	// bare number.
+	want := db.Allowed{{Root: lib.Roots[0].ID, Top: "films", Removes: 11}}
+	if len(scans.applied) != 1 || scans.applied[0].library != lib.ID || !slices.Equal(scans.applied[0].allow, want) || len(scans.got()) != 0 {
+		t.Errorf("the scan asked for: %+v, and plain ones %v; want one for the library that lets 11 go below films", scans.applied, scans.got())
 	}
 }
 

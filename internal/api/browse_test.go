@@ -72,7 +72,7 @@ func newBrowseWith(t *testing.T, shows ...string) *browse {
 	s := scan.New(ts.db, logger)
 	q := tasks.New(ts.db, tasks.NewGate(), logger)
 	q.Register(scan.NewProbes(ts.db, probe.New(ffprobe, 2), logger).Kind())
-	s.Built = func(ctx context.Context, id int64, scope db.Scope, _ int) error {
+	s.Built = func(ctx context.Context, id int64, scope db.Scope, _ db.Allowed) error {
 		_, err := library.BuildIn(ctx, ts.db, id, scope, 1)
 		return err
 	}

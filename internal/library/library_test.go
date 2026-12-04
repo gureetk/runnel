@@ -26,9 +26,9 @@ type env struct {
 	lib  model.Library
 	// built is what the last scan's build did.
 	built db.BuildResult
-	// allow lets the next scans' builds make this many items go, as an
-	// admin would.
-	allow int
+	// allow lets the next scans' builds make these items go, as an admin
+	// would (letThrough).
+	allow db.Allowed
 }
 
 func newEnv(t *testing.T, kind string) *env {
@@ -51,8 +51,11 @@ func newEnv(t *testing.T, kind string) *env {
 	// library must find nothing left to change: a build of some folders
 	// does what a full build would do there. A build that is held writes
 	// nothing, and the build of the whole library after it is held too.
-	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, allow int) error {
-		res, err := BuildWith(ctx, d, id, db.BuildOptions{Scope: scope, Allow: max(allow, e.allow)}, 1)
+	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, allow db.Allowed) error {
+		if allow == nil {
+			allow = e.allow
+		}
+		res, err := BuildWith(ctx, d, id, db.BuildOptions{Scope: scope, Allow: allow}, 1)
 		if err != nil {
 			return err
 		}
@@ -87,6 +90,20 @@ func (e *env) move(from, to string) {
 	if err := os.Rename(filepath.Join(e.root, from), filepath.Join(e.root, to)); err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// letThrough scans the library as after an admin let its held build
+// through: the build may make go what the record says, folder by folder,
+// as POST /admin/scan gives it (docs/04-api.md, section 8.2).
+func (e *env) letThrough() {
+	e.t.Helper()
+	h := e.held()
+	if h == nil {
+		e.t.Fatal("nothing is held to let through")
+	}
+	e.allow = h.Folders
+	e.scan()
+	e.allow = nil
 }
 
 // scan scans the library, which builds its items.

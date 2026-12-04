@@ -463,7 +463,7 @@ func TestWalkingAndForget(t *testing.T) {
 	e.put("A Film (2001)/A Film (2001).mkv", 4000)
 	var mu sync.Mutex
 	var during, other []bool
-	e.s.Built = func(ctx context.Context, id int64, _ db.Scope, _ int) error {
+	e.s.Built = func(ctx context.Context, id int64, _ db.Scope, _ db.Allowed) error {
 		mu.Lock()
 		during, other = append(during, e.s.Walking(id)), append(other, e.s.Walking(id+1))
 		mu.Unlock()
@@ -494,9 +494,9 @@ func TestWalkingAndForget(t *testing.T) {
 	}
 }
 
-// TestRequestApplyLetsOneBuildThrough: the number an admin lets a held
-// build through with reaches the build of that library's next scan, and
-// no other: not another library's, and not the scan after.
+// TestRequestApplyLetsOneBuildThrough: what an admin lets a held build
+// through with reaches the build of that library's next scan, and no
+// other: not another library's, and not the scan after.
 func TestRequestApplyLetsOneBuildThrough(t *testing.T) {
 	e := newEnv(t, "movies")
 	e.put("A Film (2001)/A Film (2001).mkv", 4000)
@@ -505,13 +505,15 @@ func TestRequestApplyLetsOneBuildThrough(t *testing.T) {
 		allow   int
 	}
 	var got []built
-	e.s.Built = func(ctx context.Context, id int64, _ db.Scope, allow int) error {
-		got = append(got, built{id, allow})
+	e.s.Built = func(ctx context.Context, id int64, _ db.Scope, allow db.Allowed) error {
+		got = append(got, built{id, allow.Removes()})
 		return nil
 	}
-	e.s.RequestApply(e.lib.ID, 12)
-	e.s.RequestApply(e.lib.ID, 30) // asked twice before the scan: the larger number
-	e.s.RequestApply(e.lib.ID+1, 99)
+	root := e.lib.Roots[0].ID
+	e.s.RequestApply(e.lib.ID, db.Allowed{{Root: root, Top: "films", Removes: 12}})
+	// Asked twice before the scan: the later answer, to the later record.
+	e.s.RequestApply(e.lib.ID, db.Allowed{{Root: root, Top: "films", Removes: 20}, {Root: root, Top: "series", Removes: 10}})
+	e.s.RequestApply(e.lib.ID+1, db.Allowed{{Root: root, Top: "films", Removes: 99}})
 	if !e.s.runAsked(context.Background()) {
 		t.Fatal("the scan asked for did not run")
 	}

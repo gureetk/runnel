@@ -77,58 +77,88 @@ func TestGroups(t *testing.T) {
 
 // TestPlaceMissing reads grouping folders when some videos are missing:
 // a folder that still holds a video that is there is read from those that
-// are there, and one that holds none is read as it was.
+// are there, and one that holds none is read as it was while the last of
+// its videos were there.
 func TestPlaceMissing(t *testing.T) {
 	type file struct {
 		rel     string
-		missing bool
+		missing int64 // when it went missing, or 0
 		want    Placed
 	}
 	for name, files := range map[string][]file{
 		// A video dropped into a grouping folder and taken away again:
 		// the folder is a grouping folder at once, not when the row goes.
 		"a stray video that is gone": {
-			{"films/Amber Atlas (1969)/Amber Atlas.mkv", false, Placed{Group: "films"}},
-			{"films/Stray.mkv", true, Placed{Group: "films", Loose: true}},
+			{"films/Amber Atlas (1969)/Amber Atlas.mkv", 0, Placed{Group: "films"}},
+			{"films/Stray.mkv", 5, Placed{Group: "films", Loose: true}},
 		},
 		// While it is there, the folder is a title's.
 		"a stray video that is there": {
-			{"films/Amber Atlas (1969)/Amber Atlas.mkv", false, Placed{}},
-			{"films/Stray.mkv", false, Placed{}},
+			{"films/Amber Atlas (1969)/Amber Atlas.mkv", 0, Placed{}},
+			{"films/Stray.mkv", 0, Placed{}},
 		},
 		// A season folder dropped into a grouping folder, and taken away.
 		"a stray season folder that is gone": {
-			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", false, Placed{Group: "series"}},
-			{"series/Season 01/Stray - S01E01.mkv", true, Placed{Group: "series", Unfit: true}},
+			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", 0, Placed{Group: "series"}},
+			{"series/Season 01/Stray - S01E01.mkv", 5, Placed{Group: "series", Unfit: true}},
 		},
 		"a stray season folder that is there": {
-			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", false, Placed{}},
-			{"series/Season 01/Stray - S01E01.mkv", false, Placed{}},
+			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", 0, Placed{}},
+			{"series/Season 01/Stray - S01E01.mkv", 0, Placed{}},
 		},
 		// A title whose videos are missing is still a title of its
 		// grouping folder, and keeps it one.
 		"a missing title beside a folder that fits no rule": {
-			{"films/Amber Atlas (1969)/Amber Atlas.mkv", true, Placed{Group: "films"}},
-			{"films/unsorted/Stray.mkv", false, Placed{Group: "films", Unfit: true}},
+			{"films/Amber Atlas (1969)/Amber Atlas.mkv", 5, Placed{Group: "films"}},
+			{"films/unsorted/Stray.mkv", 0, Placed{Group: "films", Unfit: true}},
 		},
 		// A disk that goes away below the root: every folder is read as
 		// it was.
 		"everything missing": {
-			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", true, Placed{Group: "series"}},
-			{"series/Quiet Station/Quiet Station - 01.mkv", true, Placed{Group: "series", Unfit: true}},
-			{"series/Quiet Station/Quiet Station (2018)/Quiet Station - 02.mkv", true, Placed{Group: "series", Unfit: true}},
-			{"films/Box Set/Box Set.mkv", true, Placed{}},
-			{"films/Box Set/Box Film (2001)/Box Film.mkv", true, Placed{}},
+			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", 5, Placed{Group: "series"}},
+			{"series/Quiet Station/Quiet Station - 01.mkv", 5, Placed{Group: "series", Unfit: true}},
+			{"series/Quiet Station/Quiet Station (2018)/Quiet Station - 02.mkv", 5, Placed{Group: "series", Unfit: true}},
+			{"films/Box Set/Box Set.mkv", 5, Placed{}},
+			{"films/Box Set/Box Film (2001)/Box Film.mkv", 5, Placed{}},
+		},
+		// The disk goes away after a stray video was taken out of the
+		// grouping folder, whose row is kept for 30 days: the folder is
+		// read from the videos that went last, and the stray video, which
+		// went before them, makes it no title's.
+		"a disk away after a stray video went": {
+			{"films/Amber Atlas (1969)/Amber Atlas.mkv", 9, Placed{Group: "films"}},
+			{"films/Dune Road (1975)/Dune Road.mkv", 9, Placed{Group: "films"}},
+			{"films/Stray.mkv", 5, Placed{Group: "films", Loose: true}},
+		},
+		"a disk away after a stray season folder went": {
+			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", 9, Placed{Group: "series"}},
+			{"series/Season 01/Stray - S01E01.mkv", 5, Placed{Group: "series", Unfit: true}},
+		},
+		// The other way round, the video in the folder itself went last:
+		// while it was the only one there, the folder was a title's.
+		"a video of the folder's own that went last": {
+			{"films/Amber Atlas (1969)/Amber Atlas.mkv", 5, Placed{}},
+			{"films/Stray.mkv", 9, Placed{}},
+		},
+		// Each folder is read by the last of its own: a title whose
+		// videos went before the rest of the disk is still a title of its
+		// grouping folder, and a series whose loose episode went before
+		// its season folder is read by the season folder.
+		"folders whose videos went at different times": {
+			{"films/Amber Atlas (1969)/Amber Atlas.mkv", 3, Placed{Group: "films"}},
+			{"films/Dune Road (1975)/Dune Road.mkv", 9, Placed{Group: "films"}},
+			{"series/Quiet Station/Quiet Station - 01.mkv", 5, Placed{Group: "series"}},
+			{"series/Quiet Station/Season 02/Quiet Station - S02E01.mkv", 9, Placed{Group: "series"}},
 		},
 		// A series' folder whose season folder is missing, beside its
 		// loose episodes, is read from what is there.
 		"a missing season folder in a title's folder": {
-			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", false, Placed{Group: "series"}},
-			{"series/Quiet Station/Quiet Station - 01.mkv", false, Placed{Group: "series", Unfit: true}},
-			{"series/Quiet Station/Season 02/Quiet Station - S02E01.mkv", true, Placed{Group: "series", Unfit: true}},
+			{"series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv", 0, Placed{Group: "series"}},
+			{"series/Quiet Station/Quiet Station - 01.mkv", 0, Placed{Group: "series", Unfit: true}},
+			{"series/Quiet Station/Season 02/Quiet Station - S02E01.mkv", 5, Placed{Group: "series", Unfit: true}},
 		},
 	} {
-		rels, missing := make([]string, len(files)), make([]bool, len(files))
+		rels, missing := make([]string, len(files)), make([]int64, len(files))
 		for i, f := range files {
 			rels[i], missing[i] = f.rel, f.missing
 		}
