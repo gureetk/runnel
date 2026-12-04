@@ -7,7 +7,7 @@
 # this file, and run there:
 #
 #   docker build --build-arg RUNNEL_VERSION=v0.4.0 -t runnel:v0.4.0 .
-FROM alpine:3.25
+FROM alpine:3.24
 ARG RUNNEL_VERSION=dev
 # ffmpeg and ffprobe, built with VA-API; Intel's VA-API driver (iHD, D50);
 # the time zones, for TZ. The server runs as runnel, uid and gid 8610, and
