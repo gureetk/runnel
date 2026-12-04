@@ -34,6 +34,7 @@ var features = []string{
 	"encoder_trips",   // GET /admin/encoders lists the rungs that are skipped (tripped)
 	"transcode_ended", // GET /admin/sessions says why a session's transcode ended
 	"backup",          // POST /admin/backup and runnel backup
+	"busy_holders",    // 503 busy says who holds each transcode slot; a stalled stream gives its slot up (evicted)
 }
 
 // revision is api.revision: it rises by one with each name in features, so

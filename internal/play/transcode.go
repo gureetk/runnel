@@ -83,6 +83,9 @@ const (
 	// EndReplaced is a stream ended by its own device's next request, a
 	// seek or a change of track, which took its slot.
 	EndReplaced End = "replaced"
+	// EndEvicted is a stream whose client had taken nothing for a while,
+	// ended for another request that found every slot taken (D63).
+	EndEvicted End = "evicted"
 	// EndShutdown is the server stopping.
 	EndShutdown End = "shutdown"
 )
