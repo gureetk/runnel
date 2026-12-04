@@ -113,7 +113,7 @@ Rules for the code:
 | Scanner | One | One root at a time. Each night, before its walk, it first copies the database (D65; `03-data-model.md`, section 7). |
 | Watcher | One goroutine | Reads inotify's events, and gathers the folders that changed for 5 seconds before it asks for their scan (`06-library-and-metadata.md`, section 2.2). |
 | Task workers | A few, by kind | See `06-library-and-metadata.md`, section 9. |
-| ffprobe children | Up to 2 | Short-lived, about 54 MB each. The first probe also runs `ffprobe -pix_fmts` once, for the bit depths of pixel formats. |
+| ffprobe children | Up to 2 | Short-lived, about 54 MB each. The first probe also runs `ffprobe -pix_fmts` once, for the bit depths of pixel formats. A video whose transfer is PQ is read a second time, one frame decoded for HDR10+ (`06-library-and-metadata.md`, section 3). |
 | ffmpeg children | One per stream, plus one warm-up | See `05-playback.md`, section 4.4. A browser playback has two streams, video and audio. A stream that only copies takes no transcode slot. |
 | Discovery responder | One goroutine | Answers multicast DNS for one service. Stage 6. |
 | Update check | One goroutine | One request to GitHub five minutes after start, then one a day, unless `RUNNEL_UPDATE_CHECK=off` (D47; section 12.1). Stage 5. |
@@ -197,7 +197,7 @@ The server's instance id, its settings and the setup code are rows in the databa
 | Server under API load | 20–35 MB | Prototype: 22–36 MB after 8,000 requests |
 | A direct stream | about 0 extra | Prototype |
 | A scan | 13–15 MB peak, inside the above | Prototype |
-| A probe | 54 MB per ffprobe child, for a moment | Measured |
+| A probe | 54 MB per ffprobe child, for a moment | Measured. The second child that decodes the first frame of a PQ video, for HDR10+: 91 MiB at its peak on a generated 4K HEVC file, in the sandbox, 4 December 2026 |
 | A transcode | The ffmpeg child: 220–500 MB in software at 1080p. The server itself: about 0 extra | Measured. In the sandbox, 27 November 2026: software H.264 from a 1280×720 AV1 file, the child at 130 MiB at its peak, the server at 18.6 to 19.3 MiB. On real hardware with VAAPI, measured, and kept outside the repository (D28) |
 | A held warm-up | A transcode's memory, no CPU. In the server, its buffer: the file's attachments plus 4 MiB | Measured. In the sandbox, 27 November 2026, a file without attachments: the server at 23.6 to 24.2 MiB while it was held, from 18.3 to 18.9 before. A file with 30 MB of fonts: the server at 50.3 MiB at its peak, a known exception to the 30 MB goal |
 | A browser playback with the video copied | Two ffmpeg children, 56 to 58 MB each at their peak | Measured in the sandbox, 20 November 2026 |

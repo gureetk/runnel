@@ -71,7 +71,7 @@ Peak memory was 13–15 MB. On spinning disks a cold walk costs about one seek p
 
 ## 3. Probing
 
-One ffprobe child per file:
+One ffprobe child per file, and a second for a video whose transfer is PQ (below):
 
 ```
 ffprobe -v error -show_format -show_streams -show_chapters -of json <path>
@@ -79,30 +79,45 @@ ffprobe -v error -show_format -show_streams -show_chapters -of json <path>
 
 It took about 0.05 s per file once the file was in the cache, and the child used 54 MB for its short life. At that rate a library of 14,700 files takes about 12 minutes on one core, once. One or two probes run at a time, and they pause while a playback starts.
 
+The second child decodes the first packet of that stream and lists its frame's side data, since HDR10+ is carried frame by frame and `-show_streams` cannot see it:
+
+```
+ffprobe -v error -select_streams <idx> -read_intervals %+#1 -show_entries frame_side_data=side_data_type -of json <path>
+```
+
+On a generated 4K HEVC file in the development sandbox it took 0.1 s and its child peaked at 91 MiB, against 0.06 s and 61 MiB for the first (4 December 2026). Files of any other kind are probed once.
+
 What is kept:
 
 | From ffprobe | Stored as |
 |---|---|
 | `format.format_name`, `duration`, `bit_rate` | `files.container`, `duration_ms`, `bit_rate`. The container is ffprobe's first name for the format (`avi`, `mpegts`, `asf`, `mpeg`), except for two families that ffprobe names together: `matroska,webm` is `webm` for a `.webm` file and `matroska` otherwise, and `mov,mp4,…` is `mov` for a `.mov` file and `mp4` otherwise. |
+| `format.start_time` | `files.start_ms`: the earliest timestamp of any stream, which a transport stream or a camera's file may start well past 0 and a Matroska file may start below it. NULL when it is 0 or not known. |
 | each stream's `index`, `codec_type`, `codec_name`, `profile` | `streams.idx`, `kind`, `codec`, `profile`. A video stream marked `attached_pic` (cover art) and streams of other types (`data`) are not kept. |
 | `tags.language`, `tags.title` | `lang`, `title`, read whatever the case of the tag's name |
-| `disposition.default`, `forced`, `hearing_impaired` | `is_default`, `is_forced`, `is_hearing_impaired` |
-| video `width`, `height`, `pix_fmt`, `avg_frame_rate` | `width`, `height`, `pix_fmt`, `fps_num`, `fps_den`. A rate of `0/0` is unknown. |
+| `disposition.default`, `forced`, `hearing_impaired`, `comment`, `original`, `dub` | `is_default`, `is_forced`, `is_hearing_impaired`, `is_comment`, `is_original`, `is_dub`. Matroska carries all six; ffmpeg reads a Matroska track whose original flag is set to 0 as a dub. MP4 carries the commentary and the dub flags, not the original one. |
+| video `width`, `height`, `pix_fmt`, `avg_frame_rate` | `width`, `height`, `pix_fmt`, `fps_num`, `fps_den`. The width and height are as coded, before any rotation. A rate of `0/0` is unknown. |
 | video bit depth, read from the pixel format | `bit_depth`: the depth of the format's first component, as the `BIT_DEPTHS` column of `ffprobe -pix_fmts` gives it, read once at the first probe |
 | video `level` | `level`, unless ffprobe prints `-99`, which means it does not know. With the profile and the bit depth it gives the name a browser asks about the stream by (`05-playback.md`, section 13.3). |
-| video `color_transfer` and side data | `hdr`: `smpte2084` is HDR10, `arib-std-b67` is HLG, a Dolby Vision configuration record is `dv` and wins over the transfer. HDR10+ is carried frame by frame and cannot be seen this way, so such a file reads as HDR10. |
+| video side data of the type `Display Matrix` | `rotation`: how far the picture is turned clockwise to be shown upright, in whole degrees; 90, 180 or 270 as phones write it, NULL for none. ffprobe prints the matrix and, beside it, its angle counter-clockwise and cut to a whole degree: a phone held upright prints `-90`, which is stored as 90. The matrix is read rather than that angle, which misleads for a mirrored picture: a matrix that only flips the picture prints `-180`. A mirrored matrix is read as a horizontal flip first and then a turn, which is what ffmpeg's own rotation of the picture does with it; the turn is kept and the flip is not. |
+| video `field_order` | `field_order`: `tt` or `bb` (the top or the bottom field first, coded and shown) or `tb` or `bt` (coded in one order, shown in the other) for interlaced video; NULL for `progressive`, `unknown` or none. ffmpeg itself writes `tb` into Matroska for video whose top field comes first, so the value says more surely that a video is interlaced than which field comes first. |
+| video `color_transfer` | `transfer`: `smpte2084` is `pq`, `arib-std-b67` is `hlg`, anything else is NULL. For Dolby Vision it is the base layer's. |
+| video side data of the type `DOVI configuration record` | `dv_profile`, and `dv_compat` from its `dv_bl_signal_compatibility_id`, which says what a player without Dolby Vision sees in the base layer: 0 for none, as in profile 5, 1 for HDR10, 2 for SDR, 4 for HLG, as ffmpeg's own Dolby Vision encoder sets it (8.0.1's `libavcodec/dovi_rpuenc.c`). NULL without a record. |
+| the first frame's side data of the type `HDR Dynamic Metadata SMPTE2094-40 (HDR10+)`, from the second child | `hdr10plus` |
+| the same, summed up | `hdr`: a Dolby Vision record is `dv` and wins over the transfer; otherwise `pq` is `hdr10` and `hlg` is `hlg`. An HDR10+ file reads as `hdr10`, as before. This is what the file detail's `video.hdr` sends (`04-api.md`, section 2.2). |
 | audio `channels`, `channel_layout`, `sample_rate`, `bit_rate` | the same |
 | attachment `tags.filename`, `tags.mimetype`, `extradata_size` | `filename`, `mime`, `size`, and their sum in `files.attachments_bytes` |
 | chapters | `chapters` |
 
-- The raw JSON is not kept. `probe_version` in the code is raised when this mapping changes, and every file is probed again. It is 1.
-- A file ffprobe cannot read keeps `probe_error`, ffprobe's reason without the file's path, and is not offered for playback. It is retried when its size or time changes.
-- A probe that takes longer than a minute is stopped, and tried again later as a failed task is (section 9). One whose server stops is queued again at the next start, and that run does not count.
+- The raw JSON is not kept. `probe_version` in the code is raised when this mapping changes, and every file is probed again, once, and every item it plays takes a new sequence number. It is 2: version 2 added the start time, the rotation, the field order, the transfer, the Dolby Vision record, HDR10+, and the commentary, original and dub flags, which the transcode of a file that is not Matroska, the choice of a track and a fuller account of high dynamic range read. A file probed by version 1 keeps its streams, and is offered for playback, until its new probe.
+- A file ffprobe cannot read keeps `probe_error`, ffprobe's reason without the file's path, and is not offered for playback. It is retried when its size or time changes, or the version is raised.
+- A probe that takes longer than a minute is stopped, and tried again later as a failed task is (section 9). One whose server stops is queued again at the next start, and that run does not count. The second child has a minute of its own. A first frame it cannot decode is not HDR10+.
 - When ffprobe cannot be run at all, probing waits a minute and tries again, and the server logs it once. Those runs do not count either.
 - A result is stored only while the file's size and time in the database are still those that were probed. A file that changed during its probe is probed again.
+- Two runs of one file's probe never overlap. A scan queues again the probe of a file that is being probed, as the scan at start does just after the version is raised: the second run waits for the first, and then finds nothing to do unless the file changed.
 - The fingerprint is computed in the same task: the size, and a hash of the first and last 64 KiB.
 
-What ffprobe prints was checked with ffprobe 6.1 in the development sandbox, and with the version CI installs, on files made from ffmpeg's test sources. The Dolby Vision record is the one case checked only against a hand-made sample, because the test sources cannot make one.
+What ffprobe prints was checked with ffprobe 6.1.1 in the development sandbox and with 8.0.1, the version CI installs, on files made from ffmpeg's test sources: the rotation by `-display_rotation`, `-display_hflip` and `-display_vflip` in MP4, QuickTime and Matroska, each also against ffmpeg's own rotation of the first frame; the field order of MPEG-2 and H.264 in MPEG-PS, MPEG-TS, MP4 and Matroska; start times after `-output_ts_offset`; the flags in Matroska and MP4. The two print the same, except that 8.0.1 adds `dv_md_compression`, a word, to the Dolby Vision record. ffmpeg cannot make the Dolby Vision record or HDR10+ from its test sources, and the x265 of both builds was built without HDR10+, so both are written by hand into generated HEVC, laid out as ffmpeg's own code reads them: the record as a `dvcC` or `dvvC` box in MP4, which ffmpeg copies into Matroska, and HDR10+ as an SEI message before the first slice. Both versions read them back with the values written. A real Dolby Vision or HDR10+ release has not been probed, nor HDR10+ in AV1 or VP9.
 
 ## 4. Parsing names
 
