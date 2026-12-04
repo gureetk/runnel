@@ -86,6 +86,44 @@ func TestAHeldFolderLeavesTheRestBuilt(t *testing.T) {
 	e.unchanged("put right")
 }
 
+// TestAFolderThatWaitedIsBuiltWithTheHeldOne: a film moved out of a held
+// folder waits with it, and its item keeps the folder it had. When the
+// held folder is put right and scanned by itself, as a change on disk
+// asks for, the build reads the folder the film's file is in now as
+// well, and the film follows its file. Before, a build of the folder
+// that was held made the film go, until the next walk of everything
+// brought it back.
+func TestAFolderThatWaitedIsBuiltWithTheHeldOne(t *testing.T) {
+	e := newEnv(t, "movies")
+	user := e.user()
+	ids, played := thirtyFilms(e, user)
+	e.fingerprint()
+	e.put("films/Stray.mkv")
+	e.scan()
+	if e.built.Held != 29 {
+		t.Fatalf("held %d, want 29", e.built.Held)
+	}
+	e.move("films/Film 20 (2000)", "Film 20 (2000)")
+	e.scanFolders("films", "Film 20 (2000)")
+	if e.built.Held == 0 || e.built.Added+e.built.Changed+e.built.Removed != 0 {
+		t.Fatalf("the build with a film moved out of the held folder: %+v, want it held and nothing written", e.built)
+	}
+
+	e.remove("films/Stray.mkv")
+	e.scanFolders("films")
+	if e.built != (db.BuildResult{Changed: 1}) || e.held() != nil {
+		t.Fatalf("the build of the folder put right: %+v, held %+v; want the film that moved changed, and nothing held", e.built, e.held())
+	}
+	sameFilms(t, e, user, ids, played, "after the stray file went")
+	if f := byTitle(e.items(), "movie", "Film 20"); f == nil || f.PathKey != "Film 20 (2000)" {
+		t.Errorf("the film moved out: %+v, want it in its new folder", f)
+	}
+	if g := e.gone(); len(g) != 0 {
+		t.Errorf("gone: %+v, want none", g)
+	}
+	e.unchanged("put right")
+}
+
 // TestAHeldFolderLeavesTheRestOfAScopeBuilt: the same for a build of some
 // folders, as after changes in two of them at once.
 func TestAHeldFolderLeavesTheRestOfAScopeBuilt(t *testing.T) {

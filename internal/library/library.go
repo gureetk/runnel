@@ -35,7 +35,10 @@ func Build(ctx context.Context, d *db.DB, libraryID int64, now int64) (db.BuildR
 // section 5). A nil scope is the whole library. The scope is widened to the
 // top folders of the items that play its files now, so that an item whose
 // file moved in from another top folder is read with it and can follow
-// it, until nothing more is added. Titles never reach past a top folder of
+// it, until nothing more is added. While a build is held on the library,
+// it is widened the other way too, to the top folders of the files that
+// its items play now: a file that moved out of a held folder is read with
+// the folder it moved to. Titles never reach past a top folder of
 // a root, so what it builds is what a build of the whole library would
 // build there.
 //
@@ -63,6 +66,18 @@ func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions
 	if err != nil {
 		return db.BuildResult{}, err
 	}
+	// A file lies outside its item's top folder only when no build has
+	// read the two together since it moved: the one folder was held, and
+	// the other waited with it. So the files that the scope's items play
+	// are looked for only while something is held on the library.
+	waits := false
+	if scope != nil {
+		held, err := d.HeldOf(ctx, libraryID)
+		if err != nil {
+			return db.BuildResult{}, err
+		}
+		waits = held != nil
+	}
 	for scope != nil {
 		ids := make([]int64, len(files))
 		for i, f := range files {
@@ -72,12 +87,20 @@ func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions
 		if err != nil {
 			return db.BuildResult{}, err
 		}
+		var played db.Scope
+		if waits {
+			if played, err = d.PlayedOutside(ctx, libraryID, scope); err != nil {
+				return db.BuildResult{}, err
+			}
+		}
 		grown := false
-		for root, tops := range owners {
-			for _, t := range tops {
-				if !scope.Has(root, t) {
-					scope.Add(root, t)
-					grown = true
+		for _, more := range []db.Scope{owners, played} {
+			for root, tops := range more {
+				for _, t := range tops {
+					if !scope.Has(root, t) {
+						scope.Add(root, t)
+						grown = true
+					}
 				}
 			}
 		}
