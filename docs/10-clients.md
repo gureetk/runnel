@@ -43,7 +43,7 @@ These come from how the server is built. A design that fights them cannot be mad
    - keeps the three with its copy, and never reads a copy made under one of them as a copy under another: an app that two people use, or that knows two servers, keeps a copy for each or builds its copy again at each change;
    - takes the `instance_id` and the `epoch` from the pages of `/changes` that it applied, and sends that `epoch` with every `since` above 0;
    - on a page with `reset` true, and on a `GET /server` or a page that gives another `instance_id` or `epoch` than its copy's, drops the copy and builds it again from `since=0`, with the first sync's progress screen if it takes long enough to need one. It does not try to keep the rows that look the same: ids may name other items now;
-   - drops with the copy everything else it kept by id, the details it fetched among it, and sends nothing it had still to send that names an id of the old copy. Its images stay: they are kept by a key that names their content;
+   - drops with the copy everything else it kept by id, the details it fetched among it, and sends nothing it had still to send that names an id of the old copy. Its images stay: an image's key is made from where the image came from, never from an id;
    - treats the epoch as text that is equal or not, and reads nothing from it.
 
    A new epoch is not an error and needs no word to the person: the server was stopped uncleanly, or an admin put a copy of its database back (`03-data-model.md`, sections 4 and 7). It costs one full sync, which for 20,000 generated items was 3.8 MiB (D58). An app that keeps its place on a screen by id checks that the item is still there after the sync.

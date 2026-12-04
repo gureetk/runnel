@@ -256,7 +256,13 @@ func TestACopyPutBackMakesANewEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	stopped := takeSeq(t, d, 3)
+	// After the copy: a library, which a client holds by its id, and two
+	// more changes.
+	lost, err := d.CreateLibrary(ctx, "Films", "movies", "default", []string{"/media/films"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := takeSeq(t, d, 2)
 	if err := d.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -269,6 +275,17 @@ func TestACopyPutBackMakesANewEpoch(t *testing.T) {
 	}
 	if id, _ := d.InstanceID(ctx); id != instance {
 		t.Errorf("instance id %q, want %q: a copy put back is the same server", id, instance)
+	}
+	// The counters that ids are given from went back with the copy: the
+	// next library has the id of the one that was lost, and at the same
+	// sequence value. A client that carried on would take one for the
+	// other.
+	other, err := d.CreateLibrary(ctx, "Home videos", "videos", "default", []string{"/media/videos"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if other.ID != lost.ID || other.UpdatedSeq != lost.UpdatedSeq {
+		t.Fatalf("the library made after the copy was put back has id %d at sequence %d; the lost one had %d at %d", other.ID, other.UpdatedSeq, lost.ID, lost.UpdatedSeq)
 	}
 	// The sequence passes where it stood before, and the epoch is the
 	// only thing that still tells the two apart.
@@ -403,5 +420,47 @@ func TestARecordThatCannotVouchMakesANewEpoch(t *testing.T) {
 	d = openIn(t, dir)
 	if got := startEpoch(t, d); got.Why != EpochOtherDatabase || seen[got.ID] {
 		t.Errorf("a database without an epoch beside a record: %+v", got)
+	}
+}
+
+// TestARecordThatCannotBeWritten: a start that cannot put the record on
+// disk fails, since a record left saying "stopped" would vouch for a
+// sequence that a power cut took back. A clean stop that cannot write its
+// record says so, and leaves the record saying that the server is running:
+// the next start makes a new epoch.
+func TestARecordThatCannotBeWritten(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	// A directory where the record is first written: it cannot be.
+	blocked := filepath.Join(dir, StateFile+".partial")
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	d := openIn(t, dir)
+	if e, err := d.StartEpoch(ctx); err == nil {
+		t.Fatalf("a start that could not write its record went on: %+v", e)
+	}
+	if _, err := os.Stat(filepath.Join(dir, StateFile)); err == nil {
+		t.Fatal("a record was written")
+	}
+	d.Close()
+
+	os.Remove(blocked)
+	d = openIn(t, dir)
+	first := startEpoch(t, d)
+	takeSeq(t, d, 2)
+	if err := os.Mkdir(blocked, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.Close(); err == nil {
+		t.Fatal("a stop that could not write its record said nothing")
+	}
+	if rec := recordIn(t, dir); rec != (record{Epoch: first.ID, State: stateRunning}) {
+		t.Fatalf("the record after a stop that could not write it: %+v", rec)
+	}
+	os.Remove(blocked)
+	d = openIn(t, dir)
+	if e := startEpoch(t, d); e.Why != EpochUnclean || e.ID == first.ID {
+		t.Fatalf("the start after: %+v, want a new epoch", e)
 	}
 }
