@@ -24,7 +24,7 @@ import (
 	tm "github.com/gureetk/runnel/internal/testmedia"
 )
 
-func (f *fakeEncoders) Hardware() play.Hardware { return play.Hardware{} }
+func (f *fakeEncoders) Hardware() play.Hardware { return play.Hardware{Device: f.device} }
 
 var softwareH264 = play.Result{CheckedAt: time.UnixMilli(1795000001000), Rows: []play.Row{
 	{V: "hevc", Depth: 10, How: "hardware", Encoder: "hevc_vaapi", Error: "no render device at /dev/dri/renderD128"},
@@ -237,6 +237,91 @@ func TestTranscodeSlotsAndDisconnects(t *testing.T) {
 			}
 			time.Sleep(10 * time.Millisecond)
 		}
+	}
+}
+
+// gpuThatFails is a check that found the GPU encoding H.264, on a render
+// device that is not one: both hardware rungs fail, and software works.
+var gpuThatFails = play.Result{CheckedAt: time.UnixMilli(1795000001000), Rows: []play.Row{
+	{V: "hevc", Depth: 10, How: "hardware", Encoder: "hevc_vaapi", Error: "this ffmpeg has no hevc_vaapi"},
+	{V: "hevc", Depth: 8, How: "hardware", Encoder: "hevc_vaapi", Error: "this ffmpeg has no hevc_vaapi"},
+	{V: "h264", Depth: 8, How: "hardware", Encoder: "h264_vaapi", Works: true},
+	{V: "h264", Depth: 8, How: "software", Encoder: "libx264", Works: true},
+}}
+
+type trippedBody struct {
+	Source struct {
+		Codec   string `json:"codec"`
+		Profile string `json:"profile"`
+		Depth   int    `json:"depth"`
+	} `json:"source"`
+	V        string `json:"v"`
+	Depth    int    `json:"depth"`
+	Decode   string `json:"decode"`
+	Encoder  string `json:"encoder"`
+	FailedAt int64  `json:"failed_at"`
+	Until    int64  `json:"until"`
+	Error    string `json:"error"`
+}
+
+// TestTheLadderForgets: a file that went away since the scan answers 503
+// and blames no rung, so a healthy file of the same kind plays. The rungs
+// that failed on the way are listed in GET /admin/encoders, until a check
+// of the encoders clears them.
+func TestTheLadderForgets(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	f := b.encoders.(*fakeEncoders)
+	f.res, f.device = gpuThatFails, "/dev/null"
+	salt, paper := b.fileOf(t, "The Salt Road"), b.fileOf(t, "Paper Comets")
+	if err := os.Remove(filepath.Join(b.films, "The Salt Road (2005)/The Salt Road (2005).mkv")); err != nil {
+		t.Fatal(err)
+	}
+	var e apiError
+	if rec := b.call(t, "GET", "/api/v1/files/"+idStr(salt.ID)+"/transcode.mkv?v=h264", b.token, "", nil, &e); rec.Code != 503 ||
+		e.Error.Code != "unavailable" || e.Error.Message != "the file cannot be opened" {
+		t.Fatalf("a file that is not there: %d %+v", rec.Code, e)
+	}
+	type encoders struct {
+		Tripped []trippedBody `json:"tripped"`
+	}
+	var got encoders
+	b.call(t, "GET", "/api/v1/admin/encoders", b.adminToken, local, nil, &got)
+	if got.Tripped == nil || len(got.Tripped) != 0 || tr.Running() != 0 {
+		t.Fatalf("after a file that is not there: %+v, running %d", got, tr.Running())
+	}
+
+	srv := httptest.NewServer(b.Handler())
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(paper.ID) + "/transcode.mkv?v=h264&t=" + b.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("X-Runnel-Encoder") != "libx264" || !bytes.HasPrefix(body, []byte{0x1a, 0x45, 0xdf, 0xa3}) {
+		t.Fatalf("the healthy file of the same kind: %d %v, %d bytes", resp.StatusCode, resp.Header, len(body))
+	}
+	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+
+	got = encoders{}
+	b.call(t, "GET", "/api/v1/admin/encoders", b.adminToken, local, nil, &got)
+	if len(got.Tripped) != 2 {
+		t.Fatalf("tripped %+v", got.Tripped)
+	}
+	for i, decode := range []string{"hardware", "software"} {
+		r := got.Tripped[i]
+		if r.Source.Codec != "h264" || r.Source.Profile == "" || r.Source.Depth != 8 || r.V != "h264" || r.Depth != 8 ||
+			r.Decode != decode || r.Encoder != "h264_vaapi" || r.FailedAt == 0 || r.Until-r.FailedAt != 600000 || r.Error == "" {
+			t.Errorf("tripped[%d] %+v", i, r)
+		}
+	}
+	got = encoders{}
+	b.call(t, "POST", "/api/v1/admin/encoders/check", b.adminToken, local, nil, &got)
+	if got.Tripped == nil || len(got.Tripped) != 0 || len(tr.Failures()) != 0 || f.checks != 1 {
+		t.Errorf("after a check: %+v, %+v", got.Tripped, tr.Failures())
+	}
+	if !strings.Contains(b.log.String(), `msg="the encoders' check clears the rungs that failed" tripped=2`) {
+		t.Errorf("log: %s", b.log)
 	}
 }
 
