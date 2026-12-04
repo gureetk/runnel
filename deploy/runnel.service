@@ -20,7 +20,8 @@ Wants=network-online.target
 [Service]
 User=runnel
 Group=runnel
-# For the GPU, from stage 3. Both groups must exist.
+# For the GPU, from stage 3. Both groups must exist: install.sh writes a
+# drop-in that names only those that do.
 SupplementaryGroups=render video
 Environment=RUNNEL_DATA=/var/lib/runnel
 Environment=GOMEMLIMIT=64MiB
