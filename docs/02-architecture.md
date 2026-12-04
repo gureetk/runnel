@@ -186,7 +186,7 @@ import/jellyfin-report.json               the report of the last import or dry r
 backup/                                   copies of the whole database: before each migration (the newest three), when asked for (three) and each night (seven) (03 §7)
 ```
 
-The server makes the directory at its first start, readable by its own user only, if it is not there. Everything except the database can be deleted and will be rebuilt. Deleting `sync.state` gives the change feed a new epoch at the next start, so every app fetches its copy of the library again (D60; `03-data-model.md`, section 4): it is not part of the database, and a copy of the database put back leaves it where it is. `images/` also holds people's photos, which arrive only when a client first asks for one (D33).
+The server makes the directory at its first start, readable by its own user only, if it is not there. Everything except the database can be deleted and will be rebuilt. Deleting `sync.state` gives the change feed a new epoch at the next start, so every app fetches its copy of the library again (D60; `03-data-model.md`, section 4): it is not part of the database, and a copy of the database put back leaves it where it is. When the whole directory is put back from a copy of it, the file is deleted before the start (`03-data-model.md`, section 7). `images/` also holds people's photos, which arrive only when a client first asks for one (D33).
 
 The server's instance id, its settings and the setup code are rows in the database (`03-data-model.md`, section 4), not files here.
 

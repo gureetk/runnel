@@ -351,6 +351,167 @@ func TestACopyPutBackWhereTheStopLeftItCarriesOn(t *testing.T) {
 	}
 }
 
+// copyFiles copies the files named from one data directory to another,
+// which it makes, and takes away the files named that the first lacks.
+func copyFiles(t *testing.T, from, to string, names ...string) {
+	t.Helper()
+	if err := os.MkdirAll(to, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range names {
+		b, err := os.ReadFile(filepath.Join(from, name))
+		if os.IsNotExist(err) {
+			os.Remove(filepath.Join(to, name))
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(to, name), b, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestADataDirectoryPutBackWhole pins what the server cannot see, and what
+// it can (docs/03-data-model.md, section 4). The record is beside the
+// database so that a copy of the database put back does not bring it. A
+// copy of the whole data directory does. Made while the server was
+// stopped, it holds a record that vouches for the database beside it, and
+// put back whole it carries the epoch on, though the server ran on after
+// the copy was made: this is the case an admin deletes sync.state for.
+// Made while the server ran, it holds a record that says running, and the
+// start on it makes a new epoch without help.
+func TestADataDirectoryPutBackWhole(t *testing.T) {
+	dir := t.TempDir()
+	whole := []string{"runnel.db", "runnel.db-wal", "runnel.db-shm", StateFile}
+	d := openIn(t, dir)
+	first := startEpoch(t, d)
+	takeSeq(t, d, 2)
+	whileRunning := filepath.Join(t.TempDir(), "copy")
+	copyFiles(t, dir, whileRunning, whole...)
+	copied := takeSeq(t, d, 1)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	whileStopped := filepath.Join(t.TempDir(), "copy")
+	copyFiles(t, dir, whileStopped, whole...)
+
+	// The server runs on, and an app syncs to where it stops.
+	d = openIn(t, dir)
+	if e := startEpoch(t, d); e.ID != first.ID {
+		t.Fatalf("after a clean stop: %+v", e)
+	}
+	seen := takeSeq(t, d, 3)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The directory as it was while the server was stopped, put back
+	// whole: the sequence went back, and nothing here says so.
+	copyFiles(t, whileStopped, dir, whole...)
+	d = openIn(t, dir)
+	if e := startEpoch(t, d); e.Why != EpochKept || e.ID != first.ID || e.Seq != copied || e.Seq >= seen {
+		t.Fatalf("the directory put back whole: %+v; this test pins that the epoch carries on, at %d where an app saw %d", e, copied, seen)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The same, with sync.state deleted before the start, as the
+	// documents tell an admin to: a new epoch.
+	copyFiles(t, whileStopped, dir, whole...)
+	if err := os.Remove(filepath.Join(dir, StateFile)); err != nil {
+		t.Fatal(err)
+	}
+	d = openIn(t, dir)
+	second := startEpoch(t, d)
+	if second.Why != EpochNoRecord || second.ID == first.ID {
+		t.Fatalf("the directory put back without its record: %+v, want a new epoch", second)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// The directory as it was while the server ran: its record says
+	// running, so the start on it makes a new epoch by itself.
+	copyFiles(t, whileRunning, dir, whole...)
+	d = openIn(t, dir)
+	if e := startEpoch(t, d); e.Why != EpochUnclean || e.ID == first.ID || e.ID == second.ID {
+		t.Fatalf("a directory copied while the server ran: %+v, want a new epoch", e)
+	}
+}
+
+// TestASecondServerOnTheSameDirectory: a server started by mistake on a
+// data directory whose server is running takes the first for one that
+// stopped uncleanly, and makes a new epoch. The first serves on in the
+// epoch it started with, which the database no longer holds, so no start
+// after carries that epoch on, however the two end. The second's epoch is
+// carried on only when the database is where the second's own stop left
+// it. No app of either is left to carry on from a sequence that went back.
+func TestASecondServerOnTheSameDirectory(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		end  func(t *testing.T, first, second *DB)
+		// carriesOn: the start after carries the second server's epoch on.
+		carriesOn bool
+	}{
+		{"the second stops, the first serves on and stops", func(t *testing.T, first, second *DB) {
+			if err := second.Close(); err != nil {
+				t.Fatal(err)
+			}
+			takeSeq(t, first, 2)
+			if err := first.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"the first stops, the second serves on and is killed", func(t *testing.T, first, second *DB) {
+			if err := first.Close(); err != nil {
+				t.Fatal(err)
+			}
+			takeSeq(t, second, 1)
+			die(second)
+		}, false},
+		{"the second stops, the first serves on and is killed", func(t *testing.T, first, second *DB) {
+			if err := second.Close(); err != nil {
+				t.Fatal(err)
+			}
+			takeSeq(t, first, 1)
+			die(first)
+		}, false},
+		{"the second stops, and the first is killed with nothing changed since", func(t *testing.T, first, second *DB) {
+			if err := second.Close(); err != nil {
+				t.Fatal(err)
+			}
+			die(first)
+		}, true},
+	} {
+		dir := t.TempDir()
+		first := openIn(t, dir)
+		a := startEpoch(t, first)
+		takeSeq(t, first, 2)
+		second := openIn(t, dir)
+		b := startEpoch(t, second)
+		if b.Why != EpochUnclean || b.ID == a.ID {
+			t.Fatalf("%s: the second server's start: %+v, want a new epoch", c.name, b)
+		}
+		// The first has not stopped, and the record is no longer its own.
+		if rec := recordIn(t, dir); rec != (record{Epoch: b.ID, State: stateRunning}) {
+			t.Fatalf("%s: the record with two servers running: %+v", c.name, rec)
+		}
+		c.end(t, first, second)
+		d := openIn(t, dir)
+		e := startEpoch(t, d)
+		if e.ID == a.ID {
+			t.Errorf("%s: the start after carries on the first server's epoch: %+v", c.name, e)
+		}
+		if carriesOn := e.Why == EpochKept && e.ID == b.ID; carriesOn != c.carriesOn || (!carriesOn && e.ID == b.ID) {
+			t.Errorf("%s: the start after: %+v; the second server's epoch was %s, carried on: want %v", c.name, e, b.ID, c.carriesOn)
+		}
+		d.Close()
+	}
+}
+
 // TestARecordThatCannotVouchMakesANewEpoch: without a record, with one that
 // does not read, or with one that is not of this database as it stands,
 // the server vouches for nothing.
