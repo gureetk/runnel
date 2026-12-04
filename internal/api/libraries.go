@@ -21,6 +21,9 @@ type Scans interface {
 	// Request asks for a scan of a library, or of all with 0. It does
 	// not wait.
 	Request(libraryID int64)
+	// RequestApply asks for a scan of a library whose build may make up
+	// to removes items go without being held (D59). It does not wait.
+	RequestApply(libraryID int64, removes int)
 	// Walking reports whether a scan is going through a library's
 	// folders now, or building its items from them.
 	Walking(libraryID int64) bool
@@ -111,12 +114,19 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleScan is POST /admin/scan: {"library_id": 2}, or {} for every
-// library (docs/04-api.md, section 8.2).
+// library; and {"library_id": 2, "allow_removes": 30} to let through a
+// build of the library that is held, as far as the number the admin read
+// (docs/04-api.md, section 8.2).
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		LibraryID *int64 `json:"library_id"`
+		LibraryID    *int64 `json:"library_id"`
+		AllowRemoves *int   `json:"allow_removes"`
 	}
 	if r.ContentLength != 0 && !s.decode(w, r, &req) {
+		return
+	}
+	if req.AllowRemoves != nil && (req.LibraryID == nil || *req.AllowRemoves < 1) {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "allow_removes is a number above 0, and goes with library_id")
 		return
 	}
 	id := int64(0)
@@ -130,7 +140,12 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if s.scans != nil {
+	switch {
+	case s.scans == nil:
+	case req.AllowRemoves != nil:
+		s.log.Info("an admin lets a held build through", "library", id, "allow_removes", *req.AllowRemoves)
+		s.scans.RequestApply(id, *req.AllowRemoves)
+	default:
 		s.scans.Request(id)
 	}
 	writeJSON(w, http.StatusAccepted, struct{}{})
@@ -182,7 +197,60 @@ type libraryStateBody struct {
 	NewOnHome bool            `json:"new_on_home"`
 	Items     int             `json:"items"`
 	Scan      scanStateBody   `json:"scan"`
+	Held      *heldBody       `json:"held"`
 	Roots     []adminRootBody `json:"roots"`
+}
+
+// heldBody is a build that is held for an admin (D59): it would make
+// removes items go at once, and wrote nothing.
+type heldBody struct {
+	Since    int64             `json:"since"`
+	Removes  int               `json:"removes"`
+	Folders  []heldFolderBody  `json:"folders"`
+	Examples []heldExampleBody `json:"examples"`
+}
+
+type heldFolderBody struct {
+	RootID  int64  `json:"root_id"`
+	Path    string `json:"path"`
+	Removes int    `json:"removes"`
+}
+
+type heldExampleBody struct {
+	Type    string  `json:"type"`
+	Title   string  `json:"title"`
+	Path    string  `json:"path"`
+	Removes int     `json:"removes"`
+	Into    *string `json:"into"`
+}
+
+// heldJSON is a library's held build as GET /admin/libraries gives it,
+// with paths on the server for the folders below the library's own.
+func heldJSON(h *db.Held, roots []db.AdminRoot) *heldBody {
+	if h == nil {
+		return nil
+	}
+	under := func(root int64, rel string) string {
+		for _, r := range roots {
+			if r.ID == root {
+				return filepath.Join(r.Path, filepath.FromSlash(rel))
+			}
+		}
+		return rel
+	}
+	b := &heldBody{Since: h.Since, Removes: h.Removes(), Folders: []heldFolderBody{}, Examples: []heldExampleBody{}}
+	for _, f := range h.Folders {
+		b.Folders = append(b.Folders, heldFolderBody{RootID: f.Root, Path: under(f.Root, f.Top), Removes: f.Removes})
+	}
+	for _, x := range h.Examples {
+		e := heldExampleBody{Type: x.Type, Title: x.Title, Path: under(x.Root, x.Key), Removes: x.Removes}
+		if x.Into != "" {
+			into := under(x.Root, x.Into)
+			e.Into = &into
+		}
+		b.Examples = append(b.Examples, e)
+	}
+	return b
 }
 
 // handleAdminLibraries is GET /admin/libraries: the libraries with their
@@ -210,7 +278,7 @@ func (s *Server) handleAdminLibraries(w http.ResponseWriter, r *http.Request) {
 	}{Libraries: []libraryStateBody{}}
 	for _, l := range libs {
 		b := libraryStateBody{ID: l.ID, Name: l.Name, Kind: l.Kind, Profile: l.Profile, NewOnHome: l.NewOnHome, Items: l.Items,
-			Scan: scanStateBody{State: "idle"}, Roots: []adminRootBody{}}
+			Scan: scanStateBody{State: "idle"}, Held: heldJSON(l.Held, l.Roots), Roots: []adminRootBody{}}
 		failed := false
 		for _, root := range l.Roots {
 			rb := adminRootBody{ID: root.ID, Path: root.Path, Available: root.Available}

@@ -15,7 +15,8 @@ type scansAsked struct {
 	mu      sync.Mutex
 	ids     []int64
 	walking int64
-	forgot  []int64 // roots
+	forgot  []int64    // roots
+	applied [][2]int64 // library and how many items its build may make go
 }
 
 func (s *scansAsked) Forget(ids []int64) {
@@ -33,6 +34,12 @@ func (s *scansAsked) Walking(id int64) bool {
 func (s *scansAsked) Request(id int64) {
 	s.mu.Lock()
 	s.ids = append(s.ids, id)
+	s.mu.Unlock()
+}
+
+func (s *scansAsked) RequestApply(id int64, removes int) {
+	s.mu.Lock()
+	s.applied = append(s.applied, [2]int64{id, int64(removes)})
 	s.mu.Unlock()
 }
 

@@ -57,7 +57,7 @@ func newTranscodes(t *testing.T, slots int) (*browse, *play.Transcoder) {
 	s := scan.New(b.db, logger)
 	q := tasks.New(b.db, tasks.NewGate(), logger)
 	q.Register(scan.NewProbes(b.db, probe.New(ffprobe, 2), logger).Kind())
-	s.Built = func(ctx context.Context, id int64, scope db.Scope) error {
+	s.Built = func(ctx context.Context, id int64, scope db.Scope, _ int) error {
 		_, err := library.BuildIn(ctx, b.db, id, scope, 1)
 		return err
 	}
