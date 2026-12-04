@@ -1,0 +1,47 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Runnel in a container (D57; docs/02-architecture.md, section 11.2).
+#
+#   docker compose up -d
+#   docker exec runnel runnel setup-code     the code the first run asks for
+#
+# To update: docker compose pull, then docker compose up -d. The data stays
+# in the volume runnel-data. RUNNEL_VERSION, in a file .env beside this one,
+# names a release's tag in place of the newest, such as RUNNEL_VERSION=v0.4.0.
+services:
+  runnel:
+    image: ghcr.io/gureetk/runnel:${RUNNEL_VERSION:-latest}
+    container_name: runnel
+    restart: unless-stopped
+    # The machine's network: the server listens on its port 8610, reaches
+    # TMDB and GitHub as the machine does, and apps can find it on the
+    # local network (from stage 6).
+    network_mode: host
+    # Nothing in the container is written but the volume, and /tmp in memory.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      # The server's local time, for its nightly scan: the machine's zone.
+      TZ: Etc/UTC
+    volumes:
+      - runnel-data:/var/lib/runnel
+      # Each media folder, read-only, at the same path as on this machine.
+      # The server runs as uid 8610, which must be able to read them.
+      - /srv/media:/srv/media:ro
+    # For the GPU, uncomment these: the render device, and the group that
+    # owns it on this machine, by its number, which this prints:
+    #   stat -c %g /dev/dri/renderD128
+    # devices:
+    #   - /dev/dri/renderD128:/dev/dri/renderD128
+    # group_add:
+    #   - "THE NUMBER"
+
+volumes:
+  runnel-data:
+    # As it is, not prefixed with this folder's name.
+    name: runnel-data

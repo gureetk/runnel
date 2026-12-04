@@ -4,13 +4,16 @@ name: Release
 # Releases are tags (docs/02-architecture.md, section 12). Pushing a tag v…
 # builds the web interface and the server for linux/amd64, and attaches the
 # binary, the unit and the install script to a GitHub release. A tag
-# with a suffix, such as v0.1.0-rc.1, is published as a pre-release. A pull
-# request that changes this file runs everything except the publishing.
+# with a suffix, such as v0.1.0-rc.1, is published as a pre-release. The
+# image (deploy/Dockerfile; docs/02-architecture.md, section 11.2) is built
+# from the same binary and pushed to ghcr.io/gureetk/runnel. A pull request
+# that changes this file, the Dockerfile or the compose file runs everything
+# except the publishing.
 on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml"]
+    paths: [".github/workflows/release.yml", "deploy/Dockerfile", "deploy/compose.yaml"]
 
 permissions:
   contents: read
@@ -20,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write # to create the release
+      packages: write # to push the image
     env:
       CGO_ENABLED: "1"
       TAGS: sqlite_fts5
@@ -74,11 +78,55 @@ jobs:
           kill "$pid"
           wait "$pid"
           test -n "$ok"
+      - name: The image
+        run: |
+          mkdir image
+          cp runnel-linux-amd64 deploy/Dockerfile image/
+          docker build --build-arg RUNNEL_VERSION="$VERSION" -t "runnel:$VERSION" image
+          docker image ls "runnel:$VERSION"
+      # As deploy/compose.yaml runs it, on another port.
+      - name: Start the image once
+        run: |
+          docker run -d --name runnel --network host --read-only --tmpfs /tmp --cap-drop ALL \
+            --security-opt no-new-privileges:true -v runnel-data:/var/lib/runnel \
+            -e RUNNEL_LISTEN=127.0.0.1:8611 -e RUNNEL_UPDATE_CHECK=off "runnel:$VERSION"
+          ok=""
+          for i in $(seq 50); do
+            if curl -fsS http://127.0.0.1:8611/api/v1/server | grep -F "\"version\":\"$VERSION\""; then ok=1; break; fi
+            sleep 0.2
+          done
+          docker logs runnel
+          test -n "$ok"
+          test "$(docker exec runnel id -u):$(docker exec runnel id -g)" = 8610:8610
+          docker exec runnel stat -c '%u:%g %a' /var/lib/runnel | grep -Fx '8610:8610 700'
+          docker exec runnel runnel doctor
+          token=$(docker exec runnel cat /var/lib/runnel/admin.token)
+          curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8611/api/v1/admin/update | grep -F '"install":"container"'
+          docker rm -f runnel
       - name: Checksums
         run: |
           cp deploy/runnel.service deploy/install.sh .
           sha256sum runnel-linux-amd64 runnel.service install.sh > SHA256SUMS
           cat SHA256SUMS
+      # Before the release, so that a release is seen only with its image. With
+      # the workflow's own token, as GitHub's documentation for the Container
+      # registry shows; latest only for a release without a suffix.
+      - name: Publish the image
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ACTOR: ${{ github.actor }}
+        run: |
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+          docker tag "runnel:$VERSION" "ghcr.io/gureetk/runnel:$VERSION"
+          docker push "ghcr.io/gureetk/runnel:$VERSION"
+          case "$VERSION" in
+            *-*) ;;
+            *)
+              docker tag "runnel:$VERSION" ghcr.io/gureetk/runnel:latest
+              docker push ghcr.io/gureetk/runnel:latest
+              ;;
+          esac
       - name: Publish
         if: github.ref_type == 'tag'
         env:
