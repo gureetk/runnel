@@ -219,7 +219,7 @@ Goal for stage 2: under 30 MB resident with a real library loaded and a client b
 - JSON routes: 15 s to respond.
 - `/files/…/raw`, `/files/…/sidecar.mkv`, `/files/…/transcode.mkv`, `/files/…/video.mp4`, `/files/…/audio.mp4`: no write deadline. They last as long as the player keeps them.
 - The API is under `/api/v1`. The web interface is served from `/`, as files compressed at build time, with names that change when their content does.
-- Middleware, in order: recover, request id, log (method, path, status, time; never the query string), authenticate, gzip for JSON. A `GET /healthz` that answers `200` is logged at debug level, so that a health check every few seconds does not fill the log. Gzip runs at its fastest level, with writers kept between requests: a writer at the default level holds much more memory.
+- Middleware, in order: recover, request id, log (method, path, status, time; never the query string), the client check (an official client below `api.min_client` is refused, `04-api.md`, section 1; it reads one header and keeps nothing between requests), authenticate, gzip for JSON. A `GET /healthz` that answers `200` is logged at debug level, so that a health check every few seconds does not fill the log. Gzip runs at its fastest level, with writers kept between requests: a writer at the default level holds much more memory.
 - No CORS headers unless an origin is configured.
 
 ### 9.1 The web interface

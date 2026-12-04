@@ -45,6 +45,14 @@ These come from how the server is built. A design that fights them cannot be mad
 6. **States are honest.** A file whose disk is away says so and cannot be played. An item without metadata yet shows the title from its file name and a plain tile. A server that cannot be reached leaves the app browsable from its local copy, and says the server is away.
 7. **Technical detail stays out of the way and within reach.** Whether a file is played as it is or re-encoded, which decoder, dropped frames, start time: all of it in a stats overlay, none of it in the normal interface.
 8. **Calm and light.** The brand is an island and a small stream. Two colourways, Lagoon and Paper. The cheapest TV sticks have weak graphics chips: no full-screen blur, no parallax, no layers of animation.
+9. **A server and an app are rarely the same age.** An app put on a TV by hand is the client people update least (D61; `04-api.md`, sections 1 and 3.1). So every client:
+   - sends `X-Runnel-Client: <app>/<version> (<platform>)` on every request it can put a header on, as `runnel-androidtv/1.0.0 (android-tv)`;
+   - takes a value it does not know in a list of the API, such as an item's `type`, a library's `kind`, a codec's name or an error's code, as `other`: it shows the item plainly, or leaves the row out, and goes on. It never fails a page or a sync on one, and a decoder is set up for that from the first line of it, not after the first failure;
+   - ignores a field it does not know, and reads an error whose code it does not know by its status and its message;
+   - on `400` with the code `client_too_old` says that the app must be updated, and stops calling: the answer carries the version that is needed. It may read `api.min_client` from `GET /server` first and say so before any other call;
+   - is built against an `api.revision`, and when a server answers a lower one says that the server needs updating, and does not call what that server may not have; before it uses an addition, it checks that the addition's name is in `api.features`;
+   - builds its copy again once `api.revision` has passed the number its copy was built from, if it needs a field that an older server did not stamp on every row;
+   - on `404` with the code `no_route` takes the call as one this server does not have, and not as an item that is gone.
 
 ## 4. What the server gives a client
 
