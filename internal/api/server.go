@@ -29,8 +29,11 @@ type apiBody struct {
 // 3.1 there, which a test holds to this one.
 var features = []string{
 	"changes", "collections", "credits", "list", "pairing", "prepare",
-	"min_client", // X-Runnel-Client, api.min_client, api.revision and client_too_old
-	"no_route",   // a call that is not built yet answers 404 with no_route
+	"min_client",      // X-Runnel-Client, api.min_client, api.revision and client_too_old
+	"no_route",        // a call that is not built yet answers 404 with no_route
+	"encoder_trips",   // GET /admin/encoders lists the rungs that are skipped (tripped)
+	"transcode_ended", // GET /admin/sessions says why a session's transcode ended
+	"backup",          // POST /admin/backup and runnel backup
 }
 
 // revision is api.revision: it rises by one with each name in features, so

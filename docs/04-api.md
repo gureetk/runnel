@@ -314,8 +314,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 8,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route"],
+    "revision": 11,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -336,6 +336,9 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `prepare`: the hint that a file is about to be played (7.5).
   - `min_client`: the `X-Runnel-Client` header, `api.min_client`, `api.revision` and the code `client_too_old` (1).
   - `no_route`: the code `no_route` for a call that is not built yet (9).
+  - `encoder_trips`: `tripped` in `GET /admin/encoders`, the rungs that transcodes skip now (8.7).
+  - `transcode_ended`: `transcode_ended` in `GET /admin/sessions`, why a session's transcode ended (8.7).
+  - `backup`: `POST /admin/backup`, a copy of the database on request (8.9).
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
