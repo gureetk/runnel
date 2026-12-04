@@ -170,6 +170,12 @@ episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 [NCOP].mkv	anchore
 episode	Lantern Quay (2015)/Season 01/[PV] Lantern Quay - 05.mkv	anchored	Lantern Quay	2015	1	5	0
 episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay (OVA) - 01.mkv	anchored	Lantern Quay	2015	1	1	0
 episode	Lantern Quay (2015)/Season 01/Lantern Quay - S01E05 - Preview.mkv	explicit	Lantern Quay	2015	1	5	0
+# OP and ED are not among the words (D71). With a number after it, such a
+# word still gives the episode of that number, and glued to it an episode
+# without one, in its folder's season: shapes the rule does not catch.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OP 01.mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - ED 01.mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OP1.mkv	unnumbered	Lantern Quay	2015	1	0	0
 # The word as part of a title: the series' own, which step 3 cuts first, or a
 # file's own title before a dash; and a word that more words follow.
 episode	Special Orchard (2019)/Season 01/Special Orchard - 03.mkv	anchored	Special Orchard	2019	1	3	0

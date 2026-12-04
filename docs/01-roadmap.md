@@ -212,7 +212,7 @@ State on 4 December 2026: built (D48). Everything on the list is merged, and the
 
 Between stages 5 and 6. Fixes to the server as built, and nothing new. Five stages were built one after another, each checked against its own criteria, and before the first app was written against the server it was read again as a whole, documents and code. This is what that reading found that would lose a household's data, leave a hole open, or be baked into every app. It is numbered 7a so that the sections after it keep their numbers.
 
-Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites.
+Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71 was written with the fix it is for, line 17.
 
 Build, each line an issue of the milestone "Hardening pass" (number 6), with a pull request that closes it:
 
@@ -232,7 +232,7 @@ Build, each line an issue of the milestone "Hardening pass" (number 6), with a p
 14. The progress contract: the order of its rules, a session that goes silent, the number that orders a session's reports, a seek written at once, and the figures taken again at the stop (D64; #184).
 15. Watch state through housekeeping: a file moved between a library's folders, or between libraries, keeps its item, and a library's folder can be moved to another path with nothing deleted (#185).
 16. A media token for addresses, and a scope on tokens (D62; #186).
-17. The parser: the words between a title and a number that mean "not an episode", and dates (#187).
+17. The parser: the words between a title and a number that mean "not an episode", and dates (D71; #187).
 18. Next up and the unplayed counts: no Next up for a series whose next episode is in progress, a special is not "last played", and an episode without a number is not counted unplayed (#188).
 19. Track choices remembered by more than language: the chosen track's title, channels and forced flag (#189).
 20. The small changes to the API that are renames, made while no app depends on them: milliseconds in names, no body on `DELETE`, `/items/{id}/prefs`, one way to write a boolean, the season on an episode's card, a limit on a request's body, and an Undo that skips what has changed since (#190).
@@ -279,7 +279,7 @@ The pass is built when the twenty are merged with their tests. What it changes i
 - the upgrade of a database made by the stage 2 pre-release, with its copy in `backup/`: stage 4's criterion 13, on a real database;
 - an ffmpeg child killed for its memory, with a player attached.
 
-State on 4 December 2026: the decisions are written (D59 to D70), and the milestone holds an issue for each line.
+State on 4 December 2026: the decisions are written (D59 to D71), and the milestone holds an issue for each line.
 
 ## 8. Stage 6: the Android TV app
 
