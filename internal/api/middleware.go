@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"runtime/debug"
+	"strings"
 	"time"
 )
 
@@ -69,6 +70,32 @@ func (s *Server) base(next http.Handler) http.Handler {
 
 		next.ServeHTTP(sw, r)
 	})
+}
+
+// refuseOldClient answers 400 with the code client_too_old, and the version
+// the client needs, to an official client below the oldest this server
+// serves, and reports whether it did (docs/04-api.md, section 1; D61). It
+// looks at the calls under /api/v1 and leaves GET /server alone: that is
+// how a client learns what it needs. A request that names no client is
+// served as before.
+func (s *Server) refuseOldClient(w http.ResponseWriter, r *http.Request) bool {
+	if !strings.HasPrefix(r.URL.Path, Prefix+"/") || r.URL.Path == Prefix+"/server" {
+		return false
+	}
+	app, need, old := s.tooOld(r)
+	if !old {
+		return false
+	}
+	s.log.Info("client refused as too old", "id", requestID(r.Context()), "client", r.Header.Get(clientHeader), "needs", need)
+	var b struct {
+		errorBody
+		MinClient map[string]string `json:"min_client"`
+	}
+	b.Error.Code = "client_too_old"
+	b.Error.Message = app + " is older than " + need + ", the oldest this server serves: update the app"
+	b.MinClient = map[string]string{app: need}
+	writeJSON(w, http.StatusBadRequest, b)
+	return true
 }
 
 // json wraps a handler that answers in JSON: it has jsonDeadline to

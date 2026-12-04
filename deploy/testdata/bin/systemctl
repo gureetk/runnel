@@ -6,9 +6,10 @@
 # with the Environment= of the unit and its drop-ins, the data directory
 # under that folder, and no update check. It refuses to start the service
 # when its user or one of its groups is missing, which systemd.exec(5) gives
-# as exit statuses 217 and 216. Drop-ins apply in the order of their names,
-# and an empty assignment to Environment= or SupplementaryGroups= resets the
-# list (systemd.unit(5), systemd.exec(5)).
+# as exit statuses 217 and 216, and it notes the groups it started with in
+# supplementary. Drop-ins apply in the order of their names, and an empty
+# assignment to Environment= or SupplementaryGroups= resets the list
+# (systemd.unit(5), systemd.exec(5)).
 set -euo pipefail
 root=${RUNNEL_INSTALL_ROOT:?}
 state=$root/.standin
@@ -47,6 +48,9 @@ start() {
       return 1
     }
   done
+  # What the service would run with, for the tests to read.
+  read -ra named <<<"$groups"
+  printf '%s\n' "${named[*]-}" >"$state/supplementary"
   local env=() line
   while IFS= read -r line; do
     if [ -z "$line" ]; then

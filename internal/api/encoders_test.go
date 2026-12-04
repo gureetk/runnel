@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ type fakeEncoders struct {
 	res    play.Result
 	busy   bool
 	checks int
+	device string // the render device of Hardware
 }
 
 func (f *fakeEncoders) Last() play.Result { return f.res }
@@ -33,8 +35,9 @@ func TestEncodersAPI(t *testing.T) {
 	ts.addUser(t, "ada", "correct horse", true)
 	noor := ts.signIn(t, "noor", false, "tv")
 	type body struct {
-		CheckedAt *int64 `json:"checked_at"`
-		HW        string `json:"hw"`
+		CheckedAt *int64            `json:"checked_at"`
+		HW        string            `json:"hw"`
+		Tripped   []json.RawMessage `json:"tripped"`
 		Encoders  []struct {
 			V       string  `json:"v"`
 			Depth   int     `json:"depth"`
@@ -46,7 +49,7 @@ func TestEncodersAPI(t *testing.T) {
 	}
 	var b body
 	if rec := ts.call(t, "GET", "/api/v1/admin/encoders", ts.adminToken, local, nil, &b); rec.Code != 200 ||
-		b.CheckedAt != nil || b.HW != "none" || b.Encoders == nil || len(b.Encoders) != 0 {
+		b.CheckedAt != nil || b.HW != "none" || b.Encoders == nil || len(b.Encoders) != 0 || b.Tripped == nil || len(b.Tripped) != 0 {
 		t.Fatalf("with nothing checked: %d %+v", rec.Code, b)
 	}
 
@@ -61,7 +64,7 @@ func TestEncodersAPI(t *testing.T) {
 		if rec := ts.call(t, call.method, call.path, ts.adminToken, local, nil, &b); rec.Code != 200 {
 			t.Fatalf("%s %s: %d", call.method, call.path, rec.Code)
 		}
-		if b.CheckedAt == nil || *b.CheckedAt != 1795000001000 || b.HW != "none" || len(b.Encoders) != 2 {
+		if b.CheckedAt == nil || *b.CheckedAt != 1795000001000 || b.HW != "none" || len(b.Encoders) != 2 || b.Tripped == nil {
 			t.Fatalf("%s: %+v", call.path, b)
 		}
 		e := b.Encoders

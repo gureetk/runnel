@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // The server that served the page, as GET /server describes it, asked for
 // again every 5 s until it answers.
-import { api, type ServerInfo } from './api.ts'
+import { api, setPageVersion, type ServerInfo } from './api.ts'
 
 class Server {
   info = $state<ServerInfo | null>(null)
@@ -9,6 +9,7 @@ class Server {
   async load() {
     try {
       this.info = await api.server()
+      setPageVersion(this.info.version)
     } catch {
       setTimeout(() => this.load(), 5000)
     }

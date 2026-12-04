@@ -6,9 +6,12 @@
 package play
 
 import (
+	"cmp"
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
+	"time"
 )
 
 // DefaultDevice is the render device that ffmpeg is left to find by itself
@@ -200,12 +203,19 @@ func seconds(ms int64) string {
 	return fmt.Sprintf("%d.%03d", ms/1000, ms%1000)
 }
 
-// Failures remembers, for the process's life, the rungs that failed for a
-// kind of source and a target, so that the next request starts on the
-// rung that works (docs/05-playback.md, section 4.3).
+// FailureMemory is how long a rung's failure is remembered (D63).
+const FailureMemory = 10 * time.Minute
+
+// Failures remembers for FailureMemory the rungs that failed for a kind of
+// source and a target, so that the next request starts on a rung that
+// works (docs/05-playback.md, section 4.3). The transcoder decides what is
+// blamed on a rung; this only keeps it.
 type Failures struct {
+	// Now is the clock: time.Now when nil.
+	Now func() time.Time
+
 	mu     sync.Mutex
-	failed map[failKey]map[Rung]bool
+	failed map[failKey]map[Rung]failure
 }
 
 type failKey struct {
@@ -215,35 +225,110 @@ type failKey struct {
 	vdepth         int
 }
 
+type failure struct {
+	at      time.Time
+	message string
+}
+
 func keyOf(src Source, t Target) failKey {
 	return failKey{src.Codec, src.Profile, src.Depth, t.V, t.Depth}
 }
 
-// Skip drops from rungs those that failed before for this kind of source
-// and this target.
+func (f *Failures) now() time.Time {
+	if f.Now != nil {
+		return f.Now()
+	}
+	return time.Now()
+}
+
+// expire forgets what failed FailureMemory ago or longer. f.mu is held.
+func (f *Failures) expire(now time.Time) {
+	for k, rungs := range f.failed {
+		for r, fl := range rungs {
+			if now.Sub(fl.at) >= FailureMemory {
+				delete(rungs, r)
+			}
+		}
+		if len(rungs) == 0 {
+			delete(f.failed, k)
+		}
+	}
+}
+
+// Skip drops from rungs those that failed for this kind of source and this
+// target in the last FailureMemory.
 func (f *Failures) Skip(src Source, t Target, rungs []Rung) []Rung {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.expire(f.now())
 	failed := f.failed[keyOf(src, t)]
 	var left []Rung
 	for _, r := range rungs {
-		if !failed[r] {
+		if _, ok := failed[r]; !ok {
 			left = append(left, r)
 		}
 	}
 	return left
 }
 
-// Failed remembers that a rung failed for this kind of source and target.
-func (f *Failures) Failed(src Source, t Target, r Rung) {
+// Failed remembers that a rung failed for this kind of source and target,
+// and what ffmpeg said.
+func (f *Failures) Failed(src Source, t Target, r Rung, message string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.failed == nil {
-		f.failed = map[failKey]map[Rung]bool{}
+		f.failed = map[failKey]map[Rung]failure{}
 	}
 	k := keyOf(src, t)
 	if f.failed[k] == nil {
-		f.failed[k] = map[Rung]bool{}
+		f.failed[k] = map[Rung]failure{}
 	}
-	f.failed[k][r] = true
+	f.failed[k][r] = failure{at: f.now(), message: message}
+}
+
+// Clear forgets every failure: a check of the encoders found what works
+// now (docs/05-playback.md, section 8).
+func (f *Failures) Clear() {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failed = nil
+}
+
+// Tripped is a rung that failed for a kind of source and a target, which
+// transcodes of that kind skip until Until.
+type Tripped struct {
+	// The source's video codec, profile and bit depth.
+	Codec   string
+	Profile string
+	Depth   int
+	// The target's codec and bit depth.
+	V      string
+	VDepth int
+	Rung   Rung
+	// Encoder is the rung's encoder for that target.
+	Encoder string
+	At      time.Time
+	Until   time.Time
+	// Error is what ffmpeg said, or why the rung was given up.
+	Error string
+}
+
+// Tripped lists the failures remembered now, the oldest first.
+func (f *Failures) Tripped() []Tripped {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.expire(f.now())
+	out := []Tripped{}
+	for k, rungs := range f.failed {
+		for r, fl := range rungs {
+			out = append(out, Tripped{Codec: k.codec, Profile: k.profile, Depth: k.depth, V: k.v, VDepth: k.vdepth,
+				Rung: r, Encoder: Encoder(Target{V: k.v, Depth: k.vdepth}, r), At: fl.at, Until: fl.at.Add(FailureMemory),
+				Error: fl.message})
+		}
+	}
+	slices.SortFunc(out, func(a, b Tripped) int {
+		return cmp.Or(a.At.Compare(b.At), cmp.Compare(a.Codec, b.Codec), cmp.Compare(a.Profile, b.Profile),
+			cmp.Compare(a.Depth, b.Depth), cmp.Compare(a.V, b.V), cmp.Compare(a.VDepth, b.VDepth), cmp.Compare(a.Rung, b.Rung))
+	})
+	return out
 }

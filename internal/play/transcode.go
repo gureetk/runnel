@@ -11,6 +11,8 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -21,6 +23,9 @@ import (
 // Defaults of docs/05-playback.md, section 4.4.
 const (
 	DefaultMaxRSS = 1024 << 20
+	// DefaultFirstOutput is how long a rung has to give its first output
+	// before it is killed and the next is tried (D63).
+	DefaultFirstOutput = 10 * time.Second
 	// rssEvery is how often a child's memory is read.
 	rssEvery = 2 * time.Second
 	// readSize is how much of ffmpeg's output is read at once.
@@ -47,6 +52,72 @@ type FailedError struct {
 
 func (e *FailedError) Error() string { return "ffmpeg stopped before its first output: " + e.Message }
 
+// InputError is a transcode whose ffmpeg could not open the file: the
+// file is to blame, not the rung, and no rung below is tried.
+type InputError struct {
+	// Missing is a file that the server cannot find or read either.
+	Missing bool
+	// Message is what ffmpeg said.
+	Message string
+}
+
+func (e *InputError) Error() string { return "ffmpeg could not open the file: " + e.Message }
+
+// End is why a transcode's stream ended (docs/05-playback.md, section 5).
+type End string
+
+const (
+	// EndEOF is the file's end: ffmpeg exited with status 0, and all it
+	// wrote was relayed. The only end that is not an error.
+	EndEOF End = "eof"
+	// EndClient is a client that went, or whose write failed.
+	EndClient End = "client"
+	// EndFailed is ffmpeg that exited with an error, or was killed by
+	// something other than this server.
+	EndFailed End = "failed"
+	// EndMemory is ffmpeg killed above its memory limit.
+	EndMemory End = "memory"
+	// EndStopped is a stream an admin stopped, or that the server stopped
+	// for no reason of the stream's own.
+	EndStopped End = "stopped"
+	// EndReplaced is a stream ended by its own device's next request, a
+	// seek or a change of track, which took its slot.
+	EndReplaced End = "replaced"
+	// EndShutdown is the server stopping.
+	EndShutdown End = "shutdown"
+)
+
+// Ended is a stream that ended before the file's end: Relay's error.
+type Ended struct {
+	Why End
+	// Said is what ffmpeg said, when it failed.
+	Said string
+	// Err is the write's error, for a client that went.
+	Err error
+}
+
+func (e *Ended) Error() string {
+	switch {
+	case e.Said != "":
+		return "the stream ended early (" + string(e.Why) + "): " + e.Said
+	case e.Err != nil:
+		return "the stream ended early (" + string(e.Why) + "): " + e.Err.Error()
+	}
+	return "the stream ended early (" + string(e.Why) + ")"
+}
+
+// EndOf is why a stream ended, from Relay's error: EndEOF for none.
+func EndOf(err error) End {
+	var e *Ended
+	switch {
+	case err == nil:
+		return EndEOF
+	case errors.As(err, &e):
+		return e.Why
+	}
+	return EndFailed
+}
+
 // Capabilities is what the last check found, and the GPU to use.
 type Capabilities interface {
 	Last() Result
@@ -65,6 +136,8 @@ type Transcoder struct {
 	// rssEvery is how often a child's memory is read: rssEvery outside
 	// tests.
 	rssEvery time.Duration
+	// firstOutput is how long each rung has to give its first output.
+	firstOutput time.Duration
 
 	failures Failures
 
@@ -78,7 +151,10 @@ type TranscoderConfig struct {
 	FFmpeg string
 	Slots  int   // at least 1
 	MaxRSS int64 // bytes; DefaultMaxRSS when zero
-	Log    *slog.Logger
+	// FirstOutput is how long a rung has to give its first output:
+	// DefaultFirstOutput when zero.
+	FirstOutput time.Duration
+	Log         *slog.Logger
 }
 
 // NewTranscoder makes a transcoder that encodes what caps says works.
@@ -86,16 +162,20 @@ func NewTranscoder(c TranscoderConfig, caps Capabilities) *Transcoder {
 	if c.MaxRSS <= 0 {
 		c.MaxRSS = DefaultMaxRSS
 	}
+	if c.FirstOutput <= 0 {
+		c.FirstOutput = DefaultFirstOutput
+	}
 	if c.Log == nil {
 		c.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
 	t := &Transcoder{
-		ffmpeg:   c.FFmpeg,
-		caps:     caps,
-		log:      c.Log,
-		slots:    make(chan struct{}, max(c.Slots, 1)),
-		rssEvery: rssEvery,
-		children: map[*Child]bool{},
+		ffmpeg:      c.FFmpeg,
+		caps:        caps,
+		log:         c.Log,
+		slots:       make(chan struct{}, max(c.Slots, 1)),
+		rssEvery:    rssEvery,
+		firstOutput: c.FirstOutput,
+		children:    map[*Child]bool{},
 	}
 	t.maxRSS.Store(c.MaxRSS)
 	return t
@@ -111,10 +191,16 @@ func (t *Transcoder) Running() int { return len(t.slots) }
 func (t *Transcoder) MaxRSS() int64 { return t.maxRSS.Load() }
 
 // Start takes a slot and starts ffmpeg on the first rung of the ladder
-// that produces output. A rung whose ffmpeg stops before its first output
-// is remembered as failed for this kind of source and target, and the
-// next is tried. It answers ErrNoSlot, ErrUnsupported, ErrClosed, a
-// *FailedError, or ctx's error when ctx ends first.
+// that produces output, skipping the rungs that failed lately for this
+// kind of source and target (docs/05-playback.md, section 4.3). A rung
+// fails when its ffmpeg stops before its first output, or gives none in
+// firstOutput; the next is then tried. The first output is the first that
+// holds media (readStart), not the start of a header alone. A failure is remembered only when
+// a rung below it then works, so the last rung is never remembered, and
+// nothing is when every rung fails or when ffmpeg cannot open the file:
+// the file is to blame then, not the rungs. It answers ErrNoSlot,
+// ErrUnsupported, ErrClosed, a *FailedError, an *InputError, or ctx's
+// error when ctx ends first.
 func (t *Transcoder) Start(ctx context.Context, src Source, tg Target) (*Child, error) {
 	hw, sw := t.caps.Last().Can(tg.V, tg.Depth)
 	ladder := Ladder(tg, hw, sw)
@@ -127,36 +213,74 @@ func (t *Transcoder) Start(ctx context.Context, src Source, tg Target) (*Child, 
 		return nil, ErrNoSlot
 	}
 	release := func() { <-t.slots }
-	rungs := t.failures.Skip(src, tg, ladder)
-	if len(rungs) == 0 {
-		release()
-		return nil, &FailedError{Message: "every way to encode this failed earlier"}
+	type blamed struct {
+		r       Rung
+		message string
+	}
+	var failed []blamed
+	// remember keeps the failures of this request's rungs: a rung below
+	// worked, or the request ended before it could tell.
+	remember := func() {
+		for _, f := range failed {
+			t.failures.Failed(src, tg, f.r, f.message)
+		}
 	}
 	var last error
-	for _, r := range rungs {
+	// The last rung is never skipped, so something is always tried.
+	for _, r := range t.failures.Skip(src, tg, ladder) {
 		c, err := t.start(ctx, src, tg, r, release)
 		if err == nil {
+			remember()
 			return c, nil
 		}
-		if ctx.Err() != nil || errors.Is(err, ErrClosed) {
+		var input *InputError
+		switch {
+		case ctx.Err() != nil || errors.Is(err, ErrClosed):
+			remember()
 			release()
 			return nil, err
-		}
-		// Memory is not the rung's fault, and the next would hold as much.
-		if errors.Is(err, errOverRSS) {
+		case errors.Is(err, errOverRSS):
+			// Memory is not the rung's fault, and the next would hold as
+			// much.
+			remember()
 			release()
 			return nil, &FailedError{Message: err.Error()}
+		case errors.As(err, &input):
+			release()
+			t.log.Warn("ffmpeg could not open the file; no rung is blamed", "rung", r.String(),
+				"missing", input.Missing, "err", input.Message)
+			return nil, input
 		}
-		t.failures.Failed(src, tg, r)
 		t.log.Warn("a transcode failed before its first output; the next is tried", "rung", r.String(),
 			"encoder", Encoder(tg, r), "codec", src.Codec, "profile", src.Profile, "depth", src.Depth, "err", err)
+		failed = append(failed, blamed{r, err.Error()})
 		last = err
 	}
 	release()
+	if len(failed) > 1 {
+		t.log.Warn("every rung failed for this file; none is blamed", "codec", src.Codec, "profile", src.Profile,
+			"depth", src.Depth, "v", tg.V, "vdepth", tg.Depth)
+	}
 	return nil, &FailedError{Message: last.Error()}
 }
 
-// start runs ffmpeg for one rung and reads its first output.
+// Failures lists the rungs that transcodes skip now, and why.
+func (t *Transcoder) Failures() []Tripped { return t.failures.Tripped() }
+
+// ClearFailures forgets every rung that failed: the next transcode of any
+// kind starts at the top of its ladder.
+func (t *Transcoder) ClearFailures() { t.failures.Clear() }
+
+// errNoOutput is a rung that gave no media in its time: no output, or a
+// header alone.
+type errNoOutput time.Duration
+
+func (e errNoOutput) Error() string {
+	return "ffmpeg wrote no media in " + time.Duration(e).String() + ", and was killed"
+}
+
+// start runs ffmpeg for one rung and reads its first output, for at most
+// t.firstOutput.
 func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, release func()) (*Child, error) {
 	// A pipe of our own, not StdoutPipe: Wait closes that one, and a
 	// child is waited for while its output is still being read.
@@ -196,35 +320,81 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 	}()
 	go c.watch()
 
-	type read struct {
-		n   int
-		err error
+	// The start is told by media, not by any output: ffmpeg that cannot
+	// write a stream writes part of the header first, then stops.
+	type told struct {
+		n     int
+		ended bool
 	}
 	buf := make([]byte, readSize)
-	first := make(chan read, 1)
+	first := make(chan told, 1)
 	go func() {
-		n, err := out.Read(buf)
-		first <- read{n, err}
+		n, ended := readStart(out, buf)
+		first <- told{n, ended}
 	}()
-	select {
-	case got := <-first:
-		if got.n > 0 {
-			c.buf, c.first = buf, [][]byte{buf[:got.n]}
-			return c, nil
-		}
-		c.kill()
+	limit := time.NewTimer(t.firstOutput)
+	defer limit.Stop()
+	fail := func(err error) (*Child, error) {
+		c.kill(EndFailed)
 		<-c.exited
 		c.forget()
-		if c.overRSS.Load() {
-			return nil, errOverRSS
-		}
-		return nil, errors.New(c.said())
-	case <-ctx.Done():
-		c.kill()
-		<-c.exited
-		c.forget()
-		return nil, ctx.Err()
+		return nil, err
 	}
+	var got told
+	select {
+	case got = <-first:
+	case <-limit.C:
+		return fail(errNoOutput(t.firstOutput))
+	case <-ctx.Done():
+		return fail(ctx.Err())
+	}
+	if !got.ended {
+		c.buf, c.first = buf, [][]byte{buf[:got.n]}
+		return c, nil
+	}
+	// The output ended before any media: ffmpeg stops.
+	select {
+	case <-c.exited:
+	case <-limit.C:
+		return fail(errNoOutput(t.firstOutput))
+	case <-ctx.Done():
+		return fail(ctx.Err())
+	}
+	if got.n > 0 && c.waitErr == nil {
+		// All there is, and ffmpeg ended well: relayed, it ends cleanly.
+		c.buf, c.first = buf, [][]byte{buf[:got.n]}
+		return c, nil
+	}
+	switch missing, input := c.inputFailed(src); {
+	case c.overRSS.Load():
+		return fail(errOverRSS)
+	case input:
+		return fail(&InputError{Missing: missing, Message: c.said()})
+	}
+	return fail(errors.New(c.said()))
+}
+
+// clusterID is the EBML ID of a Matroska Cluster, the element that holds
+// the media. The first follows the header.
+var clusterID = []byte{0x1f, 0x43, 0xb6, 0x75}
+
+// readStart reads ffmpeg's first output into buf until it shows that the
+// transcode has started: a Cluster, or a full buffer, for a header that
+// long, as one with fonts is. It returns how much it read, and whether
+// the output ended first.
+func readStart(out *os.File, buf []byte) (n int, ended bool) {
+	for n < len(buf) {
+		m, err := out.Read(buf[n:])
+		from := max(0, n-len(clusterID)+1)
+		n += m
+		if bytes.Contains(buf[from:n], clusterID) {
+			return n, false
+		}
+		if err != nil {
+			return n, true
+		}
+	}
+	return n, false
 }
 
 // Close kills every child, and refuses transcodes from now on. Each
@@ -238,7 +408,7 @@ func (t *Transcoder) Close() {
 	}
 	t.mu.Unlock()
 	for _, c := range children {
-		c.kill()
+		c.kill(EndShutdown)
 	}
 	for _, c := range children {
 		<-c.exited
@@ -268,6 +438,11 @@ type Child struct {
 	stopped  atomic.Bool
 	rss      atomic.Int64
 	overRSS  atomic.Bool
+
+	// why is the first reason given for ending the stream, before ffmpeg
+	// was killed for it.
+	whyMu sync.Mutex
+	why   End
 }
 
 // PID is ffmpeg's process id.
@@ -277,38 +452,69 @@ func (c *Child) PID() int { return c.cmd.Process.Pid }
 func (c *Child) RSS() int64 { return c.rss.Load() }
 
 // Relay writes ffmpeg's output to w as it comes, and calls flush after
-// every write. It returns nil when ffmpeg's output ends, or the error of
-// the first write that fails: the client went.
+// every write. It returns nil only when ffmpeg exited with status 0 and
+// everything it wrote was relayed: the stream reached the file's end.
+// Otherwise it returns an *Ended that says why the stream ended early: the
+// reason given when ffmpeg was killed, EndClient for a write that failed,
+// or EndFailed.
 func (c *Child) Relay(w io.Writer, flush func()) error {
+	write := func(p []byte) error {
+		if _, err := w.Write(p); err != nil {
+			// The client went, or the write was cut off because the
+			// stream was stopped: the reason given first stands.
+			c.because(EndClient)
+			return &Ended{Why: c.reason(), Err: err}
+		}
+		flush()
+		return nil
+	}
 	for len(c.first) > 0 {
 		chunk := c.first[0]
 		c.first[0], c.first = nil, c.first[1:] // what is sent can go
-		if _, err := w.Write(chunk); err != nil {
+		if err := write(chunk); err != nil {
 			return err
 		}
-		flush()
 	}
+	var rerr error
 	for {
 		n, err := c.out.Read(c.buf)
 		if n > 0 {
-			if _, werr := w.Write(c.buf[:n]); werr != nil {
+			if werr := write(c.buf[:n]); werr != nil {
 				return werr
 			}
-			flush()
 		}
 		if err != nil {
-			return nil
+			rerr = err
+			break
 		}
 	}
+	<-c.exited
+	// The pipe read to its end, not closed by a kill: everything ffmpeg
+	// wrote was relayed.
+	if errors.Is(rerr, io.EOF) && c.waitErr == nil {
+		return nil
+	}
+	c.because(EndFailed)
+	e := &Ended{Why: c.reason()}
+	if e.Why == EndFailed {
+		e.Said = c.said()
+	}
+	return e
 }
 
 // Stop kills ffmpeg with SIGKILL, never SIGTERM, which can hang flushing
 // into a pipe nobody reads (rule 12), waits for it and frees its slot.
 // What ffmpeg said on its way is logged. Calling Stop again does nothing.
-func (c *Child) Stop() {
+// A stream that had not ended ends as EndStopped.
+func (c *Child) Stop() { c.StopFor(EndStopped) }
+
+// StopFor is Stop, for a reason: the stream's end, unless it had ended
+// already.
+func (c *Child) StopFor(why End) {
+	c.because(why)
 	c.stopped.Store(true)
 	c.stopOnce.Do(func() {
-		c.kill()
+		c.kill(why)
 		<-c.exited
 		c.forget()
 		c.release()
@@ -321,6 +527,21 @@ func (c *Child) Stop() {
 	})
 }
 
+// because gives the reason the stream ends, unless one was given first.
+func (c *Child) because(why End) {
+	c.whyMu.Lock()
+	defer c.whyMu.Unlock()
+	if c.why == "" {
+		c.why = why
+	}
+}
+
+func (c *Child) reason() End {
+	c.whyMu.Lock()
+	defer c.whyMu.Unlock()
+	return c.why
+}
+
 // Stopped reports whether Stop was called: the transcode is over, though
 // its request may still be writing what was read before.
 func (c *Child) Stopped() bool { return c.stopped.Load() }
@@ -328,7 +549,10 @@ func (c *Child) Stopped() bool { return c.stopped.Load() }
 // Ended is closed once ffmpeg has exited.
 func (c *Child) Ended() <-chan struct{} { return c.exited }
 
-func (c *Child) kill() {
+// kill kills ffmpeg for a reason, given before the kill so that whoever
+// sees ffmpeg gone finds it.
+func (c *Child) kill(why End) {
+	c.because(why)
 	c.killOnce.Do(func() {
 		_ = c.cmd.Process.Kill()
 		_ = c.out.Close()
@@ -341,19 +565,58 @@ func (c *Child) forget() {
 	c.t.mu.Unlock()
 }
 
-// said is ffmpeg's last line of error, or how it ended.
+// inputFailed reports whether ffmpeg stopped because it could not open its
+// input, and whether the server cannot see the file either. ffmpeg 6.1
+// and later say "Error opening input"; earlier versions begin the line
+// with the input's name (fftools' print_error).
+func (c *Child) inputFailed(src Source) (missing, failed bool) {
+	if filepath.IsAbs(src.Path) {
+		if _, err := os.Stat(src.Path); err != nil {
+			return true, true
+		}
+	}
+	for _, line := range strings.Split(c.stderr.String(), "\n") {
+		if strings.Contains(line, "Error opening input") || strings.HasPrefix(line, src.Path+": ") {
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// said is ffmpeg's first and last lines of error, or how it ended. The
+// cause is in one of them: ffmpeg ends with a line that sums up, which
+// can mislead alone, and may begin with a passing complaint.
 func (c *Child) said() string {
-	s := strings.TrimSpace(c.stderr.String())
-	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
-		s = s[i+1:]
+	lines := c.lines()
+	switch {
+	case len(lines) == 0:
+		return c.how()
+	case len(lines) == 1 || lines[0] == lines[len(lines)-1]:
+		return lines[0]
 	}
-	if s != "" {
-		return s
-	}
+	return lines[0] + " … " + lines[len(lines)-1]
+}
+
+func (c *Child) how() string {
 	if c.waitErr != nil {
 		return c.waitErr.Error()
 	}
 	return "ffmpeg wrote nothing"
+}
+
+// pointer is the address ffmpeg puts in the name of what speaks, which
+// says nothing to a reader.
+var pointer = regexp.MustCompile(` @ 0x[0-9a-f]+\]`)
+
+// lines are ffmpeg's lines of error, without addresses.
+func (c *Child) lines() []string {
+	var lines []string
+	for _, line := range strings.Split(c.stderr.String(), "\n") {
+		if line = strings.TrimSpace(line); line != "" {
+			lines = append(lines, pointer.ReplaceAllString(line, "]"))
+		}
+	}
+	return lines
 }
 
 // watch reads the child's resident memory every rssEvery, and kills it
@@ -370,7 +633,7 @@ func (c *Child) watch() {
 				c.overRSS.Store(true)
 				c.t.log.Warn("ffmpeg went past its memory limit and was killed", "encoder", c.Encoder,
 					"rss_mb", rss>>20, "limit_mb", limit>>20)
-				c.kill()
+				c.kill(EndMemory)
 				return
 			}
 		}

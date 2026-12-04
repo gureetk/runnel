@@ -26,7 +26,7 @@ export interface ServerInfo {
   version: string
   instance_id: string
   setup_done: boolean
-  api: { version: number; features: string[] }
+  api: { version: number; revision?: number; features: string[]; min_client?: Record<string, string> }
 }
 
 export interface User {
@@ -508,12 +508,31 @@ export const hooks = {
 
 type Query = Record<string, string | number | boolean | undefined | null>
 
+// The page's own version is the server's: the server serves the page. It is
+// known once GET /server has answered, and until then no header is sent,
+// which the server serves as before.
+let pageVersion = ''
+
+export function setPageVersion(version: string) {
+  pageVersion = version
+}
+
+// clientHeader is X-Runnel-Client, "runnel-web/v0.4.0 (web)": the app and
+// its version, as device.client has them at sign-in, and its platform
+// (docs/04-api.md, section 1). A version the server cannot read, such as
+// "dev", is never refused. An empty version gives no header.
+export function clientHeader(version: string): string | null {
+  return version ? `runnel-web/${version} (web)` : null
+}
+
 export async function call<T>(
   method: string,
   path: string,
   opts: { token?: string; body?: unknown; query?: Query } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
+  const client = clientHeader(pageVersion)
+  if (client) headers['X-Runnel-Client'] = client
   if (opts.token) headers.Authorization = `Bearer ${opts.token}`
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json'
   let url = base + path
