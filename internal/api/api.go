@@ -115,6 +115,7 @@ type Server struct {
 	imports    Imports
 	encoders   Encoders
 	updates    Updates
+	backups    Backups
 	install    string
 	slots      int
 	transcodes Transcodes
@@ -177,6 +178,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		imports:       c.Imports,
 		encoders:      c.Encoders,
 		updates:       c.Updates,
+		backups:       d,
 		install:       cmp.Or(c.Install, "service"),
 		slots:         max(c.Slots, 1),
 		transcodes:    c.Transcodes,
@@ -288,6 +290,7 @@ func (s *Server) routes() {
 	s.handle("GET "+Prefix+"/admin/encoders", s.json(s.admin(s.handleEncoders)))
 	s.handle("GET "+Prefix+"/admin/update", s.json(s.admin(s.handleUpdate)))
 	s.handle("POST "+Prefix+"/admin/encoders/check", s.json(s.admin(s.handleCheckEncoders)))
+	s.handle("POST "+Prefix+"/admin/backup", s.json(s.admin(s.handleBackup)))
 
 	s.handle("GET "+healthPath, http.HandlerFunc(s.handleHealth))
 

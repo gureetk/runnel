@@ -38,7 +38,7 @@ type DB struct {
 	closed bool // set by Close, read and written only while holding lock
 
 	// Backup is the copy of the database that opening it made in backup/
-	// before a migration that rebuilds a table, or "" when none was made.
+	// before the migrations it applied, or "" when none was made.
 	Backup string
 	path   string
 }

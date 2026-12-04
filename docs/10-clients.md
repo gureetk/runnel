@@ -53,6 +53,7 @@ These come from how the server is built. A design that fights them cannot be mad
    - is built against an `api.revision`, and when a server answers a lower one says that the server needs updating, and does not call what that server may not have; before it uses an addition, it checks that the addition's name is in `api.features`;
    - builds its copy again once `api.revision` has passed the number its copy was built from, if it needs a field that an older server did not stamp on every row;
    - on `404` with the code `no_route` takes the call as one this server does not have, and not as an item that is gone.
+10. **An early end is not the end.** A transcoded stream that stops anywhere but the file's end ends with its connection reset, never as a clean end: ffmpeg failed, the server stopped, an admin stopped the session (`04-api.md`, section 7.3). The app asks once more, from the position it reached, and says the stream failed if that fails too. It never marks the item played or starts the next episode for it. A player may report a reset as the end of its input: in mpv 0.37's source an error reading its input ends the stream as its end does, and ffmpeg's HTTP client, which mpv reads through, does not reconnect to a stream that cannot seek, as this one cannot. So the app also takes an end that comes more than a few seconds before `files[].duration_ms` for an early one, whatever the player says. How mpv and ExoPlayer report the reset has not been run.
 
 ## 4. What the server gives a client
 

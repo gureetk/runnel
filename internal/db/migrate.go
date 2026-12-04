@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 //go:embed migrations/*.sql
@@ -24,8 +25,7 @@ type migration struct {
 	sql     string
 	// rebuilds is set for a migration whose header says "-- Rebuilds:": it
 	// makes tables again that others point at, so it runs with foreign keys
-	// off and after a copy of the database (docs/03-data-model.md,
-	// section 7).
+	// off (docs/03-data-model.md, section 7).
 	rebuilds bool
 }
 
@@ -66,8 +66,8 @@ func SchemaVersion() int {
 }
 
 // migrate applies the migrations the database is missing, each in its own
-// transaction, and refuses a database newer than this server
-// (docs/03-data-model.md, section 7).
+// transaction, after a copy of the database, and refuses a database newer
+// than this server (docs/03-data-model.md, section 7).
 func (d *DB) migrate(ctx context.Context) error {
 	ms, err := migrations()
 	if err != nil {
@@ -81,18 +81,18 @@ func (d *DB) migrate(ctx context.Context) error {
 		return fmt.Errorf("db: the database is at schema version %d, and this server knows only %d: it is newer than this server", current, len(ms))
 	}
 	// A database that holds something is copied before the first migration
-	// that rebuilds a table. A new one has nothing to lose.
-	if current > 0 {
-		for _, m := range ms[current:] {
-			if m.rebuilds {
-				p, err := d.backup(ctx, current, m.name)
-				if err != nil {
-					return err
-				}
-				d.Backup = p
-				break
-			}
+	// that is pending, whatever it does: a migration that only adds a column
+	// is as much a way to an older release the new one cannot go back from,
+	// since this server refuses a database newer than itself. A new
+	// database has nothing to lose. One copy covers every migration of this
+	// start.
+	if current > 0 && current < len(ms) {
+		c, err := d.backup(ctx, beforeMigration, current, time.Now())
+		if err != nil {
+			return fmt.Errorf("db: the database is copied before migration %s, and that failed: %w. Free some room and start again if that is why; nothing has been changed",
+				ms[current].name, err)
 		}
+		d.Backup = c.Path
 	}
 	for _, m := range ms[current:] {
 		var err error

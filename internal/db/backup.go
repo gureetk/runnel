@@ -4,19 +4,49 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
 )
 
-// backupsKept is how many copies backup/ keeps: the newest, made before
-// the migrations that rebuilt tables (docs/03-data-model.md, section 7).
-const backupsKept = 3
+// A copy's kind is what made it. It shows in the copy's name after the time,
+// and each kind is pruned on its own: a week of nightly copies never pushes
+// out the copy a migration made, which is the way back to an older release.
+type kind struct {
+	suffix string // after the time in the name; none for a copy made before a migration
+	kept   int    // how many of the kind are kept
+}
+
+var (
+	beforeMigration = kind{"", 3}
+	requested       = kind{"requested", 3}
+	nightly         = kind{"nightly", 7}
+)
+
+// nightlyDue is how old the newest nightly copy has to be for another to be
+// made. The nightly tick comes a day after the one before, and the server
+// asks at every start too: a server that restarts, or that is off at the
+// hour of the tick, still gets a copy a day, and a restart loop does not
+// push the week's copies out.
+const nightlyDue = 20 * time.Hour
+
+// ErrNoRoom is wrapped by the error of a copy that was not made for want of
+// room in the data directory.
+var ErrNoRoom = errors.New("db: no room for a copy of the database")
+
+// Copy is a backup that was made.
+type Copy struct {
+	Path   string // the file, in backup/ beside the database
+	Size   int64  // in bytes
+	Schema int    // the schema version it holds
+}
 
 // freeSpace is the room left for an unprivileged user on the file system
 // that holds dir. Tests replace it.
@@ -28,20 +58,70 @@ var freeSpace = func(dir string) (uint64, error) {
 	return st.Bavail * uint64(st.Bsize), nil
 }
 
+// RequestedBackup copies the whole database into backup/ now, for an admin
+// who asked for it, and returns the copy.
+func (d *DB) RequestedBackup(ctx context.Context) (c Copy, err error) {
+	err = d.exclusively(ctx, func() (err error) {
+		c, err = d.backupNow(ctx, requested, time.Now())
+		return err
+	})
+	return c, err
+}
+
+// NightlyBackup copies the whole database into backup/ for the night, unless
+// a nightly copy under nightlyDue old is there already, and says whether it
+// made one. now is the time of the copy.
+func (d *DB) NightlyBackup(ctx context.Context, now time.Time) (c Copy, made bool, err error) {
+	err = d.exclusively(ctx, func() (err error) {
+		if at, ok := newestCopy(filepath.Join(filepath.Dir(d.path), "backup"), nightly); ok && now.Sub(at) < nightlyDue {
+			return nil
+		}
+		if c, err = d.backupNow(ctx, nightly, now); err == nil {
+			made = true
+		}
+		return err
+	})
+	return c, made, err
+}
+
+// exclusively runs fn while it holds the write lock, as a write does, so
+// that no write is half done in what fn copies. Readers go on.
+func (d *DB) exclusively(ctx context.Context, fn func() error) error {
+	select {
+	case d.lock <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-d.lock }()
+	if d.closed {
+		return ErrClosed
+	}
+	return fn()
+}
+
+// backupNow makes a copy of the open database at the schema it is at.
+func (d *DB) backupNow(ctx context.Context, k kind, at time.Time) (Copy, error) {
+	schema, err := d.schemaVersion(ctx)
+	if err != nil {
+		return Copy{}, err
+	}
+	return d.backup(ctx, k, schema, at)
+}
+
 // backup copies the database, at schema version from, into backup/ beside
-// it before the migration named before runs, and returns the copy's path.
+// it, named for the time at, and returns the copy.
 //
-// The copy is VACUUM INTO, which writes a consistent snapshot of the
-// database into a new file. It is written under a name ending in
-// ".partial" and renamed once it is complete and on disk, so that a
-// copy cut short by a crash is never taken for a backup. Without room for
-// the copy and the migration's rebuilt tables, about twice the database,
-// it refuses, and nothing is changed. Only the newest backupsKept copies
-// are kept.
-func (d *DB) backup(ctx context.Context, from int, before string) (string, error) {
+// The copy is VACUUM INTO, which writes a consistent snapshot of the whole
+// database, every table and index and what is still in the write-ahead log,
+// into a new file. It is written under a name ending in ".partial" and
+// renamed once it is complete and on disk, so that a copy cut short by a
+// crash is never taken for a backup. Without room for the copy and as much
+// again, it refuses, and nothing is changed. Of each kind only the newest
+// few are kept.
+func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, error) {
 	dir := filepath.Join(filepath.Dir(d.path), "backup")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("db: make %s for the copy of the database before migration %s: %w", dir, before, err)
+		return Copy{}, fmt.Errorf("db: make %s for the copy of the database: %w", dir, err)
 	}
 	var size int64
 	for _, p := range []string{d.path, d.path + "-wal"} {
@@ -52,41 +132,47 @@ func (d *DB) backup(ctx context.Context, from int, before string) (string, error
 	need := uint64(2 * size)
 	free, err := freeSpace(dir)
 	if err != nil {
-		return "", fmt.Errorf("db: how much room %s has: %w", dir, err)
+		return Copy{}, fmt.Errorf("db: how much room %s has: %w", dir, err)
 	}
 	if free < need {
-		return "", fmt.Errorf("db: migration %s rebuilds tables, and the database is copied into %s first, "+
-			"which needs about %d MB free there and has %d MB; free some room and start again. Nothing has been changed",
-			before, dir, (need+1<<20-1)>>20, free>>20)
+		return Copy{}, fmt.Errorf("%w: %s has %d MB free and the copy needs about %d MB (the database's size, and as much again as room for what it does meanwhile)",
+			ErrNoRoom, dir, free>>20, (need+1<<20-1)>>20)
 	}
 
-	name := fmt.Sprintf("runnel-schema%d-%s.db", from, time.Now().UTC().Format("20060102-150405"))
-	final := filepath.Join(dir, name)
+	name := fmt.Sprintf("runnel-schema%d-%s", from, at.UTC().Format("20060102-150405"))
+	if k.suffix != "" {
+		name += "-" + k.suffix
+	}
+	final := filepath.Join(dir, name+".db")
 	partial := final + ".partial"
 	os.Remove(partial)
 	if _, err := d.w.ExecContext(ctx, `VACUUM INTO ?`, partial); err != nil {
 		os.Remove(partial)
-		return "", fmt.Errorf("db: copy the database into %s before migration %s: %w; nothing has been changed", dir, before, err)
+		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
 	// The copy holds what the database does, password hashes and the
 	// metadata key among it: readable by the server's own user only.
 	if err := os.Chmod(partial, 0o600); err != nil {
 		os.Remove(partial)
-		return "", fmt.Errorf("db: copy the database into %s: %w", dir, err)
+		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
 	if err := syncFile(partial); err != nil {
 		os.Remove(partial)
-		return "", fmt.Errorf("db: copy the database into %s: %w", dir, err)
+		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
 	if err := os.Rename(partial, final); err != nil {
 		os.Remove(partial)
-		return "", fmt.Errorf("db: copy the database into %s: %w", dir, err)
+		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
 	if err := syncFile(dir); err != nil {
-		return "", fmt.Errorf("db: copy the database into %s: %w", dir, err)
+		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
+	}
+	fi, err := os.Stat(final)
+	if err != nil {
+		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
 	pruneBackups(dir)
-	return final, nil
+	return Copy{Path: final, Size: fi.Size(), Schema: from}, nil
 }
 
 func syncFile(p string) error {
@@ -98,9 +184,48 @@ func syncFile(p string) error {
 	return f.Sync()
 }
 
-// pruneBackups deletes what a copy cut short left, and every copy but the
-// newest backupsKept. Names carry the time they were made, so they sort in
-// that order within one schema version; across versions the time decides.
+// backupName is a copy's file name taken apart: the schema version it holds,
+// the time it was made (UTC) and its kind's suffix.
+func backupName(n string) (schema int, at time.Time, suffix string, ok bool) {
+	n, ok = strings.CutSuffix(n, ".db")
+	if !ok {
+		return 0, time.Time{}, "", false
+	}
+	parts := strings.Split(n, "-")
+	if len(parts) < 4 || len(parts) > 5 || parts[0] != "runnel" || !strings.HasPrefix(parts[1], "schema") {
+		return 0, time.Time{}, "", false
+	}
+	schema, err := strconv.Atoi(strings.TrimPrefix(parts[1], "schema"))
+	if err != nil {
+		return 0, time.Time{}, "", false
+	}
+	at, err = time.Parse("20060102-150405", parts[2]+"-"+parts[3])
+	if err != nil {
+		return 0, time.Time{}, "", false
+	}
+	if len(parts) == 5 {
+		suffix = parts[4]
+	}
+	return schema, at, suffix, true
+}
+
+// newestCopy is the time of the newest copy of a kind in dir.
+func newestCopy(dir string, k kind) (at time.Time, found bool) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return time.Time{}, false
+	}
+	for _, e := range entries {
+		if _, t, suffix, ok := backupName(e.Name()); ok && suffix == k.suffix && t.After(at) {
+			at, found = t, true
+		}
+	}
+	return at, found
+}
+
+// pruneBackups deletes what a copy cut short left, and, of each kind, every
+// copy but the newest few. Names carry the time they were made, so they sort
+// in that order within one schema version; across versions the time decides.
 func pruneBackups(dir string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -110,7 +235,7 @@ func pruneBackups(dir string) {
 		name string
 		at   time.Time
 	}
-	var copies []copyOf
+	copies := map[string][]copyOf{} // by suffix
 	for _, e := range entries {
 		n := e.Name()
 		if !strings.HasPrefix(n, "runnel-schema") {
@@ -120,27 +245,20 @@ func pruneBackups(dir string) {
 			os.Remove(filepath.Join(dir, n))
 			continue
 		}
-		if !strings.HasSuffix(n, ".db") {
-			continue
+		if _, at, suffix, ok := backupName(n); ok {
+			copies[suffix] = append(copies[suffix], copyOf{n, at})
 		}
-		_, stamp, ok := strings.Cut(strings.TrimSuffix(n, ".db"), "-")
-		if !ok {
-			continue
-		}
-		_, stamp, _ = strings.Cut(stamp, "-")
-		at, err := time.Parse("20060102-150405", stamp)
-		if err != nil {
-			continue
-		}
-		copies = append(copies, copyOf{n, at})
 	}
-	sort.Slice(copies, func(i, j int) bool {
-		if !copies[i].at.Equal(copies[j].at) {
-			return copies[i].at.After(copies[j].at)
+	for _, k := range []kind{beforeMigration, requested, nightly} {
+		of := copies[k.suffix]
+		sort.Slice(of, func(i, j int) bool {
+			if !of[i].at.Equal(of[j].at) {
+				return of[i].at.After(of[j].at)
+			}
+			return of[i].name > of[j].name
+		})
+		for _, c := range of[min(len(of), k.kept):] {
+			os.Remove(filepath.Join(dir, c.name))
 		}
-		return copies[i].name > copies[j].name
-	})
-	for _, c := range copies[min(len(copies), backupsKept):] {
-		os.Remove(filepath.Join(dir, c.name))
 	}
 }

@@ -651,11 +651,25 @@ Behaviour:
 - Timestamps are the original file's. A stream that starts at 12:45 says 12:45. With mpv, set `rebase-start-time=no` so the position it reports is the real one.
 - The stream has no duration in it. The client takes the duration from `files[].duration_ms`.
 - A seek outside what the player has buffered is a new request with a new `start_ms`. So is an audio switch when the sidecar is not in use. A device's new request that finds every slot taken ends that device's own running transcode and takes its slot, so that it never waits for a stream its player is leaving to notice.
-- The stream ends when the file ends or the client disconnects. On disconnect the server kills ffmpeg at once.
+- The stream ends cleanly only at the file's end (below). On disconnect the server kills ffmpeg at once.
 - Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`1` when a warm-up was claimed, `0` otherwise).
-- The answer starts with ffmpeg's first output. Until then nothing is sent, so an error is still an ordinary answer.
+- The answer starts once ffmpeg's output holds the first of the media (a Matroska Cluster), or comes to 64 KiB, as a header with many fonts does, or once ffmpeg has ended well. Until then nothing is sent, so an error is still an ordinary answer. ffmpeg that writes the start of a header and then exits is a failed start, not a short stream: it does that for an MP4 with `mov_text` subtitles, a codec Matroska cannot hold, writing 282 bytes in a development sandbox.
 
-Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use. `503` with code `unavailable` when the file is, or while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output on every rung of the ladder left to try (`05-playback.md`, section 4.3), with what ffmpeg said last.
+Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use. `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error. An MP4 with `mov_text` subtitles is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
+
+**How the stream ends.** The body ends cleanly, with the last chunk of its chunked encoding, only when ffmpeg exited with status 0 and everything it wrote was sent: the file's end. Any other end resets the connection (a TCP reset) after what was sent:
+
+- ffmpeg exited with an error or was killed by something other than the server, such as a crash in a driver;
+- ffmpeg went past its memory limit (`05-playback.md`, section 4.4);
+- an admin stopped the session (8.7);
+- the device's own next request took its slot, a seek or a change of track;
+- the server is shutting down.
+
+Why it ended is kept with the session (`transcode_ended`, 8.7). A chunked body cut short, without its last chunk, would not do: ffmpeg's HTTP client, which players build on, reads it as the end of the stream, and only the reset as an error (`Connection reset by peer`). A reset also says it to a client on HTTP/1.0, whose body ends with its connection. Behind a reverse proxy, what the player sees is the proxy's doing: untested.
+
+So a stream that ends anywhere but the file's end is an error, never the end of the item. The client asks again once, with `start_ms` at the position it reached, and says the stream failed if that fails too. It does not mark the item played or move to the next episode for it. A player may report a reset as the end of its input, so a client also takes an end that comes more than a few seconds before `files[].duration_ms` for an early one (`10-clients.md`, section 3).
+
+Checked in a development sandbox, with clients that read slowly, as a player does once it is ahead: Go 1.24's HTTP client over HTTP/1.1 and HTTP/1.0, and curl and ffmpeg 6.1.1 over HTTP/1.1. A stream whose ffmpeg is killed part way, one stopped by an admin, one replaced by its device's next request, and one cut by the server's shutdown end in a reset: curl says `Recv failure: Connection reset by peer`, and ffmpeg `Error during demuxing: Connection reset by peer`, though the `ffmpeg` command still exits with 0. Before, curl read the killed stream as a clean end, and ffmpeg said only `File ended prematurely`, a warning. A stream that reaches the file's end still ends cleanly, and an MP4 with `mov_text` subtitles answers `500` where it answered `200` with 282 bytes. What mpv and ExoPlayer do with the reset is untested.
 
 ### 7.4 `GET /files/{id}/sidecar.mkv`
 
@@ -1040,8 +1054,8 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | Endpoint | Purpose |
 |---|---|
 | `GET /admin/sessions`, `DELETE /admin/sessions/{session}` | Playbacks in progress: who, on which device, what and how far in, how (`mode`, and for a transcode its target, its encoder and the memory of its ffmpeg child), and how long it took to start. Deleting one stops it. |
-| `GET /admin/encoders` | What the server found it can encode, and when it checked. |
-| `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8) and returns the result. It takes a few seconds. `503` with code `busy` while a transcode is running. |
+| `GET /admin/encoders` | What the server found it can encode, and when it checked, and the rungs of the ladder that failed lately. |
+| `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds. `503` with code `busy` while a transcode is running. |
 | `GET /admin/stats` | Memory, the database, counts and limits. |
 | `GET /admin/playlog` | The start-time log, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 rows (P7). |
 
@@ -1053,7 +1067,8 @@ The import itself is in `06-library-and-metadata.md`, section 7.
    "item": {"id": 4812, "title": "Harbor Lantern · S1 E5"}, "file_id": 9001, "state": "playing", "position_ms": 512000,
    "mode": "transcode", "reported_at": 1795200010000, "started_in_ms": 640,
    "transcode": {"state": "streaming", "v": "hevc", "depth": 10, "encoder": "hevc_vaapi", "memory": 117440512,
-                 "warmed": true, "first_byte_ms": 140, "since": 1795199990000}}
+                 "warmed": true, "first_byte_ms": 140, "since": 1795199990000},
+   "transcode_ended": null}
 ]}
 ```
 
@@ -1061,8 +1076,9 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 - `session` is the client's id. A transcode asked for without one has an id of the server's, `s_` and a number, and a warm-up has its ticket.
 - `state`, `position_ms`, `reported_at` and `started_in_ms` come from the session's reports, and are null for a transcode or a warm-up that has none. `started_in_ms` is the report's time from Play to the first frame.
 - `transcode` is null for a direct play. Its `state` is `warming`, `held` or `streaming` (`05-playback.md`, section 5), `memory` is the ffmpeg child's resident memory, read every 2 seconds, and `first_byte_ms` is the time from the request to its first byte sent, null until then.
+- `transcode_ended` is why the session's last transcode ended, and when, once it has ended and until the session's next one starts: `{"reason": "failed", "at": 1795200030000}`. `reason` is `eof` (the file's end), `client` (the client went), `failed` (ffmpeg exited with an error, or was killed by something other than the server), `memory` (ffmpeg went past its memory limit), `stopped` (an admin stopped it), `replaced` (the device's next request took its slot) or `shutdown` (`05-playback.md`, section 5). It is null while a transcode runs and for a session that had none. Only the row of a session that reports progress keeps it: a transcode without reports leaves the list when it ends.
 - Rows come oldest first, so that a page that refreshes keeps them in place.
-- `DELETE /admin/sessions/{session}` stops a transcode or a warm-up: its ffmpeg child is killed and the stream ends, at once, also for a client that reads slowly or not at all, whose write in progress is cut off. Its row leaves the list when it answers. It answers `204`. A player may ask again. A session that only plays a file as it is is `409` with code `conflict`: the player reads the file by itself, and the server cannot stop it. An unknown id is `404`.
+- `DELETE /admin/sessions/{session}` stops a transcode or a warm-up: its ffmpeg child is killed and the stream ends, at once, also for a client that reads slowly or not at all, whose write in progress is cut off. The client sees its connection reset (7.3). When it answers, the transcode has left the list: its row is gone, or, for a session that reports progress, has `transcode` null, and `transcode_ended` says `stopped` once its request has ended, a moment later. It answers `204`. A player may ask again. A session that only plays a file as it is is `409` with code `conflict`: the player reads the file by itself, and the server cannot stop it. An unknown id is `404`.
 
 `GET /admin/encoders`:
 
@@ -1072,6 +1088,9 @@ The import itself is in `06-library-and-metadata.md`, section 7.
   {"v": "hevc", "depth": 8, "how": "hardware", "encoder": "hevc_vaapi", "works": true, "error": null},
   {"v": "h264", "depth": 8, "how": "hardware", "encoder": "h264_vaapi", "works": true, "error": null},
   {"v": "h264", "depth": 8, "how": "software", "encoder": "libx264", "works": true, "error": null}
+], "tripped": [
+  {"source": {"codec": "av1", "profile": "Main", "depth": 10}, "v": "hevc", "depth": 10, "decode": "hardware", "encoder": "hevc_vaapi",
+   "failed_at": 1795200000000, "until": 1795200600000, "error": "ffmpeg wrote no media in 10s, and was killed"}
 ]}
 ```
 
@@ -1080,7 +1099,8 @@ A target that has no row, such as AV1, is one this version of the server does no
 - The four rows are always there, in this order. `error` is null for a row that works, and otherwise says why it does not: ffmpeg's first line of error, `this ffmpeg has no hevc_vaapi`, `no render device at /dev/dri/renderD128`, `RUNNEL_HWACCEL is none`, or `ffmpeg is not on PATH` (`05-playback.md`, section 8).
 - `hw` is `vaapi` when a hardware row works, and `none` otherwise.
 - The first check runs before the server listens, so `checked_at` is always set.
-- `POST /admin/encoders/check` answers as `GET` does, with the new result.
+- `tripped` lists the rungs of the ladder that transcodes skip now, the oldest first, and is empty when none are (`05-playback.md`, section 4.3): for which kind of source (its video's codec and profile as ffprobe names them, and its bit depth) and which target (`v`, `depth`), the rung by how it decodes (`hardware` for the first rung, `software` for the second) and its encoder, when it failed, when it is tried again (10 minutes later), and what ffmpeg said or why it was killed. The last rung of a ladder is never listed: it is never remembered.
+- `POST /admin/encoders/check` answers as `GET` does, with the new result. A check that runs clears every rung that failed, so `tripped` is empty in its answer.
 
 `GET /admin/stats`:
 
@@ -1129,8 +1149,20 @@ From stage 5 (D47). `GET /admin/update`:
 - On a pre-release, and on a build from source, `newest` counts pre-releases too. On a release, it counts releases only. Drafts never count.
 - `newer` is true when `newest` comes after `current`. It is null for a build that is not a release, such as one built from source, whose version cannot be ordered against the releases, and before the first good check.
 - `checked_at` is when the last good check was made. `error` is the message of the last check, when it failed, and null once one succeeds. The last good answer is kept beside it, in memory: after a restart, everything is null until the first check.
-- `install` says how the server was installed, so that a client says how to update it: `service`, the systemd service of `deploy/install.sh`, updated by running the script again (D46); or `container`, Runnel's image, updated by starting the container again from the newer image (D57). It is `RUNNEL_INSTALL` (`02-architecture.md`, section 6), which the image sets, and it is given whether the check is on or off. The server never replaces its own binary.
+- `install` says how the server was installed, so that a client says how to update it: `service`, the systemd service of `deploy/install.sh`, updated by running the script again (D46), with `--pre` on a pre-release, since the script takes full releases unless it is given that (D66; `02-architecture.md`, section 11.1); or `container`, Runnel's image, updated by starting the container again from the newer image (D57). It is `RUNNEL_INSTALL` (`02-architecture.md`, section 6), which the image sets, and it is given whether the check is on or off. The server never replaces its own binary.
 - It is not in `GET /server` (3.1), which needs no sign-in: how far behind a server is, is for its admins.
+
+### 8.9 A copy of the database
+
+From D65. The server copies its whole database file into `backup/` in its data directory before every migration and each night (`03-data-model.md`, section 7). `POST /admin/backup` makes a copy at once, for an admin who is about to do something that is hard to undo, and `runnel backup` calls it (`02-architecture.md`, section 6). The body is empty.
+
+```json
+{"path": "/var/lib/runnel/backup/runnel-schema9-20261204-101500-requested.db", "size": 4194304, "schema": 9}
+```
+
+- `path` is where the copy is, on the server's disk, and `size` its size in bytes. `schema` is the schema version it holds: a release that knows it opens the copy, put in place of `runnel.db` with the server stopped and the `-wal` and `-shm` files removed.
+- The copy is the whole database, written before the answer, while writes wait for it; reads go on. It is readable by the server's own user only. The newest three copies asked for are kept, and the ones made before a migration and each night are kept apart from them.
+- Without room for the copy and as much again in the data directory it answers `507` with `no_room` (section 9), and makes nothing.
 
 ## 9. Status and error codes
 
@@ -1159,6 +1191,7 @@ From stage 5 (D47). `GET /admin/update`:
 | 502 | `upstream` | TMDB or Jellyfin could not be reached, or answered with something unexpected. |
 | 503 | `unavailable` | The file is missing or its disk is away. |
 | 503 | `busy` | Every transcode slot is in use, or the encoders' check is asked for while a transcode runs, or a person's photo cannot be fetched now (6). |
+| 507 | `no_room` | The data directory has no room for the copy of the database that was asked for (8.9). |
 | 500 | `internal` | A bug. The message carries an id that is also in the server's log. |
 
 ## 10. Worked examples

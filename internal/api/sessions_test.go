@@ -5,7 +5,6 @@ package api
 import (
 	"io"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 )
@@ -37,6 +36,7 @@ type sessionRow struct {
 		Warmed      bool   `json:"warmed"`
 		FirstByteMS *int64 `json:"first_byte_ms"`
 	} `json:"transcode"`
+	TranscodeEnded *transcodeEndBody `json:"transcode_ended"`
 }
 
 // TestSessionsForAdmins: a direct play, a transcode with its reports, and
@@ -45,7 +45,7 @@ type sessionRow struct {
 // 8.7).
 func TestSessionsForAdmins(t *testing.T) {
 	b, tr := newTranscodes(t, 2)
-	srv := httptest.NewServer(b.Handler())
+	srv := streamServer(b.Handler())
 	defer srv.Close()
 	long := b.fileOf(t, "Long Water")
 	film := b.film(t, "Long Water").ID
@@ -90,6 +90,9 @@ func TestSessionsForAdmins(t *testing.T) {
 		t.Fatalf("%d sessions: %+v", len(got), got)
 	}
 	tv := got["tv1"]
+	if tv.TranscodeEnded != nil {
+		t.Errorf("a transcode that runs has ended: %+v", tv.TranscodeEnded)
+	}
 	if tv.User == nil || tv.User.Name != "noor" || tv.Device == nil || tv.Device.Name != "Test device" || tv.Item == nil ||
 		tv.Item.Title != "Long Water" || tv.FileID != long.ID || tv.State == nil || *tv.State != "playing" ||
 		tv.PositionMS == nil || *tv.PositionMS != 6000 || tv.Mode != "transcode" || tv.StartedInMS == nil || *tv.StartedInMS != 410 {
@@ -133,10 +136,19 @@ func TestSessionsForAdmins(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { _, err := io.Copy(io.Discard, resp.Body); done <- err }()
 	select {
-	case <-done:
+	case err := <-done:
+		// Cut off, not ended: the player must not take it for the file's
+		// end.
+		if err == nil {
+			t.Error("the stopped stream ended as if at the file's end")
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the stream did not end")
 	}
+	waitUntil(t, "the session says why its transcode ended", func() bool {
+		e := sessions()["tv1"].TranscodeEnded
+		return e != nil && e.Reason == "stopped" && e.At > 0
+	})
 	if rec := b.call(t, "DELETE", "/api/v1/admin/sessions/"+a.Ticket, b.adminToken, local, nil, nil); rec.Code != 204 {
 		t.Fatalf("stop the warm-up: %d", rec.Code)
 	}

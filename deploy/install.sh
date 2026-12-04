@@ -8,10 +8,12 @@ set -euo pipefail
 
 usage() {
   cat <<'EOF'
-Usage: bash install.sh [--tag TAG | --source [REF]] [--fresh] [--ffprobe PATH] [--yes]
+Usage: bash install.sh [--tag TAG | --pre | --source [REF]] [--fresh] [--ffprobe PATH] [--yes]
        bash install.sh --remove [--yes]
 
-  (no flags)       install the newest release, or update to it
+  (no flags)       install the newest full release, or update to it; a
+                   pre-release only while no full release is published
+  --pre            take the newest release, a pre-release when it is newer
   --tag TAG        install that release, such as v0.4.0, or update to it
   --source [REF]   build REF from the repository instead (main by default)
   --fresh          move the data directory aside first, then install
@@ -26,10 +28,13 @@ EOF
 
 repo=gureetk/runnel
 # Only the script's tests set RUNNEL_INSTALL_ROOT: every path below is then
-# made under that folder.
+# made under that folder. RUNNEL_RELEASES, RUNNEL_DOWNLOADS and RUNNEL_SOURCE
+# name other addresses for the list of releases, their files and the
+# repository, for the tests and for a mirror.
 root=${RUNNEL_INSTALL_ROOT:-}
 releases=${RUNNEL_RELEASES:-https://api.github.com/repos/$repo/releases}
 downloads=${RUNNEL_DOWNLOADS:-https://github.com/$repo/releases/download}
+repository=${RUNNEL_SOURCE:-https://github.com/$repo.git}
 bin=$root/usr/local/bin/runnel
 unit=$root/etc/systemd/system/runnel.service
 dropins=$root/etc/systemd/system/runnel.service.d
@@ -47,7 +52,7 @@ else
   as_root() { sudo "$@"; }
 fi
 
-mode=release tag="" ref=main fresh="" ffprobe="" yes=""
+mode=release tag="" pre="" ref=main fresh="" ffprobe="" yes=""
 while [ $# -gt 0 ]; do
   case $1 in
     --tag)
@@ -55,6 +60,7 @@ while [ $# -gt 0 ]; do
       tag=$2
       shift 2
       ;;
+    --pre) pre=1 && shift ;;
     --source)
       mode=source
       shift
@@ -76,6 +82,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$mode" != source ] || [ -z "$tag" ] || fail "--tag and --source do not go together"
+[ -z "$pre" ] || [ -z "$tag" ] || fail "--pre and --tag do not go together"
+[ "$mode" != source ] || [ -z "$pre" ] || fail "--pre and --source do not go together"
 
 # confirm asks before a step that running the script again does not undo.
 confirm() {
@@ -101,52 +109,95 @@ if [ "$mode" = remove ]; then
   exit 0
 fi
 
-# newest prints the newest release's tag: drafts left out, pre-releases
-# counted, in the order of Semantic Versioning's precedence, as the server's
-# update check orders them (docs/02-architecture.md, section 12.1). Each
-# release in the list has one tag_name and one draft, so the nth of each go
-# together. A tag becomes a key that sorts as its precedence does: the three
-# numbers padded, then 1 for a release or 0 for a pre-release, whose
-# identifiers follow, each after \002, a number padded behind 0 and a word
-# behind 1; \001 ends the key, so fewer identifiers come first.
+# Semantic Versioning's precedence, as the server's update check orders
+# releases (docs/02-architecture.md, section 12.1), as awk functions.
+# key(tag) is "" for a tag that is not a release's: it is vMAJOR.MINOR.PATCH,
+# with a pre-release after - and build metadata after +. Otherwise it is a
+# key that sorts as precedence does: the three numbers padded, then 1 for a
+# release or 0 for a pre-release, whose identifiers follow, each after \002,
+# a number padded behind 0 and a word behind 1; \001 ends the key, so fewer
+# identifiers come first. A tag with a - before any + is a pre-release's:
+# build metadata may hold a hyphen, and does not make one.
+semver='
+  function pad(s) { return substr("00000000000000000000", length(s) + 1) s }
+  function key(t,   v, i, pre, core, a, n, p, ids, k) {
+    if (t !~ /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/) return ""
+    v = substr(t, 2); sub(/\+.*/, "", v)
+    i = index(v, "-"); pre = ""; core = v
+    if (i) { pre = substr(v, i + 1); core = substr(v, 1, i - 1) }
+    split(core, a, ".")
+    k = pad(a[1]) "." pad(a[2]) "." pad(a[3]) "."
+    if (pre == "") return k "1\001"
+    k = k "0"
+    n = split(pre, ids, ".")
+    for (p = 1; p <= n; p++) k = k "\002" (ids[p] ~ /^[0-9]+$/ ? "0" pad(ids[p]) : "1" ids[p])
+    return k "\001"
+  }
+  function ispre(t) { sub(/\+.*/, "", t); return t ~ /-/ }
+'
+
+# newest prints the tag of the newest release: drafts left out, in the order
+# of Semantic Versioning's precedence. The newest full release is the one
+# taken, and the newest pre-release only while no full release is published,
+# or when $1 is not empty (--pre). A pre-release is a tag with a - part, or
+# a release GitHub marks as one, as the update check counts it. Each release
+# in the list has one tag_name, one draft and one prerelease, so the nth of
+# each go together; a list that names no prerelease at all is read by its
+# tags alone.
 newest() {
-  local list
-  list=$(curl -fsSL -H 'Accept: application/vnd.github+json' "$releases?per_page=100") || return 1
-  printf '%s' "$list" |
-    { grep -o '"tag_name": *"[^"]*"\|"draft": *[a-z]*' || true; } |
-    LC_ALL=C awk '
-      function pad(s) { return substr("00000000000000000000", length(s) + 1) s }
-      function key(t,   v, i, pre, core, a, n, p, ids, k) {
-        if (t !~ /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/) return ""
-        v = substr(t, 2); sub(/\+.*/, "", v)
-        i = index(v, "-"); pre = ""; core = v
-        if (i) { pre = substr(v, i + 1); core = substr(v, 1, i - 1) }
-        split(core, a, ".")
-        k = pad(a[1]) "." pad(a[2]) "." pad(a[3]) "."
-        if (pre == "") return k "1\001"
-        k = k "0"
-        n = split(pre, ids, ".")
-        for (p = 1; p <= n; p++) k = k "\002" (ids[p] ~ /^[0-9]+$/ ? "0" pad(ids[p]) : "1" ids[p])
-        return k "\001"
-      }
+  local sorted pick=""
+  sorted=$(curl -fsSL -H 'Accept: application/vnd.github+json' "$releases?per_page=100" |
+    { grep -o '"tag_name": *"[^"]*"\|"draft": *[a-z]*\|"prerelease": *[a-z]*' || true; } |
+    LC_ALL=C awk "$semver"'
       /^"tag_name"/ { sub(/^"tag_name": *"/, ""); sub(/"$/, ""); tags[++nt] = $0; next }
-      /^"draft"/ { drafts[++nd] = ($0 ~ /false$/) }
+      /^"draft"/ { drafts[++nd] = ($0 ~ /false$/); next }
+      /^"prerelease"/ { marked[++np] = ($0 ~ /true$/) }
       END {
-        if (nt != nd) exit 1
-        for (r = 1; r <= nt; r++) if (drafts[r] && (k = key(tags[r])) != "") print k "\t" tags[r]
+        if (nt != nd || (np != 0 && np != nt)) exit 1
+        for (r = 1; r <= nt; r++) if (drafts[r] && (k = key(tags[r])) != "") print k "\t" tags[r] "\t" ((marked[r] || ispre(tags[r])) ? 1 : 0)
       }
-    ' | LC_ALL=C sort | tail -n 1 | cut -f 2
+    ' | LC_ALL=C sort) || return 1
+  if [ -z "$1" ]; then
+    pick=$(printf '%s\n' "$sorted" | awk -F '\t' '$3 == "0" { t = $2 } END { print t }')
+  fi
+  [ -n "$pick" ] || pick=$(printf '%s\n' "$sorted" | tail -n 1 | cut -f 2)
+  printf '%s\n' "$pick"
 }
+
+# before says whether version $1 comes before version $2 in that order. A
+# version that is not a release's tag, such as "dev", comes before none.
+before() {
+  local a b
+  a=$(LC_ALL=C awk "$semver"'BEGIN { printf "%s", key(ARGV[1]) }' "$1")
+  b=$(LC_ALL=C awk "$semver"'BEGIN { printf "%s", key(ARGV[1]) }' "$2")
+  [ -n "$a" ] && [ -n "$b" ] && [ "$a" != "$b" ] &&
+    [ "$(printf '%s\n%s\n' "$a" "$b" | LC_ALL=C sort | head -n 1)" = "$a" ]
+}
+
+# Both ways need curl, to ask the new server whether it started, and a release
+# to download: it is checked before anything is built or written.
+command -v curl >/dev/null || fail "curl is needed: this script uses it to ask the new server whether it started, and to download a release"
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
+old=""
+if [ -x "$bin" ]; then old=$("$bin" version 2>/dev/null | head -n 1 || true); fi
+
 if [ "$mode" = release ]; then
   [ "$(uname -m)" = x86_64 ] || fail "releases are built for x86_64 only; on $(uname -m), build from source with --source"
-  for t in curl sha256sum; do command -v "$t" >/dev/null || fail "$t is needed"; done
+  command -v sha256sum >/dev/null || fail "sha256sum is needed"
   if [ -z "$tag" ]; then
-    tag=$(newest) || fail "could not read the list of releases from $releases"
+    tag=$(newest "$pre") || fail "could not read the list of releases from $releases"
     [ -n "$tag" ] || fail "found no release of Runnel; build from source with --source"
+    # An older server cannot open a database a newer one has migrated, so a
+    # run that names no release does not go back to an older one. --tag does.
+    if [ -n "$old" ] && before "$tag" "$old"; then
+      if [ -n "$pre" ]; then
+        fail "Runnel $old is installed, which is newer than $tag, the newest release. Nothing was changed. To go back to $tag, run this with --tag $tag."
+      fi
+      fail "Runnel $old is installed, which is newer than $tag, the newest full release. Nothing was changed. To follow pre-releases, run this with --pre; to go back to $tag, run it with --tag $tag."
+    fi
   fi
   say "Downloading Runnel $tag."
   for f in runnel-linux-amd64 runnel.service SHA256SUMS; do
@@ -164,10 +215,10 @@ else
   command -v cc >/dev/null || fail "a C compiler, cc, is needed to build from source"
   src=${XDG_CACHE_HOME:-$HOME/.cache}/runnel-src
   if [ -d "$src/.git" ]; then
-    git -C "$src" fetch -q --tags origin || fail "could not fetch from GitHub into $src"
+    git -C "$src" fetch -q --tags origin || fail "could not fetch from $repository into $src"
   else
     mkdir -p "$(dirname "$src")"
-    git clone -q "https://github.com/$repo.git" "$src" || fail "could not clone from GitHub into $src"
+    git clone -q "$repository" "$src" || fail "could not clone from $repository into $src"
   fi
   git -C "$src" -c advice.detachedHead=false checkout -q "origin/$ref" 2>/dev/null ||
     git -C "$src" -c advice.detachedHead=false checkout -q "$ref" 2>/dev/null ||
@@ -178,6 +229,12 @@ else
   [ "$(printf '%s\n%s\n' "$need" "$have" | sort -V | head -n 1)" = "$need" ] ||
     fail "Go $need or newer is needed to build $ref; this is Go $have"
   tag=$(git -C "$src" describe --tags --always)
+  # What an earlier build left in internal/web/dist does not go into this one.
+  # The folder keeps its README.md, which the repository holds and the server's
+  # embed needs: without a file there, the server does not build.
+  if [ -d "$src/internal/web/dist" ]; then
+    find "$src/internal/web/dist" -mindepth 1 -maxdepth 1 ! -name README.md -exec rm -rf {} +
+  fi
   if [ ! -f "$src/web/package.json" ]; then
     say "$ref has no web interface to build."
   elif command -v node >/dev/null && command -v npm >/dev/null; then
@@ -192,7 +249,6 @@ else
       fail "the web interface did not build, and the lines above say why"
     }
   else
-    rm -rf "$src/internal/web/dist"
     say "Warning: Node and npm are not here, so this build has no web interface; its address says how to add it. Install Node $(tr -d ' \n' <"$src/web/.node-version") or newer to have it."
   fi
   say "Building Runnel $tag."
@@ -205,8 +261,6 @@ fi
 
 new=$("$work/runnel" version 2>/dev/null | head -n 1) || fail "the new binary does not run on this machine: nothing was changed"
 [ "$new" = "$tag" ] || fail "the new binary says it is ${new:-nothing}, not $tag: nothing was changed"
-old=""
-if [ -x "$bin" ]; then old=$("$bin" version 2>/dev/null | head -n 1 || true); fi
 
 # Where the server listens: RUNNEL_LISTEN from a drop-in, else :8610, which
 # is reached on 127.0.0.1 from this machine.
@@ -273,11 +327,21 @@ else
   as_root rm -f "$dropins/install-ffmpeg.conf"
   say "Warning: found no ffprobe, so no file can be probed. Install ffmpeg, or run this again with --ffprobe PATH."
 fi
-if getent group render >/dev/null && getent group video >/dev/null; then
+# The unit asks for the render and video groups, for the GPU. A group the
+# machine lacks stops the service from starting, so the drop-in names the
+# ones that are there: an empty assignment, which clears the unit's list
+# (systemd.exec(5)), and then those.
+groups=""
+for g in render video; do
+  if getent group "$g" >/dev/null; then groups=${groups:+$groups }$g; fi
+done
+if [ "$groups" = "render video" ]; then
   as_root rm -f "$dropins/install-groups.conf"
 else
-  printf '# Written by install.sh, which replaces it: the unit asks for the render and\n# video groups, for the GPU, and one of them is missing here.\n[Service]\nSupplementaryGroups=\n' |
-    as_root tee "$dropins/install-groups.conf" >/dev/null
+  {
+    printf '# Written by install.sh, which replaces it: the unit asks for the render and\n# video groups, for the GPU, and this machine has %s.\n[Service]\nSupplementaryGroups=\n' "${groups:+only }${groups:-neither}"
+    if [ -n "$groups" ]; then printf 'SupplementaryGroups=%s\n' "$groups"; fi
+  } | as_root tee "$dropins/install-groups.conf" >/dev/null
 fi
 as_root systemctl daemon-reload
 if [ -z "$old" ]; then
@@ -296,7 +360,7 @@ for _ in $(seq 150); do
 done
 if [ "$running" != "$new" ]; then
   as_root systemctl status "$service" --no-pager -n 20 || true
-  fail "Runnel $new did not start, and the lines above say why. The old binary is not put back, since the new one may have changed the database; a copy of it from before is in $data/backup when a migration rebuilt tables."
+  fail "Runnel $new did not start, and the lines above say why. The old binary is not put back, since the new one may have changed the database; a copy of the database from before is in $data/backup."
 fi
 
 if [ -n "$old" ] && [ "$old" != "$new" ]; then
