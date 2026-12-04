@@ -98,6 +98,8 @@ func TestLinuxCountsAShutWindowAgainstTheUserTimeout(t *testing.T) {
 				t.Errorf("the write failed with %v, not a timeout", err)
 			}
 		case <-time.After(15 * time.Second):
+			// Seen on Linux 6.18. That Linux began to count a shut window
+			// against the limit in 5.11 is from memory, not run here.
 			if kernelAtLeast(t, 5, 11) {
 				t.Error("a client with its window shut for 15 times the limit is still there")
 			} else {
