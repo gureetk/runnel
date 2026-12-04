@@ -72,7 +72,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	defer database.Close()
 	if database.Backup != "" {
-		log.Info("database copied before a migration that rebuilds tables", "copy", database.Backup, "schema", db.SchemaVersion())
+		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
 	}
 
 	started := time.Now()
@@ -233,13 +233,16 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		return nil
 	}
-	// At start and each night: the delete markers older than 90 days go,
-	// with what only they could tell (docs/03-data-model.md, section 5),
-	// and so do the files of images whose items went, and the provider's
-	// answers and what was read from them onto items, when not fetched
-	// again for 180 days (section 4 there; D53). The walk that follows
-	// titles those items from their names again.
+	// At start and each night, first the database is copied, so that the
+	// copy holds what the rest of this is about to delete (D65). Then the
+	// delete markers older than 90 days go, with what only they could tell
+	// (docs/03-data-model.md, section 5), and so do the files of images
+	// whose items went, and the provider's answers and what was read from
+	// them onto items, when not fetched again for 180 days (section 4
+	// there; D53). The walk that follows titles those items from their
+	// names again.
 	scanner.Nightly = func(ctx context.Context) {
+		nightlyCopy(ctx, database, gate, cfg.NightlyBackup, log)
 		if p, err := database.Prune(ctx, time.Now().UnixMilli()); err != nil {
 			log.Error("pruning failed", "err", err)
 		} else if p.Tombstones+p.Listings+p.Prefs > 0 {
@@ -343,7 +346,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		go checker.Run(background, first)
 	}
 
-	handler := api.New(database, log, api.Config{
+	server := api.New(database, log, api.Config{
 		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID},
 		AdminTokenHash: adminHash,
 		Scans:          scanner,
@@ -365,9 +368,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		ProviderImages: standin.images,
 		Updates:        updates,
 		Install:        cfg.Install,
-	}).Handler()
+	})
 	srv := &http.Server{
-		Handler:           handler,
+		Handler: server.Handler(),
+		// A transcode that ends before the file's end resets its
+		// connection (docs/04-api.md, section 7.3).
+		ConnContext:       api.ConnContext,
 		ReadHeaderTimeout: 5 * time.Second,
 		IdleTimeout:       2 * time.Minute,
 		// No WriteTimeout: a player keeps a file's stream open for as long
@@ -391,8 +397,10 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 
 	log.Info("stopping")
 	start := time.Now()
-	// Every ffmpeg child goes first, which ends the streams it fed.
+	// Every ffmpeg child goes first, which ends the streams it fed, and
+	// their connections are reset.
 	transcoder.Close()
+	server.EndStreams()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownHTTP)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -414,6 +422,31 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	log.Info("stopped", "ms", time.Since(start).Milliseconds())
 	return nil
+}
+
+// nightlyCopy copies the database into backup/ as each night's work begins,
+// before the walk and before the cleanup deletes anything, unless the
+// setting says not to (RUNNEL_NIGHTLY_BACKUP; D65). It waits at the playback
+// gate as background work does, since reading and writing the whole file is
+// work a starting playback should not compete with. At the server's start it
+// copies only when the newest nightly copy is older than a day, so that
+// restarts do not push the week's copies out.
+func nightlyCopy(ctx context.Context, database *db.DB, gate interface{ Wait(context.Context) error }, enabled bool, log *slog.Logger) {
+	if !enabled {
+		return
+	}
+	if err := gate.Wait(ctx); err != nil {
+		return
+	}
+	c, made, err := database.NightlyBackup(ctx, time.Now())
+	switch {
+	case err != nil:
+		if ctx.Err() == nil {
+			log.Error("cannot copy the database for the night", "err", err)
+		}
+	case made:
+		log.Info("database copied for the night", "copy", c.Path, "bytes", c.Size, "schema", c.Schema)
+	}
 }
 
 // encoderCheck is the check of what this server can encode, with the

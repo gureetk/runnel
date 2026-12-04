@@ -145,13 +145,13 @@ func TestFailuresAreRemembered(t *testing.T) {
 	var f Failures
 	h264 := Target{V: "h264", Depth: 8}
 	rungs := Ladder(h264, true, true)
-	f.Failed(av1, h264, HardwareBoth)
+	f.Failed(av1, h264, HardwareBoth, "said")
 	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{HardwareEncode, SoftwareH264}) {
 		t.Errorf("after rung 1 failed: %v", got)
 	}
 	other := av1
 	other.Path = "/media/another.mkv" // the same kind of source
-	f.Failed(other, h264, HardwareEncode)
+	f.Failed(other, h264, HardwareEncode, "said")
 	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{SoftwareH264}) {
 		t.Errorf("after rung 2 failed too: %v", got)
 	}
@@ -162,6 +162,39 @@ func TestFailuresAreRemembered(t *testing.T) {
 	}
 	if got := f.Skip(av1, Target{V: "hevc", Depth: 10}, Ladder(Target{V: "hevc", Depth: 10}, true, true)); len(got) != 2 {
 		t.Errorf("another target: %v", got)
+	}
+}
+
+// TestAFailureIsForgotten after ten minutes, and at once when cleared.
+func TestAFailureIsForgotten(t *testing.T) {
+	now := time.UnixMilli(1795200000000)
+	f := Failures{Now: func() time.Time { return now }}
+	h264 := Target{V: "h264", Depth: 8}
+	rungs := Ladder(h264, true, true)
+	f.Failed(av1, h264, HardwareBoth, "Device creation failed")
+	now = now.Add(4 * time.Minute)
+	f.Failed(av1, h264, HardwareEncode, "Failed to upload frame")
+	got := f.Tripped()
+	if len(got) != 2 || got[0].Rung != HardwareBoth || got[0].Encoder != "h264_vaapi" || got[0].Codec != "av1" ||
+		got[0].Profile != av1.Profile || got[0].Depth != 10 || got[0].V != "h264" || got[0].VDepth != 8 ||
+		got[0].Error != "Device creation failed" || !got[0].Until.Equal(got[0].At.Add(10*time.Minute)) ||
+		got[1].Rung != HardwareEncode {
+		t.Fatalf("tripped %+v", got)
+	}
+	now = now.Add(6*time.Minute - time.Millisecond)
+	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{SoftwareH264}) {
+		t.Errorf("a moment before ten minutes: %v", got)
+	}
+	now = now.Add(time.Millisecond)
+	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{HardwareBoth, SoftwareH264}) {
+		t.Errorf("ten minutes after the first failed: %v", got)
+	}
+	if got := f.Tripped(); len(got) != 1 || got[0].Rung != HardwareEncode {
+		t.Errorf("tripped %+v", got)
+	}
+	f.Clear()
+	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, rungs) || len(f.Tripped()) != 0 {
+		t.Errorf("after Clear: %v, %+v", got, f.Tripped())
 	}
 }
 

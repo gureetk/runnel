@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -275,7 +276,7 @@ func TestNoRoomForTheCopy(t *testing.T) {
 	freeSpace = func(string) (uint64, error) { return 1 << 10, nil }
 	defer func() { freeSpace = saved }()
 	_, err := Open(context.Background(), path)
-	if err == nil || !strings.Contains(err.Error(), "Nothing has been changed") || !strings.Contains(err.Error(), "MB free") {
+	if !errors.Is(err, ErrNoRoom) || !strings.Contains(err.Error(), "nothing has been changed") || !strings.Contains(err.Error(), "MB free") {
 		t.Fatalf("err = %v", err)
 	}
 	after := dump(t, openRaw(t, path))
@@ -290,8 +291,8 @@ func TestNoRoomForTheCopy(t *testing.T) {
 	}
 }
 
-// TestBackupsKept keeps the newest three copies and deletes a copy that was
-// cut short.
+// TestBackupsKept keeps the newest three copies made before a migration and
+// deletes a copy that was cut short.
 func TestBackupsKept(t *testing.T) {
 	dir := t.TempDir()
 	names := []string{

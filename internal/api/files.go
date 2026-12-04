@@ -105,6 +105,10 @@ var trackTypes = map[string]string{
 // audio file beside the video, by byte range, as the video is served
 // (docs/04-api.md, section 7.2).
 func (s *Server) handleExternal(w http.ResponseWriter, r *http.Request) {
+	if strings.HasSuffix(r.PathValue("external_id"), ".ass") {
+		s.noRoute(w, r) // the browser's subtitles of section 7.9, built in stage 7
+		return
+	}
 	id, err1 := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	track, err2 := strconv.ParseInt(r.PathValue("external_id"), 10, 64)
 	if err1 != nil || err2 != nil {

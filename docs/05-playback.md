@@ -97,13 +97,22 @@ Choices behind these:
 
 ### 4.3 The fallback ladder
 
-For each request the server tries, in order, and moves down when ffmpeg exits before its first output. Nothing has been sent to the client by then:
+For each request the server tries, in order, and moves down when a rung fails: its ffmpeg exits before its first output, or gives none within 10 seconds and is killed. The first output is the first that holds media, a Matroska Cluster, or 64 KiB of header (`04-api.md`, section 7.3): ffmpeg that cannot write the stream may write part of the header first, then exit. Nothing has been sent to the client by then, and the next rung runs in the same slot:
 
 1. Hardware decode and hardware encode.
 2. Software decode and hardware encode (`-vf format=nv12,hwupload`, or `format=p010,hwupload` for 10-bit output, in place of `scale_vaapi`). Ran on real hardware for HEVC 10-bit (section 12).
 3. Software decode and software H.264, if the client asked for `h264`. A request names one codec (`04-api.md`, section 7.3), so a request for HEVC never gets H.264.
 
-A failure is remembered for the process's life by the source's codec, profile and bit depth and the target asked for, so the next request starts on the rung that works. When no rung is left, the request is refused with `500 encode_failed` and what ffmpeg said last, and the server logs each rung that failed. A child killed for its memory before its first output fails the request without blaming its rung, since the next would hold as much.
+**What is remembered** (D63). A rung's failure is remembered for 10 minutes, by the source's codec, profile and bit depth and the target asked for, so that the next requests of that kind start on a rung that works and do not wait on one that hangs. Then it is tried again. The rule is to blame a rung only when the rung is the cause:
+
+- **Only when a rung below it then worked**, or the request ended before it could tell. So the last rung of a ladder is never remembered, and nothing is when every rung fails: one file that fails on every rung, such as one with a stream the output cannot hold, is that file's fault, and the next file of its kind is tried from the top.
+- **Not when ffmpeg could not open the file.** ffmpeg 6.1 and later say `Error opening input`, and earlier versions begin the line with the input's name; a file the server cannot see either counts too. No rung is blamed and none below is tried. The request answers `503 unavailable` when the file is not there, as a direct play does (section 3), and `500 encode_failed` with what ffmpeg said when it is there but ffmpeg cannot read it.
+- **Not for memory.** A child killed for its memory before its first output fails the request without blaming its rung, since the next would hold as much.
+- **A check of the encoders clears every failure** (section 8). What the check finds working is tried again at once, and what it finds not working is off the ladder anyway.
+
+A rung that gives no output within its 10 seconds is blamed like one that stopped, whatever held it: a GPU that hangs, or a disk that is slow to wake. A disk that wakes in time for the next rung costs that kind of source its first rung for 10 minutes, which is slower but plays. When every rung failed, the request is refused with `500 encode_failed` and ffmpeg's first and last lines of error, without the addresses ffmpeg puts in them, and the server logs each rung that failed. The first line is often the cause and the last the sum, as with an MP4 whose `mov_text` subtitles Matroska cannot hold: `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.`. `GET /admin/encoders` lists what is remembered, with what ffmpeg said and until when (`04-api.md`, section 8.7).
+
+Checked in a development sandbox with ffmpeg 6.1.1, by the package's tests: a file that is not there blames no rung, and a healthy file of the same codec, profile and bit depth then plays; a failure is tried again 10 minutes later; a file that fails on every rung leaves nothing remembered; and an ffmpeg that stalls before its first output, on an input that never answers, is killed when its time is up while the next rung plays. Hardware rungs were stood in for by a render device that is not one, which fails at once: how a real GPU fails or hangs is untested.
 
 ### 4.4 Memory and limits
 
@@ -111,7 +120,9 @@ A failure is remembered for the process's life by the source's codec, profile an
 |---|---|---|
 | Transcode slots | 1 | Streams running at once. A request beyond that is `503 busy`, unless the device that asks has a stream of its own running: a seek or a change of track ends it and takes its slot. |
 | Warm-ups held | 1 | A held warm-up takes a transcode slot. A real request without its ticket that finds every slot taken evicts it, and a newer `prepare` replaces it. |
-| ffmpeg resident memory | 1024 MB | Read from `/proc/<pid>/statm` every 2 s, from the child's start. Above the limit the child is killed, the stream ends, and the server logs it. This does not see GPU memory. |
+| ffmpeg resident memory | 1024 MB | Read from `/proc/<pid>/statm` every 2 s, from the child's start. Above the limit the child is killed, the stream ends with its connection reset (section 5), and the server logs it. This does not see GPU memory. |
+| Time to a rung's first output | 10 s | From ffmpeg's start to its first media (4.3). A rung that gives none in that time is killed with SIGKILL, and the next rung runs in the same slot. Not a setting. |
+| A rung's failure remembered | 10 minutes | Section 4.3. Cleared by a check of the encoders. Not a setting. |
 
 What one ffmpeg held in the tests, same 1080p 10-bit input, software codecs:
 
@@ -134,14 +145,32 @@ A session is one playback as the client sees it. The client makes its id and sen
 |---|---|---|
 | `warming` | ffmpeg is running for a `prepare`. Its output goes to a buffer. | The buffer fills (`held`), it is claimed, or 30 s pass. |
 | `held` | The buffer is full and ffmpeg is blocked on its pipe. No CPU is used. | Claimed, replaced by another `prepare`, evicted, or 30 s pass. |
-| `streaming` | Output is going to a client. | The file ends or the client disconnects. |
+| `streaming` | Output is going to a client. | ffmpeg exits or is killed, for one of the reasons below. |
 | `ended` | ffmpeg is gone. | — |
 
 - The server holds no session state on disk. A restart ends every stream; clients ask again.
 - A browser's video stream and audio stream are two requests in one session (section 13).
 - For each stream the server records the time from request to first byte sent, the encoder used and whether a warm-up was claimed. They go to `play_log` with the client's own timings, when the session's first report with timings arrives (`04-api.md`, section 7.6). The last stream of each session is kept for that until 30 minutes after it ends.
-- ffmpeg's output is relayed as it comes, 64 KiB at a time at most, and flushed after every write. ffmpeg is killed with SIGKILL when the stream ends for any reason: the file's end, the client gone, or an admin's stop (`DELETE /admin/sessions/{session}`, `04-api.md`, section 8.7).
-- On shutdown the server kills every child before it stops taking requests, which ends the streams they fed.
+- ffmpeg's output is relayed as it comes, 64 KiB at a time at most, and flushed after every write. ffmpeg is killed with SIGKILL when the stream ends for any reason.
+- On shutdown the server kills every child before it stops taking requests, which ends the streams they fed, each with its connection reset.
+
+**How a stream ends.** Only the file's end is a clean end: the response's body ends, and a player that reads it to its end has played the file. Every other end resets the client's connection, after what was sent, so that the player sees an error and asks again (`04-api.md`, section 7.3). Why the stream ended is kept with its session, and shown to admins as `transcode_ended` (`04-api.md`, section 8.7), until the session's next transcode:
+
+| Reason | What happened | The body |
+|---|---|---|
+| `eof` | ffmpeg exited with status 0 and everything it wrote was sent. | Ends cleanly. |
+| `client` | The client went, or a write to it failed. | No one is reading. |
+| `failed` | ffmpeg exited with an error, or was killed by something other than the server, such as a crash. What it said is logged. | Reset. |
+| `memory` | ffmpeg went past its memory limit (4.4). | Reset. |
+| `stopped` | An admin stopped the session (`DELETE /admin/sessions/{session}`). | Reset. |
+| `replaced` | The device's own next request, a seek or a change of track, took its slot. | Reset. |
+| `shutdown` | The server is stopping. | Reset. |
+
+- The first reason given stands. Each is recorded before ffmpeg is killed for it, so the request that sees ffmpeg gone finds why; a stream an admin stops is `stopped`, not `failed`, though its ffmpeg dies of SIGKILL.
+- A clean end needs ffmpeg's status as well as the end of its output: ffmpeg killed mid-write closes its pipe as an exit does, and only the status tells them apart.
+- A stop resets the connection at once, also while a write waits on a client that reads slowly, as a player that is ahead does. A deadline on that write would not do: net/http then closes the connection in the ordinary way, which curl and ffmpeg read as the end in a development sandbox.
+- A stop that comes after the request has finished its response leaves the connection alone: by then it may carry the client's next request.
+- A stream that ends before its first media sent nothing, and is not here: it is a failed rung (4.3), answered with an error.
 
 ## 6. Warm-up
 
@@ -195,7 +224,7 @@ At start, before the server listens, and when an admin asks (`POST /admin/encode
 
 3. Hardware decoding is not probed. It is discovered per file through the fallback ladder.
 
-The result is cached in memory, with the time of the check. A target that does not work says why: ffmpeg's first line of error, an encoder this ffmpeg lacks, a render device that is not there, or `RUNNEL_HWACCEL=none`, which skips the GPU and offers software H.264 only. `auto` and `vaapi` differ only in the log: with `vaapi`, a GPU that encodes nothing is a warning. A check on request is refused while a transcode runs. `runnel doctor` asks no running server, and also says whether its user can open the render device.
+The result is cached in memory, with the time of the check. A check on request also clears the rungs that failed lately (section 4.3). A target that does not work says why: ffmpeg's first line of error, an encoder this ffmpeg lacks, a render device that is not there, or `RUNNEL_HWACCEL=none`, which skips the GPU and offers software H.264 only. `auto` and `vaapi` differ only in the log: with `vaapi`, a GPU that encodes nothing is a warning. A check on request is refused while a transcode runs. `runnel doctor` asks no running server, and also says whether its user can open the render device.
 
 On Intel GPUs both VAAPI and QSV are available. Jellyfin's guide prefers QSV on recent generations. One FFmpeg bug report measured QSV holding more than twice the GPU memory of VAAPI for the same 4K transcode. Run by hand on real hardware, QSV was the slower of the two and held more memory (section 12). The server uses VAAPI, and QSV is not built (D50).
 

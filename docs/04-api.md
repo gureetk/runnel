@@ -1,6 +1,6 @@
 # API, version 1
 
-The contract between the server and its clients. The clients are Runnel's own: the web interface, the Android TV app, the phone and tablet apps and the desktop apps (`10-clients.md`). Nothing here is private to them, so any other client can use the same calls. The server implements it stage by stage, as `01-roadmap.md` lists, and answers `404` for a call that its stage has not brought yet.
+The contract between the server and its clients. The clients are Runnel's own: the web interface, the Android TV app, the phone and tablet apps and the desktop apps (`10-clients.md`). Nothing here is private to them, so any other client can use the same calls. The server implements it stage by stage, as `01-roadmap.md` lists, and answers `404` with the code `no_route` for a call that its stage has not brought yet.
 
 Table and column names refer to `03-data-model.md`. This document and the database say `user` where the interfaces say person.
 
@@ -24,12 +24,15 @@ Added the same day, after the research on browsers (D39, D40): playing in a brow
 | Identifiers | Integers, as stored. Stable for the life of one server database. |
 | Time | Unix milliseconds. Durations and positions are milliseconds. Dates are `YYYY-MM-DD`. |
 | Authentication | `Authorization: Bearer <token>`. Media and image URLs also take `?t=<token>`, for players that cannot send headers; other calls do not. The server never logs a query string. A token is one person on one device. The subcommands use the server's local admin token instead (section 8). |
-| Errors | An HTTP status and a body `{"error":{"code":"…","message":"…"}}`. Codes are in section 9. |
+| Errors | An HTTP status and a body `{"error":{"code":"…","message":"…"}}`. Codes are in section 9. A client that does not know a code reads the answer by its status (Values, below). |
 | Wrong tries | A call that takes a secret (a password, a setup code, a pairing code) answers `429` with code `too_many` and a `Retry-After` header after too many wrong tries. The limit is given with each call. |
 | Paging | `limit` and `cursor`. A response carries `next`, a cursor for the following page, or `null`. Cursors are opaque. |
 | Caching | `GET /home`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. Other JSON is sent with `Cache-Control: no-store`. Images are immutable and cache forever. |
 | Compression | JSON is gzip-compressed when the request allows it. Media is never compressed. |
-| Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields. Anything else is `/api/v2`. `GET /server` lists `features` so a client can ask before it uses something newer. |
+| Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields, new values in a list that may grow (Values, below). Anything else is `/api/v2`. Every addition has one name in `api.features`, added in the change that builds it, and `api.revision` rises by one with each name, so a client can ask before it uses something newer, and can tell a server that is too old for it (3.1). A call described here that this server has not built answers `404` with the code `no_route`; `not_found` is for a thing that is not there (section 9). |
+| Client | Every official client names itself and its version in `X-Runnel-Client`, on every request it can put a header on: `<app>/<version> (<platform>)`, such as `runnel-androidtv/1.0.0 (android-tv)`. `<app>/<version>` is what the client sends as `device.client` when it signs in (3.2). The version is `MAJOR.MINOR.PATCH`, with a `v` before it allowed, as a release's tag has one, and what follows a `-` or a `+` is left out when versions are compared. `<platform>` is one lower-case word for what the app runs on, such as `web`, `android-tv`, `android`, `ios`, `linux`, `windows` or `macos`. It is for a log and a bug report, and nothing is decided by it. A call from an app below its `api.min_client` (3.1) is refused with `400`, the code `client_too_old`, and in the body the version it needs: `{"error": {…}, "min_client": {"runnel-androidtv": "1.2.0"}}`. The app tells the person that it must be updated. `GET /server` is never refused, since it is where a client reads what it needs. A request without the header, one whose header does not read this way, and a client that is not one of Runnel's are served as before: the API is private to nobody. A raised minimum stops every copy of that app until someone updates it, so it is not a way around "only grows". It is for what growing cannot do, such as a fix to what a token may do. |
+| Values | A list of values in an answer grows as a list of fields does. A client that meets a value it does not know takes it as `other`: it shows the item or the row plainly, or leaves it out, and goes on. It never fails a page, or a sync of section 5, on one. That holds for every list this document gives for a field of an answer: the `type` of a card, a library's `kind`, a video's `hdr`, the names of codecs and containers, a playback's `mode`, the `kind` and `state` of a task, the reasons of the review list, and the `code` of an error, for which the answer is read by its HTTP status. The lists that are closed are those of values a client sends and the server checks, answering `400` for any other, such as `sort`, `seek`, `sub_mode` and the `state` of a progress report: a new value of one would be a new parameter. |
+| Upgrades | An upgrade of the server stamps no row, so what it adds to a card reaches an app's copy (section 5) only as rows change. An app that needs a new field on every row builds its copy again once `api.revision` has passed the number it was built from. |
 
 The client decides how to play a file. The server states facts about files and does what it is asked. There is no playback negotiation call and no device profile on the server.
 
@@ -309,7 +312,12 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "version": "v0.4.0",
   "instance_id": "b6c1f0a2-5d3e-4c8a-9a51-2e7f6d1c0b34",
   "setup_done": true,
-  "api": {"version": 1, "features": ["pairing", "changes", "prepare", "sidecar", "list", "collections", "credits", "browser"]},
+  "api": {
+    "version": 1,
+    "revision": 11,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup"],
+    "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
+  },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
 }
 ```
@@ -319,7 +327,20 @@ No authentication. What a client reads first, to check an address it found (3.6)
 - `name` is the server's name, which an admin sets (8.1). Until one is set it is the machine's host name. Clients show it where a server is chosen and on the server chip.
 - `setup_done` is false while no person exists. The web interface then opens the first run (3.4).
 - `transcode` is what the server found it can encode when it last checked (see `05-playback.md`, section 8). A client asks only for what is listed. A server that can encode nothing answers `{"hw": "none", "video": [], "depth10": [], "slots": 0}`.
-- `api.features` lists only what this server implements, so a client can tell an older server from a newer one.
+- `api.features` lists only what this server has built, so a client can tell an older server from a newer one. Each addition to the API has one name, added in the change that builds it. The names so far:
+  - `changes`: the change feed (5).
+  - `collections`: collections as items (2.3).
+  - `credits`: cast and crew, and a person's page (2.4, 4.8).
+  - `list`: My list (4.7).
+  - `pairing`: pairing by code (3.3).
+  - `prepare`: the hint that a file is about to be played (7.5).
+  - `min_client`: the `X-Runnel-Client` header, `api.min_client`, `api.revision` and the code `client_too_old` (1).
+  - `no_route`: the code `no_route` for a call that is not built yet (9).
+  - `encoder_trips`: `tripped` in `GET /admin/encoders`, the rungs that transcodes skip now (8.7).
+  - `transcode_ended`: `transcode_ended` in `GET /admin/sessions`, why a session's transcode ended (8.7).
+  - `backup`: `POST /admin/backup`, a copy of the database on request (8.9).
+- `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
+- `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
 ### 3.2 Password sign-in
 
@@ -633,11 +654,25 @@ Behaviour:
 - Timestamps are the original file's. A stream that starts at 12:45 says 12:45. With mpv, set `rebase-start-time=no` so the position it reports is the real one.
 - The stream has no duration in it. The client takes the duration from `files[].duration_ms`.
 - A seek outside what the player has buffered is a new request with a new `start_ms`. So is an audio switch when the sidecar is not in use. A device's new request that finds every slot taken ends that device's own running transcode and takes its slot, so that it never waits for a stream its player is leaving to notice.
-- The stream ends when the file ends or the client disconnects. On disconnect the server kills ffmpeg at once.
+- The stream ends cleanly only at the file's end (below). On disconnect the server kills ffmpeg at once.
 - Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`1` when a warm-up was claimed, `0` otherwise).
-- The answer starts with ffmpeg's first output. Until then nothing is sent, so an error is still an ordinary answer.
+- The answer starts once ffmpeg's output holds the first of the media (a Matroska Cluster), or comes to 64 KiB, as a header with many fonts does, or once ffmpeg has ended well. Until then nothing is sent, so an error is still an ordinary answer. ffmpeg that writes the start of a header and then exits is a failed start, not a short stream: it does that for an MP4 with `mov_text` subtitles, a codec Matroska cannot hold, writing 282 bytes in a development sandbox.
 
-Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use. `503` with code `unavailable` when the file is, or while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output on every rung of the ladder left to try (`05-playback.md`, section 4.3), with what ffmpeg said last.
+Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use. `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error. An MP4 with `mov_text` subtitles is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
+
+**How the stream ends.** The body ends cleanly, with the last chunk of its chunked encoding, only when ffmpeg exited with status 0 and everything it wrote was sent: the file's end. Any other end resets the connection (a TCP reset) after what was sent:
+
+- ffmpeg exited with an error or was killed by something other than the server, such as a crash in a driver;
+- ffmpeg went past its memory limit (`05-playback.md`, section 4.4);
+- an admin stopped the session (8.7);
+- the device's own next request took its slot, a seek or a change of track;
+- the server is shutting down.
+
+Why it ended is kept with the session (`transcode_ended`, 8.7). A chunked body cut short, without its last chunk, would not do: ffmpeg's HTTP client, which players build on, reads it as the end of the stream, and only the reset as an error (`Connection reset by peer`). A reset also says it to a client on HTTP/1.0, whose body ends with its connection. Behind a reverse proxy, what the player sees is the proxy's doing: untested.
+
+So a stream that ends anywhere but the file's end is an error, never the end of the item. The client asks again once, with `start_ms` at the position it reached, and says the stream failed if that fails too. It does not mark the item played or move to the next episode for it. A player may report a reset as the end of its input, so a client also takes an end that comes more than a few seconds before `files[].duration_ms` for an early one (`10-clients.md`, section 3).
+
+Checked in a development sandbox, with clients that read slowly, as a player does once it is ahead: Go 1.24's HTTP client over HTTP/1.1 and HTTP/1.0, and curl and ffmpeg 6.1.1 over HTTP/1.1. A stream whose ffmpeg is killed part way, one stopped by an admin, one replaced by its device's next request, and one cut by the server's shutdown end in a reset: curl says `Recv failure: Connection reset by peer`, and ffmpeg `Error during demuxing: Connection reset by peer`, though the `ffmpeg` command still exits with 0. Before, curl read the killed stream as a clean end, and ffmpeg said only `File ended prematurely`, a warning. A stream that reaches the file's end still ends cleanly, and an MP4 with `mov_text` subtitles answers `500` where it answered `200` with 282 bytes. What mpv and ExoPlayer do with the reset is untested.
 
 ### 7.4 `GET /files/{id}/sidecar.mkv`
 
@@ -1022,8 +1057,8 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | Endpoint | Purpose |
 |---|---|
 | `GET /admin/sessions`, `DELETE /admin/sessions/{session}` | Playbacks in progress: who, on which device, what and how far in, how (`mode`, and for a transcode its target, its encoder and the memory of its ffmpeg child), and how long it took to start. Deleting one stops it. |
-| `GET /admin/encoders` | What the server found it can encode, and when it checked. |
-| `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8) and returns the result. It takes a few seconds. `503` with code `busy` while a transcode is running. |
+| `GET /admin/encoders` | What the server found it can encode, and when it checked, and the rungs of the ladder that failed lately. |
+| `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds. `503` with code `busy` while a transcode is running. |
 | `GET /admin/stats` | Memory, the database, counts and limits. |
 | `GET /admin/playlog` | The start-time log, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 rows (P7). |
 
@@ -1035,7 +1070,8 @@ The import itself is in `06-library-and-metadata.md`, section 7.
    "item": {"id": 4812, "title": "Harbor Lantern · S1 E5"}, "file_id": 9001, "state": "playing", "position_ms": 512000,
    "mode": "transcode", "reported_at": 1795200010000, "started_in_ms": 640,
    "transcode": {"state": "streaming", "v": "hevc", "depth": 10, "encoder": "hevc_vaapi", "memory": 117440512,
-                 "warmed": true, "first_byte_ms": 140, "since": 1795199990000}}
+                 "warmed": true, "first_byte_ms": 140, "since": 1795199990000},
+   "transcode_ended": null}
 ]}
 ```
 
@@ -1043,8 +1079,9 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 - `session` is the client's id. A transcode asked for without one has an id of the server's, `s_` and a number, and a warm-up has its ticket.
 - `state`, `position_ms`, `reported_at` and `started_in_ms` come from the session's reports, and are null for a transcode or a warm-up that has none. `started_in_ms` is the report's time from Play to the first frame.
 - `transcode` is null for a direct play. Its `state` is `warming`, `held` or `streaming` (`05-playback.md`, section 5), `memory` is the ffmpeg child's resident memory, read every 2 seconds, and `first_byte_ms` is the time from the request to its first byte sent, null until then.
+- `transcode_ended` is why the session's last transcode ended, and when, once it has ended and until the session's next one starts: `{"reason": "failed", "at": 1795200030000}`. `reason` is `eof` (the file's end), `client` (the client went), `failed` (ffmpeg exited with an error, or was killed by something other than the server), `memory` (ffmpeg went past its memory limit), `stopped` (an admin stopped it), `replaced` (the device's next request took its slot) or `shutdown` (`05-playback.md`, section 5). It is null while a transcode runs and for a session that had none. Only the row of a session that reports progress keeps it: a transcode without reports leaves the list when it ends.
 - Rows come oldest first, so that a page that refreshes keeps them in place.
-- `DELETE /admin/sessions/{session}` stops a transcode or a warm-up: its ffmpeg child is killed and the stream ends, at once, also for a client that reads slowly or not at all, whose write in progress is cut off. Its row leaves the list when it answers. It answers `204`. A player may ask again. A session that only plays a file as it is is `409` with code `conflict`: the player reads the file by itself, and the server cannot stop it. An unknown id is `404`.
+- `DELETE /admin/sessions/{session}` stops a transcode or a warm-up: its ffmpeg child is killed and the stream ends, at once, also for a client that reads slowly or not at all, whose write in progress is cut off. The client sees its connection reset (7.3). When it answers, the transcode has left the list: its row is gone, or, for a session that reports progress, has `transcode` null, and `transcode_ended` says `stopped` once its request has ended, a moment later. It answers `204`. A player may ask again. A session that only plays a file as it is is `409` with code `conflict`: the player reads the file by itself, and the server cannot stop it. An unknown id is `404`.
 
 `GET /admin/encoders`:
 
@@ -1054,6 +1091,9 @@ The import itself is in `06-library-and-metadata.md`, section 7.
   {"v": "hevc", "depth": 8, "how": "hardware", "encoder": "hevc_vaapi", "works": true, "error": null},
   {"v": "h264", "depth": 8, "how": "hardware", "encoder": "h264_vaapi", "works": true, "error": null},
   {"v": "h264", "depth": 8, "how": "software", "encoder": "libx264", "works": true, "error": null}
+], "tripped": [
+  {"source": {"codec": "av1", "profile": "Main", "depth": 10}, "v": "hevc", "depth": 10, "decode": "hardware", "encoder": "hevc_vaapi",
+   "failed_at": 1795200000000, "until": 1795200600000, "error": "ffmpeg wrote no media in 10s, and was killed"}
 ]}
 ```
 
@@ -1062,7 +1102,8 @@ A target that has no row, such as AV1, is one this version of the server does no
 - The four rows are always there, in this order. `error` is null for a row that works, and otherwise says why it does not: ffmpeg's first line of error, `this ffmpeg has no hevc_vaapi`, `no render device at /dev/dri/renderD128`, `RUNNEL_HWACCEL is none`, or `ffmpeg is not on PATH` (`05-playback.md`, section 8).
 - `hw` is `vaapi` when a hardware row works, and `none` otherwise.
 - The first check runs before the server listens, so `checked_at` is always set.
-- `POST /admin/encoders/check` answers as `GET` does, with the new result.
+- `tripped` lists the rungs of the ladder that transcodes skip now, the oldest first, and is empty when none are (`05-playback.md`, section 4.3): for which kind of source (its video's codec and profile as ffprobe names them, and its bit depth) and which target (`v`, `depth`), the rung by how it decodes (`hardware` for the first rung, `software` for the second) and its encoder, when it failed, when it is tried again (10 minutes later), and what ffmpeg said or why it was killed. The last rung of a ladder is never listed: it is never remembered.
+- `POST /admin/encoders/check` answers as `GET` does, with the new result. A check that runs clears every rung that failed, so `tripped` is empty in its answer.
 
 `GET /admin/stats`:
 
@@ -1111,8 +1152,20 @@ From stage 5 (D47). `GET /admin/update`:
 - On a pre-release, and on a build from source, `newest` counts pre-releases too. On a release, it counts releases only. Drafts never count.
 - `newer` is true when `newest` comes after `current`. It is null for a build that is not a release, such as one built from source, whose version cannot be ordered against the releases, and before the first good check.
 - `checked_at` is when the last good check was made. `error` is the message of the last check, when it failed, and null once one succeeds. The last good answer is kept beside it, in memory: after a restart, everything is null until the first check.
-- `install` says how the server was installed, so that a client says how to update it: `service`, the systemd service of `deploy/install.sh`, updated by running the script again (D46); or `container`, Runnel's image, updated by starting the container again from the newer image (D57). It is `RUNNEL_INSTALL` (`02-architecture.md`, section 6), which the image sets, and it is given whether the check is on or off. The server never replaces its own binary.
+- `install` says how the server was installed, so that a client says how to update it: `service`, the systemd service of `deploy/install.sh`, updated by running the script again (D46), with `--pre` on a pre-release, since the script takes full releases unless it is given that (D66; `02-architecture.md`, section 11.1); or `container`, Runnel's image, updated by starting the container again from the newer image (D57). It is `RUNNEL_INSTALL` (`02-architecture.md`, section 6), which the image sets, and it is given whether the check is on or off. The server never replaces its own binary.
 - It is not in `GET /server` (3.1), which needs no sign-in: how far behind a server is, is for its admins.
+
+### 8.9 A copy of the database
+
+From D65. The server copies its whole database file into `backup/` in its data directory before every migration and each night (`03-data-model.md`, section 7). `POST /admin/backup` makes a copy at once, for an admin who is about to do something that is hard to undo, and `runnel backup` calls it (`02-architecture.md`, section 6). The body is empty.
+
+```json
+{"path": "/var/lib/runnel/backup/runnel-schema9-20261204-101500-requested.db", "size": 4194304, "schema": 9}
+```
+
+- `path` is where the copy is, on the server's disk, and `size` its size in bytes. `schema` is the schema version it holds: a release that knows it opens the copy, put in place of `runnel.db` with the server stopped and the `-wal` and `-shm` files removed.
+- The copy is the whole database, written before the answer, while writes wait for it; reads go on. It is readable by the server's own user only. The newest three copies asked for are kept, and the ones made before a migration and each night are kept apart from them.
+- Without room for the copy and as much again in the data directory it answers `507` with `no_room` (section 9), and makes nothing.
 
 ## 9. Status and error codes
 
@@ -1120,13 +1173,15 @@ From stage 5 (D47). `GET /admin/update`:
 |---|---|---|
 | 400 | `bad_request` | A parameter is missing or malformed. |
 | 400 | `weak_password` | A password under ten characters. |
+| 400 | `client_too_old` | `X-Runnel-Client` names an official client below `api.min_client` (1). The body says the version it needs. |
 | 400 | `bad_key` | TMDB or Jellyfin refused the key it was given. |
 | 401 | `unauthorized` | No token, or one that is unknown or revoked. |
 | 401 | `wrong_login` | Name or password is wrong. |
 | 403 | `forbidden` | The user may not do this. |
 | 403 | `wrong_code` | The setup code is wrong. |
 | 404 | `not_found` | No such item, file, image, person or pairing code. |
-| 404 | `not_ready` | The sidecar is not built yet. |
+| 404 | `no_route` | A call this document describes, and that this server has not built yet, such as `GET /files/{id}/sidecar.mkv` before stage 10 (1). |
+| 404 | `not_ready` | The sidecar of this file is not built yet (7.4), on a server that has the call. |
 | 409 | `unsupported` | The server cannot encode what was asked. |
 | 500 | `encode_failed` | ffmpeg stopped before its first output, on every way the server has to encode the file (7.3). |
 | 409 | `setup_done` | The first person already exists. |
@@ -1139,6 +1194,7 @@ From stage 5 (D47). `GET /admin/update`:
 | 502 | `upstream` | TMDB or Jellyfin could not be reached, or answered with something unexpected. |
 | 503 | `unavailable` | The file is missing or its disk is away. |
 | 503 | `busy` | Every transcode slot is in use, or the encoders' check is asked for while a transcode runs, or a person's photo cannot be fetched now (6). |
+| 507 | `no_room` | The data directory has no room for the copy of the database that was asked for (8.9). |
 | 500 | `internal` | A bug. The message carries an id that is also in the server's log. |
 
 ## 10. Worked examples

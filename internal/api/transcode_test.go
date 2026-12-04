@@ -3,15 +3,23 @@
 package api
 
 import (
+	"bufio"
 	"bytes"
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -24,7 +32,7 @@ import (
 	tm "github.com/gureetk/runnel/internal/testmedia"
 )
 
-func (f *fakeEncoders) Hardware() play.Hardware { return play.Hardware{} }
+func (f *fakeEncoders) Hardware() play.Hardware { return play.Hardware{Device: f.device} }
 
 var softwareH264 = play.Result{CheckedAt: time.UnixMilli(1795000001000), Rows: []play.Row{
 	{V: "hevc", Depth: 10, How: "hardware", Encoder: "hevc_vaapi", Error: "no render device at /dev/dri/renderD128"},
@@ -33,8 +41,12 @@ var softwareH264 = play.Result{CheckedAt: time.UnixMilli(1795000001000), Rows: [
 	{V: "h264", Depth: 8, How: "software", Encoder: "libx264", Works: true},
 }}
 
-// longFilm is the path of the transcode fixture's minute-long film.
-const longFilm = "Long Water (2020)/Long Water (2020).mkv"
+// longFilm is the path of the transcode fixture's minute-long film, and
+// movTextFilm that of its MP4 with mov_text subtitles.
+const (
+	longFilm    = "Long Water (2020)/Long Water (2020).mkv"
+	movTextFilm = "Quiet Captions (2018)/Quiet Captions (2018).mp4"
+)
 
 // newTranscodes is the browse fixture with a film of a minute, with two
 // audio tracks, and a transcoder on this ffmpeg that encodes H.264 in
@@ -51,6 +63,14 @@ func newTranscodes(t *testing.T, slots int) (*browse, *play.Transcoder) {
 	tm.Make(t, p, tm.Join([]string{"-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=60"},
 		tm.Tone("440", "60"), tm.Tone("660", "60"),
 		[]string{"-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-c:a", "aac"})...)
+	// An MP4 whose mov_text subtitles Matroska cannot hold.
+	captions := filepath.Join(b.films, movTextFilm)
+	os.MkdirAll(filepath.Dir(captions), 0o755)
+	srt := filepath.Join(t.TempDir(), "lines.srt")
+	os.WriteFile(srt, []byte("1\n00:00:01,000 --> 00:00:03,000\nAn invented line\n"), 0o644)
+	tm.Make(t, captions, tm.Join([]string{"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=10"}, tm.Tone("440", "10"),
+		[]string{"-i", srt, "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-g", "25",
+			"-c:a", "aac", "-c:s", "mov_text"})...)
 	tm.Settle(t, b.films)
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -143,7 +163,7 @@ func TestTranscodeParameters(t *testing.T) {
 // it, with its headers, and the start-time log gets the server's side.
 func TestATranscodeStreams(t *testing.T) {
 	b, tr := newTranscodes(t, 1)
-	srv := httptest.NewServer(b.Handler())
+	srv := streamServer(b.Handler())
 	defer srv.Close()
 	long := b.fileOf(t, "Long Water")
 	g := &countGate{}
@@ -202,7 +222,7 @@ func TestATranscodeStreams(t *testing.T) {
 // in 20 tries, and the slot comes back.
 func TestTranscodeSlotsAndDisconnects(t *testing.T) {
 	b, tr := newTranscodes(t, 1)
-	srv := httptest.NewServer(b.Handler())
+	srv := streamServer(b.Handler())
 	defer srv.Close()
 	long := b.fileOf(t, "Long Water")
 	path := filepath.Join(b.films, longFilm)
@@ -240,6 +260,91 @@ func TestTranscodeSlotsAndDisconnects(t *testing.T) {
 	}
 }
 
+// gpuThatFails is a check that found the GPU encoding H.264, on a render
+// device that is not one: both hardware rungs fail, and software works.
+var gpuThatFails = play.Result{CheckedAt: time.UnixMilli(1795000001000), Rows: []play.Row{
+	{V: "hevc", Depth: 10, How: "hardware", Encoder: "hevc_vaapi", Error: "this ffmpeg has no hevc_vaapi"},
+	{V: "hevc", Depth: 8, How: "hardware", Encoder: "hevc_vaapi", Error: "this ffmpeg has no hevc_vaapi"},
+	{V: "h264", Depth: 8, How: "hardware", Encoder: "h264_vaapi", Works: true},
+	{V: "h264", Depth: 8, How: "software", Encoder: "libx264", Works: true},
+}}
+
+type trippedBody struct {
+	Source struct {
+		Codec   string `json:"codec"`
+		Profile string `json:"profile"`
+		Depth   int    `json:"depth"`
+	} `json:"source"`
+	V        string `json:"v"`
+	Depth    int    `json:"depth"`
+	Decode   string `json:"decode"`
+	Encoder  string `json:"encoder"`
+	FailedAt int64  `json:"failed_at"`
+	Until    int64  `json:"until"`
+	Error    string `json:"error"`
+}
+
+// TestTheLadderForgets: a file that went away since the scan answers 503
+// and blames no rung, so a healthy file of the same kind plays. The rungs
+// that failed on the way are listed in GET /admin/encoders, until a check
+// of the encoders clears them.
+func TestTheLadderForgets(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	f := b.encoders.(*fakeEncoders)
+	f.res, f.device = gpuThatFails, "/dev/null"
+	salt, paper := b.fileOf(t, "The Salt Road"), b.fileOf(t, "Paper Comets")
+	if err := os.Remove(filepath.Join(b.films, "The Salt Road (2005)/The Salt Road (2005).mkv")); err != nil {
+		t.Fatal(err)
+	}
+	var e apiError
+	if rec := b.call(t, "GET", "/api/v1/files/"+idStr(salt.ID)+"/transcode.mkv?v=h264", b.token, "", nil, &e); rec.Code != 503 ||
+		e.Error.Code != "unavailable" || e.Error.Message != "the file cannot be opened" {
+		t.Fatalf("a file that is not there: %d %+v", rec.Code, e)
+	}
+	type encoders struct {
+		Tripped []trippedBody `json:"tripped"`
+	}
+	var got encoders
+	b.call(t, "GET", "/api/v1/admin/encoders", b.adminToken, local, nil, &got)
+	if got.Tripped == nil || len(got.Tripped) != 0 || tr.Running() != 0 {
+		t.Fatalf("after a file that is not there: %+v, running %d", got, tr.Running())
+	}
+
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(paper.ID) + "/transcode.mkv?v=h264&t=" + b.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("X-Runnel-Encoder") != "libx264" || !bytes.HasPrefix(body, []byte{0x1a, 0x45, 0xdf, 0xa3}) {
+		t.Fatalf("the healthy file of the same kind: %d %v, %d bytes", resp.StatusCode, resp.Header, len(body))
+	}
+	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+
+	got = encoders{}
+	b.call(t, "GET", "/api/v1/admin/encoders", b.adminToken, local, nil, &got)
+	if len(got.Tripped) != 2 {
+		t.Fatalf("tripped %+v", got.Tripped)
+	}
+	for i, decode := range []string{"hardware", "software"} {
+		r := got.Tripped[i]
+		if r.Source.Codec != "h264" || r.Source.Profile == "" || r.Source.Depth != 8 || r.V != "h264" || r.Depth != 8 ||
+			r.Decode != decode || r.Encoder != "h264_vaapi" || r.FailedAt == 0 || r.Until-r.FailedAt != 600000 || r.Error == "" {
+			t.Errorf("tripped[%d] %+v", i, r)
+		}
+	}
+	got = encoders{}
+	b.call(t, "POST", "/api/v1/admin/encoders/check", b.adminToken, local, nil, &got)
+	if got.Tripped == nil || len(got.Tripped) != 0 || len(tr.Failures()) != 0 || f.checks != 1 {
+		t.Errorf("after a check: %+v, %+v", got.Tripped, tr.Failures())
+	}
+	if !strings.Contains(b.log.String(), `msg="the encoders' check clears the rungs that failed" tripped=2`) {
+		t.Errorf("log: %s", b.log)
+	}
+}
+
 type prepareAnswer struct {
 	Ticket    string `json:"ticket"`
 	ExpiresIn int    `json:"expires_in"`
@@ -254,7 +359,7 @@ type prepareAnswer struct {
 // after its 30 seconds (docs/04-api.md, section 7.5).
 func TestTranscodeWarmUps(t *testing.T) {
 	b, tr := newTranscodes(t, 1)
-	srv := httptest.NewServer(b.Handler())
+	srv := streamServer(b.Handler())
 	defer srv.Close()
 	g := &countGate{}
 	b.gate = g
@@ -390,7 +495,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 // went.
 func TestADeviceTakesOverItsOwnStream(t *testing.T) {
 	b, tr := newTranscodes(t, 1)
-	srv := httptest.NewServer(b.Handler())
+	srv := streamServer(b.Handler())
 	defer srv.Close()
 	long := b.fileOf(t, "Long Water")
 	get := func(start string) *http.Response {
@@ -424,5 +529,264 @@ func TestADeviceTakesOverItsOwnStream(t *testing.T) {
 	}
 	if tr.Running() != 1 {
 		t.Errorf("running %d", tr.Running())
+	}
+}
+
+// readStream asks for a transcode over HTTP/1.1, or over HTTP/1.0 when
+// old, and reads n bytes of it. It returns the status and a function that
+// reads the rest and says how the body ended.
+func readStream(t *testing.T, addr, target string, old bool, n int) (int, func() error) {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	// A small window, as a player's that reads at its own pace, so that
+	// the server's writes soon wait on the client.
+	conn.(*net.TCPConn).SetReadBuffer(64 << 10)
+	proto := "HTTP/1.1"
+	if old {
+		proto = "HTTP/1.0"
+	}
+	fmt.Fprintf(conn, "GET %s %s\r\nHost: runnel.test\r\n\r\n", target, proto)
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode == 200 {
+		if old != (len(resp.TransferEncoding) == 0) || resp.ContentLength != -1 {
+			t.Fatalf("framing: %v, length %d", resp.TransferEncoding, resp.ContentLength)
+		}
+		if _, err := io.ReadFull(resp.Body, make([]byte, n)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return resp.StatusCode, func() error {
+		_, err := io.Copy(io.Discard, resp.Body)
+		return err
+	}
+}
+
+// streamServer serves h as the server does, with each connection in its
+// requests' context, so that a transcode can reset its own.
+func streamServer(h http.Handler) *httptest.Server {
+	srv := httptest.NewUnstartedServer(h)
+	srv.Config.ConnContext = ConnContext
+	srv.Start()
+	return srv
+}
+
+// waitsOnItsPipe waits until ffmpeg's CPU time stops, as it does when its
+// pipe is full: the stream's write waits on its client.
+func waitsOnItsPipe(t *testing.T, pid int) {
+	t.Helper()
+	ticks := func() string {
+		stat, _ := os.ReadFile("/proc/" + strconv.Itoa(pid) + "/stat")
+		f := strings.Fields(string(stat[bytes.LastIndexByte(stat, ')')+1:]))
+		if len(f) < 13 {
+			return ""
+		}
+		return f[11] + " " + f[12] // utime, stime
+	}
+	for deadline := time.Now().Add(30 * time.Second); time.Now().Before(deadline); {
+		before := ticks()
+		time.Sleep(300 * time.Millisecond)
+		if before != "" && ticks() == before {
+			return
+		}
+	}
+	t.Fatal("ffmpeg never waited on its pipe")
+}
+
+// within runs f, and fails when it takes more than d.
+func within[T any](t *testing.T, d time.Duration, what string, f func() T) T {
+	t.Helper()
+	got := make(chan T, 1)
+	go func() { got <- f() }()
+	select {
+	case v := <-got:
+		return v
+	case <-time.After(d):
+		t.Fatalf("%s took more than %v", what, d)
+	}
+	var zero T
+	return zero
+}
+
+// TestAStreamEndsCleanlyOnlyAtTheFilesEnd: a transcode read to the file's
+// end ends its body as HTTP says, over HTTP/1.1 (chunked) and HTTP/1.0
+// (until the connection closes). Every other end resets the connection, so
+// that the client reads an error and not an end: ffmpeg killed part way, an
+// admin's stop, the device's own next request, and the server stopping.
+// The session keeps why its last transcode ended.
+func TestAStreamEndsCleanlyOnlyAtTheFilesEnd(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+	long := b.fileOf(t, "Long Water")
+	film := b.film(t, "Long Water").ID
+	path := filepath.Join(b.films, longFilm)
+	stream := func(query string) string {
+		return "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.token + query
+	}
+	sessionEnd := func(session string) *transcodeEndBody {
+		t.Helper()
+		var page struct {
+			Sessions []struct {
+				Session        string            `json:"session"`
+				TranscodeEnded *transcodeEndBody `json:"transcode_ended"`
+			} `json:"sessions"`
+		}
+		b.call(t, "GET", "/api/v1/admin/sessions", b.adminToken, local, nil, &page)
+		for _, r := range page.Sessions {
+			if r.Session == session {
+				return r.TranscodeEnded
+			}
+		}
+		t.Fatalf("no session %s in %+v", session, page.Sessions)
+		return nil
+	}
+	pidOf := func() int {
+		t.Helper()
+		var pid int
+		waitUntil(t, "ffmpeg runs", func() bool {
+			dirs, _ := os.ReadDir("/proc")
+			for _, d := range dirs {
+				cmd, err := os.ReadFile("/proc/" + d.Name() + "/cmdline")
+				if err == nil && bytes.Contains(cmd, []byte(path)) && bytes.Contains(cmd, []byte("pipe:1")) {
+					pid, _ = strconv.Atoi(d.Name())
+					return true
+				}
+			}
+			return false
+		})
+		return pid
+	}
+
+	// The file's end.
+	for _, old := range []bool{false, true} {
+		status, rest := readStream(t, addr, stream("&start_ms=56000"), old, 1)
+		if err := within(t, 30*time.Second, "the file's end", rest); status != 200 || err != nil {
+			t.Errorf("HTTP/1.0 %v: %d, the body ended with %v", old, status, err)
+		}
+		waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+	}
+
+	for i, c := range []struct {
+		name string
+		end  func(session string)
+		want string
+	}{
+		{"ffmpeg killed part way", func(string) { syscall.Kill(pidOf(), syscall.SIGKILL) }, "failed"},
+		{"an admin's stop", func(session string) {
+			if rec := b.call(t, "DELETE", "/api/v1/admin/sessions/"+session, b.adminToken, local, nil, nil); rec.Code != 204 {
+				t.Fatalf("stop: %d", rec.Code)
+			}
+		}, "stopped"},
+		{"the device's next request", func(string) {
+			status, rest := readStream(t, addr, stream("&start_ms=30000&session=tv-next"), false, 64<<10)
+			if status != 200 {
+				t.Fatalf("the next request: %d", status)
+			}
+			t.Cleanup(func() { rest() })
+		}, "replaced"},
+		{"the server stopping", func(string) { tr.Close(); b.EndStreams() }, "shutdown"},
+	} {
+		for _, old := range []bool{false, true} {
+			if c.want == "shutdown" && old {
+				continue // once is all a server stops
+			}
+			session := "tv" + strconv.Itoa(i)
+			status, rest := readStream(t, addr, stream("&start_ms=5000&session="+session), old, 64<<10)
+			if status != 200 {
+				t.Fatalf("%s: %d", c.name, status)
+			}
+			b.call(t, "POST", "/api/v1/progress", b.token, "", map[string]any{"session": session, "item_id": film, "file_id": long.ID,
+				"position_ms": 6000, "state": "playing", "mode": "transcode"}, nil)
+			// The end comes while a write waits on the client, as it does
+			// for a player that keeps a few seconds ahead.
+			waitsOnItsPipe(t, pidOf())
+			c.end(session)
+			err := within(t, 10*time.Second, c.name, rest)
+			var errno syscall.Errno
+			if !errors.As(err, &errno) || errno != syscall.ECONNRESET {
+				t.Errorf("%s, HTTP/1.0 %v: the body ended with %v, not a reset", c.name, old, err)
+			}
+			waitUntil(t, "the stream is over", func() bool {
+				e := sessionEnd(session)
+				return e != nil && e.At > 0
+			})
+			if e := sessionEnd(session); e.Reason != c.want {
+				t.Errorf("%s: the session says it ended %+v", c.name, e)
+			}
+			if c.want == "replaced" {
+				b.call(t, "DELETE", "/api/v1/admin/sessions/tv-next", b.adminToken, local, nil, nil)
+			}
+			waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+		}
+	}
+	for _, want := range []string{`end=failed`, `end=stopped`, `end=replaced`, `end=shutdown`} {
+		if !strings.Contains(b.log.String(), "its connection is reset") || !strings.Contains(b.log.String(), want) {
+			t.Errorf("the log has no %s", want)
+		}
+	}
+}
+
+// TestAnMP4WithMovTextAnswersAnError: ffmpeg writes a few hundred bytes of
+// header and stops, which is a failed start: 500 encode_failed with what
+// ffmpeg said, not 200 and a stream that ends at once. Without the
+// subtitles the same file plays.
+func TestAnMP4WithMovTextAnswersAnError(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	captions := b.fileOf(t, "Quiet Captions")
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&t=" + b.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var e apiError
+	json.NewDecoder(resp.Body).Decode(&e)
+	resp.Body.Close()
+	if resp.StatusCode != 500 || e.Error.Code != "encode_failed" ||
+		!regexp.MustCompile(`^\[matroska\] Subtitle codec (mov_text \()?94213\)? is not supported\. … `).MatchString(e.Error.Message) {
+		t.Fatalf("%d %+v", resp.StatusCode, e)
+	}
+	if tr.Running() != 0 || len(tr.Failures()) != 0 {
+		t.Errorf("running %d, remembered %+v", tr.Running(), tr.Failures())
+	}
+	resp, err = http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&subs=none&t=" + b.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || err != nil || len(body) < 20<<10 {
+		t.Errorf("without the subtitles: %d, %d bytes, %v", resp.StatusCode, len(body), err)
+	}
+}
+
+// TestAStopAfterTheEndLeavesTheConnectionAlone: once its handler is done
+// with the response, a stream's stop must not reach the connection, which
+// may carry the client's next request by then.
+func TestAStopAfterTheEndLeavesTheConnectionAlone(t *testing.T) {
+	b, tr := newTranscodes(t, 2)
+	src := play.Source{Path: filepath.Join(b.films, longFilm), Codec: "h264", Profile: "High", Depth: 8}
+	for _, finished := range []bool{false, true} {
+		child, err := tr.Start(context.Background(), src, play.Target{V: "h264", Depth: 8, Audio: play.AllAudio})
+		if err != nil {
+			t.Fatal(err)
+		}
+		aborted := 0
+		st := &transcodeStream{child: child, abort: func() { aborted++ }}
+		if finished {
+			st.finish(play.EndEOF)
+		}
+		st.stop(play.EndStopped)
+		if want := map[bool]int{false: 1, true: 0}[finished]; aborted != want {
+			t.Errorf("finished %v: aborted %d times, want %d", finished, aborted, want)
+		}
 	}
 }
