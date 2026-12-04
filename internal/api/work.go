@@ -11,6 +11,10 @@ type Work interface {
 	// Paused reports whether a kind of work waits because a provider
 	// asked the server to.
 	Paused(kind string) bool
+	// Network reports whether a kind of work goes on while a playback
+	// starts: work that waits on a provider over the network
+	// (docs/02-architecture.md, section 5).
+	Network(kind string) bool
 	// Wake tells the queue that tasks were queued.
 	Wake()
 }
@@ -51,7 +55,7 @@ func (s *Server) handleTasks(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case wk.Queued+wk.Running == 0:
 			b.State = "failed"
-		case playback:
+		case playback && (s.work == nil || !s.work.Network(wk.Kind)):
 			b.State, by = "paused", "playback"
 		case s.work != nil && s.work.Paused(wk.Kind):
 			b.State, by = "paused", "provider"

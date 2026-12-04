@@ -82,9 +82,11 @@ func NewFetcher(d *db.DB, p Provider, key tmdb.KeySource, log *slog.Logger) *Fet
 }
 
 // Kind is the fetcher's kind of background work: two at once, which share
-// the provider's two requests at once.
+// the provider's two requests at once. It waits on the provider, so it
+// goes on while a playback starts (docs/06-library-and-metadata.md,
+// section 9).
 func (f *Fetcher) Kind() tasks.Kind {
-	return tasks.Kind{Name: "fetch", Limit: tmdb.Slots, Run: f.run}
+	return tasks.Kind{Name: "fetch", Limit: tmdb.Slots, Network: true, Run: f.run}
 }
 
 // Queue queues a fetch for every film and series of a library, or of
