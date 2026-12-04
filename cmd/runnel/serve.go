@@ -179,7 +179,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		start := time.Now()
 		res, err := library.BuildIn(ctx, database, libraryID, scope, time.Now().UnixMilli())
-		if err == nil {
+		switch {
+		case err != nil:
+		case res.Held > 0:
+			log.Warn("items not built: the build would remove many items at once, and is held for an admin",
+				"library", libraryID, "would_remove", res.Held, "folders", 1)
+		default:
 			log.Info("items built", "library", libraryID, "ms", time.Since(start).Milliseconds(),
 				"added", res.Added, "changed", res.Changed, "removed", res.Removed, "folders", 1)
 		}
@@ -215,17 +220,32 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	watcher := scan.NewWatcher(scanner, log)
 	scanner.Checked = watcher.Watch
 	scanner.Forgotten = watcher.Forget
-	scanner.Built = func(ctx context.Context, libraryID int64, scope db.Scope) error {
+	// A build never deletes an item: what no file makes any more is marked
+	// gone, and kept for 30 days. One that would make many items go at
+	// once writes nothing and is held on its library, until an admin lets
+	// the build after a scan through (D59; section 5 there).
+	scanner.Built = func(ctx context.Context, libraryID int64, scope db.Scope, allow int) error {
 		start := time.Now()
-		res, err := library.BuildIn(ctx, database, libraryID, scope, time.Now().UnixMilli())
+		res, err := library.BuildWith(ctx, database, libraryID, db.BuildOptions{Scope: scope, Allow: allow}, time.Now().UnixMilli())
 		if err != nil {
 			return err
 		}
-		attrs := []any{"library", libraryID, "ms", time.Since(start).Milliseconds(),
-			"added", res.Added, "changed", res.Changed, "removed", res.Removed}
+		attrs := []any{"library", libraryID, "ms", time.Since(start).Milliseconds()}
+		if res.Held > 0 {
+			attrs = append(attrs, "would_remove", res.Held)
+		} else {
+			attrs = append(attrs, "added", res.Added, "changed", res.Changed, "removed", res.Removed)
+		}
 		// A build of some folders says how many it was asked to read.
 		if folders, whole := scopeSize(scope); scope != nil && !whole {
 			attrs = append(attrs, "folders", folders)
+		}
+		if res.Held > 0 {
+			log.Warn("items not built: the build would remove many items at once, and is held for an admin", attrs...)
+			return nil
+		}
+		if allow > 0 {
+			attrs = append(attrs, "allowed", allow)
 		}
 		log.Info("items built", attrs...)
 		if err := fetcher.Built(ctx, libraryID); err != nil && ctx.Err() == nil {
@@ -235,7 +255,8 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	// At start and each night: the delete markers older than 90 days go,
 	// with what only they could tell (docs/03-data-model.md, section 5),
-	// and so do the files of images whose items went, and the provider's
+	// and so do the items that have been gone for 30 days, with their
+	// watch state (D59), the files of images whose items went, and the provider's
 	// answers and what was read from them onto items, when not fetched
 	// again for 180 days (section 4 there; D53). The walk that follows
 	// titles those items from their names again.
@@ -244,6 +265,11 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			log.Error("pruning failed", "err", err)
 		} else if p.Tombstones+p.Listings+p.Prefs > 0 {
 			log.Info("pruned", "tombstones", p.Tombstones, "listings", p.Listings, "prefs", p.Prefs, "floor", p.Floor)
+		}
+		if n, err := database.SweepGone(ctx, time.Now().Add(-db.KeptFor).UnixMilli()); err != nil && ctx.Err() == nil {
+			log.Error("cannot remove the items gone for 30 days", "err", err)
+		} else if n > 0 {
+			log.Info("removed the items gone for 30 days", "items", n)
 		}
 		if n, err := artwork.Sweep(ctx); err != nil && ctx.Err() == nil {
 			log.Error("cannot delete unused image files", "err", err)

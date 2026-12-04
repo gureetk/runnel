@@ -22,10 +22,6 @@ import (
 	"github.com/gureetk/runnel/internal/probe"
 )
 
-// missingFor is how long a missing file is kept, shown as unavailable,
-// before its row goes (docs/03-data-model.md, section 4).
-const missingFor = 30 * 24 * time.Hour
-
 // youngFor is how recently a file may have been modified and still be
 // left alone, as one that is being written. Its folder is scanned again
 // once the file is that old (docs/06-library-and-metadata.md, section
@@ -45,8 +41,11 @@ type Scanner struct {
 	// Built, when set, is called after a library has been scanned. It
 	// builds the library's items: those of the scope, the top folders that
 	// the scan looked at, or of the whole library when the scope is nil
-	// (docs/06-library-and-metadata.md, section 5).
-	Built func(ctx context.Context, libraryID int64, scope db.Scope) error
+	// (docs/06-library-and-metadata.md, section 5). allow is how many
+	// items the build may make go without being held, for the build after
+	// a scan that an admin asked for with RequestApply, and 0 otherwise
+	// (D59).
+	Built func(ctx context.Context, libraryID int64, scope db.Scope, allow int) error
 	// Queued, when set, is called after probes were queued.
 	Queued func()
 	// Images, when set, is called after a library's items are built, for
@@ -75,6 +74,7 @@ type Scanner struct {
 
 	mu      sync.Mutex
 	pending map[int64]bool             // library ids to scan; 0 means all
+	apply   map[int64]int              // library id -> how many items its next scan's build may make go: an admin let it through
 	folders map[int64]map[string]bool  // root id -> folders to scan, relative to the root; "" is all of it
 	later   map[int64]map[string]int64 // root id -> folder -> when to scan it, for files still being written
 	wake    chan struct{}
@@ -85,6 +85,7 @@ func New(d *db.DB, log *slog.Logger) *Scanner {
 	return &Scanner{
 		db: d, log: log, now: time.Now,
 		pending: map[int64]bool{},
+		apply:   map[int64]int{},
 		folders: map[int64]map[string]bool{},
 		later:   map[int64]map[string]int64{},
 		found:   map[int64]foundImages{},
@@ -99,6 +100,20 @@ func New(d *db.DB, log *slog.Logger) *Scanner {
 func (s *Scanner) Request(libraryID int64) {
 	s.mu.Lock()
 	s.pending[libraryID] = true
+	s.mu.Unlock()
+	s.poke()
+}
+
+// RequestApply asks for a scan of a library whose build may make up to
+// removes items go without being held: an admin read how many a held
+// build of it would make go, and lets it through (docs/04-api.md, section
+// 8.2). Only that one scan's build is let through, and only that far: one
+// that would make more go is held again. It is kept nowhere but here: a
+// server that stops before the scan forgets it, and the build stays held.
+func (s *Scanner) RequestApply(libraryID int64, removes int) {
+	s.mu.Lock()
+	s.pending[libraryID] = true
+	s.apply[libraryID] = max(s.apply[libraryID], removes)
 	s.mu.Unlock()
 	s.poke()
 }
@@ -224,8 +239,8 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 			delete(s.later, root)
 		}
 	}
-	asked, folders := s.pending, s.folders
-	s.pending, s.folders = map[int64]bool{}, map[int64]map[string]bool{}
+	asked, folders, apply := s.pending, s.folders, s.apply
+	s.pending, s.folders, s.apply = map[int64]bool{}, map[int64]map[string]bool{}, map[int64]int{}
 	s.mu.Unlock()
 	if len(asked) == 0 && len(folders) == 0 {
 		return false
@@ -242,7 +257,7 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 	for _, lib := range libs {
 		if asked[0] || asked[lib.ID] {
 			s.setWalking(lib.ID)
-			if _, err := s.ScanLibrary(ctx, lib); err != nil && ctx.Err() == nil {
+			if _, err := s.scanLibrary(ctx, lib, apply[lib.ID]); err != nil && ctx.Err() == nil {
 				s.log.Error("scan failed", "library", lib.ID, "err", err)
 			}
 			s.setWalking(0)
@@ -302,7 +317,7 @@ func (s *Scanner) ScanFolders(ctx context.Context, lib model.Library, folders ma
 			scope[root.ID] = tops
 		}
 	}
-	return s.built(ctx, lib, scope)
+	return s.built(ctx, lib, scope, 0)
 }
 
 // setWalking records which library a scan is going through now, with
@@ -365,6 +380,12 @@ type foundImages struct {
 // ScanLibrary scans every root of a library, one after another, and then
 // builds its items. It returns what each root's scan found.
 func (s *Scanner) ScanLibrary(ctx context.Context, lib model.Library) ([]model.ScanResult, error) {
+	return s.scanLibrary(ctx, lib, 0)
+}
+
+// scanLibrary is ScanLibrary, with how many items an admin lets the
+// build make go.
+func (s *Scanner) scanLibrary(ctx context.Context, lib model.Library, allow int) ([]model.ScanResult, error) {
 	var results []model.ScanResult
 	for _, root := range lib.Roots {
 		r, err := s.scanRoot(ctx, root, lib.Kind, nil)
@@ -373,17 +394,17 @@ func (s *Scanner) ScanLibrary(ctx context.Context, lib model.Library) ([]model.S
 		}
 		results = append(results, r)
 	}
-	return results, s.built(ctx, lib, nil)
+	return results, s.built(ctx, lib, nil, allow)
 }
 
 // built builds a library's items, those of the scope or all of them with
 // nil, and then hands on the images its roots' scans found.
-func (s *Scanner) built(ctx context.Context, lib model.Library, scope db.Scope) error {
+func (s *Scanner) built(ctx context.Context, lib model.Library, scope db.Scope, allow int) error {
 	for _, root := range lib.Roots {
 		delete(s.touched, root.ID)
 	}
 	if s.Built != nil {
-		if err := s.Built(ctx, lib.ID, scope); err != nil {
+		if err := s.Built(ctx, lib.ID, scope, allow); err != nil {
 			return err
 		}
 	}
@@ -475,7 +496,7 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 	// What the scan looked at is what the build reads: the top folders of
 	// the folders walked, or all of the root, and those of the files whose
 	// rows go now, after 30 days missing, wherever they are in the root.
-	purgeBefore := now.Add(-missingFor).UnixMilli()
+	purgeBefore := now.Add(-db.KeptFor).UnixMilli()
 	if folders == nil {
 		s.touched.Whole(root.ID)
 	} else {

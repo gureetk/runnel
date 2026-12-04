@@ -199,15 +199,29 @@ func TestGroupingFolders(t *testing.T) {
 	}
 }
 
-// A folder in a grouping folder's place that has a folder without a year
-// or a season folder in it is read as before: one title.
+// A folder in a grouping folder without a year or a season folder is a
+// title of its own, noted in the report, and does not stop the folder
+// above it being a grouping folder (D59). A folder none of whose folders
+// has a year or a season folder is read as before D49: one title.
 func TestNotAGroupingFolder(t *testing.T) {
 	e := newEnv(t, "movies")
 	e.put("Odd Lot/Ferry Signal/Ferry Signal.mkv")
 	e.put("Odd Lot/Salt Road (2010)/Salt Road.mkv")
+	e.put("Low Water/1080p/Low Water.mkv")
+	e.put("Low Water/720p/Low Water.mkv")
 	e.scan()
-	if got := kindsOf(e.items()); !slices.Equal(got, []string{"movie Odd Lot"}) {
+	if got := kindsOf(e.items()); !slices.Equal(got, []string{"movie Low Water", "movie Odd Lot/Ferry Signal", "movie Odd Lot/Salt Road (2010)"}) {
 		t.Fatalf("items %q", got)
+	}
+	rep := e.report()
+	if r := rep["Odd Lot/Ferry Signal/Ferry Signal.mkv"]; !strings.Contains(r.Note, `in the folder "Ferry Signal"`) ||
+		!strings.Contains(r.Note, `in the grouping folder "Odd Lot"`) {
+		t.Errorf("the note on a folder that fits no rule: %q", r.Note)
+	}
+	for _, rel := range []string{"Odd Lot/Salt Road (2010)/Salt Road.mkv", "Low Water/1080p/Low Water.mkv"} {
+		if r := rep[rel]; strings.Contains(r.Note, "grouping folder") {
+			t.Errorf("%s: note %q, want nothing of a grouping folder", rel, r.Note)
+		}
 	}
 }
 
@@ -400,11 +414,11 @@ func TestShowsChangedToMixed(t *testing.T) {
 // went to one of them follows its files there.
 func TestSeriesReadThroughAsAGroupingFolder(t *testing.T) {
 	e := newEnv(t, "shows")
-	// One folder without a year, holding two series' folders. Before
-	// grouping folders, a folder of folders without years was one series:
-	// here a folder of a year-less series in it is the difference.
-	e.put("series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E01.mkv")
-	e.put("series/Glass Harbor (2020)/Season 01/Glass Harbor - S01E02.mkv")
+	// One folder without a year, holding two series' folders, neither
+	// with a year or a season folder: a folder of such folders is one
+	// series, as before grouping folders.
+	e.put("series/Glass Harbor/Glass Harbor - S01E01.mkv")
+	e.put("series/Glass Harbor/Glass Harbor - S01E02.mkv")
 	e.put("series/Quiet Station/Quiet Station - S02E01.mkv")
 	e.scan()
 	e.fingerprint()
@@ -420,12 +434,12 @@ func TestSeriesReadThroughAsAGroupingFolder(t *testing.T) {
 	}
 	e1, e2, s2 := *episodeAt(eps, 1, 1), *episodeAt(eps, 1, 2), *episodeAt(eps, 2, 1)
 
-	// Quiet Station gets a season folder: now each folder in "series" is a
-	// series', and "series" is read through.
+	// Quiet Station gets a season folder: now a folder in "series" is a
+	// series' by its shape, and "series" is read through.
 	e.move("series/Quiet Station/Quiet Station - S02E01.mkv", "series/Quiet Station/Season 02/Quiet Station - S02E01.mkv")
 	e.scan()
 	items = e.items()
-	if got := kindsOf(items); !slices.Equal(got, []string{"series series/Glass Harbor (2020)", "series series/Quiet Station"}) {
+	if got := kindsOf(items); !slices.Equal(got, []string{"series series/Glass Harbor", "series series/Quiet Station"}) {
 		t.Fatalf("items %q", got)
 	}
 	glass, quiet := byTitle(items, "series", "Glass Harbor"), byTitle(items, "series", "Quiet Station")
@@ -490,14 +504,33 @@ func TestAFolderChangesKind(t *testing.T) {
 	if len(ts) != 1 || ts[0].ItemID != film.ID {
 		t.Errorf("tombstones %+v, want the film's", ts)
 	}
-	// The second goes, and its row after 30 days.
+	// The film is gone, not deleted, and keeps its folder (D59).
+	if g, _ := e.db.GoneItems(context.Background(), e.lib.ID); len(g) != 1 || g[0].ID != film.ID || g[0].PathKey != "Night Ferry (2016)" {
+		t.Errorf("gone items %+v, want the film with its folder", g)
+	}
+	// The second goes, and its row after 30 days: the folder is a film's
+	// again, and the film that was gone is that film, with its id. The
+	// series goes in its turn, with its season and its episodes.
 	os.Remove(filepath.Join(e.root, "Night Ferry (2016)", "[Grp] Night Ferry - 02.mkv"))
 	e.scan()
 	e.purge()
 	if got := kindsOf(e.items()); !slices.Equal(got, []string{"movie Night Ferry (2016)"}) {
 		t.Fatalf("one video again: %q", got)
 	}
-	if f := byTitle(e.items(), "movie", "Night Ferry"); f.ID == film.ID || f.ID == series.ID {
-		t.Errorf("the film again: %+v", f)
+	if f := byTitle(e.items(), "movie", "Night Ferry"); f.ID != film.ID {
+		t.Errorf("the film again: %+v, want id %d", f, film.ID)
+	}
+	g, _ := e.db.GoneItems(context.Background(), e.lib.ID)
+	if len(g) != 4 || g[0].ID != series.ID {
+		t.Errorf("gone items %+v, want the series, its season and its two episodes", g)
+	}
+	ts, _ = e.db.TombstonesSince(context.Background(), 0, 10)
+	for _, tomb := range ts {
+		if tomb.ItemID == film.ID {
+			t.Errorf("the film that came back still has a delete marker: %+v", ts)
+		}
+	}
+	if len(ts) != 4 {
+		t.Errorf("tombstones %+v, want the series', its season's and its episodes'", ts)
 	}
 }

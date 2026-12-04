@@ -53,7 +53,7 @@ func newEnv(t *testing.T, kind string) *env {
 	e.q = tasks.New(d, tasks.NewGate(), log)
 	e.q.Register(e.art.Kind())
 	e.s = scan.New(d, log)
-	e.s.Built = func(ctx context.Context, id int64, scope db.Scope) error {
+	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, _ int) error {
 		_, err := library.BuildIn(ctx, d, id, scope, 1)
 		return err
 	}

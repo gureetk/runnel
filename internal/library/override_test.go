@@ -37,8 +37,8 @@ func TestOverridesByFolder(t *testing.T) {
 		t.Fatalf("an id in the name came back over the override: %+v", m)
 	}
 
-	// The film goes, files and all, and comes back: a new item, matched
-	// as its folder was.
+	// The film goes for good, files and all, and comes back: a new
+	// item, matched as its folder was.
 	os.RemoveAll(filepath.Join(e.root, "Salt Road (2005)"))
 	e.scan()
 	if err := e.db.ApplyScan(ctx, e.lib.Roots[0].ID, db.ScanChanges{}, 1, 1<<62); err != nil {
@@ -46,6 +46,9 @@ func TestOverridesByFolder(t *testing.T) {
 	}
 	if _, err := Build(ctx, e.db, e.lib.ID, 3); err != nil {
 		t.Fatal(err)
+	}
+	if n, err := e.db.SweepGone(ctx, 1<<62); err != nil || n != 1 {
+		t.Fatalf("the sweep removed %d (%v), want the film", n, err)
 	}
 	e.put("Salt Road (2005)/Salt Road (2005).mkv")
 	e.scan()

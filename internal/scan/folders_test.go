@@ -176,7 +176,7 @@ func TestTheScopeOfABuild(t *testing.T) {
 	e.put("C Film (2003)/C Film (2003).mkv", 4000)
 	e.put("Lone (1999).mkv", 4000)
 	var scopes []db.Scope
-	e.s.Built = func(ctx context.Context, id int64, scope db.Scope) error {
+	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, _ int) error {
 		scopes = append(scopes, scope)
 		return nil
 	}
