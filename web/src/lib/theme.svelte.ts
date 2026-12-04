@@ -22,8 +22,11 @@ function apply(c: ThemeChoice) {
   else document.documentElement.dataset.theme = c
 }
 
-let choice = $state<ThemeChoice>(read(localStorage.getItem(key)))
-apply(choice)
+// The first choice is applied from its own value, before the first page is
+// drawn; the state follows it from there.
+const first = read(localStorage.getItem(key))
+let choice = $state<ThemeChoice>(first)
+apply(first)
 // Another tab chose.
 addEventListener('storage', (e) => {
   if (e.key !== key) return
