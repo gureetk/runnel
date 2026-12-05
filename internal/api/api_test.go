@@ -96,19 +96,24 @@ func newTestServer(t *testing.T) *testServer {
 }
 
 // startAgain replaces the server with one started on the same database in
-// another epoch, as a start that cannot vouch for the sequence makes one
-// (D60). The instance id, the people and their tokens are the database's,
-// and stay.
-func (ts *testServer) startAgain(epoch string) {
+// another epoch, one that carries on from none, as a start that cannot
+// vouch for the sequence makes it (D60). The instance id, the people and
+// their tokens are the database's, and stay.
+func (ts *testServer) startAgain(epoch string) { ts.startFrom(epoch, nil) }
+
+// startFrom replaces the server with one started on the same database in
+// another epoch, which carries on from the epochs given, each up to the
+// sequence value its clean stop left (D73).
+func (ts *testServer) startFrom(epoch string, carriesOn map[string]int64) {
 	info := ts.info
-	info.Epoch = epoch
+	info.Epoch, info.CarriesOn = epoch, carriesOn
 	ts.Server = New(ts.db, ts.logger, Config{Info: info, AdminTokenHash: ts.adminTokenHash, Now: ts.now})
 }
 
 // start runs the start-up check of the change feed's epoch on the test
 // server's database, as runnel serve does after it opens it, and replaces
-// the server with one of the epoch the check found or made, and of the
-// instance id the database holds.
+// the server with one of the epoch the check made, of the epochs that one
+// carries on from, and of the instance id the database holds.
 func (ts *testServer) start(t *testing.T) db.Epoch {
 	t.Helper()
 	ctx := context.Background()
@@ -121,7 +126,7 @@ func (ts *testServer) start(t *testing.T) db.Epoch {
 		t.Fatal(err)
 	}
 	info := ts.info
-	info.InstanceID, info.Epoch = id, e.ID
+	info.InstanceID, info.Epoch, info.CarriesOn = id, e.ID, e.CarriesOn()
 	ts.Server = New(ts.db, ts.logger, Config{Info: info, AdminTokenHash: ts.adminTokenHash, Now: ts.now})
 	return e
 }

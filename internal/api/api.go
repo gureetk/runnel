@@ -34,10 +34,13 @@ type Info struct {
 	NameFromEnv bool
 	Version     string
 	InstanceID  string
-	// Epoch is the change feed's epoch, as this start found or made it
-	// (db.StartEpoch; D60). A copy of the library carries on from its
-	// sequence value only within the epoch it was made in.
-	Epoch string
+	// Epoch is the change feed's epoch, which this start made, and
+	// CarriesOn the epochs it carries on from, each with the sequence
+	// value its clean stop left (db.StartEpoch; D60, D73). A copy of the
+	// library carries on from its sequence value when it is of Epoch, or
+	// of one of CarriesOn at or below that one's value, and of no other.
+	Epoch     string
+	CarriesOn map[string]int64
 }
 
 // Config is what the API is built from.

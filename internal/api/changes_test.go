@@ -48,7 +48,8 @@ type row struct {
 
 // localCopy is a client's copy of the library, built from /changes as
 // docs/04-api.md, section 5, tells a client to build it. It belongs to one
-// instance id and one epoch, which its pages carried, and one person.
+// instance id and one person, and is of the epoch that the last page it
+// applied carried.
 type localCopy struct {
 	instance, epoch           string
 	latest                    int64
@@ -80,7 +81,9 @@ func decodeRow(t *testing.T, raw json.RawMessage) row {
 // sync brings a copy up to date a page at a time, and checks every page:
 // whole sequence values only, its size, and that it leaves no episode or
 // season without its parents. It returns how many pages it took. Above 0
-// it sends the epoch the copy was made in, as a client does.
+// it sends the epoch the copy is of, as a client does, and it takes the
+// epoch of every page it applies: only a page that says reset makes it
+// start again.
 func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 	t.Helper()
 	pageOfSeq := map[int64]int{}
@@ -111,7 +114,8 @@ func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 			pageOfSeq = map[int64]int{}
 			continue
 		}
-		// The copy is of the epoch its pages carry.
+		// The copy is of the epoch of the last page applied: the server's,
+		// which may be a newer one than the copy named.
 		c.instance, c.epoch = p.InstanceID, p.Epoch
 		if p.Since != c.latest || p.Upto < p.Since || p.Upto > p.Latest {
 			t.Fatalf("page %d: since %d upto %d latest %d", pages, p.Since, p.Upto, p.Latest)
@@ -395,7 +399,9 @@ func TestChangesRefusals(t *testing.T) {
 
 // TestChangesEpoch: the feed carries the server's instance id and the epoch
 // of its sequence, and a copy carries on from its since only when it names
-// that epoch (docs/04-api.md, section 5; D60).
+// an epoch that the server vouches for: the server's own, or one that the
+// server's carries on from, at or below where that one stopped
+// (docs/04-api.md, section 5; D60, D73).
 func TestChangesEpoch(t *testing.T) {
 	b := newBrowse(t)
 	film := b.film(t, "Paper Comets")
@@ -405,10 +411,17 @@ func TestChangesEpoch(t *testing.T) {
 		if rec := b.call(t, "GET", "/api/v1/changes?"+query, b.token, "", nil, &p); rec.Code != 200 {
 			t.Fatalf("%s: %d %s", query, rec.Code, rec.Body.String())
 		}
-		if p.InstanceID != b.info.InstanceID || p.Epoch != testEpoch {
+		if p.InstanceID != b.info.InstanceID || p.Epoch != b.info.Epoch {
 			t.Fatalf("%s: instance %q, epoch %q", query, p.InstanceID, p.Epoch)
 		}
 		return p
+	}
+	wantReset := func(query string, p changesPage, since, latest int64) {
+		t.Helper()
+		if !p.Reset || p.Since != since || p.Upto != since || p.Latest != latest || len(p.LibraryIDs) != 2 ||
+			len(p.Items)+len(p.State)+len(p.Prefs)+len(p.List)+len(p.Deleted)+len(p.Libraries) != 0 {
+			t.Errorf("%s: %+v, want a reset page", query, p)
+		}
 	}
 
 	// From 0 there is nothing to carry on from: never reset, whatever
@@ -423,30 +436,69 @@ func TestChangesEpoch(t *testing.T) {
 	since := "since=" + strconv.FormatInt(first.Latest, 10)
 
 	// In the server's epoch, a copy carries on.
-	if p := get(since + "&epoch=" + testEpoch); p.Reset || len(p.List) != 1 || p.Upto != p.Latest || p.Latest <= first.Latest {
-		t.Fatalf("in the server's epoch: %+v", p)
+	listed := get(since + "&epoch=" + testEpoch)
+	if listed.Reset || len(listed.List) != 1 || listed.Upto != listed.Latest || listed.Latest <= first.Latest {
+		t.Fatalf("in the server's epoch: %+v", listed)
 	}
 	// Without an epoch, or in any other, it starts again, though the
 	// sequence alone would have let it carry on. The page holds nothing
 	// but the latest value and the libraries, and says the epoch that the
 	// copy made from 0 will be of.
-	for _, query := range []string{since, since + "&epoch=", since + "&epoch=0000000000000000", since + "&epoch=" + strings.ToUpper(testEpoch),
+	others := []string{since, since + "&epoch=", since + "&epoch=0000000000000000", since + "&epoch=" + strings.ToUpper(testEpoch),
 		since + "&epoch=" + testEpoch + "0", since + "&epoch=%00", "epoch=" + testEpoch + "&" + since + "&epoch=0000000000000000&limit=1",
-		since + "&epoch=" + testEpoch + "&epoch=" + testEpoch} {
-		p := get(query)
-		if !p.Reset || p.Since != first.Latest || p.Upto != first.Latest || p.Latest <= first.Latest || len(p.LibraryIDs) != 2 ||
-			len(p.Items)+len(p.State)+len(p.Prefs)+len(p.List)+len(p.Deleted)+len(p.Libraries) != 0 {
-			t.Errorf("%s: %+v, want a reset page", query, p)
+		since + "&epoch=" + testEpoch + "&epoch=" + testEpoch}
+	for _, query := range others {
+		wantReset(query, get(query), first.Latest, listed.Latest)
+	}
+
+	// The server stops cleanly with the sequence at listed.Latest and
+	// starts again: a new epoch, which carries on from the one before up
+	// to there, and from one before that up to first.Latest.
+	const older, next = "01d01d01d01d01d0", "0123456789abcdef"
+	b.startFrom(next, map[string]int64{older: first.Latest, testEpoch: listed.Latest})
+	b.call(t, "DELETE", "/api/v1/items/"+idStr(film.ID)+"/list", b.token, "", nil, nil)
+	// A copy of an epoch before, at or below where that one stopped,
+	// carries on: it is answered as the sequence says, and the page is of
+	// the server's epoch, which the copy is of from then on.
+	for query, rows := range map[string]int{
+		since + "&epoch=" + testEpoch:                                           1,
+		"since=" + strconv.FormatInt(listed.Latest, 10) + "&epoch=" + testEpoch: 1,
+		since + "&epoch=" + older:                                               1,
+		"since=" + strconv.FormatInt(listed.Latest, 10) + "&epoch=" + next:      1,
+		"since=" + strconv.FormatInt(listed.Latest+1, 10) + "&epoch=" + next:    0,
+	} {
+		if p := get(query); p.Reset || len(p.List) != rows || p.Upto != p.Latest || p.Latest != listed.Latest+1 {
+			t.Errorf("%s: %+v, want a page that carries on, with %d rows of the list", query, p, rows)
 		}
 	}
+	// Above where its epoch stopped, a copy saw what this server did not
+	// hand out in that epoch: it starts again. So does any other epoch,
+	// and none.
+	for _, at := range []struct {
+		epoch string
+		since int64
+	}{{testEpoch, listed.Latest + 1}, {older, first.Latest + 1}, {older, listed.Latest}} {
+		query := "since=" + strconv.FormatInt(at.since, 10) + "&epoch=" + at.epoch
+		wantReset(query, get(query), at.since, listed.Latest+1)
+	}
+	for _, query := range append(others[:3:3], since+"&epoch="+testEpoch+"&epoch="+next, since+"&epoch="+next+"&epoch="+next) {
+		wantReset(query, get(query), first.Latest, listed.Latest+1)
+	}
+
+	// A start that cannot vouch for the sequence: its epoch carries on
+	// from none, and a copy of any epoch before starts again.
+	b.startAgain("fedcba9876543210")
+	for _, epoch := range []string{testEpoch, older, next} {
+		query := since + "&epoch=" + epoch
+		wantReset(query, get(query), first.Latest, listed.Latest+1)
+	}
 	// A server built without an epoch vouches for no copy.
-	epoch := b.info.Epoch
 	b.startAgain("")
 	var p changesPage
 	if b.call(t, "GET", "/api/v1/changes?"+since+"&epoch=", b.token, "", nil, &p); !p.Reset {
 		t.Errorf("a server without an epoch let a copy carry on: %+v", p)
 	}
-	b.startAgain(epoch)
+	b.startAgain(testEpoch)
 }
 
 func TestETags(t *testing.T) {

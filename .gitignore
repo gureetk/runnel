@@ -16,7 +16,7 @@
 *.db-wal
 *.db-shm
 *.token
-sync.state
+server.lock
 /data/
 
 # Editors and systems

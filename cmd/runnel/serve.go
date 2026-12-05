@@ -66,6 +66,13 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("data directory: %w", err)
 	}
+	// One server to a data directory: a second one stops here, before it
+	// has opened the database or made a token.
+	unlock, err := lockDataDir(cfg.DataDir, log)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	database, err := db.Open(ctx, filepath.Join(cfg.DataDir, "runnel.db"))
 	if err != nil {
 		return err
@@ -76,10 +83,10 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	// The change feed's epoch, before anything can take a sequence value:
-	// the one of the run before, or a new one when this start cannot vouch
-	// that the sequence carries on from what the apps saw (D60). From here
-	// the record beside the database says that a server is running, until
-	// database.Close records a clean stop.
+	// a new one at every start, which carries on from the epoch before
+	// when the database says that the run before closed it and it is
+	// where that left it, and from none otherwise (D60, D73).
+	// database.Close records this run's clean stop.
 	epoch, err := database.StartEpoch(ctx)
 	if err != nil {
 		return err
@@ -382,7 +389,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	server := api.New(database, log, api.Config{
-		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID, Epoch: epoch.ID},
+		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID, Epoch: epoch.ID, CarriesOn: epoch.CarriesOn()},
 		AdminTokenHash: adminHash,
 		Scans:          scanner,
 		Gate:           gate,
@@ -459,27 +466,23 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	return nil
 }
 
-// logEpoch says which epoch the change feed has, and why when it is a new
-// one. A new one costs each app one full copy of the library, so one that
-// follows a stop that was not clean, or a database that is not the one the
-// server closed, is a warning: it is how an admin learns of either.
+// logEpoch says which epoch this start made for the change feed, and
+// whether it carries on from the one before. One that does not costs each
+// app one full copy of the library, so it is a warning: it is how an admin
+// learns of a stop that was not clean, or of a database that is not as the
+// server left it.
 func logEpoch(log *slog.Logger, e db.Epoch) {
-	const again = "the change feed has a new epoch, and every app fetches its copy of the library again: "
+	const again = "the change feed starts again, and every app fetches its copy of the library again: "
 	switch e.Why {
-	case db.EpochKept:
-		log.Debug("the change feed's epoch carries on", "epoch", e.ID, "seq", e.Seq)
+	case db.EpochCarriesOn:
+		log.Info("the change feed carries on", "epoch", e.ID, "from", e.Before[len(e.Before)-1].Epoch, "seq", e.Seq)
 	case db.EpochFirst:
 		log.Info("the change feed has its first epoch", "epoch", e.ID)
-	case db.EpochNoRecord:
-		log.Info(again+"no "+db.StateFile+" is beside the database, as when it was moved here", "epoch", e.ID)
-	case db.EpochBadRecord:
-		log.Warn(again+db.StateFile+", beside the database, cannot be read", "epoch", e.ID)
-	case db.EpochUnclean:
-		log.Warn(again+"the server was not stopped cleanly, and its last changes may be lost", "epoch", e.ID, "seq", e.Seq)
-	case db.EpochOtherDatabase:
-		log.Warn(again+"the database is of another epoch than the server that last stopped here, as a copy put back is", "epoch", e.ID, "seq", e.Seq)
+	case db.EpochNotStopped:
+		log.Warn(again+"the database holds no record of a clean stop. The server was killed or lost power, and its last changes may be lost, "+
+			"or a copy of the database made while it ran was put back", "epoch", e.ID, "seq", e.Seq)
 	case db.EpochSequence:
-		log.Warn(again+"the database is not where the last stop left it, as a copy put back is", "epoch", e.ID, "seq", e.Seq, "stopped_at", e.StoppedAt)
+		log.Warn(again+"the database is not where the last clean stop left it: something else has written to it", "epoch", e.ID, "seq", e.Seq, "stopped_at", e.StoppedAt)
 	}
 }
 

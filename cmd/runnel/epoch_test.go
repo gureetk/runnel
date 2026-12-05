@@ -6,8 +6,10 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -17,7 +19,6 @@ import (
 	"testing"
 
 	"github.com/gureetk/runnel/internal/config"
-	"github.com/gureetk/runnel/internal/db"
 )
 
 // feedPage is what these tests read of a page of GET /changes.
@@ -83,8 +84,10 @@ func changes(t *testing.T, addr, token string, since int64, epoch string) feedPa
 }
 
 // sync brings the app's copy up to date as docs/04-api.md, section 5, tells
-// a client to: from the value it reached, in the epoch its copy is of, and
-// from nothing when a page says reset.
+// a client to: from the value it reached, naming the epoch its copy is of,
+// and from nothing when a page says reset. The copy is of the epoch of the
+// last page it applied, which a server that was restarted cleanly makes
+// another than the one named.
 func (a *app) sync(t *testing.T) {
 	t.Helper()
 	for {
@@ -127,30 +130,15 @@ func serverEpoch(t *testing.T, addr string) (instance, epoch string) {
 	return out.InstanceID, out.Epoch
 }
 
-// readState reads the record beside a data directory's database.
-func readState(t *testing.T, data string) (state struct {
-	Epoch, State string
-	Seq          int64
-}) {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(data, db.StateFile))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := json.Unmarshal(b, &state); err != nil {
-		t.Fatalf("%s: %q: %v", db.StateFile, b, err)
-	}
-	return state
-}
-
-// TestACopyPutBackGivesTheFeedANewEpoch runs the server through what
+// TestACopyPutBackStartsTheFeedAgain runs the server through what
 // docs/03-data-model.md, section 7, describes: runnel backup makes a copy,
 // the server is stopped, the copy is put in place of runnel.db, and the
-// server is started. The start finds a database that is not where its stop
-// left it and makes a new epoch, and an app whose copy is of the epoch
-// before is told to start again once the sequence has passed what it saw,
-// which the sequence alone would not tell it (D60).
-func TestACopyPutBackGivesTheFeedANewEpoch(t *testing.T) {
+// server is started. The copy was made while the server ran, so it records
+// no clean stop, and the start's epoch carries on from none: an app whose
+// copy is of an epoch before is told to start again once the sequence has
+// passed what it saw, which the sequence alone would not tell it (D60). A
+// clean stop and start before that carries the app on, in a new epoch.
+func TestACopyPutBackStartsTheFeedAgain(t *testing.T) {
 	ctx := context.Background()
 	data := filepath.Join(t.TempDir(), "data")
 	root := filepath.Join(t.TempDir(), "films")
@@ -184,9 +172,6 @@ func TestACopyPutBackGivesTheFeedANewEpoch(t *testing.T) {
 	// what this test does moves the sequence from here.
 	srv.waitFor(t, `msg="items built" library=1 `)
 	instance, first := serverEpoch(t, srv.addr)
-	if st := readState(t, data); st.Epoch != first || st.State != "running" {
-		t.Fatalf("the record while the server runs: %+v", st)
-	}
 	phone := &app{addr: srv.addr, token: signIn(t, srv.addr, "ada", "correct horse"), libraries: map[int64]string{}}
 	phone.sync(t)
 	if phone.epoch != first || phone.instance != instance || phone.libraries[1] != "Films" {
@@ -211,20 +196,20 @@ func TestACopyPutBackGivesTheFeedANewEpoch(t *testing.T) {
 		t.Fatalf("the app before the stop: %+v", phone)
 	}
 
-	// A clean stop keeps the epoch: the record says where it stood.
+	// A clean stop and a start: a new epoch, which carries on from the
+	// one before. The app is carried on, and its copy is of the new one.
 	if err := srv.stop(); err != nil {
 		t.Fatal(err)
 	}
-	if st := readState(t, data); st.Epoch != first || st.State != "stopped" || st.Seq != seen {
-		t.Fatalf("the record after a clean stop: %+v, want sequence %d", st, seen)
-	}
 	srv = startServerIn(t, data)
-	if id, epoch := serverEpoch(t, srv.addr); id != instance || epoch != first {
-		t.Fatalf("after a clean stop: instance %q, epoch %q", id, epoch)
+	id, second := serverEpoch(t, srv.addr)
+	if id != instance || second == first {
+		t.Fatalf("after a clean stop: instance %q, epoch %q, were %q and %q", id, second, instance, first)
 	}
+	srv.waitFor(t, fmt.Sprintf(`level=INFO msg="the change feed carries on" epoch=%s from=%s seq=%d`, second, first, seen))
 	phone.addr = srv.addr
-	if phone.sync(t); phone.resets != 0 {
-		t.Fatal("the app was reset after a clean stop")
+	if phone.sync(t); phone.resets != 0 || phone.epoch != second || phone.since != seen {
+		t.Fatalf("the app after a clean stop: %+v, want it carried on into epoch %s", phone, second)
 	}
 	if err := srv.stop(); err != nil {
 		t.Fatal(err)
@@ -243,11 +228,11 @@ func TestACopyPutBackGivesTheFeedANewEpoch(t *testing.T) {
 	os.Remove(filepath.Join(data, "runnel.db-shm"))
 
 	srv = startServerIn(t, data)
-	srv.waitFor(t, fmt.Sprintf(`level=WARN msg="the change feed has a new epoch, and every app fetches its copy of the library again: `+
-		`the database is not where the last stop left it, as a copy put back is" epoch=[0-9a-f]{16} seq=%d stopped_at=%d`, copied, seen))
-	id, second := serverEpoch(t, srv.addr)
-	if id != instance || second == first {
-		t.Fatalf("after the copy was put back: instance %q (was %q), epoch %q (was %q)", id, instance, second, first)
+	srv.waitFor(t, fmt.Sprintf(`level=WARN msg="the change feed starts again, and every app fetches its copy of the library again: `+
+		`the database holds no record of a clean stop\. [^"]*or a copy of the database made while it ran was put back" epoch=[0-9a-f]{16} seq=%d`, copied))
+	id, third := serverEpoch(t, srv.addr)
+	if id != instance || third == first || third == second {
+		t.Fatalf("after the copy was put back: instance %q (was %q), epoch %q (were %q, %q)", id, instance, third, first, second)
 	}
 	// The sequence went back, and passes what the app saw, another way.
 	if p := changes(t, srv.addr, phone.token, 0, ""); p.Latest != copied {
@@ -258,19 +243,93 @@ func TestACopyPutBackGivesTheFeedANewEpoch(t *testing.T) {
 	}
 	// The sequence alone carries the app on, to a copy that is not the
 	// server's: in the server's epoch its since is answered as any other.
-	if p := changes(t, srv.addr, phone.token, seen, second); p.Reset {
+	if p := changes(t, srv.addr, phone.token, seen, third); p.Reset {
 		t.Fatalf("the sequence alone: %+v", p)
 	}
-	// In the epoch its copy is of, it is told to start again.
+	// In the epoch its copy is of, and in the one before that, it is told
+	// to start again.
 	phone.addr = srv.addr
-	if p := changes(t, srv.addr, phone.token, seen, first); !p.Reset || p.Epoch != second || p.InstanceID != instance {
-		t.Fatalf("the app's sync after: %+v, want a reset in epoch %s", p, second)
+	for _, epoch := range []string{second, first} {
+		if p := changes(t, srv.addr, phone.token, seen, epoch); !p.Reset || p.Epoch != third || p.InstanceID != instance {
+			t.Fatalf("the app's sync after, in epoch %s: %+v, want a reset in epoch %s", epoch, p, third)
+		}
 	}
 	phone.sync(t)
 	fresh := &app{addr: srv.addr, token: phone.token, libraries: map[int64]string{}}
 	fresh.sync(t)
-	if phone.resets != 1 || phone.epoch != second || phone.since != fresh.since || phone.libraries[1] != fresh.libraries[1] ||
+	if phone.resets != 1 || phone.epoch != third || phone.since != fresh.since || phone.libraries[1] != fresh.libraries[1] ||
 		!strings.HasPrefix(phone.libraries[1], "Films, take ") {
 		t.Fatalf("the app after it started again: %+v, and a new copy: %+v", phone, fresh)
+	}
+}
+
+// TestOneServerToADataDirectory: a second server started on a data
+// directory whose server is running stops before it has opened the
+// database, made an epoch or replaced the local admin token, whatever
+// address it was to listen on. The first serves on as if nothing had been
+// tried, and when it stops, the next start carries the apps on. Without
+// the lock the second made its own epoch in the database and its own token
+// before it failed, and every app paid a full copy of the library for a
+// server that never served (D73).
+func TestOneServerToADataDirectory(t *testing.T) {
+	ctx := context.Background()
+	data := filepath.Join(t.TempDir(), "data")
+	srv := startServerIn(t, data)
+	var out bytes.Buffer
+	admin := func() *adminClient {
+		t.Helper()
+		c, err := newAdminClient(config.Config{Listen: srv.addr, DataDir: data})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if err := userAdd(ctx, admin(), "ada", "correct horse", false, &out); err != nil {
+		t.Fatal(err)
+	}
+	instance, first := serverEpoch(t, srv.addr)
+	tv := &app{addr: srv.addr, token: signIn(t, srv.addr, "ada", "correct horse"), libraries: map[int64]string{}}
+	tv.sync(t)
+	token, err := os.ReadFile(filepath.Join(data, "admin.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// The second server: once on the first one's address, where it could
+	// not have listened anyway, and once on an address of its own.
+	for _, listen := range []string{srv.addr, "127.0.0.1:0"} {
+		logs := &logBuffer{}
+		err := runServer(ctx, config.Config{Listen: listen, DataDir: data, Name: "Second", LogLevel: slog.LevelInfo}, slog.New(slog.NewTextHandler(logs, nil)))
+		if !errors.Is(err, errServerRunning) || !strings.Contains(err.Error(), data) {
+			t.Fatalf("a second server on %s: %v, want it refused for the data directory\n%s", listen, err, logs.String())
+		}
+		if logs.String() != "" {
+			t.Errorf("a second server on %s logged before it was refused:\n%s", listen, logs.String())
+		}
+	}
+	if now, err := os.ReadFile(filepath.Join(data, "admin.token")); err != nil || !bytes.Equal(now, token) {
+		t.Fatalf("the local admin token changed under the running server: %v", err)
+	}
+	// The first server's subcommands still work, with the token it made.
+	if err := userAdd(ctx, admin(), "grace", "battery staple", false, &out); err != nil {
+		t.Fatalf("a subcommand after the second server was refused: %v", err)
+	}
+	if id, epoch := serverEpoch(t, srv.addr); id != instance || epoch != first {
+		t.Fatalf("the first server after: instance %q, epoch %q", id, epoch)
+	}
+	tv.sync(t)
+	seen := tv.since
+
+	// The first stops, and the lock goes with it: the next start is not
+	// refused, and it carries on from the first one's epoch.
+	if err := srv.stop(); err != nil {
+		t.Fatal(err)
+	}
+	srv = startServerIn(t, data)
+	_, second := serverEpoch(t, srv.addr)
+	srv.waitFor(t, fmt.Sprintf(`msg="the change feed carries on" epoch=%s from=%s seq=%d`, second, first, seen))
+	tv.addr = srv.addr
+	if tv.sync(t); tv.resets != 0 || tv.epoch != second {
+		t.Fatalf("the app after the first server was restarted: %+v", tv)
 	}
 }

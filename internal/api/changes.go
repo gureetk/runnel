@@ -24,7 +24,9 @@ import (
 // The epoch is in it because the sequence can come to the same value again
 // for other content, with the instance and the user the same: after a copy
 // of the database was put back, or a stop that was not clean (D60). A tag
-// from before then must not be answered 304.
+// from before then must not be answered 304. Every start makes an epoch
+// (D73), so no tag from before a start is: that costs each page one answer
+// in full.
 func (s *Server) etag(w http.ResponseWriter, r *http.Request, extra string) bool {
 	seq, err := s.db.Seq(r.Context())
 	if err != nil {
@@ -51,6 +53,22 @@ func (s *Server) tag(seq, userID int64, extra string) string {
 		instance = instance[:8]
 	}
 	return `W/"` + instance + "-" + s.info.Epoch + "-" + strconv.FormatInt(seq, 10) + "-" + strconv.FormatInt(userID, 10) + extra + `"`
+}
+
+// vouchesFor reports whether a copy that names epoch, at since, carries on
+// in this server's epoch: it is this server's own, or one that this
+// server's carries on from, at or below where that one's clean stop left
+// the sequence (D73). The epoch is any text, and is never a bad request: it
+// is one the server vouches for, given once, or the copy starts again.
+func (s *Server) vouchesFor(epoch []string, since int64) bool {
+	if s.info.Epoch == "" || len(epoch) != 1 {
+		return false
+	}
+	if epoch[0] == s.info.Epoch {
+		return true
+	}
+	stopped, ok := s.info.CarriesOn[epoch[0]]
+	return ok && since <= stopped
 }
 
 // etagMatches compares the tags of an If-None-Match header with one tag,
@@ -169,15 +187,13 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 		limit = n
 	}
 	ctx := r.Context()
-	// A copy carries on from since only in the epoch it was made in. One
-	// that names no epoch, or another than this server's, starts again,
-	// wherever the sequence stands: the sequence went back, and may have
-	// passed since again with other rows (D60). The epoch is any text,
-	// and is never a bad request: it is this server's, given once, or the
-	// copy is not of this epoch. From 0 there is nothing to carry on.
+	// A copy carries on from since only when the server vouches for the
+	// epoch it names; any other starts again, wherever the sequence
+	// stands: the sequence went back, and may have passed since again with
+	// other rows (D60). From 0 there is nothing to carry on.
 	var page *db.Changes
 	var err error
-	if epoch := q["epoch"]; since > 0 && (s.info.Epoch == "" || len(epoch) != 1 || epoch[0] != s.info.Epoch) {
+	if since > 0 && !s.vouchesFor(q["epoch"], since) {
 		page, err = s.db.StartAgain(ctx, callerOf(ctx).user.ID, since)
 	} else {
 		page, err = s.db.Changes(ctx, callerOf(ctx).user.ID, since, limit)
