@@ -314,7 +314,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 13,
+    "revision": 14,
     "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
