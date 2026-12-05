@@ -98,7 +98,10 @@ func TestTheClusterClockWalksTheStream(t *testing.T) {
 
 // TestTheClusterClockOnFFmpegsStream: what the software command writes,
 // read in pieces of any size, gives the same times, from where the stream
-// starts to the film's end.
+// starts to the film's end. A Cluster may begin a little before the one
+// before it, as ffmpeg 8.0.1 writes audio's, but never by more than the
+// interleaving the command allows and a frame; the meter takes the
+// furthest.
 func TestTheClusterClockOnFFmpegsStream(t *testing.T) {
 	src := film(t)
 	tr, _ := newTranscoder(t, softwareOnly, 1)
@@ -117,8 +120,27 @@ func TestTheClusterClockOnFFmpegsStream(t *testing.T) {
 	if broken || len(all) < 10 || all[0] > 4000 || all[0] < 3000 || all[len(all)-1] < 18000 || all[len(all)-1] > 20500 {
 		t.Fatalf("%d times from %v to %v, broken %v", len(all), all[0], all[len(all)-1], broken)
 	}
-	if !slices.IsSorted(all) {
-		t.Errorf("times go back: %v", all)
+	furthest := all[0]
+	for _, ms := range all {
+		if ms < furthest-1000 {
+			t.Errorf("a time goes back more than a second: %d after %d, in %v", ms, furthest, all)
+		}
+		furthest = max(furthest, ms)
+	}
+	var m meter
+	at := time.Unix(1_800_000_000, 0)
+	for i, b := 0, out.Bytes(); i < len(b); i += 64 << 10 {
+		at = at.Add(sampleEvery)
+		m.relayed(at, b[i:min(i+64<<10, len(b))], time.Hour)
+	}
+	for i := 1; i < len(m.samples); i++ {
+		if m.samples[i].ms < m.samples[i-1].ms {
+			t.Errorf("the meter went back: %+v", m.samples)
+			break
+		}
+	}
+	if n := len(m.samples); n == 0 || m.samples[n-1].ms != furthest {
+		t.Errorf("the meter's furthest %v, the stream's %d", m.samples, furthest)
 	}
 	for _, n := range []int{1, 333, 64 << 10} {
 		if got, broken := times(out.Bytes(), n); !slices.Equal(got, all) || broken {

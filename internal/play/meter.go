@@ -224,6 +224,13 @@ func (m *meter) relayed(now time.Time, p []byte, keep time.Duration) {
 		m.began = now
 	}
 	m.clock.feed(p, func(ms int64) {
+		// A Cluster can begin before the one written just before it: with
+		// ffmpeg 8.0.1, audio's by up to about half a second, the
+		// interleaving the command allows. The stream has come as far as
+		// the furthest.
+		if n := len(m.samples); n > 0 && ms < m.samples[n-1].ms {
+			ms = m.samples[n-1].ms
+		}
 		s := sample{at: now, ms: ms, waited: m.waited}
 		if n := len(m.samples); n > 0 && now.Sub(m.samples[n-1].at) < sampleEvery {
 			if n == 1 {
