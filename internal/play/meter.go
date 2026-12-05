@@ -28,8 +28,9 @@ const DefaultJudging = 10 * time.Second
 // time for most of the time: 96 to 99% in the sandbox (D76).
 const heldBack = 0.1
 
-// sampleEvery is how close two samples of a stream's place may be: the
-// newer one replaces the older within it.
+// sampleEvery is how close two of the samples kept of a stream's place may
+// be. ffmpeg writes a Cluster a frame at 1080p: one within it of the last
+// kept is not kept, and only ends the span judged.
 const sampleEvery = 250 * time.Millisecond
 
 // mkvClock reads a Matroska stream as it passes, and gives the time of each
@@ -200,10 +201,15 @@ func (m *mkvClock) number(tick func(ms int64)) {
 // meter keeps how a stream moves: when its Clusters passed, and how long
 // its writes waited on its client.
 type meter struct {
-	mu      sync.Mutex
-	clock   mkvClock
-	began   time.Time // the first byte relayed; zero before
-	samples []sample  // oldest first
+	mu    sync.Mutex
+	clock mkvClock
+	began time.Time // the first byte relayed; zero before
+	// samples are its place when Clusters passed, oldest first, at least
+	// sampleEvery apart, from the last before the time kept. newest is
+	// its place at its last Cluster, which ends the span judged; its time
+	// is zero before the first.
+	samples []sample
+	newest  sample
 	waited  time.Duration
 	writing time.Time // when the write under way began; zero when none is
 }
@@ -228,18 +234,16 @@ func (m *meter) relayed(now time.Time, p []byte, keep time.Duration) {
 		// ffmpeg 8.0.1, audio's by up to about half a second, the
 		// interleaving the command allows. The stream has come as far as
 		// the furthest.
-		if n := len(m.samples); n > 0 && ms < m.samples[n-1].ms {
-			ms = m.samples[n-1].ms
+		if !m.newest.at.IsZero() && ms < m.newest.ms {
+			ms = m.newest.ms
 		}
-		s := sample{at: now, ms: ms, waited: m.waited}
+		m.newest = sample{at: now, ms: ms, waited: m.waited}
 		if n := len(m.samples); n > 0 && now.Sub(m.samples[n-1].at) < sampleEvery {
-			if n == 1 {
-				return // the first stays: it is where the stream began
-			}
-			m.samples[n-1] = s
+			// Not kept: the samples stay apart, so that one is always
+			// found a window ago, however close the Clusters come.
 			return
 		}
-		m.samples = append(m.samples, s)
+		m.samples = append(m.samples, m.newest)
 		// Keep one sample from before the window, as its start.
 		drop := 0
 		for drop+1 < len(m.samples) && now.Sub(m.samples[drop+1].at) >= keep {
@@ -284,39 +288,36 @@ type Pace struct {
 	Last time.Time
 }
 
-// pace judges the stream over the last w at now.
+// pace judges the stream over the last w at now: from the last sample
+// kept at least w before now, to where its newest Cluster put it. A stream
+// is judged only once a Cluster has passed that long ago.
 func (m *meter) pace(now time.Time, w time.Duration) Pace {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	var p Pace
-	if n := len(m.samples); n > 0 {
-		p.Last = m.samples[n-1].at
-	}
-	if m.began.IsZero() || now.Sub(m.began) < w || m.clock.broken || len(m.samples) == 0 {
+	p := Pace{Last: m.newest.at}
+	if m.began.IsZero() || now.Sub(m.began) < w || m.clock.broken || w <= 0 {
 		return p
 	}
 	from := -1
 	for i, s := range m.samples {
-		if now.Sub(s.at) >= w {
-			from = i
+		if now.Sub(s.at) < w {
+			break
 		}
+		from = i
 	}
 	if from < 0 {
-		// No Cluster had passed a window ago: the stream is judged from
-		// where it began.
-		from = 0
-	}
-	s0, s1 := m.samples[from], m.samples[len(m.samples)-1]
-	span := now.Sub(s0.at)
-	if span <= 0 {
+		// No Cluster had passed a window ago: what moved since is too
+		// short a time to say how fast it moves.
 		return p
 	}
+	s0, s1 := m.samples[from], m.newest
+	span := now.Sub(s0.at)
 	waited := m.waited
 	if !m.writing.IsZero() {
 		waited += now.Sub(m.writing)
 	}
 	p.Judged = true
-	p.Speed = float64(s1.ms-s0.ms) / float64(span.Milliseconds())
+	p.Speed = float64(s1.ms-s0.ms) / (float64(span) / float64(time.Millisecond))
 	p.Held = float64(waited-s0.waited) / float64(span)
 	p.Behind = p.Speed < 1 && p.Held < heldBack
 	return p

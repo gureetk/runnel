@@ -134,13 +134,14 @@ func TestTheClusterClockOnFFmpegsStream(t *testing.T) {
 		m.relayed(at, b[i:min(i+64<<10, len(b))], time.Hour)
 	}
 	for i := 1; i < len(m.samples); i++ {
-		if m.samples[i].ms < m.samples[i-1].ms {
-			t.Errorf("the meter went back: %+v", m.samples)
+		if m.samples[i].ms < m.samples[i-1].ms || m.samples[i].at.Sub(m.samples[i-1].at) < sampleEvery {
+			t.Errorf("the meter went back, or kept two samples too close: %+v", m.samples)
 			break
 		}
 	}
-	if n := len(m.samples); n == 0 || m.samples[n-1].ms != furthest {
-		t.Errorf("the meter's furthest %v, the stream's %d", m.samples, furthest)
+	// Its newest Cluster, which ends the span judged, is the furthest.
+	if n := len(m.samples); n == 0 || m.newest.ms != furthest || m.newest.ms < m.samples[n-1].ms {
+		t.Errorf("the meter's newest %+v, the stream's furthest %d", m.newest, furthest)
 	}
 	for _, n := range []int{1, 333, 64 << 10} {
 		if got, broken := times(out.Bytes(), n); !slices.Equal(got, all) || broken {
@@ -171,15 +172,78 @@ func (c *clock) advance(d time.Duration) {
 // speed seconds of media a second, each write waiting held of its quarter
 // on the client.
 func moves(m *meter, at time.Time, from int64, d time.Duration, speed, held float64) int64 {
-	ms := from
-	for step := time.Duration(0); step < d; step += sampleEvery {
-		now := at.Add(step)
-		m.relayed(now, cluster(ms), 12*time.Second)
-		m.waits(now)
-		m.done(now.Add(time.Duration(held * float64(sampleEvery))))
-		ms += int64(speed * float64(sampleEvery.Milliseconds()))
-	}
+	_, ms := steady(m, at, from, d, sampleEvery, speed, held)
 	return ms
+}
+
+// steady feeds a meter for d from at: a Cluster every step, speed seconds
+// of media a second, each write waiting held of its step on the client. It
+// returns when it ended, and where in the media.
+func steady(m *meter, at time.Time, from int64, d, step time.Duration, speed, held float64) (time.Time, int64) {
+	ms := float64(from)
+	for t := time.Duration(0); t < d; t += step {
+		now := at.Add(t)
+		m.relayed(now, cluster(int64(ms)), 12*time.Second)
+		m.waits(now)
+		m.done(now.Add(time.Duration(held * float64(step))))
+		ms += speed * float64(step.Milliseconds())
+	}
+	return at.Add(d), int64(ms)
+}
+
+// TestTheWindowWithAClusterAFrame: a stream is judged over the last time
+// judged, however close its Clusters come: ffmpeg writes one a frame at
+// 1080p. Its samples stay a quarter of a second apart, and its newest
+// Cluster ends the span. One that ran at real time for five minutes and
+// then at half speed for one is behind; one that filled its player's
+// buffer at nine times real time and then ran at real time for two minutes
+// is judged at real time.
+func TestTheWindowWithAClusterAFrame(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	for _, step := range []time.Duration{40 * time.Millisecond, 100 * time.Millisecond, 240 * time.Millisecond,
+		sampleEvery, time.Second} {
+		var m meter
+		m.relayed(t0, streamHead(), 12*time.Second)
+		at, ms := steady(&m, t0, 0, 5*time.Minute, step, 1, 0.9)
+		at, _ = steady(&m, at, ms, time.Minute, step, 0.5, 0)
+		// A Cluster a second apart is judged up to its last: 9 of the 10
+		// seconds moved at half speed.
+		if p := m.pace(at, DefaultJudging); !p.Judged || p.Speed < 0.44 || p.Speed > 0.52 || p.Held > 0.01 || !p.Behind {
+			t.Errorf("a Cluster every %v, five minutes at real time then one at half speed: %+v", step, p)
+		}
+		if n := len(m.samples); n > int(12*time.Second/sampleEvery)+2 {
+			t.Errorf("a Cluster every %v: %d samples kept", step, n)
+		}
+
+		var f meter
+		f.relayed(t0, streamHead(), 12*time.Second)
+		at, ms = steady(&f, t0, 0, 10*time.Second, step, 9, 0)
+		at, _ = steady(&f, at, ms, 2*time.Minute, step, 1, 0.95)
+		if p := f.pace(at, DefaultJudging); !p.Judged || p.Speed < 0.89 || p.Speed > 1.01 || p.Held < 0.85 || p.Behind {
+			t.Errorf("a Cluster every %v, ten seconds at nine times real time then two minutes at real time: %+v", step, p)
+		}
+	}
+}
+
+// TestAStreamThatFellBehindAfterAGoodStart: a stream that filled its
+// player's buffer for a minute at three times real time, and has since run
+// for a minute at 0.8, read as it comes, is behind, with a Cluster a frame
+// or one a quarter of a second: the next transcode is refused for it.
+func TestAStreamThatFellBehindAfterAGoodStart(t *testing.T) {
+	for _, step := range []time.Duration{40 * time.Millisecond, sampleEvery} {
+		clk := &clock{now: time.Unix(1_800_000_000, 0)}
+		tr := NewTranscoder(TranscoderConfig{FFmpeg: "ffmpeg", Machine: plenty()}, softwareOnly)
+		tr.now = clk.Now
+		t0 := clk.Now()
+		a := tr.stand(t0)
+		at, ms := steady(&a.meter, t0, 0, time.Minute, step, 3, 0)
+		at, _ = steady(&a.meter, at, ms, time.Minute, step, 0.8, 0)
+		clk.advance(at.Sub(t0))
+		p := a.Pace()
+		if why, _ := busy(t, tr, false); why != FullBehind || !p.Behind || p.Speed > 0.85 {
+			t.Errorf("a Cluster every %v: %+v, and the next transcode: %q", step, p, why)
+		}
+	}
 }
 
 // TestPace: a stream is judged once it has streamed for the time judged.
