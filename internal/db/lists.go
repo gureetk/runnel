@@ -54,10 +54,12 @@ func (q ListQuery) sortExpr() (expr string, nullable bool) {
 }
 
 // playedSQL is true for a film or a home video the user played, or a series with no
-// episode outside the specials that the user has not played.
+// episode that the user has not played, outside the specials and without
+// those that have no number (D51), as a series' unplayed count has it.
 const playedSQL = `((i.type IN ('movie', 'video') AND EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = i.id AND s.played = 1))
 	OR (i.type = 'series' AND NOT EXISTS (SELECT 1 FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0
-	    AND e.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1))))`
+	    AND e.episode_number IS NOT NULL AND e.gone_since IS NULL
+	    AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1))))`
 
 // from is the FROM and WHERE of the query, without paging. An item that
 // is gone is in no list (D59).
@@ -346,23 +348,29 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 		  WHERE s.user_id = ?1 AND s.played = 0 AND s.position_ms > 0 AND (?2 = 0 OR e.library_id = ?2) AND e.gone_since IS NULL
 		  ORDER BY s.last_played_at DESC, s.item_id DESC LIMIT ?3)
 		SELECT `+cardColumns+` FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
+	// Next up: for each series, the first episode that is not played after
+	// the one played most recently, specials and episodes without a number
+	// being neither where it counts from nor what it offers. A series whose
+	// next episode is started has no entry: Continue watching has it.
 	h.NextUp = read(`WITH last_played AS (
 		  SELECT e.series_id, e.season_number AS s, e.episode_number AS n, us.last_played_at AS t,
 		         ROW_NUMBER() OVER (PARTITION BY e.series_id
 		                            ORDER BY us.last_played_at DESC, e.season_number DESC, e.episode_number DESC) AS r
 		  FROM user_state us JOIN items e ON e.id = us.item_id
-		  WHERE us.user_id = ?1 AND us.played = 1 AND e.type = 'episode' AND e.episode_number IS NOT NULL
+		  WHERE us.user_id = ?1 AND us.played = 1 AND e.type = 'episode' AND e.season_number > 0 AND e.episode_number IS NOT NULL
 		    AND (?2 = 0 OR e.library_id = ?2) AND e.gone_since IS NULL)
 		, nx(id, t) AS (
 		  SELECT (SELECT c.id FROM items c
 		          WHERE c.series_id = lp.series_id AND c.type = 'episode' AND c.season_number > 0 AND c.gone_since IS NULL
 		            AND c.episode_number IS NOT NULL AND (c.season_number, c.episode_number) > (lp.s, lp.n)
-		            AND NOT EXISTS (SELECT 1 FROM user_state u
-		                            WHERE u.user_id = ?1 AND u.item_id = c.id AND (u.played = 1 OR u.position_ms > 0))
+		            AND NOT EXISTS (SELECT 1 FROM user_state u WHERE u.user_id = ?1 AND u.item_id = c.id AND u.played = 1)
 		          ORDER BY c.season_number, c.episode_number, COALESCE(c.absolute_number, 0), c.id
 		          LIMIT 1), lp.t
 		  FROM last_played lp WHERE lp.r = 1),
-		top(id, t) AS (SELECT id, t FROM nx WHERE id IS NOT NULL ORDER BY t DESC, id DESC LIMIT ?3)
+		top(id, t) AS (
+		  SELECT id, t FROM nx
+		  WHERE id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_state u WHERE u.user_id = ?1 AND u.item_id = nx.id AND u.position_ms > 0)
+		  ORDER BY t DESC, id DESC LIMIT ?3)
 		SELECT `+cardColumns+` FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
 	if err == nil {
 		var rows *sql.Rows

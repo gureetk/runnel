@@ -427,9 +427,10 @@ func (t *Tx) typesOf(ctx context.Context, ids []int64) (map[int64]string, error)
 }
 
 // Unplayed counts the episodes that a user has not played: for each
-// series of series, those outside the specials, and for each season of
-// seasons, all of its own (docs/04-api.md, section 2.1). An id that is
-// missing from the map has none.
+// series of series, those outside the specials and with a number, which
+// are the ones Next up goes through (D51), and for each season of seasons,
+// all of its own (docs/04-api.md, section 2.1). An id that is missing from
+// the map has none.
 func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64) (map[int64]int, error) {
 	out := map[int64]int{}
 	for _, q := range []struct {
@@ -438,7 +439,7 @@ func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64
 	}{
 		{series, `SELECT e.series_id, count(*) FROM items e
 			WHERE e.series_id IN (SELECT value FROM json_each(?)) AND e.type = 'episode' AND e.season_number > 0
-			  AND e.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
+			  AND e.episode_number IS NOT NULL AND e.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
 			GROUP BY e.series_id`},
 		{seasons, `SELECT e.parent_id, count(*) FROM items e
 			WHERE e.parent_id IN (SELECT value FROM json_each(?)) AND e.type = 'episode'
@@ -460,8 +461,9 @@ func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64
 }
 
 // UnplayedByLibrary counts, for each library, the films and home videos
-// a user has not played and the series with an episode the user has not played outside
-// the specials (docs/04-api.md, section 4.1).
+// a user has not played and the series with an episode the user has not
+// played, outside the specials and with a number (docs/04-api.md, section
+// 4.1).
 func (d *DB) UnplayedByLibrary(ctx context.Context, userID int64) (map[int64]int, error) {
 	out := map[int64]int{}
 	err := d.countInto(ctx, out, `SELECT i.library_id, count(*) FROM items i
@@ -469,7 +471,7 @@ func (d *DB) UnplayedByLibrary(ctx context.Context, userID int64) (map[int64]int
 		       AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ?1 AND s.item_id = i.id AND s.played = 1))
 		   OR (i.type = 'series'
 		       AND EXISTS (SELECT 1 FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0
-		                   AND e.gone_since IS NULL
+		                   AND e.episode_number IS NOT NULL AND e.gone_since IS NULL
 		                   AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ?1 AND s.item_id = e.id AND s.played = 1))))
 		GROUP BY i.library_id`, userID)
 	if err != nil {
@@ -508,8 +510,9 @@ type Resume struct {
 // ResumeOf finds where a user's Play on a series starts: the episode in
 // progress, the one played last if several are; else the first episode
 // after the one played most recently that is neither played nor started,
-// specials skipped, as Next up finds it (docs/03-data-model.md, section
-// 6); else the first episode. False when the series has no episode.
+// as Next up finds it, with specials and episodes without a number being
+// neither where it counts from nor what it offers (docs/03-data-model.md,
+// section 6); else the first episode. False when the series has no episode.
 func (d *DB) ResumeOf(ctx context.Context, userID, seriesID int64) (Resume, bool, error) {
 	var r Resume
 	for _, q := range []struct {
@@ -521,8 +524,8 @@ func (d *DB) ResumeOf(ctx context.Context, userID, seriesID int64) (Resume, bool
 			ORDER BY s.last_played_at DESC, e.season_number DESC, ` + episodePlace("e") + ` DESC LIMIT 1`, true},
 		{`WITH last(s, n) AS (
 			  SELECT e.season_number, e.episode_number FROM user_state us JOIN items e ON e.id = us.item_id
-			  WHERE us.user_id = ?1 AND e.series_id = ?2 AND e.type = 'episode' AND us.played = 1 AND e.episode_number IS NOT NULL
-			    AND e.gone_since IS NULL
+			  WHERE us.user_id = ?1 AND e.series_id = ?2 AND e.type = 'episode' AND us.played = 1
+			    AND e.season_number > 0 AND e.episode_number IS NOT NULL AND e.gone_since IS NULL
 			  ORDER BY us.last_played_at DESC, e.season_number DESC, e.episode_number DESC LIMIT 1)
 			SELECT c.id, c.season_number, c.episode_number, 0 FROM items c
 			WHERE c.series_id = ?2 AND c.type = 'episode' AND c.season_number > 0 AND c.episode_number IS NOT NULL

@@ -111,7 +111,7 @@ A film's card, to show the fields an episode does not have:
 | `collection_id` | Films only: the collection the film belongs to, when the library shows one (2.3). |
 | `images` | By kind: `poster`, `backdrop`, `thumb`, `logo`. Each has a `key`, the widths stored, the aspect ratio and a placeholder colour. The URL is `/img/{key}/{w}`. A kind that is missing is absent. |
 | `state` | The signed-in user's, on films, episodes and home videos, also before they are played: `position_ms` 0, `played` false, `play_count` 0, `last_played_at` null. `position_ms` is from the start of the item, across its parts (7.6). Absent on seasons and collections. On a series it is replaced by `counts`. |
-| `counts` | Series and seasons: `{"episodes": 24, "unplayed": 20, "seasons": 2}`. Collections: `{"films": 2}`. A series counts its episodes and seasons without the specials. The specials' season counts its own episodes. `unplayed` is the signed-in user's: the episodes counted that are not played. |
+| `counts` | Series and seasons: `{"episodes": 24, "unplayed": 20, "seasons": 2}`. Collections: `{"films": 2}`. A series counts its episodes and seasons without the specials. The specials' season counts its own episodes. `unplayed` is the signed-in user's: on a series, the episodes counted that are not played and have a number (D51), which are the ones Next up goes through, so a series whose numbered episodes are all played has none; on a season, all of its own episodes that are not played. |
 | `listed_at` | Films, series and home videos: when the signed-in user put the item on My list (4.7). Absent when it is not on it. |
 | `seq` | The change sequence at which this card last changed. |
 
@@ -232,7 +232,7 @@ A series detail has `counts`, `seasons` and `credits` in place of `files`, `prev
 }
 ```
 
-`resume` is what a Play button on the series should start: the episode in progress, the one played last if several are; else the next unplayed one, as Next up finds it (`03-data-model.md`, section 6): the first episode after the one played most recently that is neither played nor started, specials skipped; else the first episode. Its `position_ms` is 0 unless it is in progress. The counts of the series and of each season carry the user's `unplayed`. An episode without a number is stepped over here, as by Next up, unless it is the one in progress (D51); `resume.episode` is null for one.
+`resume` is what a Play button on the series should start: the episode in progress, the one played last if several are; else the next unplayed one, as Next up finds it (`03-data-model.md`, section 6): the first episode after the one played most recently that is neither played nor started, with specials and episodes without a number being neither where it counts from nor what it offers; else the first episode. Its `position_ms` is 0 unless it is in progress. The counts of the series and of each season carry the user's `unplayed`. An episode without a number is stepped over here, as by Next up, unless it is the one in progress (D51); `resume.episode` is null for one.
 
 A series is one page in every client (D30). Its seasons are in this response, and the episodes of a season are `GET /items?parent={season id}`.
 
@@ -466,7 +466,7 @@ Proposed (P6). Not researched yet, and not final.
 - `kind` is `movies`, `shows`, `mixed` (`06-library-and-metadata.md`, section 4.10) or `videos`, home videos (4.11 there).
 - `new_on_home` is false when an admin keeps the library's new items off Home's Recently added (D56; 4.2).
 - `items` counts films, series and home videos, not episodes.
-- `unplayed` is the signed-in user's: films and home videos not played, or series with an episode not played outside the specials.
+- `unplayed` is the signed-in user's: films and home videos not played, or series with an episode not played outside the specials, not counting episodes without a number (D51).
 - `roots` are the library's folders. `available` is false while a folder is away, for example a disk that is not mounted. Every item built from that folder (`root_id` on its card) is then unavailable, whatever its own `available` says. Paths are not shown here: they are for admins (8.2).
 
 ### 4.2 `GET /home`
@@ -483,7 +483,7 @@ The first screen in one response. Parameters: `limit` (each row, default 20, at 
 ```
 
 - `continue`: started and not finished, most recent first.
-- `next_up`: for each series, the first unplayed and unstarted episode after the one played most recently, as `03-data-model.md`, section 6, finds it. The series played most recently comes first. Episodes without a number (D51) are neither where it counts from nor what it offers.
+- `next_up`: for each series, the first episode that is not played after the one played most recently, as `03-data-model.md`, section 6, finds it. The series played most recently comes first. A series whose next episode is started has no entry: that episode is in `continue`. Specials and episodes without a number (D51) are neither where it counts from nor what it offers, so a special watched last does not move the entry back.
 - `recent`: what was added in the 30 days before the start of today (P7), newest first. Films and home videos are as they are. Episodes are folded into their series, which is placed at the time of its newest episode, and `new_episodes` counts the episodes added in those days. Nothing in that time leaves the row empty. Asked for every library, it leaves out the libraries whose `new_on_home` is false (4.1); asked for one of them with `library`, it keeps it (D56). A client that draws Home from its own copy (section 5) does the same.
 - `list`: My list, newest first (4.7).
 - `library` keeps every row to one library. `404` for a library that does not exist.
@@ -505,7 +505,7 @@ The cards are shortened here. They are whole cards, so `recent` carries the `ove
 | `collection` | A collection's id: its films. It needs no `library`, and `type` can only be `movie`. `404` for an id that is not a collection's. |
 | `folder` | In a home-videos library only: the videos directly in one folder below the library's folders, such as `2019/Summer`; empty for those at the top. A slash at either end is ignored. Folders of the same path in two of the library's folders are one. `400` with another kind of library or another `type`. |
 | `person` | A person's id: the films and series that credit them, newest first unless `sort` says otherwise. Each card gains `credit`, the credit of theirs the title shows first, such as `{"kind": "cast", "role": "Edda", "episodes": 12}`; `episodes` only on a series. It needs no `library`. `404` for an id that is not a person's. |
-| `played` | `0` or `1`. For series, `0` means some episode outside the specials is unplayed. |
+| `played` | `0` or `1`. For series, `0` means some episode outside the specials, and with a number (D51), is unplayed. |
 | `sort` | `title` (default), `added`, `date`, `rating`. Episodes default to season and episode order. With `list` there is also `listed`, its default. With `collection` and `person` the default is `date`. A series was `added` when its newest episode was. `date` is the release date, or the year where that is not known. Items without a date or a rating come last, in either order. Items that sort the same go by title. |
 | `order` | `asc` or `desc`. Defaults to `asc` for `title` and `desc` for the others, except with `collection`, where `date` runs `asc`. |
 | `limit` | 1 to 1000, default 100. |
@@ -598,7 +598,7 @@ Rules on the server side:
 - Everything returned has a `seq` above `since` and at or below `upto`, but for the parents below. A page ends at a sequence boundary, so the rows of one sequence value are never split across two pages. One value is on at most 500 rows (`03-data-model.md`, section 5), so a page holds at most `limit` rows, or 500 when `limit` is lower, besides those parents. Rows that only another user sees do not count. A transaction that changes more than 500 rows, such as the first build of a large library, takes several values, and its changes can arrive over several pages.
 - A parent comes before its children, so a page applied on its own never leaves an episode without its season. In `items`, films, series and collections come first, then seasons, then episodes. A season or a series whose own `seq` is above `upto`, because a later change counted a new episode, comes with its episodes and seasons on the page, and again at its own value.
 - The page is read in one read transaction and written as it is read.
-- `items` are cards without the parts that belong to a user: no `state`, no `listed_at`, and `counts` without `unplayed`. Those arrive in `state` and `list`, for the signed-in user only. A client counts unplayed episodes from its own copy.
+- `items` are cards without the parts that belong to a user: no `state`, no `listed_at`, and `counts` without `unplayed`. Those arrive in `state` and `list`, for the signed-in user only. A client counts unplayed episodes from its own copy, by the rule of `counts` (2.1).
 - A new episode also returns its season and series, because their counts changed.
 - A `list` row with `listed_at` null was taken off the list. A `prefs` row with `sub_mode` null was reset (7.8).
 - Collections arrive in `items` like any item. One leaves through `deleted` when its library no longer holds two of its films.
