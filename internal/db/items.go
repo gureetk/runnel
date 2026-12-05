@@ -22,17 +22,23 @@ type LibraryFile struct {
 	// container's creation_time in ms or 0, the file's modification time,
 	// and its duration in ms or 0, until it is probed.
 	CreatedAt, MtimeNS, DurationMS int64
+	// MissingSince is when a file that is not there now went missing, in
+	// ms, and 0 for one that is there. A missing file plays its item until
+	// its row goes, and counts for less when grouping folders are read
+	// (docs/06-library-and-metadata.md, section 4.9).
+	MissingSince int64
 }
 
 // libraryFileColumns are what LibraryFile is read from, for the alias f.
-const libraryFileColumns = `f.id, f.root_id, f.rel_path, COALESCE(f.created_at, 0), f.mtime_ns, COALESCE(f.duration_ms, 0)`
+const libraryFileColumns = `f.id, f.root_id, f.rel_path, COALESCE(f.created_at, 0), f.mtime_ns, COALESCE(f.duration_ms, 0),
+	COALESCE(f.missing_since, 0)`
 
 func scanLibraryFiles(rows *sql.Rows) ([]LibraryFile, error) {
 	defer rows.Close()
 	var out []LibraryFile
 	for rows.Next() {
 		var f LibraryFile
-		if err := rows.Scan(&f.ID, &f.RootID, &f.RelPath, &f.CreatedAt, &f.MtimeNS, &f.DurationMS); err != nil {
+		if err := rows.Scan(&f.ID, &f.RootID, &f.RelPath, &f.CreatedAt, &f.MtimeNS, &f.DurationMS, &f.MissingSince); err != nil {
 			return nil, fmt.Errorf("db: read files: %w", err)
 		}
 		out = append(out, f)
@@ -76,6 +82,9 @@ type DesiredFilm struct {
 	// carry (docs/06-library-and-metadata.md, section 4.5).
 	IDs   map[string]string
 	Files []DesiredFile
+	// Stray is a title whose folder, in a grouping folder, fits none of
+	// its rules (D59): it is a title of its own, on the review list.
+	Stray bool
 }
 
 // DesiredSeries is a series item and its episodes, as its files say. Its
@@ -93,6 +102,7 @@ type DesiredSeries struct {
 	// IDs are the providers' ids that its folder's name carries.
 	IDs      map[string]string
 	Episodes []DesiredEpisode
+	Stray    bool // as a film's
 }
 
 // DesiredEpisode is one episode of a series.
@@ -115,8 +125,12 @@ type DesiredEpisode struct {
 	Files      []DesiredFile
 }
 
-// BuildResult counts what a build changed.
-type BuildResult struct{ Added, Changed, Removed int }
+// BuildResult counts what a build changed: the items it made, or took
+// back from those that were gone (Added), those it wrote (Changed), and
+// those it marked gone (Removed). Held is how many items it would have
+// made go below the top folders it held, where it wrote nothing; the
+// other three count what it built of the rest.
+type BuildResult struct{ Added, Changed, Removed, Held int }
 
 type link struct {
 	label string
@@ -144,7 +158,28 @@ type existing struct {
 	runtime              int64          // a home video's runtime_ms
 	links                map[int64]link // file id -> how it plays the item
 	lowest               int64          // the lowest file id the item plays; for a series, of its episodes
-	matched              bool           // a desired item has it, or it was removed
+	matched              bool           // a desired item has it
+	collection           int64          // a film's collection, which counts it, or 0
+	stray                bool           // its folder fits no rule of its grouping folder
+	// gone is an item that an earlier build marked gone, at goneSince: no
+	// file made it. It plays no file; held are the files it played when
+	// it went, and lowest the lowest of them. A build that makes it again
+	// takes it back (back).
+	gone      bool
+	goneSince int64
+	held      map[int64]bool
+	back      bool
+	// went is an item that this build marked gone.
+	went bool
+}
+
+// live reports whether the item is there once this build has run.
+func (e *existing) live() bool { return !e.went && (!e.gone || e.back) }
+
+// later reports whether a gone item went after another, the higher id
+// breaking a tie: of two that could come back, the later is taken.
+func (e *existing) later(o *existing) bool {
+	return e.goneSince > o.goneSince || (e.goneSince == o.goneSince && e.id > o.id)
 }
 
 // fields are what building sets on an item.
@@ -164,12 +199,13 @@ type fields struct {
 	runtime              int64
 	addedAt              int64
 	links                map[int64]link
+	stray                bool // a film or a series whose folder fits no rule of its grouping folder
 }
 
 // BuildItems makes the items of a library what its files say: films;
 // series with their seasons and episodes; versions and parts. It adds,
-// changes and deletes items in one transaction, and changes nothing when
-// nothing differs, so that a second run takes no sequence value
+// changes and marks items gone in one transaction, and changes nothing
+// when nothing differs, so that a second run takes no sequence value
 // (docs/06-library-and-metadata.md, section 5). sortTitle makes an item's
 // sort_title from its title.
 //
@@ -179,6 +215,15 @@ type fields struct {
 // Where a key is new, the item that played the files follows them, so that
 // a renamed folder, a renamed file, a corrected parser or a change of
 // numbering keeps the ids that watch state hangs on.
+//
+// It never deletes an item (D59). One that no file makes any more is
+// marked gone: it keeps its row and what hangs on it, and a later build
+// that makes its key again, or an item of the files it played, takes it
+// back with its id. A build that would make many items go at once while
+// their files are still known (HoldAbove, HoldTitles) writes nothing
+// below the top folders where they would go, and is held there on its
+// library for an admin (BuildResult.Held). The rest of what it read is
+// built.
 func (d *DB) BuildItems(ctx context.Context, libraryID int64, films []DesiredFilm, series []DesiredSeries, sortTitle func(string) string, now int64) (BuildResult, error) {
 	return d.BuildItemsIn(ctx, libraryID, nil, films, series, sortTitle, now)
 }
@@ -190,9 +235,32 @@ func (d *DB) BuildItems(ctx context.Context, libraryID int64, films []DesiredFil
 // that the scope's files make; an item in the scope that none of them is
 // goes. A nil scope is the whole library.
 func (d *DB) BuildItemsIn(ctx context.Context, libraryID int64, scope Scope, films []DesiredFilm, series []DesiredSeries, sortTitle func(string) string, now int64) (BuildResult, error) {
+	return d.BuildItemsWith(ctx, libraryID, BuildOptions{Scope: scope}, films, series, sortTitle, now)
+}
+
+// BuildOptions say what a build reads, and whether it may be held.
+type BuildOptions struct {
+	// Scope is the part of the library the build reads; nil is all of it.
+	Scope Scope
+	// Allow lets through what an admin read on a held build and asked
+	// for (docs/04-api.md, section 8.2): below each of its folders, as
+	// many items may go as it says. A folder where more would go by now
+	// is held all the same, and so is any other.
+	Allow Allowed
+}
+
+// BuildItemsWith builds as BuildItemsIn does, with the options given.
+func (d *DB) BuildItemsWith(ctx context.Context, libraryID int64, o BuildOptions, films []DesiredFilm, series []DesiredSeries, sortTitle func(string) string, now int64) (BuildResult, error) {
 	var res BuildResult
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		b := builder{ctx: ctx, tx: tx, lib: libraryID, scope: scope, sortTitle: sortTitle, now: now, res: &res}
+		res = BuildResult{}
+		b := builder{ctx: ctx, tx: tx, lib: libraryID, scope: o.Scope, sortTitle: sortTitle, now: now, res: &res}
+		for _, f := range o.Allow {
+			if b.allow == nil {
+				b.allow = map[topFolder]int{}
+			}
+			b.allow[topFolder{f.Root, f.Top}] = f.Removes
+		}
 		if err := b.load(); err != nil {
 			return err
 		}
@@ -205,24 +273,35 @@ func (d *DB) BuildItemsIn(ctx context.Context, libraryID int64, scope Scope, fil
 }
 
 type builder struct {
-	ctx       context.Context
-	tx        *Tx
-	lib       int64
-	scope     Scope // nil: the whole library
+	ctx   context.Context
+	tx    *Tx
+	lib   int64
+	scope Scope // nil: the whole library
+	// without are the top folders the build leaves out though the scope
+	// holds them: those an earlier pass of this build held, with the
+	// folders that share a file with them. nil: none.
+	without   Scope
+	allow     map[topFolder]int // how many items an admin lets go below a top folder
 	sortTitle func(string) string
 	now       int64
 	res       *BuildResult
 
-	items     map[int64]*existing
-	byKey     map[string]*existing           // "movie|root|key", "series|root|key"
-	seasons   map[int64]map[int]*existing    // series id -> season number
-	episodes  map[int64]map[string]*existing // series id -> episode key
-	itemOf    map[int64]int64                // file id -> the item that plays it now
-	firstSeen map[int64]int64                // file id -> first_seen_at
-	written   map[int64]bool                 // items stamped in this build
-	touched   map[int64]bool                 // seasons and series whose episodes changed
-	overrides map[string]Override            // "root|key" -> the manual match kept for that folder; nil until read
-	profile   string                         // the library's profile; "" until read
+	items    map[int64]*existing
+	byKey    map[string]*existing           // "movie|root|key", "series|root|key"
+	seasons  map[int64]map[int]*existing    // series id -> season number
+	episodes map[int64]map[string]*existing // series id -> episode key
+	itemOf   map[int64]int64                // file id -> the item that plays it now
+	// The items that are gone, by what could bring each back: its key,
+	// or the files it played when it went.
+	goneByKey    map[string]*existing
+	goneSeasons  map[int64]map[int]*existing
+	goneEpisodes map[int64]map[string]*existing
+	heldBy       map[int64][]*existing // file id -> the gone items that played it
+	firstSeen    map[int64]int64       // file id -> first_seen_at
+	written      map[int64]bool        // items stamped in this build
+	touched      map[int64]bool        // seasons and series whose episodes changed
+	overrides    map[string]Override   // "root|key" -> the manual match kept for that folder; nil until read
+	profile      string                // the library's profile; "" until read
 }
 
 func keyOf(typ string, root int64, key string) string {
@@ -263,23 +342,36 @@ func (b *builder) load() error {
 	b.seasons = map[int64]map[int]*existing{}
 	b.episodes = map[int64]map[string]*existing{}
 	b.itemOf = map[int64]int64{}
+	b.goneByKey = map[string]*existing{}
+	b.goneSeasons = map[int64]map[int]*existing{}
+	b.goneEpisodes = map[int64]map[string]*existing{}
+	b.heldBy = map[int64][]*existing{}
 	b.firstSeen = map[int64]int64{}
 	b.written = map[int64]bool{}
 	b.touched = map[int64]bool{}
 
 	// A film or a series is in the scope by its folder, a season or an
-	// episode by its series'.
+	// episode by its series'. The items that are gone are read with the
+	// others: a build can take them back.
 	query := `SELECT i.id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
 		   i.episode_number_end, i.absolute_number, i.numbering, i.title, i.sort_title, i.year, i.added_at, i.episode_order,
-		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, ''), COALESCE(i.release_date, ''), COALESCE(i.runtime_ms, 0)
+		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, ''), COALESCE(i.release_date, ''), COALESCE(i.runtime_ms, 0),
+		   i.gone_since, COALESCE(i.collection_id, 0), COALESCE(i.stray, 0)
 		 FROM items i`
 	args := []any{b.lib}
 	where := ` WHERE i.library_id = ? AND i.type IN ('movie', 'series', 'season', 'episode', 'video')`
-	if b.scope != nil {
-		cond, more := b.scope.where("o.root_id", "o.path_key")
+	if b.partial() {
+		// An item that is gone is read too when a file it played is in the
+		// scope, wherever its own folder was, with its series, seasons and
+		// episodes that are gone: the build takes back the same items that
+		// a build of the whole library would.
+		cond, more := b.where("o.root_id", "o.path_key")
+		played, files := b.where("f.root_id", "f.rel_path")
 		query += ` JOIN items o ON o.id = COALESCE(i.series_id, i.id)`
-		where += ` AND ` + cond
-		args = append(args, more...)
+		where += ` AND (` + cond + ` OR (i.gone_since IS NOT NULL AND o.id IN (
+			SELECT COALESCE(x.series_id, x.id) FROM gone_files g JOIN items x ON x.id = g.item_id JOIN files f ON f.id = g.file_id
+			WHERE ` + played + `)))`
+		args = append(append(args, more...), files...)
 	}
 	rows, err := b.tx.tx.QueryContext(b.ctx, query+where, args...)
 	if err != nil {
@@ -287,11 +379,12 @@ func (b *builder) load() error {
 	}
 	for rows.Next() {
 		e := existing{links: map[int64]link{}}
-		var root, parent, series, season, episode, end, absolute, year sql.NullInt64
+		var root, parent, series, season, episode, end, absolute, year, gone sql.NullInt64
 		var key, numbering sql.NullString
 		var order sql.NullFloat64
 		if err := rows.Scan(&e.id, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
-			&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime); err != nil {
+			&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime, &gone,
+			&e.collection, &e.stray); err != nil {
 			rows.Close()
 			return err
 		}
@@ -299,6 +392,9 @@ func (b *builder) load() error {
 		e.season, e.episode, e.end, e.absolute = int(season.Int64), int(episode.Int64), int(end.Int64), int(absolute.Int64)
 		e.numbering, e.year = numbering.String, int(year.Int64)
 		e.unnumbered, e.order = e.typ == "episode" && !episode.Valid, order.Float64
+		if e.gone, e.goneSince = gone.Valid, gone.Int64; e.gone {
+			e.held = map[int64]bool{}
+		}
 		b.items[e.id] = &e
 	}
 	rows.Close()
@@ -308,22 +404,37 @@ func (b *builder) load() error {
 	for _, e := range b.items {
 		switch e.typ {
 		case "movie", "series", "video":
-			b.byKey[keyOf(e.typ, e.rootID, e.key)] = e
-		case "season":
-			if b.seasons[e.seriesID] == nil {
-				b.seasons[e.seriesID] = map[int]*existing{}
+			k := keyOf(e.typ, e.rootID, e.key)
+			if !e.gone {
+				b.byKey[k] = e
+			} else if o := b.goneByKey[k]; o == nil || e.later(o) {
+				b.goneByKey[k] = e
 			}
-			b.seasons[e.seriesID][e.season] = e
+		case "season":
+			seasons := b.seasons
+			if e.gone {
+				seasons = b.goneSeasons
+			}
+			if seasons[e.seriesID] == nil {
+				seasons[e.seriesID] = map[int]*existing{}
+			}
+			if o := seasons[e.seriesID][e.season]; o == nil || (e.gone && e.later(o)) {
+				seasons[e.seriesID][e.season] = e
+			}
 		}
 	}
 
+	// The files each item plays, and for an item that is gone, those it
+	// played when it went.
+	ids, err := json.Marshal(slices.Sorted(maps.Keys(b.items)))
+	if err != nil {
+		return err
+	}
 	linkQuery, linkArgs := `SELECT l.item_id, l.file_id, l.label, l.part FROM item_files l JOIN items i ON i.id = l.item_id WHERE i.library_id = ?`, []any{b.lib}
-	if b.scope != nil {
-		ids, err := json.Marshal(slices.Sorted(maps.Keys(b.items)))
-		if err != nil {
-			return err
-		}
+	heldQuery := `SELECT g.item_id, g.file_id FROM gone_files g JOIN items i ON i.id = g.item_id WHERE i.library_id = ?`
+	if b.partial() {
 		linkQuery, linkArgs = `SELECT item_id, file_id, label, part FROM item_files WHERE item_id IN (SELECT value FROM json_each(?))`, []any{string(ids)}
+		heldQuery = `SELECT item_id, file_id FROM gone_files WHERE item_id IN (SELECT value FROM json_each(?))`
 	}
 	links, err := b.tx.tx.QueryContext(b.ctx, linkQuery, linkArgs...)
 	if err != nil {
@@ -337,7 +448,7 @@ func (b *builder) load() error {
 			links.Close()
 			return err
 		}
-		if e := b.items[item]; e != nil {
+		if e := b.items[item]; e != nil && !e.gone {
 			e.links[file] = link{label.String, part}
 			b.itemOf[file] = item
 			if e.lowest == 0 || file < e.lowest {
@@ -349,23 +460,55 @@ func (b *builder) load() error {
 	if err := links.Err(); err != nil {
 		return err
 	}
+	held, err := b.tx.tx.QueryContext(b.ctx, heldQuery+` ORDER BY 1, 2`, linkArgs...)
+	if err != nil {
+		return err
+	}
+	for held.Next() {
+		var item, file int64
+		if err := held.Scan(&item, &file); err != nil {
+			held.Close()
+			return err
+		}
+		if e := b.items[item]; e != nil && e.gone {
+			e.held[file] = true
+			b.heldBy[file] = append(b.heldBy[file], e)
+			if e.lowest == 0 || file < e.lowest {
+				e.lowest = file
+			}
+		}
+	}
+	held.Close()
+	if err := held.Err(); err != nil {
+		return err
+	}
 	for _, e := range b.items {
-		if s := b.items[e.seriesID]; e.typ == "episode" && s != nil && e.lowest != 0 && (s.lowest == 0 || e.lowest < s.lowest) {
+		if e.typ != "episode" {
+			continue
+		}
+		// A series' lowest file is that of its episodes: of those that are
+		// there for one that is there, of those that went for one that is
+		// gone.
+		if s := b.items[e.seriesID]; s != nil && s.gone == e.gone && e.lowest != 0 && (s.lowest == 0 || e.lowest < s.lowest) {
 			s.lowest = e.lowest
 		}
 		// Episodes are keyed once their files are known: one without a
 		// number by its file.
-		if e.typ == "episode" {
-			if b.episodes[e.seriesID] == nil {
-				b.episodes[e.seriesID] = map[string]*existing{}
-			}
-			b.episodes[e.seriesID][keyOfExisting(e)] = e
+		episodes := b.episodes
+		if e.gone {
+			episodes = b.goneEpisodes
+		}
+		if episodes[e.seriesID] == nil {
+			episodes[e.seriesID] = map[string]*existing{}
+		}
+		if o := episodes[e.seriesID][keyOfExisting(e)]; o == nil || (e.gone && e.later(o)) {
+			episodes[e.seriesID][keyOfExisting(e)] = e
 		}
 	}
 
 	seenQuery, seenArgs := `SELECT f.id, f.first_seen_at FROM files f JOIN roots r ON r.id = f.root_id WHERE r.library_id = ?`, []any{b.lib}
-	if b.scope != nil {
-		cond, more := b.scope.where("f.root_id", "f.rel_path")
+	if b.partial() {
+		cond, more := b.where("f.root_id", "f.rel_path")
 		seenQuery += ` AND ` + cond
 		seenArgs = append(seenArgs, more...)
 	}
@@ -434,6 +577,65 @@ func (b *builder) successor(typ string, files []int64, free func(*existing) bool
 	return nil
 }
 
+// returning finds the item of type typ that is gone, and that played
+// the files when it went: a build in which they make an item again takes
+// it back. As an item follows its files, where they now make several
+// items it goes with the one that holds the lowest of them; of several
+// that played one file, the one that went last is taken.
+func (b *builder) returning(typ string, files []int64) *existing {
+	have := map[int64]bool{}
+	for _, f := range files {
+		have[f] = true
+	}
+	for _, f := range files {
+		var best *existing
+		for _, e := range b.heldBy[f] {
+			if typ == "series" && e.typ == "episode" {
+				e = b.items[e.seriesID]
+			}
+			if e == nil || !e.gone || e.typ != typ || e.matched || (e.lowest != 0 && !have[e.lowest]) {
+				continue
+			}
+			if best == nil || e.later(best) {
+				best = e
+			}
+		}
+		if best != nil {
+			return best
+		}
+	}
+	return nil
+}
+
+// own finds the item that is gone, that had the key a title has now, and
+// that played one of the title's files when it went: the title's own
+// item, by its folder and by a file at once. It comes before an item that
+// is there and would follow the files (successor). When many titles were
+// read as one, the one item that was left played the files of them all;
+// read apart again, each title takes its own row back, and the item that
+// was left follows only the files that were its own before. is reports
+// whether a gone item, or for a series a gone episode's series, has the
+// title's key. Of several, the one that went last is taken.
+func (b *builder) own(files []int64, is func(*existing) bool) *existing {
+	var best *existing
+	for _, f := range files {
+		for _, e := range b.heldBy[f] {
+			if e.typ == "episode" {
+				if s := b.items[e.seriesID]; s != nil && s.gone && is(s) {
+					e = s
+				}
+			}
+			if !e.gone || e.matched || !is(e) {
+				continue
+			}
+			if best == nil || e.later(best) {
+				best = e
+			}
+		}
+	}
+	return best
+}
+
 func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 	// Each series' episodes take the numbers they are shown by, before
 	// they are keyed: a manual match's numbering and offsets, and a
@@ -446,17 +648,66 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 		}
 		unmapped[i] = n
 	}
+	return b.apply(films, series, unmapped)
+}
+
+// rest builds what this build read without the top folders it held, and
+// those that share a file with them: a build of its own, in the same
+// transaction, of the titles that lie in none of them. Their episodes
+// have their numbers already. Titles never reach past a top folder, so
+// what it makes is what the build would have made there with nothing
+// held.
+func (b *builder) rest(held Scope, films []DesiredFilm, series []DesiredSeries, unmapped []int) error {
+	out := b.entangled(held, films, series)
+	for root, tops := range b.without {
+		out.Add(root, tops...)
+	}
+	r := builder{ctx: b.ctx, tx: b.tx, lib: b.lib, scope: b.scope, without: out, allow: b.allow, sortTitle: b.sortTitle,
+		now: b.now, res: b.res, overrides: b.overrides, profile: b.profile}
+	if err := r.load(); err != nil {
+		return err
+	}
+	var restFilms []DesiredFilm
+	for _, f := range films {
+		if !out.Has(f.RootID, Top(f.Key)) {
+			restFilms = append(restFilms, f)
+		}
+	}
+	var restSeries []DesiredSeries
+	var restUnmapped []int
+	for i, s := range series {
+		if !out.Has(s.RootID, Top(s.Key)) {
+			restSeries, restUnmapped = append(restSeries, s), append(restUnmapped, unmapped[i])
+		}
+	}
+	return r.apply(restFilms, restSeries, restUnmapped)
+}
+
+// apply matches the desired items to those there are, and writes what
+// differs. unmapped is, for each series, what numbering it gave.
+func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []int) error {
 
 	// First match every desired item to the item it is, then write: an
-	// episode can follow its files to another series.
+	// episode can follow its files to another series. A desired item is,
+	// in this order: the item that has its key; the item that is gone,
+	// had its key and played one of its files, which is its own (own);
+	// the item that played its files and whose own key nothing wants,
+	// which follows them; the item that had its key and is gone; the
+	// item that played its files and is gone. But for a title's own, an
+	// item that is there comes before any that is gone, so that what a
+	// person watched last is what they find.
 	wantedFilm := map[string]bool{}
 	for _, f := range films {
 		wantedFilm[keyOf(f.typ(), f.RootID, f.Key)] = true
 	}
 	filmItems := make([]*existing, len(films))
 	for i, f := range films {
-		e := b.byKey[keyOf(f.typ(), f.RootID, f.Key)]
+		k := keyOf(f.typ(), f.RootID, f.Key)
+		e := b.byKey[k]
 		if e == nil || e.matched {
+			e = b.own(idsOf(f.Files), func(o *existing) bool { return o.typ == f.typ() && keyOf(o.typ, o.rootID, o.key) == k })
+		}
+		if e == nil {
 			e = b.successor(f.typ(), idsOf(f.Files), func(o *existing) bool { return !wantedFilm[keyOf(o.typ, o.rootID, o.key)] })
 		}
 		if e != nil {
@@ -464,26 +715,82 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 		}
 		filmItems[i] = e
 	}
+	for i, f := range films {
+		if e := b.goneByKey[keyOf(f.typ(), f.RootID, f.Key)]; filmItems[i] == nil && e != nil && !e.matched {
+			e.matched, filmItems[i] = true, e
+		}
+	}
+	for i, f := range films {
+		if filmItems[i] != nil {
+			continue
+		}
+		if e := b.returning(f.typ(), idsOf(f.Files)); e != nil {
+			e.matched, filmItems[i] = true, e
+		}
+	}
 
 	wantedSeries := map[string]bool{}
 	for _, s := range series {
 		wantedSeries[keyOf("series", s.RootID, s.Key)] = true
 	}
 	seriesItems := make([]*existing, len(series))
+	seriesFiles := make([][]int64, len(series))
 	for i, s := range series {
-		e := b.byKey[keyOf("series", s.RootID, s.Key)]
+		for _, ep := range s.Episodes {
+			seriesFiles[i] = append(seriesFiles[i], idsOf(ep.Files)...)
+		}
+		slices.Sort(seriesFiles[i])
+		k := keyOf("series", s.RootID, s.Key)
+		e := b.byKey[k]
 		if e == nil || e.matched {
-			var all []int64
-			for _, ep := range s.Episodes {
-				all = append(all, idsOf(ep.Files)...)
-			}
-			slices.Sort(all)
-			e = b.successor("series", all, func(o *existing) bool { return !wantedSeries[keyOf(o.typ, o.rootID, o.key)] })
+			e = b.own(seriesFiles[i], func(o *existing) bool { return o.typ == "series" && keyOf(o.typ, o.rootID, o.key) == k })
+		}
+		if e == nil {
+			e = b.successor("series", seriesFiles[i], func(o *existing) bool { return !wantedSeries[keyOf(o.typ, o.rootID, o.key)] })
 		}
 		if e != nil {
 			e.matched = true
 		}
 		seriesItems[i] = e
+	}
+	for i, s := range series {
+		if e := b.goneByKey[keyOf("series", s.RootID, s.Key)]; seriesItems[i] == nil && e != nil && !e.matched {
+			e.matched, seriesItems[i] = true, e
+		}
+	}
+	for i := range series {
+		if seriesItems[i] != nil {
+			continue
+		}
+		if e := b.returning("series", seriesFiles[i]); e != nil {
+			e.matched, seriesItems[i] = true, e
+		}
+	}
+
+	// A season is its series' season of that number: one that is there,
+	// or else one that went.
+	seasonItems := make([]map[int]*existing, len(series))
+	for i, s := range series {
+		seasonItems[i] = map[int]*existing{}
+		si := seriesItems[i]
+		if si == nil {
+			continue
+		}
+		for _, ep := range s.Episodes {
+			if _, done := seasonItems[i][ep.Season]; done {
+				continue
+			}
+			e := b.seasons[si.id][ep.Season]
+			if e == nil || e.matched {
+				if e = b.goneSeasons[si.id][ep.Season]; e != nil && e.matched {
+					e = nil
+				}
+			}
+			if e != nil {
+				e.matched = true
+			}
+			seasonItems[i][ep.Season] = e
+		}
 	}
 
 	wantedEpisode := map[string]bool{} // series id | episode key, for series that exist
@@ -506,6 +813,12 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 				if e = b.episodes[si.id][keyOfDesired(ep)]; e != nil && e.matched {
 					e = nil
 				}
+				if e == nil {
+					k := keyOfDesired(ep)
+					e = b.own(idsOf(ep.Files), func(o *existing) bool {
+						return o.typ == "episode" && o.seriesID == si.id && keyOfExisting(o) == k
+					})
+				}
 			}
 			if e == nil {
 				e = b.successor("episode", idsOf(ep.Files), free)
@@ -516,18 +829,56 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 			episodeItems[i][j] = e
 		}
 	}
+	for i, s := range series {
+		si := seriesItems[i]
+		if si == nil {
+			continue
+		}
+		for j, ep := range s.Episodes {
+			if e := b.goneEpisodes[si.id][keyOfDesired(ep)]; episodeItems[i][j] == nil && e != nil && !e.matched {
+				e.matched, episodeItems[i][j] = true, e
+			}
+		}
+	}
+	for i, s := range series {
+		for j, ep := range s.Episodes {
+			if episodeItems[i][j] != nil {
+				continue
+			}
+			if e := b.returning("episode", idsOf(ep.Files)); e != nil {
+				e.matched, episodeItems[i][j] = true, e
+			}
+		}
+	}
+
+	// What no file makes any more goes: every item that is there and that
+	// no desired item is. A build that would make many go at once, while
+	// their files are still known, is held where they would go: it writes
+	// nothing there, and builds the rest of what it read.
+	var leaving []*existing
+	for _, id := range slices.Sorted(maps.Keys(b.items)) {
+		if e := b.items[id]; !e.gone && !e.matched {
+			leaving = append(leaving, e)
+		}
+	}
+	held, err := b.hold(leaving, films, series)
+	if err != nil {
+		return err
+	}
+	if held != nil {
+		return b.rest(held, films, series, unmapped)
+	}
 
 	// In a mixed library a folder read now as the other kind makes a new
-	// item, and the item it made goes below. Its folder is cleared first,
-	// so that the two never hold one key at once.
-	for _, id := range slices.Sorted(maps.Keys(b.items)) {
-		e := b.items[id]
-		if e.matched || e.key == "" ||
+	// item, and the item it made goes below. It is marked first, so that
+	// the two are never there with one key at once.
+	for _, e := range leaving {
+		if e.key == "" ||
 			!(e.typ == "movie" && wantedSeries[keyOf("series", e.rootID, e.key)]) &&
 				!(e.typ == "series" && wantedFilm[keyOf("movie", e.rootID, e.key)]) {
 			continue
 		}
-		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET path_key = NULL WHERE id = ?`, e.id); err != nil {
+		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET gone_since = ? WHERE id = ?`, b.now, e.id); err != nil {
 			return err
 		}
 	}
@@ -535,7 +886,7 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 	for i, f := range films {
 		id, err := b.put(filmItems[i], fields{typ: f.typ(), rootID: f.RootID, key: f.Key, title: f.Title,
 			sort: b.sortTitle(f.Title), year: f.Year, date: f.Date, runtime: f.RuntimeMS, addedAt: b.addedAt(f.Files),
-			links: linksOf(f.Files)})
+			links: linksOf(f.Files), stray: f.Stray})
 		if err != nil {
 			return err
 		}
@@ -566,7 +917,7 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 			numbering = "absolute"
 		}
 		seriesID, err := b.put(seriesItems[i], fields{typ: "series", rootID: s.RootID, key: s.Key, title: s.Title,
-			sort: b.sortTitle(s.Title), year: s.Year, numbering: numbering, addedAt: newest})
+			sort: b.sortTitle(s.Title), year: s.Year, numbering: numbering, addedAt: newest, stray: s.Stray})
 		if err != nil {
 			return err
 		}
@@ -581,22 +932,15 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 		}
 		seasonIDs := map[int]int64{}
 		for _, n := range slices.Sorted(maps.Keys(seasonNewest)) {
-			var e *existing
-			if seriesItems[i] != nil {
-				if e = b.seasons[seriesItems[i].id][n]; e != nil && e.matched {
-					e = nil
-				}
-			}
-			if e != nil {
-				e.matched = true
-			}
+			e := seasonItems[i][n]
+			back := e == nil || e.gone
 			title := seasonTitle(n)
 			id, err := b.put(e, fields{typ: "season", seriesID: seriesID, parentID: seriesID, season: n,
 				title: title, sort: b.sortTitle(title), addedAt: seasonNewest[n]})
 			if err != nil {
 				return err
 			}
-			if e == nil {
+			if back {
 				b.touched[seriesID] = true
 			}
 			seasonIDs[n] = id
@@ -604,7 +948,8 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 		for j, ep := range s.Episodes {
 			e := episodeItems[i][j]
 			parent := seasonIDs[ep.Season]
-			if e == nil {
+			if e == nil || e.gone {
+				// New, or back: its season and its series count it again.
 				b.touched[parent], b.touched[seriesID] = true, true
 			} else if e.parentID != parent || e.seriesID != seriesID {
 				b.touched[e.parentID], b.touched[e.seriesID] = true, true
@@ -620,30 +965,32 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 		}
 	}
 
-	// What no file makes any more goes, children before their parents, so
-	// that nothing is deleted by a cascade without its tombstone.
+	// What no file makes any more is marked gone, children before their
+	// parents, each with its delete marker.
 	for _, typ := range []string{"episode", "season", "series", "movie", "video"} {
-		for _, id := range slices.Sorted(maps.Keys(b.items)) {
-			if e := b.items[id]; e.typ == typ && !e.matched {
-				if typ == "episode" {
-					b.touched[e.parentID], b.touched[e.seriesID] = true, true
-				}
-				if err := b.remove(e); err != nil {
-					return err
-				}
+		for _, e := range leaving {
+			if e.typ != typ || e.went {
+				continue
+			}
+			if typ == "episode" {
+				b.touched[e.parentID], b.touched[e.seriesID] = true, true
+			}
+			if err := b.goes(e); err != nil {
+				return err
 			}
 		}
 	}
 
-	// A season or a series whose episodes came or went has new counts.
+	// A season or a series whose episodes came or went has new counts, and
+	// so has a collection whose film went or came back.
 	for _, id := range slices.Sorted(maps.Keys(b.touched)) {
-		if e := b.items[id]; id != 0 && !b.written[id] && (e == nil || !e.removed()) {
+		if e := b.items[id]; id != 0 && !b.written[id] && (e == nil || e.live()) {
 			if err := b.stamp(id); err != nil {
 				return err
 			}
 		}
 	}
-	return nil
+	return b.release()
 }
 
 func seasonTitle(n int) string {
@@ -825,9 +1172,6 @@ func (b *builder) nameIDs(id int64, want map[string]string) error {
 	return nil
 }
 
-// removed reports whether the item was deleted in this build.
-func (e *existing) removed() bool { return e.typ == "" }
-
 func (b *builder) stamp(id int64) error {
 	seq, err := b.tx.Seq(b.ctx)
 	if err != nil {
@@ -839,7 +1183,8 @@ func (b *builder) stamp(id int64) error {
 }
 
 // put writes an item: a new one when e is nil, otherwise the existing one
-// where it differs. It returns the item's id.
+// where it differs. One that was gone comes back: it is there again, with
+// its id and what hangs on it. It returns the item's id.
 func (b *builder) put(e *existing, f fields) (int64, error) {
 	if f.links == nil {
 		f.links = map[int64]link{}
@@ -871,9 +1216,23 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		if err := b.dated(id, f); err != nil {
 			return 0, err
 		}
+		if f.stray {
+			if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET stray = 1 WHERE id = ?`, id); err != nil {
+				return 0, err
+			}
+		}
 		b.written[id] = true
 		b.res.Added++
 		return id, nil
+	}
+
+	// Whether its folder fits is the admin's to read, on the review list,
+	// and no client's: it is written without a stamp, and is no change.
+	if e.stray != f.stray {
+		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET stray = ? WHERE id = ?`, nullInt(btoi(f.stray)), e.id); err != nil {
+			return 0, err
+		}
+		e.stray = f.stray
 	}
 
 	// Once metadata was written onto an item, its title and year are the
@@ -896,7 +1255,7 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		e.numbering == f.numbering && e.title == f.title && e.sort == f.sort && e.year == f.year &&
 		e.addedAt == f.addedAt && maps.Equal(e.links, f.links) &&
 		(f.typ != "video" || (e.date == f.date && e.runtime == f.runtime))
-	if same {
+	if same && !e.gone {
 		return e.id, nil
 	}
 	if (f.typ == "movie" || f.typ == "series") && e.typ == f.typ && e.key != "" && (e.key != f.key || e.rootID != f.rootID) {
@@ -911,7 +1270,7 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	if _, err := b.tx.tx.ExecContext(b.ctx,
 		`UPDATE items SET root_id = ?, path_key = ?, parent_id = ?, series_id = ?, season_number = ?, episode_number = ?,
 		   episode_number_end = ?, absolute_number = ?, numbering = ?, title = ?, sort_title = ?, year = ?,
-		   added_at = ?, updated_seq = ?, episode_order = ? WHERE id = ?`,
+		   added_at = ?, updated_seq = ?, episode_order = ?, gone_since = NULL WHERE id = ?`,
 		nullInt(f.rootID), nullString(f.key), nullInt(f.parentID), nullInt(f.seriesID), seasonOf(f), episodeOf(f),
 		nullInt(int64(f.end)), nullInt(int64(f.absolute)), nullString(f.numbering), f.title, f.sort,
 		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), e.id); err != nil {
@@ -929,8 +1288,59 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		return 0, err
 	}
 	b.written[e.id] = true
+	if e.gone {
+		e.back = true
+		b.res.Added++
+		// Its collection counts it again.
+		b.touched[e.collection] = true
+		return e.id, b.comesBack(e)
+	}
 	b.res.Changed++
 	return e.id, nil
+}
+
+// comesBack finishes taking back an item that was gone. It plays its
+// files again, so what it played when it went is forgotten. Its delete
+// markers go: a client that has not read them yet never sees it leave. And
+// every row of watch state, of My list and of track choices that hangs on
+// it is stamped again, so that a client that dropped them with the item is
+// sent them again (docs/04-api.md, section 5).
+func (b *builder) comesBack(e *existing) error {
+	for _, q := range []string{`DELETE FROM gone_files WHERE item_id = ?`, `DELETE FROM tombstones WHERE item_id = ?`} {
+		if _, err := b.tx.tx.ExecContext(b.ctx, q, e.id); err != nil {
+			return err
+		}
+	}
+	for _, t := range []struct{ table, item string }{{"user_state", "item_id"}, {"user_list", "item_id"}, {"series_prefs", "series_id"}} {
+		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? ORDER BY user_id`, e.id)
+		if err != nil {
+			return err
+		}
+		var users []int64
+		for rows.Next() {
+			var u int64
+			if err := rows.Scan(&u); err != nil {
+				rows.Close()
+				return err
+			}
+			users = append(users, u)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		for _, u := range users {
+			seq, err := b.tx.Seq(b.ctx)
+			if err != nil {
+				return err
+			}
+			if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE `+t.table+` SET updated_seq = ? WHERE user_id = ? AND `+t.item+` = ?`,
+				seq, u, e.id); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // dated writes a home video's date and runtime, which its file gives.
@@ -1023,12 +1433,18 @@ func (b *builder) link(id int64, have, want map[int64]link) error {
 	return nil
 }
 
-// remove deletes an item and writes its tombstone. Its children have gone
-// before it; any that are left go with it, each with a tombstone of its own
-// written before the item's (docs/03-data-model.md, section 5).
-func (b *builder) remove(e *existing) error {
+// goes marks an item gone, and writes its delete marker: no file makes it
+// any more. Nothing of it is deleted (D59): its row stays, with the watch
+// state, the listings, the track choices, the ids and the images that
+// hang on it, out of every list, until a build takes it back or the sweep
+// removes it for good (SweepGone). The files it played are kept in
+// gone_files, and it plays none. Its children have gone before it; any
+// that are left go with it, each with a marker of its own written before
+// the item's (docs/03-data-model.md, section 5).
+func (b *builder) goes(e *existing) error {
 	var ids []int64
-	rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT id FROM items WHERE parent_id = ? OR series_id = ? ORDER BY type = 'season', id`, e.id, e.id)
+	rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT id FROM items WHERE (parent_id = ?1 OR series_id = ?1) AND gone_since IS NULL
+		ORDER BY type = 'season', id`, e.id)
 	if err != nil {
 		return err
 	}
@@ -1053,16 +1469,30 @@ func (b *builder) remove(e *existing) error {
 		if _, err := b.tx.tx.ExecContext(b.ctx, `INSERT INTO tombstones (seq, item_id, at) VALUES (?, ?, ?)`, seq, id, b.now); err != nil {
 			return err
 		}
-		if _, err := b.tx.tx.ExecContext(b.ctx, `DELETE FROM items_fts WHERE rowid = ?`, id); err != nil {
+		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET gone_since = ? WHERE id = ?`, b.now, id); err != nil {
 			return err
 		}
+		// The files it played as the build began: another item may have
+		// taken some since.
 		if gone := b.items[id]; gone != nil {
-			gone.matched, gone.typ = true, ""
+			for _, f := range slices.Sorted(maps.Keys(gone.links)) {
+				if _, err := b.tx.tx.ExecContext(b.ctx, `INSERT OR IGNORE INTO gone_files (item_id, file_id) VALUES (?, ?)`, id, f); err != nil {
+					return err
+				}
+			}
+			gone.went = true
+			// Its collection counts it no more.
+			b.touched[gone.collection] = true
+		} else if _, err := b.tx.tx.ExecContext(b.ctx, `INSERT OR IGNORE INTO gone_files (item_id, file_id)
+			SELECT item_id, file_id FROM item_files WHERE item_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := b.tx.tx.ExecContext(b.ctx, `DELETE FROM item_files WHERE item_id = ?`, id); err != nil {
+			return err
 		}
 		b.res.Removed++
 	}
-	_, err = b.tx.tx.ExecContext(b.ctx, `DELETE FROM items WHERE id = ?`, e.id)
-	return err
+	return nil
 }
 
 // ItemSummary is an item as tests and reports read it back.
@@ -1080,14 +1510,23 @@ type ItemSummary struct {
 	Year                 int
 	AddedAt              int64
 	UpdatedSeq           int64
+	GoneSince            int64 // when it was marked gone, or 0
 	FileIDs              []int64
 	Files                []DesiredFile // with their labels and parts, in file order
 }
 
 // LibraryItems lists the items of a library in id order, with the files
-// that play each.
+// that play each. The items that are gone are not among them.
 func (d *DB) LibraryItems(ctx context.Context, libraryID int64) ([]ItemSummary, error) {
 	return d.LibraryItemsIn(ctx, libraryID, nil)
+}
+
+// GoneItems lists the items of a library that are gone, in id order:
+// those that no file makes any more, kept until the sweep
+// (docs/06-library-and-metadata.md, section 5). FileIDs are the files
+// each played when it went.
+func (d *DB) GoneItems(ctx context.Context, libraryID int64) ([]ItemSummary, error) {
+	return d.libraryItems(ctx, libraryID, nil, true)
 }
 
 // LibraryItemsIn lists the items of a library that a scope holds, as
@@ -1095,13 +1534,21 @@ func (d *DB) LibraryItems(ctx context.Context, libraryID int64) ([]ItemSummary, 
 // episodes by their series'. A nil scope is the whole library; collections
 // are in no scope but that.
 func (d *DB) LibraryItemsIn(ctx context.Context, libraryID int64, scope Scope) ([]ItemSummary, error) {
+	return d.libraryItems(ctx, libraryID, scope, false)
+}
+
+func (d *DB) libraryItems(ctx context.Context, libraryID int64, scope Scope, gone bool) ([]ItemSummary, error) {
+	played, state := `SELECT file_id, part, label FROM item_files WHERE item_id = i.id`, `i.gone_since IS NULL`
+	if gone {
+		played, state = `SELECT file_id, 0 AS part, NULL AS label FROM gone_files WHERE item_id = i.id`, `i.gone_since IS NOT NULL`
+	}
 	query := `SELECT i.id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
 		   i.episode_number_end, i.absolute_number, i.numbering, i.title, i.sort_title, i.year, i.added_at, i.updated_seq,
 		   (SELECT group_concat(file_id || ':' || part || ':' || COALESCE(label, ''), char(31))
-		      FROM (SELECT file_id, part, label FROM item_files WHERE item_id = i.id ORDER BY file_id))
+		      FROM (` + played + ` ORDER BY file_id)), COALESCE(i.gone_since, 0)
 		 FROM items i`
 	args := []any{libraryID}
-	where := ` WHERE i.library_id = ?`
+	where := ` WHERE i.library_id = ? AND ` + state
 	if scope != nil {
 		cond, more := scope.where("o.root_id", "o.path_key")
 		query += ` JOIN items o ON o.id = COALESCE(i.series_id, i.id)`
@@ -1119,7 +1566,7 @@ func (d *DB) LibraryItemsIn(ctx context.Context, libraryID int64, scope Scope) (
 		var root, parent, series, season, episode, end, absolute, year sql.NullInt64
 		var key, numbering, files sql.NullString
 		if err := rows.Scan(&it.ID, &it.Type, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
-			&numbering, &it.Title, &it.SortTitle, &year, &it.AddedAt, &it.UpdatedSeq, &files); err != nil {
+			&numbering, &it.Title, &it.SortTitle, &year, &it.AddedAt, &it.UpdatedSeq, &files, &it.GoneSince); err != nil {
 			return nil, fmt.Errorf("db: read items: %w", err)
 		}
 		it.RootID, it.PathKey, it.ParentID, it.SeriesID = root.Int64, key.String, parent.Int64, series.Int64
@@ -1164,9 +1611,11 @@ func (d *DB) TombstonesSince(ctx context.Context, since int64, limit int) ([]Tom
 }
 
 // SearchTitles lists the ids of items whose title holds q, as the search
-// table finds them: q is matched as a phrase, never as FTS syntax.
+// table finds them: q is matched as a phrase, never as FTS syntax. An item
+// that is gone keeps its row in the search table, and is not found.
 func (d *DB) SearchTitles(ctx context.Context, q string) ([]int64, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT rowid FROM items_fts WHERE items_fts MATCH ? ORDER BY rowid`,
+	rows, err := d.r.QueryContext(ctx, `SELECT f.rowid FROM items_fts f JOIN items i ON i.id = f.rowid
+		WHERE items_fts MATCH ? AND i.gone_since IS NULL ORDER BY f.rowid`,
 		`"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
 	if err != nil {
 		return nil, fmt.Errorf("db: search: %w", err)
@@ -1181,4 +1630,11 @@ func (d *DB) SearchTitles(ctx context.Context, q string) ([]int64, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+func btoi(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
 }

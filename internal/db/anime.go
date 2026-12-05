@@ -292,7 +292,7 @@ func (d *DB) QueueAnimeMatches(ctx context.Context, now int64) (int, error) {
 // when its file changes. Each is [library, series].
 func (d *DB) AnimeSeries(ctx context.Context) ([][2]int64, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT i.library_id, i.id FROM items i JOIN libraries l ON l.id = i.library_id
-		WHERE l.profile = 'anime' AND i.type = 'series'
+		WHERE l.profile = 'anime' AND i.type = 'series' AND i.gone_since IS NULL
 		AND EXISTS (SELECT 1 FROM external_ids a WHERE a.item_id = i.id AND a.provider = 'anidb')
 		ORDER BY i.library_id, i.id`)
 	if err != nil {

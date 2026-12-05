@@ -42,7 +42,7 @@ func (q ListQuery) sortExpr() (expr string, nullable bool) {
 	switch q.Sort {
 	case "added":
 		return `(CASE i.type WHEN 'series' THEN COALESCE((SELECT max(e.added_at) FROM items e
-			WHERE e.series_id = i.id AND e.type = 'episode'), i.added_at) ELSE i.added_at END)`, false
+			WHERE e.series_id = i.id AND e.type = 'episode' AND e.gone_since IS NULL), i.added_at) ELSE i.added_at END)`, false
 	case "date":
 		return `COALESCE(i.release_date, CASE WHEN i.year IS NOT NULL THEN printf('%04d', i.year) END)`, true
 	case "rating":
@@ -57,9 +57,10 @@ func (q ListQuery) sortExpr() (expr string, nullable bool) {
 // episode outside the specials that the user has not played.
 const playedSQL = `((i.type IN ('movie', 'video') AND EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = i.id AND s.played = 1))
 	OR (i.type = 'series' AND NOT EXISTS (SELECT 1 FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0
-	    AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1))))`
+	    AND e.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1))))`
 
-// from is the FROM and WHERE of the query, without paging.
+// from is the FROM and WHERE of the query, without paging. An item that
+// is gone is in no list (D59).
 func (q ListQuery) from() (string, []any) {
 	var b strings.Builder
 	var args []any
@@ -72,7 +73,7 @@ func (q ListQuery) from() (string, []any) {
 	if len(types) == 0 {
 		types = []string{"movie", "series", "video"}
 	}
-	b.WriteString(` WHERE i.type IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(types)), ", ") + `)`)
+	b.WriteString(` WHERE i.gone_since IS NULL AND i.type IN (` + strings.TrimSuffix(strings.Repeat("?, ", len(types)), ", ") + `)`)
 	for _, t := range types {
 		args = append(args, t)
 	}
@@ -225,13 +226,13 @@ func (d *DB) Letters(ctx context.Context, q ListQuery) ([]Letter, int, error) {
 }
 
 // ItemsByID reads the cards of some items, in the order of ids. An id
-// that no item has is left out.
+// that no item has, or whose item is gone, is left out.
 func (d *DB) ItemsByID(ctx context.Context, ids []int64) ([]Card, error) {
 	list, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM json_each(?) a JOIN items i ON i.id = a.value ORDER BY a.key`, string(list))
+	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM json_each(?) a JOIN items i ON i.id = a.value AND i.gone_since IS NULL ORDER BY a.key`, string(list))
 	if err != nil {
 		return nil, fmt.Errorf("db: read items: %w", err)
 	}
@@ -256,12 +257,12 @@ func (d *DB) Search(ctx context.Context, q string, types []string, limit int) ([
 	var query string
 	if len([]rune(q)) >= 3 {
 		query = `SELECT ` + cardColumns + ` FROM items_fts f JOIN items i ON i.id = f.rowid
-			WHERE items_fts MATCH ? AND i.type IN ` + in + ` ORDER BY f.rank, i.sort_title, i.id LIMIT ?`
+			WHERE items_fts MATCH ? AND i.gone_since IS NULL AND i.type IN ` + in + ` ORDER BY f.rank, i.sort_title, i.id LIMIT ?`
 		args = append(args, `"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
 	} else {
 		pattern := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q)) + `%`
 		query = `SELECT ` + cardColumns + ` FROM items i
-			WHERE (i.sort_title LIKE ? ESCAPE '\' OR i.title LIKE ? ESCAPE '\') AND i.type IN ` + in + `
+			WHERE (i.sort_title LIKE ? ESCAPE '\' OR i.title LIKE ? ESCAPE '\') AND i.gone_since IS NULL AND i.type IN ` + in + `
 			ORDER BY i.sort_title, i.id LIMIT ?`
 		args = append(args, pattern, pattern)
 	}
@@ -292,7 +293,7 @@ type Genre struct {
 func (d *DB) Genres(ctx context.Context, libraryID int64) ([]Genre, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT g.genre, count(*), group_concat(DISTINCT i.library_id)
 		FROM item_genres g JOIN items i ON i.id = g.item_id
-		WHERE i.type IN ('movie', 'series') AND (?1 = 0 OR i.library_id = ?1)
+		WHERE i.type IN ('movie', 'series') AND i.gone_since IS NULL AND (?1 = 0 OR i.library_id = ?1)
 		GROUP BY g.genre ORDER BY g.genre`, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("db: read genres: %w", err)
@@ -342,19 +343,19 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 	}
 	h.Continue = read(`WITH top(id, t) AS (
 		  SELECT s.item_id, s.last_played_at FROM user_state s JOIN items e ON e.id = s.item_id
-		  WHERE s.user_id = ?1 AND s.played = 0 AND s.position_ms > 0 AND (?2 = 0 OR e.library_id = ?2)
+		  WHERE s.user_id = ?1 AND s.played = 0 AND s.position_ms > 0 AND (?2 = 0 OR e.library_id = ?2) AND e.gone_since IS NULL
 		  ORDER BY s.last_played_at DESC, s.item_id DESC LIMIT ?3)
-		SELECT `+cardColumns+` FROM top JOIN items i ON i.id = top.id ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
+		SELECT `+cardColumns+` FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
 	h.NextUp = read(`WITH last_played AS (
 		  SELECT e.series_id, e.season_number AS s, e.episode_number AS n, us.last_played_at AS t,
 		         ROW_NUMBER() OVER (PARTITION BY e.series_id
 		                            ORDER BY us.last_played_at DESC, e.season_number DESC, e.episode_number DESC) AS r
 		  FROM user_state us JOIN items e ON e.id = us.item_id
 		  WHERE us.user_id = ?1 AND us.played = 1 AND e.type = 'episode' AND e.episode_number IS NOT NULL
-		    AND (?2 = 0 OR e.library_id = ?2))
+		    AND (?2 = 0 OR e.library_id = ?2) AND e.gone_since IS NULL)
 		, nx(id, t) AS (
 		  SELECT (SELECT c.id FROM items c
-		          WHERE c.series_id = lp.series_id AND c.type = 'episode' AND c.season_number > 0
+		          WHERE c.series_id = lp.series_id AND c.type = 'episode' AND c.season_number > 0 AND c.gone_since IS NULL
 		            AND c.episode_number IS NOT NULL AND (c.season_number, c.episode_number) > (lp.s, lp.n)
 		            AND NOT EXISTS (SELECT 1 FROM user_state u
 		                            WHERE u.user_id = ?1 AND u.item_id = c.id AND (u.played = 1 OR u.position_ms > 0))
@@ -362,7 +363,7 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 		          LIMIT 1), lp.t
 		  FROM last_played lp WHERE lp.r = 1),
 		top(id, t) AS (SELECT id, t FROM nx WHERE id IS NOT NULL ORDER BY t DESC, id DESC LIMIT ?3)
-		SELECT `+cardColumns+` FROM top JOIN items i ON i.id = top.id ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
+		SELECT `+cardColumns+` FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
 	if err == nil {
 		var rows *sql.Rows
 		// The libraries are named, so that the search goes by the index
@@ -371,11 +372,12 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 		rows, err = d.r.QueryContext(ctx, `WITH libs(id) AS (SELECT id FROM libraries WHERE (?2 = 0 AND new_on_home = 1) OR id = ?2),
 			r(id, t, n) AS (
 			  SELECT id, added_at, 0 FROM items WHERE type IN ('movie', 'video') AND added_at > ?1 AND library_id IN (SELECT id FROM libs)
+			    AND gone_since IS NULL
 			  UNION ALL
 			  SELECT series_id, max(added_at), count(*) FROM items
-			  WHERE type = 'episode' AND added_at > ?1 AND library_id IN (SELECT id FROM libs) GROUP BY series_id),
+			  WHERE type = 'episode' AND added_at > ?1 AND library_id IN (SELECT id FROM libs) AND gone_since IS NULL GROUP BY series_id),
 			top(id, t, n) AS (SELECT id, t, n FROM r ORDER BY t DESC, id DESC LIMIT ?3)
-			SELECT `+cardColumns+`, top.n FROM top JOIN items i ON i.id = top.id ORDER BY top.t DESC, i.id DESC`,
+			SELECT `+cardColumns+`, top.n FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`,
 			recentSince, libraryID, limit)
 		if err == nil {
 			var counts []int
@@ -420,7 +422,7 @@ type Folder struct {
 func (d *DB) FoldersIn(ctx context.Context, libraryID int64, folder string) ([]Folder, int, error) {
 	rows, err := d.r.QueryContext(ctx, `WITH v(rest) AS (
 		  SELECT CASE WHEN ?1 = '' THEN path_key ELSE substr(path_key, length(?1) + 2) END FROM items
-		  WHERE library_id = ?2 AND type = 'video' AND (?1 = '' OR substr(path_key, 1, length(?1) + 1) = ?1 || '/'))
+		  WHERE library_id = ?2 AND type = 'video' AND gone_since IS NULL AND (?1 = '' OR substr(path_key, 1, length(?1) + 1) = ?1 || '/'))
 		SELECT CASE WHEN instr(rest, '/') > 0 THEN substr(rest, 1, instr(rest, '/') - 1) END AS name, count(*) FROM v
 		GROUP BY name ORDER BY name IS NOT NULL, lower(name), name`, folder, libraryID)
 	if err != nil {

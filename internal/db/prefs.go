@@ -29,14 +29,14 @@ type SeriesPrefs struct {
 // sequence value so that /changes carries it. Prefs without a SubMode
 // reset it: the row stays, with all three null (docs/03-data-model.md,
 // section 4). A choice that is already stored writes nothing.
-// ErrNotFound: no such series.
+// ErrNotFound: no such series, or the series is gone.
 func (d *DB) SetSeriesPrefs(ctx context.Context, userID, seriesID int64, p Prefs) error {
 	if p.SubMode == "" {
 		p = Prefs{}
 	}
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var typ string
-		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ?`, seriesID).Scan(&typ)
+		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`, seriesID).Scan(&typ)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && typ != "series") {
 			return ErrNotFound
 		}
@@ -130,7 +130,7 @@ func (d *DB) AllPrefs(ctx context.Context, userID int64) (Prefs, []SeriesPrefs, 
 		return Prefs{}, nil, err
 	}
 	rows, err := d.r.QueryContext(ctx, `SELECT p.series_id, i.title, p.audio_lang, p.sub_lang, p.sub_mode
-		FROM series_prefs p JOIN items i ON i.id = p.series_id
+		FROM series_prefs p JOIN items i ON i.id = p.series_id AND i.gone_since IS NULL
 		WHERE p.user_id = ? AND p.sub_mode IS NOT NULL ORDER BY i.sort_title, i.id`, userID)
 	if err != nil {
 		return Prefs{}, nil, fmt.Errorf("db: read track choices: %w", err)

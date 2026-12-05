@@ -130,6 +130,7 @@ var frozen = map[string]string{
 	"0008_created.sql":       "351576075eeb7fd2ffd0b234518b0874a3c2e35c25d8604314e1c4bba3f6c7cf",
 	"0009_new_on_home.sql":   "4ac1625b94eb38aedfd54cad2d3530b84e2a32d158d122f3ecae6b1e0073c32e",
 	"0006_season_counts.sql": "a62fe5bad1fb22e48b156d2ba3253434afd037cd5a55627b56254e4c70b0c0bd",
+	"0010_gone.sql":          "8f03c1995b03dc2248283f75de7199b5bf18706e4159356e3030293dd35c48d8",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {
@@ -156,7 +157,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 9 || SchemaVersion() != 9 {
+	if err != nil || v != 10 || SchemaVersion() != 10 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -171,12 +172,12 @@ func TestSchema(t *testing.T) {
 		tables = append(tables, n)
 	}
 	rows.Close()
-	want := "anime_map anime_sources anime_titles chapters credits external_ids external_tracks files images item_files item_genres items items_fts libraries meta overrides pairings people play_log provider_cache roots series_prefs streams tasks tokens tombstones user_list user_state users"
+	want := "anime_map anime_sources anime_titles chapters credits external_ids external_tracks files gone_files images item_files item_genres items items_fts libraries meta overrides pairings people play_log provider_cache roots series_prefs streams tasks tokens tombstones user_list user_state users"
 	if got := strings.Join(tables, " "); got != want {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "9", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "10", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)
@@ -544,6 +545,10 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 		// migrations add to it again; files it leaves, so the column 0008
 		// adds there goes, as 0001 made the table.
 		if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE files DROP COLUMN created_at`); err != nil {
+			return err
+		}
+		// What 0010 makes outside items and libraries goes too.
+		if _, err := tx.tx.ExecContext(ctx, `DROP TABLE gone_files; DROP INDEX tombstones_item`); err != nil {
 			return err
 		}
 		_, err := tx.tx.ExecContext(ctx, `UPDATE meta SET value = '1' WHERE key = 'schema_version'`)

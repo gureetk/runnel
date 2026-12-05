@@ -106,7 +106,8 @@ export interface ReviewItem {
   path: string
   state: 'unmatched' | 'review'
   confidence: number | null
-  why: { reason: string; candidates?: number; best?: number; second?: number; files?: number }
+  // stray: its folder, in a grouping folder, fits none of its rules.
+  why: { reason: string; candidates?: number; best?: number; second?: number; files?: number; stray?: boolean }
   series_id?: number
   series_title?: string
   season?: number | null
@@ -196,6 +197,16 @@ export interface Library {
   seq: number
 }
 
+// HeldBuild is a scan whose changes wait for an admin: they would remove or
+// merge more than a few items at once, and nothing of them was written
+// (docs/04-api.md, section 8.2).
+export interface HeldBuild {
+  since: number
+  removes: number
+  folders: { root_id: number; path: string; removes: number }[]
+  examples: { type: 'movie' | 'series' | 'video'; title: string; path: string; removes: number; into: string | null }[]
+}
+
 // AdminLibrary is a library as an admin sees it, with its folders and what
 // a scan is doing (docs/04-api.md, section 8.2).
 export interface AdminLibrary {
@@ -206,6 +217,7 @@ export interface AdminLibrary {
   new_on_home: boolean
   items: number
   scan: { state: 'idle' | 'walking' | 'probing' | 'failed'; done?: number; total?: number }
+  held: HeldBuild | null
   roots: {
     id: number
     path: string
@@ -577,7 +589,13 @@ export const api = {
     call<{ count: number }>('POST', '/admin/tasks/cancel', { token, body: { kind, library_id: library } }),
   retryTasks: (token: string, kind: string, library: number | null) =>
     call<{ count: number }>('POST', '/admin/tasks/retry', { token, body: { kind, library_id: library } }),
-  scan: (token: string, library?: number) => call<object>('POST', '/admin/scan', { token, body: library === undefined ? {} : { library_id: library } }),
+  // allowRemoves lets a held build of the library through, as far as the
+  // number of items the admin read that it would remove or merge.
+  scan: (token: string, library?: number, allowRemoves?: number) =>
+    call<object>('POST', '/admin/scan', {
+      token,
+      body: library === undefined ? {} : allowRemoves === undefined ? { library_id: library } : { library_id: library, allow_removes: allowRemoves },
+    }),
   users: (token: string) => call<{ users: AdminUser[] }>('GET', '/admin/users', { token }),
   addUser: (token: string, u: { name: string; password?: string; is_admin: boolean }) => call<{ id: number }>('POST', '/admin/users', { token, body: u }),
   changeUser: (token: string, id: number, c: { name?: string; password?: string | null; is_admin?: boolean }) =>

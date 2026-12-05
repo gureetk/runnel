@@ -3,7 +3,7 @@
 // section 5): a library's count, its last scan and state as an admin reads
 // them, and how a file's name was read. Pure, so that it is tested without
 // a browser.
-import type { AdminLibrary, Library, ParseReport } from './api.ts'
+import type { AdminLibrary, HeldBuild, Library, ParseReport } from './api.ts'
 import { ago, n } from './admin.ts'
 
 export const kindNames: Record<Library['kind'], string> = { movies: 'Films', shows: 'Shows', mixed: 'Films and shows', videos: 'Home videos' }
@@ -43,16 +43,58 @@ export function lastScan(l: Pick<AdminLibrary, 'roots'>, now: number = Date.now(
 
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
 
-// state is the library's pill: a scan in progress first, then a folder
-// that is away, then a scan that failed.
-export function state(l: Pick<AdminLibrary, 'scan' | 'roots'>): { label: string; tone: 'busy' | 'warn' | 'error' | 'plain' } {
+// state is the library's pill: a scan in progress first, then a scan
+// whose changes are held, then a folder that is away, then a scan that
+// failed.
+export function state(l: Pick<AdminLibrary, 'scan' | 'roots'> & { held?: HeldBuild | null }): { label: string; tone: 'busy' | 'warn' | 'error' | 'plain' } {
   const s = l.scan
   if (s.state === 'walking') return { label: 'Scanning', tone: 'busy' }
   if (s.state === 'probing') return { label: s.total ? `Scanning ${Math.floor(((s.done ?? 0) * 100) / s.total)}%` : 'Scanning', tone: 'busy' }
+  if (l.held) return { label: 'Held', tone: 'warn' }
   if (l.roots.some((r) => !r.available)) return { label: l.roots.length > 1 ? 'A folder away' : 'Folder away', tone: 'warn' }
   if (s.state === 'failed') return { label: 'Failed', tone: 'error' }
   return { label: 'Idle', tone: 'plain' }
 }
+
+// A scan whose changes are held (docs/18-web-interface.md, section 5): it
+// would remove or merge more than a few items at once, so the server
+// changed nothing in the folders they are in, and waits for an admin. The
+// library's other folders are scanned and built as ever.
+
+const itemsOf = (c: number) => `${n(c)} ${c === 1 ? 'item' : 'items'}`
+
+// heldLine is the banner's sentence for a library.
+export function heldLine(l: Pick<AdminLibrary, 'name'> & { held: HeldBuild }): string {
+  return `A scan of ${l.name} would remove or merge ${itemsOf(l.held.removes)} at once. The folders they are in are left as they were.`
+}
+
+// heldSince is when the scan was first held: "Held 2 hours ago".
+export function heldSince(h: Pick<HeldBuild, 'since'>, now: number = Date.now()): string {
+  return `Held ${ago(h.since, now)}`
+}
+
+// heldFolder is a folder's line: its path and how many items would go.
+export function heldFolder(f: HeldBuild['folders'][number]): string {
+  return `${f.path}: ${itemsOf(f.removes)}`
+}
+
+// heldExample says what would happen to one title: it becomes part of
+// another, or it is removed, with a series' episodes counted.
+export function heldExample(x: HeldBuild['examples'][number]): { title: string; fate: string } {
+  const episodes = x.type === 'series' && x.removes > 1 ? `, with ${n(x.removes - 1)} ${x.removes === 2 ? 'episode' : 'episodes'}` : ''
+  return { title: `${x.title}${episodes}`, fate: x.into ? `would become part of ${x.into}` : 'would be removed' }
+}
+
+// letThrough is what the confirming snackbar says.
+export function letThrough(l: Pick<AdminLibrary, 'name'>): string {
+  return `${l.name} is being scanned again, and its changes let through`
+}
+
+// heldChanged is what the snackbar says when the server refuses to let a
+// held scan through, because what is held is no longer what was shown
+// (docs/04-api.md, section 8.2).
+export const heldChanged = 'What the scan would change is not what was shown any more. Look at it again.'
+
 
 // removing says what removing a library takes with it.
 export function removing(l: Pick<AdminLibrary, 'kind' | 'items'>): string {

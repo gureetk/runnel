@@ -24,6 +24,11 @@ type env struct {
 	s    *scan.Scanner
 	root string
 	lib  model.Library
+	// built is what the last scan's build did.
+	built db.BuildResult
+	// allow lets the next scans' builds make these items go, as an admin
+	// would (letThrough).
+	allow db.Allowed
 }
 
 func newEnv(t *testing.T, kind string) *env {
@@ -44,13 +49,22 @@ func newEnv(t *testing.T, kind string) *env {
 	e.s = scan.New(d, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	// Each scan builds what it looked at, and then a build of the whole
 	// library must find nothing left to change: a build of some folders
-	// does what a full build would do there.
-	e.s.Built = func(ctx context.Context, id int64, scope db.Scope) error {
-		if _, err := BuildIn(ctx, d, id, scope, 1); err != nil {
+	// does what a full build would do there. A build that is held writes
+	// nothing, and the build of the whole library after it is held too.
+	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, allow db.Allowed) error {
+		if allow == nil {
+			allow = e.allow
+		}
+		res, err := BuildWith(ctx, d, id, db.BuildOptions{Scope: scope, Allow: allow}, 1)
+		if err != nil {
 			return err
 		}
-		if res, err := Build(ctx, d, id, 1); err != nil || res != (db.BuildResult{}) {
-			t.Errorf("a full build after the build of %v changed %+v (%v)", scope, res, err)
+		e.built = res
+		before := e.seq()
+		full, err := Build(ctx, d, id, 1)
+		if err != nil || full.Added+full.Changed+full.Removed != 0 || e.seq() != before || (res.Held > 0 && full.Held == 0) {
+			t.Errorf("a full build after the build of %v, which did %+v, did %+v (%v), from sequence %d to %d",
+				scope, res, full, err, before, e.seq())
 		}
 		return nil
 	}
@@ -76,6 +90,20 @@ func (e *env) move(from, to string) {
 	if err := os.Rename(filepath.Join(e.root, from), filepath.Join(e.root, to)); err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// letThrough scans the library as after an admin let its held build
+// through: the build may make go what the record says, folder by folder,
+// as POST /admin/scan gives it (docs/04-api.md, section 8.2).
+func (e *env) letThrough() {
+	e.t.Helper()
+	h := e.held()
+	if h == nil {
+		e.t.Fatal("nothing is held to let through")
+	}
+	e.allow = h.Folders
+	e.scan()
+	e.allow = nil
 }
 
 // scan scans the library, which builds its items.
@@ -227,7 +255,23 @@ func TestFilmsRemovedTogether(t *testing.T) {
 		t.Fatalf("%d items left", len(e.items()))
 	}
 	if ids, _ := e.db.SearchTitles(context.Background(), "Film"); len(ids) != 1 {
-		t.Fatalf("the search table still holds removed items: %v", ids)
+		t.Fatalf("a search still finds removed items: %v", ids)
+	}
+	// They are gone, not deleted (D59), until the sweep.
+	if g, _ := e.db.GoneItems(context.Background(), e.lib.ID); len(g) != 2 || !gone[g[0].ID] || !gone[g[1].ID] || g[0].GoneSince != 3 {
+		t.Fatalf("gone items %+v, want the two, since 3", g)
+	}
+	if n, err := e.db.SweepGone(context.Background(), 3); err != nil || n != 0 {
+		t.Fatalf("a sweep before their time removed %d (%v)", n, err)
+	}
+	if n, err := e.db.SweepGone(context.Background(), 4); err != nil || n != 2 {
+		t.Fatalf("the sweep removed %d (%v), want 2", n, err)
+	}
+	if g, _ := e.db.GoneItems(context.Background(), e.lib.ID); len(g) != 0 || len(e.items()) != 1 {
+		t.Fatalf("after the sweep: %d gone, %d there", len(g), len(e.items()))
+	}
+	if ts, _ := e.db.TombstonesSince(context.Background(), 0, 10); len(ts) != 2 {
+		t.Fatalf("the sweep wrote delete markers: %+v", ts)
 	}
 }
 
