@@ -50,7 +50,7 @@ var (
 	itemTypes    = []string{"movie", "series", "season", "episode", "collection", "video"}
 	libraryKinds = []string{"movies", "shows", "mixed", "videos"}
 	codecNames   = []string{"h264", "hevc", "av1", "vp9", "mpeg4", "aac", "ac3", "eac3", "flac", "opus", "mp3", "dts", "truehd", "subrip", "ass", "webvtt"}
-	hdrKinds     = []string{"hdr10", "hdr10plus", "hlg", "dolbyvision"}
+	hdrKinds     = []string{"hdr10", "hlg", "dv"}
 	reviewWhys   = []string{"no_results", "low_score", "too_close", "id_not_found", "unmapped", "not_searched", "unnumbered"}
 )
 
