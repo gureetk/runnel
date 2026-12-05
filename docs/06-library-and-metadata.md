@@ -469,6 +469,7 @@ The thresholds are starting values. Tune them on a real library, against what Je
 The databases disagree about what a series is. AniDB and AniList treat each season, film and OVA as its own entry, numbered from 1. TMDB and TVDB have one show with seasons, and do not always agree with each other. Release names add a third convention, one running count.
 
 - **The folder is the unit.** One series folder is one match.
+- **Which libraries.** A films, a shows or a mixed library can have the profile. A home-videos library matches nothing, so it cannot. In a films library the profile does one thing, the offline match below: each film is looked up among the anime files' film entries before any search. Anime-Lists' numbering and the mapping of a running count are for series.
 - **Titles are matched offline first**, against anime-offline-database's synonyms, then through Anime-Lists to a TMDB series. Only if that fails is TMDB searched by name. Without the admin's agreement to the two files (D54), the profile has neither, and matching searches TMDB by name as in any library.
 - **Episode data comes from TMDB.** An explicit `SxxEyy` is taken as it stands, plus any offset from `overrides`.
 - **A running count is mapped by counting**, in every library, not only with this profile. Episode N of an absolute-numbered series is the Nth episode of the TMDB series in season order, specials left out. Where Anime-Lists gives an offset for the entry, it is applied first.
