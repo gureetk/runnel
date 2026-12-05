@@ -564,6 +564,32 @@ func TestSeveralTranscodesAtOnce(t *testing.T) {
 	}
 }
 
+// TestAStreamIsStartingFromItsFirstByte: the time judged before another is
+// let in runs from the first byte a transcode relays, when it begins to
+// stream, and not from when it was let in: ffmpeg can take seconds to give
+// its first output (D76).
+func TestAStreamIsStartingFromItsFirstByte(t *testing.T) {
+	src := film(t)
+	ffmpeg, _ := testmedia.Tools(t)
+	clk := &clock{now: time.Unix(1_800_000_000, 0)}
+	tr := NewTranscoder(TranscoderConfig{FFmpeg: ffmpeg, Machine: plenty()}, softwareOnly)
+	tr.now = clk.Now
+	t.Cleanup(tr.Close)
+	c, err := tr.Start(context.Background(), src, h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	clk.advance(4 * time.Second) // what its first output took
+	if err := c.Relay(io.Discard, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	clk.advance(8 * time.Second)
+	if why, after := busy(t, tr, false); why != FullStarting || after != 2*time.Second {
+		t.Errorf("12 s after it was let in, 8 s after its first byte: %q, retry after %v", why, after)
+	}
+}
+
 // halfSpeed is an ffmpeg that reads its input at half its rate, as one
 // on a machine that does not keep up would make it.
 func halfSpeed(t *testing.T) string {

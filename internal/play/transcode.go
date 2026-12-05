@@ -226,9 +226,9 @@ type Transcoder struct {
 // place is what one transcode, or one transcode's warm-up, holds while it
 // runs: a slot of a number set, or a place among those let in by measure.
 type place struct {
-	// since is when it began to stream: when it was taken, or for a
-	// warm-up when it was claimed. Zero while a warm-up is held, which
-	// streams nothing.
+	// since is when it began to stream: when its first byte was relayed.
+	// Before that, when it was taken, or for a warm-up when it was
+	// claimed; zero while a warm-up is held, which streams nothing.
 	since time.Time
 	// child is the ffmpeg child that holds it now: nil between rungs.
 	child *Child
@@ -805,12 +805,10 @@ func (c *Child) takes(now time.Time, w time.Duration) (r, at float64, ok bool) {
 }
 
 // streaming marks its place as streaming from now: a warm-up that is
-// claimed.
+// claimed, and any transcode as its first byte is relayed (D76).
 func (c *Child) streaming() {
 	c.t.mu.Lock()
-	if c.place.since.IsZero() {
-		c.place.since = c.t.now()
-	}
+	c.place.since = c.t.now()
 	c.t.mu.Unlock()
 }
 
@@ -822,7 +820,14 @@ func (c *Child) streaming() {
 // or EndFailed.
 func (c *Child) Relay(w io.Writer, flush func()) error {
 	keep := c.t.judging + 2*time.Second
+	began := false
 	write := func(p []byte) error {
+		if !began {
+			// It begins to stream now: the others are judged with it
+			// from here (D76).
+			began = true
+			c.streaming()
+		}
 		now := c.t.now()
 		c.meter.relayed(now, p, keep)
 		c.meter.waits(now)
