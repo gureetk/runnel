@@ -70,9 +70,43 @@ func TestEachFilmTakesItsOwnRowBack(t *testing.T) {
 		e.unchanged("read apart again")
 	}
 
-	// A category of three: two would go, which no build holds. The first
-	// film is moved out of the category while it is one title.
+	// A category of two: one would go, which no build holds
+	// (TestASmallCategoryIsHeld). The first film is moved out of the
+	// category while it is one title.
 	t.Run("the first film moved out, with no admin", func(t *testing.T) {
+		e := newEnv(t, "movies")
+		user := e.user()
+		ids := e.films("films", 2)
+		e.list(user, ids["Film 01"], 7)
+		e.list(user, ids["Film 02"], 8)
+		e.fingerprint()
+		e.put("films/Stray.mkv")
+		e.scan()
+		if e.built.Held != 0 || e.built.Removed != 1 {
+			t.Fatalf("the category read as one title: %+v, want one film gone and nothing held", e.built)
+		}
+		e.move("films/Film 01 (1981)", "Film 01 (1981)")
+		e.scan()
+		e.remove("films/Stray.mkv")
+		e.scan()
+		check(t, e, user, ids, ids["Film 01"])
+		// The first film was moved while its row was the folder's, so it
+		// is a new item, and the row is kept, gone, for 30 days. This is
+		// what a build does not put right, and in a category of two it
+		// needs no admin's answer first
+		// (docs/06-library-and-metadata.md, section 5).
+		f := byTitle(e.items(), "movie", "Film 01")
+		if f == nil || f.ID == ids["Film 01"] || f.ID == ids["Film 02"] {
+			t.Errorf("the first film: %+v, want a new item", f)
+		}
+		if g := e.gone(); len(g) != 1 || g[0].ID != ids["Film 01"] {
+			t.Errorf("gone: %+v, want the row that was the first film's, kept", g)
+		}
+	})
+
+	// A category of three is held, so the same needs an admin to let
+	// the category through first.
+	t.Run("three films are held", func(t *testing.T) {
 		e := newEnv(t, "movies")
 		user := e.user()
 		ids := e.films("films", 3)
@@ -81,18 +115,22 @@ func TestEachFilmTakesItsOwnRowBack(t *testing.T) {
 		e.fingerprint()
 		e.put("films/Stray.mkv")
 		e.scan()
-		if e.built.Held != 0 || e.built.Removed != 2 {
-			t.Fatalf("the category read as one title: %+v, want two films gone and nothing held", e.built)
+		if e.built != (db.BuildResult{Held: 2}) {
+			t.Fatalf("the category read as one title: %+v, want two held and nothing written", e.built)
 		}
+		// Held, a film moved out waits with the category, and follows
+		// its file once the stray file is taken away: every film is the
+		// item it was.
 		e.move("films/Film 01 (1981)", "Film 01 (1981)")
 		e.scan()
 		e.remove("films/Stray.mkv")
 		e.scan()
-		check(t, e, user, ids, ids["Film 01"])
-		// The first film was moved while its row was the folder's, so it
-		// is a new item, and the row is kept, gone, for 30 days.
-		if f := byTitle(e.items(), "movie", "Film 01"); f == nil || f.ID == ids["Film 02"] || f.ID == ids["Film 03"] {
-			t.Errorf("the first film: %+v, want an item that is no other film's", f)
+		check(t, e, user, ids, 0)
+		if f := byTitle(e.items(), "movie", "Film 01"); f == nil || f.ID != ids["Film 01"] || f.PathKey != "Film 01 (1981)" {
+			t.Errorf("the first film: %+v, want the item it was, %d, in its new folder", f, ids["Film 01"])
+		}
+		if at := e.listed(user, ids["Film 01"]); at != 7 {
+			t.Errorf("the first film's place on My list: %d, want 7", at)
 		}
 	})
 
@@ -193,8 +231,12 @@ func TestEachEpisodeTakesItsOwnRowBack(t *testing.T) {
 
 	e.put("series/Stray - S01E04.mkv")
 	e.scan()
+	if e.built.Held == 0 {
+		t.Fatalf("three series read as one: %+v, want it held", e.built)
+	}
+	e.letThrough()
 	if e.built.Held != 0 || len(titled(e.items(), "series")) != 1 {
-		t.Fatalf("three series read as one: %+v, %d series; want one, and nothing held", e.built, len(titled(e.items(), "series")))
+		t.Fatalf("three series read as one, let through: %+v, %d series; want one, and nothing held", e.built, len(titled(e.items(), "series")))
 	}
 	e.remove("series/Show 01 (2001)/Season 01/Show 01 - S01E01.mkv")
 	e.scan()
@@ -246,8 +288,12 @@ func TestEachSeriesTakesItsOwnRowBack(t *testing.T) {
 
 	e.put("series/Stray - S01E04.mkv")
 	e.scan()
+	if e.built.Held == 0 {
+		t.Fatalf("three series read as one: %+v, want it held", e.built)
+	}
+	e.letThrough()
 	if e.built.Held != 0 || len(titled(e.items(), "series")) != 1 {
-		t.Fatalf("three series read as one: %+v, %d series; want one, and nothing held", e.built, len(titled(e.items(), "series")))
+		t.Fatalf("three series read as one, let through: %+v, %d series; want one, and nothing held", e.built, len(titled(e.items(), "series")))
 	}
 	e.remove("series/Show 01 (2001)")
 	e.scan()

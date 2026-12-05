@@ -124,9 +124,16 @@ func TestASomeFoldersBuildReadsTheWholeTopFolder(t *testing.T) {
 		"series series/Glass Harbor (2020)", "series series/Odd Show", "series series/Quiet Station (2012)"}) {
 		t.Fatalf("items %q", got)
 	}
-	// A video of its own makes "series" a series' folder.
+	// A video of its own makes "series" a series' folder. Two of its
+	// three series would go, which is held, and an admin lets it through.
 	e.put("series/Loose - S01E02.mkv")
 	e.scanFolders("series")
+	if e.built.Held == 0 || e.held() == nil {
+		t.Fatalf("the build with a video in the folder of series: %+v, want it held", e.built)
+	}
+	e.allow = e.held().Folders
+	e.scanFolders("series")
+	e.allow = nil
 	if got := kindsOf(e.items()); !slices.Equal(got, []string{"series Copper Tower (2007)", "series series"}) {
 		t.Fatalf("items %q, want the folder read as one series", got)
 	}

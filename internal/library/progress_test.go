@@ -48,9 +48,11 @@ func TestAnItemThatGoesWhilePlayedKeepsItsPosition(t *testing.T) {
 		t.Fatalf("the first report: %v (%v)", changed, err)
 	}
 
-	// The category becomes one title while the second film plays.
+	// The category becomes one title while the second film plays: an
+	// admin lets through the scan that was held for it.
 	e.put("films/Stray.mkv")
 	e.scan()
+	e.letThrough()
 	if g := e.gone(); len(g) != 2 {
 		t.Fatalf("%d gone, want the second and third films", len(g))
 	}

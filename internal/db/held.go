@@ -48,9 +48,22 @@ const HoldAbove = 10
 // few films read as one title stays below HoldAbove, and loses as much of
 // itself as a large one. A build of some folders and a build of
 // everything read the same whole top folders, so both hold the same
-// change. Three, so that two versions of a film put into one folder, or
-// two folders of a series made one, need no admin.
-const HoldTitles = 3
+// change.
+//
+// Two, because one title that goes is what ordinary tidying makes: two
+// versions of a film put into one folder, two folders of a series made
+// one, a folder that changes kind. Those need no admin, at any size of
+// category. Two that go, and are most of their category, are a category
+// of three read as one title, or three titles made one by hand, which is
+// rare enough to ask about. At three, a category of three collapsed
+// with nothing held and nobody told.
+//
+// What it cannot hold is a category of two read as one title: one title
+// goes, as when two versions are put into one folder, and the folders
+// look the same (docs/06-library-and-metadata.md, section 4.9). The
+// title that went is kept for 30 days and comes back when the folder is
+// put right.
+const HoldTitles = 2
 
 // heldExamples is how many titles a held build names.
 const heldExamples = 5

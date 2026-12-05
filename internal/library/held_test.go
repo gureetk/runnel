@@ -141,11 +141,12 @@ func TestAHeldFolderLeavesTheRestOfAScopeBuilt(t *testing.T) {
 
 // TestASmallCategoryIsHeld: ten items is far more than a small category
 // holds, so a category is also held when most of its titles would go,
-// from three. Before, eleven films became one with nothing held.
+// from two. Before, eleven films became one with nothing held, and then
+// three did, two of them gone with nobody told.
 func TestASmallCategoryIsHeld(t *testing.T) {
 	for _, c := range []struct {
 		films, held int
-	}{{11, 10}, {8, 7}, {4, 3}} {
+	}{{11, 10}, {8, 7}, {4, 3}, {3, 2}} {
 		t.Run(fmt.Sprintf("%d films", c.films), func(t *testing.T) {
 			e := newEnv(t, "movies")
 			ids := e.films("films", c.films)
@@ -219,14 +220,22 @@ func TestASmallCategoryIsHeld(t *testing.T) {
 		}
 	})
 
-	// Two of three go without an admin, and come back as they were.
-	t.Run("3 films", func(t *testing.T) {
+	// A category of two is the one that no count can hold: one title
+	// goes, as when two versions of a film are put into one folder. It
+	// goes without an admin, and comes back as it was.
+	t.Run("2 films", func(t *testing.T) {
 		e := newEnv(t, "movies")
-		ids := e.films("films", 3)
+		user := e.user()
+		ids := e.films("films", 2)
+		played := e.playAll(user)
+		e.list(user, ids["Film 02"], 4)
 		e.put("films/Stray.mkv")
 		e.scan()
-		if e.built.Held != 0 || e.built.Removed != 2 {
-			t.Fatalf("three films and a stray file: %+v, want two gone and nothing held", e.built)
+		if e.built.Held != 0 || e.built.Removed != 1 {
+			t.Fatalf("two films and a stray file: %+v, want one gone and nothing held", e.built)
+		}
+		if g := e.gone(); len(g) != 1 || g[0].ID != ids["Film 02"] {
+			t.Fatalf("gone: %+v, want the second film", g)
 		}
 		e.remove("films/Stray.mkv")
 		e.scan()
@@ -236,7 +245,42 @@ func TestASmallCategoryIsHeld(t *testing.T) {
 				t.Errorf("%s has id %d, want %d", title, now[title], id)
 			}
 		}
+		marks := e.marks(user)
+		for id := range played {
+			if !marks[id] {
+				t.Errorf("film %d lost its played mark", id)
+			}
+		}
+		if at := e.listed(user, ids["Film 02"]); at != 4 {
+			t.Errorf("the second film's place on My list: %d, want 4", at)
+		}
+		e.unchanged("back")
 	})
+
+	// Three films made one by hand, as versions, in a category of three:
+	// two titles go, most of the category, and that is asked about. In a
+	// category of four it is not: two are not more than half.
+	for _, c := range []struct {
+		films int
+		held  bool
+	}{{3, true}, {4, false}} {
+		t.Run(fmt.Sprintf("three of %d made one", c.films), func(t *testing.T) {
+			e := newEnv(t, "movies")
+			e.films("films", c.films)
+			e.fingerprint()
+			for i := 2; i <= 3; i++ {
+				e.move(fmt.Sprintf("films/Film %02d (%d)/Film %02d (%d).mkv", i, 1980+i, i, 1980+i),
+					fmt.Sprintf("films/Film 01 (1981)/Film 01 (1981) - Cut %d.mkv", i))
+			}
+			e.scan()
+			if c.held && e.built != (db.BuildResult{Held: 2}) {
+				t.Fatalf("three films of three made one: %+v, want two held and nothing written", e.built)
+			}
+			if !c.held && (e.built.Held != 0 || e.built.Removed != 2) {
+				t.Fatalf("three films of four made one: %+v, want two gone and nothing held", e.built)
+			}
+		})
+	}
 
 	// A film replaced by another in a small category, or two versions put
 	// into one folder there, takes one title out and needs no admin.
