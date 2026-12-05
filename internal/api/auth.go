@@ -92,17 +92,22 @@ func (s *Server) signedIn(h http.HandlerFunc) http.HandlerFunc {
 // media wraps a media route, a GET under /files/{id}/. It takes a device's
 // token in the header as signedIn does, or a media token as ?t=, for a
 // player that cannot send headers (docs/04-api.md, section 1). A t in the
-// address decides alone, and is a media token or is refused: a device's
-// token never works there, with a good header or without (D62).
+// address decides alone, and is one media token or is refused: a device's
+// token never works there, with a good header or without, nor beside a
+// media token as a second t (D62).
 func (s *Server) media(h http.HandlerFunc) http.HandlerFunc {
 	signedIn := s.signedIn(h)
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query()
-		if !q.Has("t") {
+		given, has := r.URL.Query()["t"]
+		if !has {
 			signedIn(w, r)
 			return
 		}
-		t, ok := s.userOfMediaToken(w, r, q.Get("t"))
+		if len(given) != 1 {
+			s.fail(w, r, http.StatusUnauthorized, "unauthorized", "an address takes one media token as t, and nothing else")
+			return
+		}
+		t, ok := s.userOfMediaToken(w, r, given[0])
 		if !ok {
 			return
 		}
@@ -177,6 +182,10 @@ func (s *Server) userOf(w http.ResponseWriter, r *http.Request, token string) (d
 // refused.
 func (s *Server) userOfMediaToken(w http.ResponseWriter, r *http.Request, token string) (db.TokenUser, bool) {
 	const refused = "an address takes a media token only, from POST /auth/media-token: this one is none, has ended, or its device is signed out"
+	// The device's row is read before the signature is checked, because
+	// the signature is over that row's hash. So the time an answer takes
+	// can say whether a token's id is in use, and no more: an id is a
+	// count of sign-ins, and says nothing of the token.
 	m, ok := auth.ParseMediaToken(token)
 	if !ok || s.now().UnixMilli() >= m.Ends {
 		s.fail(w, r, http.StatusUnauthorized, "unauthorized", refused)

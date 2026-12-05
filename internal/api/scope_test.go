@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http/httptest"
 	"regexp"
 	"slices"
@@ -147,9 +148,13 @@ func refusal(rec *httptest.ResponseRecorder) string {
 //
 //   - a playback token is refused on every route of administration, with
 //     playback_only, though its person is an admin;
-//   - a device's token in an address is refused on every route;
+//   - a device's token in an address is refused on every route, and so is
+//     the local admin token there, and any token in a cookie;
 //   - a media token works as ?t= on the GET routes under /files/{id}/, and
-//     nowhere else, and never in the header.
+//     nowhere else, never in the header, never beside a second t, and not
+//     once its device is signed out;
+//   - the local admin token is taken from the server's own host only, and
+//     not through a proxy.
 //
 // A route that has no line in routeAccess fails it.
 func TestWhatEachTokenMayDo(t *testing.T) {
@@ -212,9 +217,16 @@ func walkRoute(t *testing.T, method, target string, who access) {
 		inAddress  = ts.token(t, ada, "address", model.ScopeFull)
 		withHeader = ts.token(t, ada, "both", model.ScopeFull)
 		notAdmin   = ts.token(t, noor, "phone", model.ScopeFull)
+		notAdminTV = ts.token(t, noor, "noor's tv", model.ScopePlayback)
 		full       = ts.token(t, ada, "laptop", model.ScopeFull)
 		media      = ts.mediaToken(t, forMedia)
+		signedOut  = ts.token(t, ada, "signed out", model.ScopeFull)
+		ended      = ts.mediaToken(t, signedOut)
 	)
+	if rec := ts.call(t, "POST", "/api/v1/auth/logout", signedOut, "", nil, nil); rec.Code != 204 {
+		t.Fatalf("sign a device out: %d", rec.Code)
+	}
+	const local = "127.0.0.1:40000"
 	var body any
 	if method != "GET" && method != "DELETE" {
 		body = map[string]any{}
@@ -230,6 +242,26 @@ func walkRoute(t *testing.T, method, target string, who access) {
 		if got := refusal(rec); !slices.Contains(want, got) {
 			t.Errorf("%s: %d %s, read as %q, want %q", what, rec.Code, strings.TrimSpace(rec.Body.String()), got, want)
 		}
+	}
+	// sent is a call with more headers than ts.call sends.
+	sent := func(method, target, token, from string, headers ...string) *httptest.ResponseRecorder {
+		var payload io.Reader
+		if body != nil {
+			payload = strings.NewReader("{}")
+		}
+		req := httptest.NewRequest(method, target, payload)
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if from != "" {
+			req.RemoteAddr = from
+		}
+		for i := 0; i+1 < len(headers); i += 2 {
+			req.Header.Set(headers[i], headers[i+1])
+		}
+		rec := httptest.NewRecorder()
+		ts.Handler().ServeHTTP(rec, req)
+		return rec
 	}
 	served, unauthorized := []string{""}, []string{"unauthorized"}
 	pick := func(yes bool, a, b []string) []string {
@@ -255,13 +287,52 @@ func walkRoute(t *testing.T, method, target string, who access) {
 		check("a device's token as ?t=, with a good header", ts.call(t, method, with("t="+withHeader), withHeader, "", body, nil), unauthorized...)
 	}
 
+	// Nor the local admin token there, from the server's own host, and no
+	// token in a cookie.
+	check("the local admin token as ?t=", ts.call(t, method, with("t="+ts.adminToken), "", local, body, nil),
+		pick(who == anyone, served, unauthorized)...)
+	for name, cookie := range map[string]string{"a device's token": "t=" + inAddress, "a media token": "t=" + media,
+		"a device's token under the header's name": "Authorization=Bearer%20" + inAddress} {
+		check(name+" in a cookie", sent(method, target, "", "", "Cookie", cookie), pick(who == anyone, served, unauthorized)...)
+	}
+
 	// A media token: as ?t= on a media route, and nothing anywhere else.
 	check("a media token as ?t=", ts.call(t, method, with("t="+media), "", "", body, nil),
 		pick(who == anyone || who == mediaAddress, served, unauthorized)...)
 	check("a media token in the header", ts.call(t, method, target, media, "", body, nil),
 		pick(who == anyone, served, unauthorized)...)
+	// One whose device is signed out is none, and an address takes one t:
+	// a device's token is not served as a second.
+	check("a media token of a device that is signed out", ts.call(t, method, with("t="+ended), "", "", body, nil),
+		pick(who == anyone, served, unauthorized)...)
+	check("a media token as ?t=, and a device's token as a second", ts.call(t, method, with("t="+media+"&t="+inAddress), "", "", body, nil),
+		pick(who == anyone, served, unauthorized)...)
+	if who == mediaAddress {
+		check("a media token as ?t=, a device's token as a second, and a good header",
+			ts.call(t, method, with("t="+media+"&t="+withHeader), withHeader, "", body, nil), unauthorized...)
+		check("an empty ?t=, with a good header", ts.call(t, method, with("t="), withHeader, "", body, nil), unauthorized...)
+		// A player asks with HEAD too. Its answer has no body to read a
+		// code from, so only its status is held.
+		if rec := sent("HEAD", with("t="+media), "", ""); rec.Code == 401 || rec.Code == 403 {
+			t.Errorf("HEAD with a media token as ?t=: %d", rec.Code)
+		}
+		if rec := sent("HEAD", with("t="+inAddress), "", ""); rec.Code != 401 {
+			t.Errorf("HEAD with a device's token as ?t=: %d, want 401", rec.Code)
+		}
+	}
 
-	// A full token of someone who is not an admin.
+	// The local admin token from another host, or passed on by a proxy.
+	check("the local admin token from another host", ts.call(t, method, target, ts.adminToken, "192.0.2.50:40000", body, nil),
+		pick(who == anyone, served, unauthorized)...)
+	for _, header := range []string{"X-Forwarded-For", "Forwarded"} {
+		check("the local admin token with "+header, sent(method, target, ts.adminToken, local, header, "for=192.0.2.1"),
+			pick(who == anyone, served, unauthorized)...)
+	}
+
+	// A token of someone who is not an admin, of either scope: not an
+	// admin comes first, whatever the token holds.
+	check("a playback token, not an admin's", ts.call(t, method, target, notAdminTV, "", body, nil),
+		pick(admin, []string{"forbidden"}, served)...)
 	check("a full token, not an admin's", ts.call(t, method, target, notAdmin, "", body, nil),
 		pick(admin, []string{"forbidden"}, served)...)
 
@@ -269,7 +340,7 @@ func walkRoute(t *testing.T, method, target string, who access) {
 	// is served may remove what the others stood on.
 	check("an admin's full token", ts.call(t, method, target, full, "", body, nil),
 		pick(who == localAdminOnly, []string{"forbidden"}, served)...)
-	check("the local admin token", ts.call(t, method, target, ts.adminToken, "127.0.0.1:40000", body, nil),
+	check("the local admin token", ts.call(t, method, target, ts.adminToken, local, body, nil),
 		pick(who == signedIn || who == mediaAddress, unauthorized, served)...)
 }
 

@@ -66,7 +66,9 @@ func TestAnAddressTakesAMediaTokenOnly(t *testing.T) {
 	}
 
 	// A device's token in an address is refused: alone, with a good header
-	// beside it, and under the media token's prefix.
+	// beside it, under the media token's prefix, and as a second t beside
+	// a media token. An address takes one t, so a media token given twice
+	// is refused too.
 	for what, rec := range map[string]*httptest.ResponseRecorder{
 		"the device's token as ?t=":                      get("GET", raw+"?t="+b.token, ""),
 		"the device's token as ?t=, with a good header":  get("GET", raw+"?t="+b.token, b.token),
@@ -74,6 +76,13 @@ func TestAnAddressTakesAMediaTokenOnly(t *testing.T) {
 		"an empty ?t=, with a good header":               get("GET", raw+"?t=", b.token),
 		"an empty ?t=":                                   get("GET", raw+"?t=", ""),
 		"two of ?t=, the device's token first":           get("GET", raw+"?t="+b.token+"&t="+media, ""),
+		"two of ?t=, the device's token second":          get("GET", raw+"?t="+media+"&t="+b.token, ""),
+		"two of ?t=, the second with a good header":      get("GET", raw+"?t="+media+"&t="+b.token, b.token),
+		"two of ?t=, the second under %74":               get("GET", raw+"?t="+media+"&%74="+b.token, ""),
+		"two of ?t=, the media token twice":              get("GET", raw+"?t="+media+"&t="+media, ""),
+		"two of ?t=, the second empty":                   get("GET", raw+"?t="+media+"&t=", ""),
+		"two of ?t=, the second with no value":           get("GET", raw+"?t="+media+"&t", ""),
+		"two of ?t=, split by a semicolon":               get("GET", raw+"?t="+media+";t="+b.token, ""),
 		"the media token under another name":             get("GET", raw+"?token="+media, ""),
 		"the device's token under another name":          get("GET", raw+"?token="+b.token, ""),
 		"the media token in the header":                  get("GET", raw, media),

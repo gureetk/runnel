@@ -266,6 +266,15 @@ func TestATextTrackIsFetchedAsASS(t *testing.T) {
 	if x.Ran() != 1 {
 		t.Errorf("ffmpeg ran %d times for the two tracks of one file", x.Ran())
 	}
+	// The address takes a media token, as every media call does, and no
+	// device's token (D62).
+	address := subsURL(f, *f.Subtitles[1].Idx)
+	if got := b.call(t, "GET", address+"&t="+b.mediaToken(t, b.token), "", "", nil, nil); got.Code != 200 || got.Body.String() != rec.Body.String() {
+		t.Errorf("the track with a media token as ?t=: %d", got.Code)
+	}
+	if got := b.call(t, "GET", address+"&t="+b.token, "", "", nil, nil); got.Code != 401 {
+		t.Errorf("the track with the device's token as ?t=: %d, want 401", got.Code)
+	}
 
 	mp4 := b.fileOf(t, "Quiet Captions")
 	if len(mp4.Subtitles) != 1 || *mp4.Subtitles[0].Codec != "mov_text" {
