@@ -497,7 +497,7 @@ func TestNoWriterReachesAGoneItem(t *testing.T) {
 	}
 
 	// A start in the log names no gone item.
-	if err := d.LogPlay(ctx, PlayStart{At: 5, UserID: 1, TokenID: 7, ItemID: 77760, FileID: 500, Mode: "direct"}); err != nil {
+	if _, err := d.LogPlay(ctx, PlayStart{At: 5, UserID: 1, TokenID: 7, ItemID: 77760, FileID: 500, Mode: "direct"}); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, d, `SELECT count(*) FROM play_log WHERE detail LIKE '%Zebra%'`); n != 0 {

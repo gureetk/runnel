@@ -63,27 +63,29 @@ func TestProgress(t *testing.T) {
 	timed := map[string]any{"timings": map[string]any{"pressed_to_loaded_ms": 310, "pressed_to_playing_ms": 640},
 		"stats": map[string]any{"decoder": "mediacodec", "hardware": true, "dropped_frames": 0, "warmed": true}}
 
-	// Below 30 s nothing is kept. A playing session writes once every 10 s:
-	// the second report is too soon, but its timings are logged.
-	if code := report("s1", "playing", 10_000, nil); code != 204 {
+	// Below 30 s nothing is kept. A session that plays steadily writes once
+	// every 10 s: the second report is too soon, but its timings are
+	// logged.
+	if code := report("s1", "playing", 28_000, nil); code != 204 {
 		t.Fatalf("progress: %d", code)
 	}
-	if code := report("s1", "playing", 40_000, timed); code != 204 || b.state(t, b.token, film.ID) != (stateBody{}) {
-		t.Fatalf("a report 0 s after the last one was written: %d %+v", code, b.state(t, b.token, film.ID))
+	b.advance(2 * time.Second)
+	if code := report("s1", "playing", 30_000, timed); code != 204 || b.state(t, b.token, film.ID) != (stateBody{}) {
+		t.Fatalf("a report 2 s after the last one was written: %d %+v", code, b.state(t, b.token, film.ID))
 	}
-	b.advance(10 * time.Second)
-	report("s1", "playing", 50_000, timed)
+	b.advance(8 * time.Second)
+	report("s1", "playing", 38_000, timed)
 	at := b.now().UnixMilli()
-	if s := b.state(t, b.token, film.ID); !sameJSON(s, stateBody{PositionMS: 50_000, LastPlayedAt: &at}) {
+	if s := b.state(t, b.token, film.ID); !sameJSON(s, stateBody{PositionMS: 38_000, LastPlayedAt: &at}) {
 		t.Fatalf("after 10 s: %+v", s)
 	}
 	// Pausing always writes.
-	report("s1", "paused", 51_000, nil)
-	if s := b.state(t, b.token, film.ID); s.PositionMS != 51_000 {
+	report("s1", "paused", 39_000, nil)
+	if s := b.state(t, b.token, film.ID); s.PositionMS != 39_000 {
 		t.Fatalf("paused: %+v", s)
 	}
 	// The file runs a second, so a stop here is past 90% of it.
-	report("s1", "stopped", 52_000, nil)
+	report("s1", "stopped", 40_000, nil)
 	if s := b.state(t, b.token, film.ID); !sameJSON(s, stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at}) {
 		t.Fatalf("stopped at the end: %+v", s)
 	}

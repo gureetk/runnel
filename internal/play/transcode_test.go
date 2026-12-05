@@ -484,7 +484,7 @@ func TestCloseKillsEveryChild(t *testing.T) {
 }
 
 // movText makes an MP4 with a picture, a tone and mov_text subtitles,
-// which Matroska cannot hold.
+// which Matroska cannot hold, and returns it as its probe finds it.
 func movText(t *testing.T) Source {
 	t.Helper()
 	film(t) // ffmpeg, with libx264
@@ -498,13 +498,40 @@ func movText(t *testing.T) Source {
 		[]string{"-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25:duration=10"}, testmedia.Tone("440", "10"),
 		[]string{"-i", srt, "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-g", "25",
 			"-c:a", "aac", "-c:s", "mov_text"})...)
-	return Source{Path: path, Codec: "h264", Profile: "High", Depth: 8, Height: 180}
+	return Source{Path: path, Codec: "h264", Profile: "High", Depth: 8, Width: 320, Height: 180, Subs: []Sub{{Index: 2, Codec: "mov_text"}}}
+}
+
+// TestAnMP4sTimedTextIsConverted: an MP4's mov_text subtitles, which
+// Matroska cannot hold, come into the stream as SubRip.
+func TestAnMP4sTimedTextIsConverted(t *testing.T) {
+	src := movText(t)
+	tr, _ := newTranscoder(t, softwareOnly, 1)
+	child, err := tr.Start(context.Background(), src, h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer child.Stop()
+	out := filepath.Join(t.TempDir(), "out.mkv")
+	f, err := os.Create(out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := child.Relay(f, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	_, ffprobe := testmedia.Tools(t)
+	if got := strings.Join(probeStreams(t, ffprobe, out), ","); got != "video:h264,audio:aac,subtitle:subrip" {
+		t.Errorf("streams %s", got)
+	}
 }
 
 // TestAHeaderThatStopsIsAFailedStart: ffmpeg writes a few hundred bytes of
-// header for an MP4 whose mov_text subtitles Matroska cannot hold, then
-// stops. That is a failed start on every rung, which blames none, and not a
-// stream; without the subtitles the file plays.
+// header when it is asked to copy mov_text subtitles into Matroska, which
+// cannot hold them, then stops: as it is for a file replaced, since its
+// probe, by one with such a track where the probe found SubRip. That is a
+// failed start on every rung, which blames none, and not a stream; without
+// the subtitles the file plays.
 // movTextRefused is the start of what ffmpeg says of a mov_text track it
 // cannot put in Matroska, its first line and then its last: ffmpeg 6.1
 // names the codec by its id, and 8.0 by its name and id.
@@ -512,6 +539,7 @@ var movTextRefused = regexp.MustCompile(`^\[matroska\] Subtitle codec (mov_text 
 
 func TestAHeaderThatStopsIsAFailedStart(t *testing.T) {
 	src := movText(t)
+	src.Subs = []Sub{{Index: 2, Codec: "subrip"}} // a probe of the file this one replaced
 	for _, c := range []struct {
 		name  string
 		caps  caps

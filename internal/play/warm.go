@@ -8,9 +8,10 @@ import (
 	"sync/atomic"
 )
 
-// WarmExtra is what a warm-up holds beyond the file's attachments, which
-// come before the first video packet (docs/05-playback.md, section 6).
-const WarmExtra = 4 << 20
+// WarmBuffer is the most a warm-up holds of ffmpeg's output, whatever the
+// file. A warm-up carries no attachments, so that what it holds does not
+// grow with a file's fonts (D67; docs/05-playback.md, section 6).
+const WarmBuffer = 4 << 20
 
 // Warm is a transcode started ahead of its request. Its output is read
 // into a buffer until the buffer is full; then ffmpeg blocks on its pipe
@@ -27,9 +28,12 @@ type Warm struct {
 	done     chan struct{} // closed when the filling stops
 }
 
-// Warm starts a transcode as Start does, and holds its output up to limit
-// bytes.
+// Warm starts a transcode as Start does, without the file's attachments
+// whatever tg says, and holds its output up to limit bytes, and never more
+// than WarmBuffer.
 func (t *Transcoder) Warm(ctx context.Context, src Source, tg Target, limit int) (*Warm, error) {
+	tg.Fonts = false
+	limit = min(limit, WarmBuffer)
 	c, err := t.Start(ctx, src, tg)
 	if err != nil {
 		return nil, err

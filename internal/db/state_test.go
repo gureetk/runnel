@@ -95,10 +95,32 @@ func TestProgressRules(t *testing.T) {
 		{"a second viewing makes a played item unplayed", played, 60_000, false, runtime, State{ItemID: 1, PositionMS: 60_000, PlayCount: 2, LastPlayedAt: at}, true},
 		{"a short look leaves a played item as it was", played, 10_000, true, runtime, played, false},
 		{"finishing it again counts again", played, 950_000, true, runtime, State{ItemID: 1, Played: true, PlayCount: 3, LastPlayedAt: at}, true},
+		// The 90% rule comes before the 30-second rule (D64).
+		{"a clip watched to its end is played, however short", fresh, 20_000, true, 20_000, State{ItemID: 1, Played: true, PlayCount: 1, LastPlayedAt: at}, true},
+		{"a clip stopped at 90% is played", fresh, 18_000, true, 20_000, State{ItemID: 1, Played: true, PlayCount: 1, LastPlayedAt: at}, true},
+		{"a clip stopped short of 90% keeps nothing", fresh, 17_999, true, 20_000, fresh, false},
+		{"a clip played to its end without a stop keeps nothing", fresh, 20_000, false, 20_000, fresh, false},
 	} {
 		got, withFile := progressed(c.cur, Progress{ItemID: 1, PositionMS: c.pos, Stopped: c.stopped, At: at}, c.runtime)
 		if got != c.want || withFile != c.withFile {
 			t.Errorf("%s: %+v %v, want %+v %v", c.name, got, withFile, c.want, c.withFile)
+		}
+	}
+
+	// A playback that counted its play, at its close, and plays on to its
+	// end counts no second one (D64).
+	for _, c := range []struct {
+		name string
+		cur  State
+		want int
+	}{
+		{"opened again after the close", State{ItemID: 1, PositionMS: 950_000, PlayCount: 1, LastPlayedAt: 100}, 1},
+		{"stopped again after the close", State{ItemID: 1, Played: true, PlayCount: 1, LastPlayedAt: 100}, 1},
+		{"undone meanwhile", State{ItemID: 1, PositionMS: 950_000, LastPlayedAt: 100}, 1},
+	} {
+		got, _ := progressed(c.cur, Progress{ItemID: 1, PositionMS: 960_000, Stopped: true, Counted: true, At: at}, runtime)
+		if want := (State{ItemID: 1, Played: true, PlayCount: c.want, LastPlayedAt: at}); got != want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, want)
 		}
 	}
 }
@@ -122,16 +144,16 @@ func TestSaveProgress(t *testing.T) {
 
 	// A report that changes nothing takes no sequence value.
 	before := seqNow(t, d)
-	if changed, err := d.SaveProgress(ctx, 1, Progress{ItemID: 50, FileID: 500, PositionMS: 10_000, At: 10}); err != nil || changed {
-		t.Fatalf("a start: %v %v", changed, err)
+	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 50, FileID: 500, PositionMS: 10_000, At: 10}); err != nil || saved.Changed {
+		t.Fatalf("a start: %+v %v", saved, err)
 	}
 	if seqNow(t, d) != before {
 		t.Fatal("a report that changed nothing took a sequence value")
 	}
 
 	// The 1080p version of film 60 runs 95 minutes: 87% of it is not played.
-	if changed, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: 5_000_000, Stopped: true, At: 20}); err != nil || !changed {
-		t.Fatalf("a stop: %v %v", changed, err)
+	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: 5_000_000, Stopped: true, At: 20}); err != nil || saved != (Saved{Changed: true}) {
+		t.Fatalf("a stop: %+v %v", saved, err)
 	}
 	if s := stateOf(t, d, 1, 60); s != (State{ItemID: 60, PositionMS: 5_000_000, LastPlayedAt: 20}) {
 		t.Fatalf("after a stop at 87%%: %+v", s)
@@ -146,8 +168,9 @@ func TestSaveProgress(t *testing.T) {
 
 	// The main version is in two parts of 50 minutes: 91 minutes in is the
 	// second part, past 90% of the whole.
-	if _, err := d.SaveProgress(ctx, 2, Progress{ItemID: 60, FileID: 602, PositionMS: 5_460_000, Stopped: true, At: 30}); err != nil {
-		t.Fatal(err)
+	if saved, err := d.SaveProgress(ctx, 2, Progress{ItemID: 60, FileID: 602, PositionMS: 5_460_000, Stopped: true, At: 30}); err != nil ||
+		saved != (Saved{Changed: true, Counted: true}) {
+		t.Fatalf("a stop past 90%%: %+v %v", saved, err)
 	}
 	if s := stateOf(t, d, 2, 60); s != (State{ItemID: 60, Played: true, PlayCount: 1, LastPlayedAt: 30}) {
 		t.Fatalf("after a stop in the second part: %+v", s)
@@ -457,7 +480,8 @@ func TestPlayLog(t *testing.T) {
 	loaded, playing, dropped, hw := int64(310), int64(640), int64(0), true
 	start := PlayStart{At: 1000, UserID: 1, TokenID: 7, ItemID: 102, FileID: 1102, Mode: "direct", Warmed: true,
 		LoadedMS: &loaded, PlayingMS: &playing, Decoder: "mediacodec", Hardware: &hw, DroppedFrames: &dropped}
-	if err := d.LogPlay(ctx, start); err != nil {
+	id, err := d.LogPlay(ctx, start)
+	if err != nil {
 		t.Fatal(err)
 	}
 	rows, err := d.PlayLog(ctx, 0, 10)
@@ -471,6 +495,23 @@ func TestPlayLog(t *testing.T) {
 		t.Fatalf("row %+v", r)
 	}
 
+	if r.ID != id {
+		t.Fatalf("LogPlay gave the id %d, the row has %d", id, r.ID)
+	}
+
+	// The stop's stats replace what the start said, field by field (D64).
+	no, many := false, int64(412)
+	if err := d.SetPlayStats(ctx, id, PlayStats{Hardware: &no, DroppedFrames: &many}); err != nil {
+		t.Fatal(err)
+	}
+	if rows, _ := d.PlayLog(ctx, 0, 10); rows[0].Decoder != "mediacodec" || *rows[0].Hardware || *rows[0].DroppedFrames != 412 ||
+		*rows[0].PlayingMS != 640 || !rows[0].Warmed || rows[0].User != "ada" {
+		t.Fatalf("after the stop's stats: %+v", rows[0])
+	}
+	if err := d.SetPlayStats(ctx, id+100, PlayStats{DroppedFrames: &many}); err != nil {
+		t.Fatalf("stats for a row the log no longer keeps: %v", err)
+	}
+
 	// The snapshot stays when the device signs out and the item goes.
 	exec(t, d, `DELETE FROM tokens WHERE id = 7`)
 	exec(t, d, `DELETE FROM items WHERE id = 102`)
@@ -481,7 +522,7 @@ func TestPlayLog(t *testing.T) {
 	// A film is named by its title. The log keeps its newest rows.
 	exec(t, d, `WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < ?)
 		INSERT INTO play_log (at, mode) SELECT i, 'direct' FROM k`, PlayLogKeep+2)
-	if err := d.LogPlay(ctx, PlayStart{At: 2000, UserID: 1, ItemID: 50, FileID: 500, Mode: "direct"}); err != nil {
+	if _, err := d.LogPlay(ctx, PlayStart{At: 2000, UserID: 1, ItemID: 50, FileID: 500, Mode: "direct"}); err != nil {
 		t.Fatal(err)
 	}
 	var n, oldest int64

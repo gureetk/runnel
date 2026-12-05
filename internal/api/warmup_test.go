@@ -182,7 +182,7 @@ func TestPrepareLimits(t *testing.T) {
 	if tr.Running() != 1 || counted.warms.Load() != 1 {
 		t.Fatalf("after the gate opened: %d slots held, %d warm-ups started", tr.Running(), counted.warms.Load())
 	}
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&ticket=" + ticket + "&t=" + b.token)
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&fonts=0&ticket=" + ticket + "&t=" + b.token)
 	if err != nil {
 		t.Fatal(err)
 	}

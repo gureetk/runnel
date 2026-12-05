@@ -12,6 +12,7 @@ import (
 	"strconv"
 
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/play"
 )
 
 type rootStateBody struct {
@@ -414,6 +415,10 @@ type subtitleBody struct {
 	Forced          bool    `json:"forced"`
 	HearingImpaired bool    `json:"hearing_impaired"`
 	ExternalID      *int64  `json:"external_id"`
+	// InTranscode is whether a transcode's stream carries the track: not a
+	// file beside the video, nor one whose codec Matroska cannot hold
+	// (docs/04-api.md, section 2.2).
+	InTranscode bool `json:"in_transcode"`
 }
 
 type chapterBody struct {
@@ -435,6 +440,7 @@ type fileBody struct {
 	Available        bool             `json:"available"`
 	Container        string           `json:"container"`
 	Size             int64            `json:"size"`
+	Fingerprint      *string          `json:"fingerprint"`
 	DurationMS       *int64           `json:"duration_ms"`
 	BitRate          *int64           `json:"bit_rate"`
 	AttachmentsBytes int64            `json:"attachments_bytes"`
@@ -461,7 +467,7 @@ func int64OrNil(n int64) *int64 {
 
 func fileJSON(f db.FileDetail) fileBody {
 	b := fileBody{ID: f.ID, Label: strOrNil(f.Label), Part: f.Part, Available: f.Available, Container: f.Container,
-		Size: f.Size, DurationMS: int64OrNil(f.DurationMS), BitRate: int64OrNil(f.BitRate), AttachmentsBytes: f.AttachmentsBytes,
+		Size: f.Size, Fingerprint: strOrNil(f.Fingerprint), DurationMS: int64OrNil(f.DurationMS), BitRate: int64OrNil(f.BitRate), AttachmentsBytes: f.AttachmentsBytes,
 		Audio: []audioBody{}, Subtitles: []subtitleBody{}, Chapters: []chapterBody{}, Attachments: []attachmentBody{}}
 	for _, s := range f.Streams {
 		switch s.Kind {
@@ -480,7 +486,7 @@ func fileJSON(f db.FileDetail) fileBody {
 				Lang: strOrNil(s.Lang), Title: strOrNil(s.Title), Default: s.Default, Forced: s.Forced})
 		case "subtitle":
 			b.Subtitles = append(b.Subtitles, subtitleBody{Idx: &s.Index, Codec: &s.Codec, Lang: strOrNil(s.Lang), Title: strOrNil(s.Title),
-				Default: s.Default, Forced: s.Forced, HearingImpaired: s.HearingImpaired})
+				Default: s.Default, Forced: s.Forced, HearingImpaired: s.HearingImpaired, InTranscode: play.InTranscode(s.Codec)})
 		case "attachment":
 			b.Attachments = append(b.Attachments, attachmentBody{Idx: s.Index, Filename: strOrNil(s.Filename), MIME: strOrNil(s.MIME), Size: s.Size})
 		}

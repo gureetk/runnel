@@ -44,6 +44,10 @@ type Config struct {
 	// FFmpegMaxRSSMB is the resident memory above which an ffmpeg child is
 	// killed, in megabytes.
 	FFmpegMaxRSSMB int
+	// SidecarCacheMB caps the files the server extracts from videos, in
+	// megabytes: their fonts and subtitle tracks now, and the sidecars
+	// with stage 10.
+	SidecarCacheMB int
 	// LogLevel is the lowest level that is logged.
 	LogLevel slog.Level
 	// UpdateCheck is whether the server asks GitHub once a day for a newer
@@ -84,6 +88,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		VAAPIDevice:    DefaultVAAPIDevice,
 		TranscodeSlots: 1,
 		FFmpegMaxRSSMB: 1024,
+		SidecarCacheMB: 4096,
 		LogLevel:       slog.LevelInfo,
 		UpdateCheck:    true,
 		NightlyBackup:  true,
@@ -147,6 +152,13 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			return Config{}, fmt.Errorf("RUNNEL_FFMPEG_MAX_RSS_MB=%q: want a number of megabytes from 64 to 65536", v)
 		}
 		c.FFmpegMaxRSSMB = n
+	}
+	if v := getenv("RUNNEL_SIDECAR_CACHE_MB"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 64 || n > 1<<20 {
+			return Config{}, fmt.Errorf("RUNNEL_SIDECAR_CACHE_MB=%q: want a number of megabytes from 64 to 1048576", v)
+		}
+		c.SidecarCacheMB = n
 	}
 
 	if v := getenv("RUNNEL_LOG"); v != "" {

@@ -594,7 +594,7 @@ ALTER TABLE streams ADD COLUMN hdr10plus INTEGER NOT NULL DEFAULT 0;  -- video: 
 - `numbering = 'absolute'` on a series means its files carry one running count. `absolute_number` is that count, and the episode's key. `season_number` and `episode_number` then hold the provider's numbers once they are mapped, and until then the season the file is in, or 1, and the running number (`06-library-and-metadata.md`, section 5).
 - An episode's key is `(series, season_number, episode_number)`, or `(series, absolute_number)` where that is set. Building keeps an episode's id while its key is wanted, and otherwise lets it follow its files (`06-library-and-metadata.md`, section 5).
 - A file that holds episodes 1 and 2 is one episode item with `episode_number = 1` and `episode_number_end = 2`.
-- An episode without a number (D51) has `episode_number` NULL, and its key is its one file. Its `episode_order` is the decimal its name gives, such as 8.5, or NULL. An episode's place in its season, which lists, cursors and `prev` and `next` order by, is `COALESCE(episode_number, episode_order, 1e9)`, then `sort_title`: after the number its decimal follows, or after every number by title. Next up and a series' resume (section 6) take only episodes with a number.
+- An episode without a number (D51) has `episode_number` NULL, and its key is its one file. Its `episode_order` is the decimal its name gives, such as 8.5, or NULL. An episode's place in its season, which lists, cursors and `prev` and `next` order by, is `COALESCE(episode_number, episode_order, 1e9)`, then `sort_title`: after the number its decimal follows, or after every number by title. Next up, a series' resume and a series' and a library's `unplayed` (section 6) take only episodes with a number.
 - Two files that resolve to the same item are versions: two rows in `item_files` with different labels, the main version's NULL. The parts of one version are rows with the same label and `part` 1 to n.
 - Rebuilding items from files must be idempotent. Running it twice changes nothing and bumps no `updated_seq`.
 - **A build never deletes an item** (D59; `06-library-and-metadata.md`, section 5). An item that no file makes any more is marked gone when items are built: `gone_since` is set, a tombstone is written at a sequence value of the transaction, its rows in `item_files` go, and the files it played are written to `gone_files`. Everything else stays: the row with its `path_key`, its metadata, ids, images, credits and genres, its row in `items_fts`, and every row of `user_state`, `user_list` and `series_prefs` that names it. One transaction can mark several items, so `tombstones` is keyed by the sequence value and the item together.
@@ -681,7 +681,8 @@ ALTER TABLE streams ADD COLUMN hdr10plus INTEGER NOT NULL DEFAULT 0;  -- video: 
 **Watch state**
 
 - State hangs on items, never on files, so replacing a file with a better copy keeps the position. `file_id` is the file the position was saved from: its version, and for an item in parts the part that was playing.
-- `played = 1` sets `position_ms = 0`, and a position that is kept sets `played = 0`. The play count stays either way. The thresholds that turn progress into `played` are in `04-api.md`, section 7.6.
+- `played = 1` sets `position_ms = 0`, and a position that is kept sets `played = 0`. The play count stays either way. The thresholds that turn progress into `played` are in `04-api.md`, section 7.6: they are applied when a playback ends, by its stop or by the server's close of a session that sent no report for five minutes, the 90% rule before the 30-second rule (D64). A playback raises `play_count` once at most.
+- What the server knows of a playback in progress, the session, is in its memory and not in the database: what its last report said, when its position was last written, the highest `seq` it took, whether it ended, and whether it counted a play. A session that ended is kept for 30 minutes after its last report, so that a report that comes late is known for one. A restart forgets them all, and a session that went silent less than five minutes before it is not closed.
 - Only films, episodes and home videos have rows (`04-api.md`, section 7.6). A series' and a season's `unplayed` counts are the user's and are counted when asked for, so a row changes nothing on any item, and no item's `updated_seq` moves for it.
 - Every row written is stamped like any other (section 5). Marking a series played writes a row for each of its episodes, so it can take several sequence values.
 
@@ -713,7 +714,7 @@ ALTER TABLE streams ADD COLUMN hdr10plus INTEGER NOT NULL DEFAULT 0;  -- video: 
 - A row left `running` by a server that stopped is queued again at the next start, and that run does not count in `attempts`.
 - A probe queued again while it runs, for a file that changed meanwhile, stays queued when the run ends, and runs again.
 - `play_log` keeps its newest 1,000 rows (P7). Inserting a row deletes what is older.
-- A `play_log` row comes from the first progress report of a playback that carries timings or stats (`04-api.md`, section 7.6). Its `mode` is the report's, so it can also be `remux` (section 7.9 there), which the comment in migration 0001 leaves out. When the session had a transcode, `server_first_byte_ms`, the encoder in `detail` and `warmed` come from the session's last stream (`05-playback.md`, section 5). `detail` keeps the user's name, the device's name and client, the item's title and the client's stats as they were, so that the row still reads the same after the device signs out or the item goes. Removing a user sets `user_id` to NULL in their rows.
+- A `play_log` row comes from the first progress report of a playback that carries timings or stats (`04-api.md`, section 7.6). Its `mode` is the report's, so it can also be `remux` (section 7.9 there), which the comment in migration 0001 leaves out. When the session had a transcode, `server_first_byte_ms`, the encoder in `detail` and `warmed` come from the session's last stream (`05-playback.md`, section 5). `detail` keeps the user's name, the device's name and client, the item's title and the client's stats as they were, so that the row still reads the same after the device signs out or the item goes. The `stopped` report of the same session may carry the stats again: its decoder, hardware and dropped frames replace those in `detail`, each that it gives, and nothing else in the row changes (D64). A row that the log no longer keeps is left as it is. Removing a user sets `user_id` to NULL in their rows.
 
 **Search index**
 
@@ -821,7 +822,7 @@ ORDER BY s.last_played_at DESC
 LIMIT :limit;
 ```
 
-**Next up**: for each series, the first unplayed episode after the one played most recently. Specials are skipped.
+**Next up**: for each series, the first episode that is not played after the one played most recently, unless that episode is started: a series whose next episode is under Continue watching has no entry. Specials are neither the one played most recently nor what is offered.
 
 ```sql
 WITH last_played AS (
@@ -829,7 +830,8 @@ WITH last_played AS (
          ROW_NUMBER() OVER (PARTITION BY e.series_id
                             ORDER BY us.last_played_at DESC, e.season_number DESC, e.episode_number DESC) AS r
   FROM user_state us JOIN items e ON e.id = us.item_id
-  WHERE us.user_id = :user AND us.played = 1 AND e.type = 'episode' AND e.episode_number IS NOT NULL
+  WHERE us.user_id = :user AND us.played = 1 AND e.type = 'episode'
+    AND e.season_number > 0 AND e.episode_number IS NOT NULL
 )
 SELECT nx.id, nx.series_id, nx.season_number, nx.episode_number, nx.title, lp.t AS series_last_played_at
 FROM last_played lp
@@ -838,15 +840,17 @@ JOIN items nx ON nx.id = (
   WHERE c.series_id = lp.series_id AND c.type = 'episode' AND c.season_number > 0
     AND c.episode_number IS NOT NULL AND (c.season_number, c.episode_number) > (lp.s, lp.n)
     AND NOT EXISTS (SELECT 1 FROM user_state u
-                    WHERE u.user_id = :user AND u.item_id = c.id AND (u.played = 1 OR u.position_ms > 0))
+                    WHERE u.user_id = :user AND u.item_id = c.id AND u.played = 1)
   ORDER BY c.season_number, c.episode_number
   LIMIT 1)
 WHERE lp.r = 1
+  AND NOT EXISTS (SELECT 1 FROM user_state u
+                  WHERE u.user_id = :user AND u.item_id = nx.id AND u.position_ms > 0)
 ORDER BY lp.t DESC
 LIMIT :limit;
 ```
 
-An episode that is already started is left out here because Continue watching shows it. An episode without a number (D51) is neither where it counts from nor what it offers. Episodes marked played together share one `last_played_at`, so the latest of them in order counts as the one played most recently. A series' `resume` (`04-api.md`, section 2.2) asks the same question for one series.
+The episode chosen is the first one not played, started or not, and a started one is then left out, with its series. Continue watching shows it, so the series is in that row alone, and not in Next up with the episode after it, which would show the series twice. Only the next episode decides: one started before the episode played most recently leaves its series in Next up, which is then in both rows with a different episode in each. A started episode is one with a position above zero (`04-api.md`, section 7.6). A special (season 0) and an episode without a number (D51) are neither where Next up counts from nor what it offers: a special watched last leaves the one played most recently as it was, and a series with only a special played has no entry. Episodes marked played together share one `last_played_at`, so the latest of them in order counts as the one played most recently. A series' `resume` (`04-api.md`, section 2.2) asks the same question for one series, and answers the episode in progress where Next up leaves the series out.
 
 **Recently added**: films and home videos as they are, episodes folded into their series. `:since` is the start of the day 30 days back (P7), so that Home's `ETag` can carry it. `:library` is 0 for every library, and then a library whose `new_on_home` is off is left out (D56); asked for by its id, it is not.
 
@@ -880,9 +884,11 @@ An episode without a number (D51) comes after the numbered ones, or right after 
 ```sql
 SELECT COUNT(*) AS unplayed
 FROM items e
-WHERE e.series_id = :series AND e.type = 'episode' AND e.season_number > 0
+WHERE e.series_id = :series AND e.type = 'episode' AND e.season_number > 0 AND e.episode_number IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = :user AND s.item_id = e.id AND s.played = 1);
 ```
+
+Only episodes with a number are counted (`e.episode_number IS NOT NULL`, D51), as Next up steps over the others: a series whose numbered episodes are all played has none unplayed, and reads as played, with an episode without a number left in it. A series whose episodes outside the specials all lack a number has none to count, and reads as played. The count of one season is over its own episodes, all of them, without that condition: a season's Mark as played, and what it says is left in it, go by the episodes it lists.
 
 **The files of an item with their streams**, as the detail response needs them:
 
@@ -972,7 +978,7 @@ ORDER BY g.genre;
 ```sql
 SELECT COUNT(DISTINCT e.series_id) AS unplayed
 FROM items e
-WHERE e.library_id = :library AND e.type = 'episode' AND e.season_number > 0
+WHERE e.library_id = :library AND e.type = 'episode' AND e.season_number > 0 AND e.episode_number IS NOT NULL
   AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = :user AND s.item_id = e.id AND s.played = 1);
 ```
 
