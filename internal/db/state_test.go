@@ -74,8 +74,8 @@ func seqNow(t *testing.T, d *DB) int64 {
 func TestProgressRules(t *testing.T) {
 	const runtime, at = 1_000_000, 5000
 	fresh := State{ItemID: 1}
-	inProgress := State{ItemID: 1, PositionMS: 300_000, LastPlayedAt: 100}
-	played := State{ItemID: 1, Played: true, PlayCount: 2, LastPlayedAt: 100}
+	inProgress := State{ItemID: 1, PositionMS: 300_000, LastPlayedAt: 100, FileID: 3}
+	played := State{ItemID: 1, Played: true, PlayCount: 2, LastPlayedAt: 100, FileID: 3}
 	for _, c := range []struct {
 		name     string
 		cur      State
@@ -87,8 +87,8 @@ func TestProgressRules(t *testing.T) {
 	}{
 		{"a start below 30 s keeps nothing", fresh, 29_999, false, runtime, fresh, false},
 		{"from 30 s the position is kept", fresh, 30_000, false, runtime, State{ItemID: 1, PositionMS: 30_000, LastPlayedAt: at}, true},
-		{"starting over clears a kept position", inProgress, 10_000, false, runtime, State{ItemID: 1, LastPlayedAt: 100}, false},
-		{"a stop below 30 s clears it too", inProgress, 5_000, true, runtime, State{ItemID: 1, LastPlayedAt: 100}, false},
+		{"starting over clears a kept position", inProgress, 10_000, false, runtime, State{ItemID: 1, LastPlayedAt: 100, FileID: 3}, false},
+		{"a stop below 30 s clears it too", inProgress, 5_000, true, runtime, State{ItemID: 1, LastPlayedAt: 100, FileID: 3}, false},
 		{"a stop short of 90% keeps the position", fresh, 899_999, true, runtime, State{ItemID: 1, PositionMS: 899_999, LastPlayedAt: at}, true},
 		{"a stop at 90% marks it played", inProgress, 900_000, true, runtime, State{ItemID: 1, Played: true, PlayCount: 1, LastPlayedAt: at}, true},
 		{"playing past 90% is not a stop", fresh, 990_000, false, runtime, State{ItemID: 1, PositionMS: 990_000, LastPlayedAt: at}, true},
@@ -102,9 +102,14 @@ func TestProgressRules(t *testing.T) {
 		{"a clip stopped short of 90% keeps nothing", fresh, 17_999, true, 20_000, fresh, false},
 		{"a clip played to its end without a stop keeps nothing", fresh, 20_000, false, 20_000, fresh, false},
 	} {
-		got, withFile := progressed(c.cur, Progress{ItemID: 1, PositionMS: c.pos, Stopped: c.stopped, At: at}, c.runtime)
-		if got != c.want || withFile != c.withFile {
-			t.Errorf("%s: %+v %v, want %+v %v", c.name, got, withFile, c.want, c.withFile)
+		// A report that keeps a position, or marks the item played, makes
+		// its file the state's; one that keeps nothing leaves the file.
+		want := c.want
+		if c.withFile {
+			want.FileID = 7
+		}
+		if got := progressed(c.cur, Progress{ItemID: 1, FileID: 7, PositionMS: c.pos, Stopped: c.stopped, At: at}, c.runtime); got != want {
+			t.Errorf("%s: %+v, want %+v", c.name, got, want)
 		}
 	}
 
@@ -119,7 +124,7 @@ func TestProgressRules(t *testing.T) {
 		{"stopped again after the close", State{ItemID: 1, Played: true, PlayCount: 1, LastPlayedAt: 100}, 1},
 		{"undone meanwhile", State{ItemID: 1, PositionMS: 950_000, LastPlayedAt: 100}, 1},
 	} {
-		got, _ := progressed(c.cur, Progress{ItemID: 1, PositionMS: 960_000, Stopped: true, Counted: true, At: at}, runtime)
+		got := progressed(c.cur, Progress{ItemID: 1, PositionMS: 960_000, Stopped: true, Counted: true, At: at}, runtime)
 		if want := (State{ItemID: 1, Played: true, PlayCount: c.want, LastPlayedAt: at}); got != want {
 			t.Errorf("%s: %+v, want %+v", c.name, got, want)
 		}
@@ -156,7 +161,7 @@ func TestSaveProgress(t *testing.T) {
 	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: 5_000_000, Stopped: true, At: 20}); err != nil || saved != (Saved{Changed: true}) {
 		t.Fatalf("a stop: %+v %v", saved, err)
 	}
-	if s := stateOf(t, d, 1, 60); s != (State{ItemID: 60, PositionMS: 5_000_000, LastPlayedAt: 20}) {
+	if s := stateOf(t, d, 1, 60); s != (State{ItemID: 60, PositionMS: 5_000_000, LastPlayedAt: 20, FileID: 603}) {
 		t.Fatalf("after a stop at 87%%: %+v", s)
 	}
 	var file, seq int64
@@ -173,7 +178,7 @@ func TestSaveProgress(t *testing.T) {
 		saved != (Saved{Changed: true, Counted: true}) {
 		t.Fatalf("a stop past 90%%: %+v %v", saved, err)
 	}
-	if s := stateOf(t, d, 2, 60); s != (State{ItemID: 60, Played: true, PlayCount: 1, LastPlayedAt: 30}) {
+	if s := stateOf(t, d, 2, 60); s != (State{ItemID: 60, Played: true, PlayCount: 1, LastPlayedAt: 30, FileID: 602}) {
 		t.Fatalf("after a stop in the second part: %+v", s)
 	}
 	if s := stateOf(t, d, 1, 60); s.Played {
@@ -209,11 +214,11 @@ func TestMarkPlayedAndRestore(t *testing.T) {
 	if !slices.Equal(ids, []int64{101, 102, 103, 201, 301}) {
 		t.Fatalf("marked %v", ids)
 	}
-	if prev[1] != (State{ItemID: 102, PositionMS: 600_000, PlayCount: 3, LastPlayedAt: 5}) || prev[0] != (State{ItemID: 101}) {
+	if prev[1] != (State{ItemID: 102, PositionMS: 600_000, PlayCount: 3, LastPlayedAt: 5, FileID: 1102}) || prev[0] != (State{ItemID: 101}) {
 		t.Fatalf("previous %+v", prev)
 	}
-	if s := stateOf(t, d, 1, 102); s != (State{ItemID: 102, Played: true, PlayCount: 3, LastPlayedAt: 100}) {
-		t.Fatalf("a played episode keeps its count: %+v", s)
+	if s := stateOf(t, d, 1, 102); s != (State{ItemID: 102, Played: true, PlayCount: 3, LastPlayedAt: 100, FileID: 1102}) {
+		t.Fatalf("a played episode keeps its count, and the file it was played from: %+v", s)
 	}
 	if s := stateOf(t, d, 1, 301); s != (State{ItemID: 301, Played: true, PlayCount: 1, LastPlayedAt: 100}) {
 		t.Fatalf("marked played counts one play: %+v", s)

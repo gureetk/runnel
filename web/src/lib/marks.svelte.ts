@@ -38,7 +38,14 @@ export const marks = $state({ changed: 0 })
 
 function applyState(p: Previous) {
   patch(p.item_id, (c) => {
-    if (c.state) c.state = { position_ms: p.position_ms, played: p.played, play_count: p.play_count, last_played_at: p.last_played_at }
+    if (c.state)
+      c.state = {
+        position_ms: p.position_ms,
+        played: p.played,
+        play_count: p.play_count,
+        last_played_at: p.last_played_at,
+        file_id: p.file_id ?? c.state.file_id,
+      }
   })
 }
 

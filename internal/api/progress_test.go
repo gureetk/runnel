@@ -111,7 +111,7 @@ func TestALateReportChangesNothing(t *testing.T) {
 	// The stop arrives before the report sent just before it.
 	f.mustReport(t, map[string]any{"seq": 3, "position_ms": 5_821_000, "state": "stopped"})
 	at := f.now().UnixMilli()
-	played := stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at}
+	played := stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at, FileID: &f.filmFile}
 	if s := f.state(t, f.token, f.film); !sameJSON(s, played) {
 		t.Fatalf("after the stop: %+v", s)
 	}
@@ -174,7 +174,7 @@ func TestAShortClipWatchedToItsEndIsPlayed(t *testing.T) {
 	f.advance(20 * time.Second)
 	f.mustReport(t, with(map[string]any{"seq": 2, "position_ms": 20_000, "state": "stopped"}))
 	at := f.now().UnixMilli()
-	if s := f.state(t, f.token, f.clip); !sameJSON(s, stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at}) {
+	if s := f.state(t, f.token, f.clip); !sameJSON(s, stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at, FileID: &f.clipFile}) {
 		t.Fatalf("a clip watched to its end: %+v", s)
 	}
 	// Stopped half way, a second viewing counts nothing.
@@ -203,7 +203,7 @@ func TestASilentSessionIsClosed(t *testing.T) {
 	}
 	f.advance(time.Second)
 	f.closeSilent(ctx)
-	if s := f.state(t, f.token, f.film); !sameJSON(s, stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at}) {
+	if s := f.state(t, f.token, f.film); !sameJSON(s, stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at, FileID: &f.filmFile}) {
 		t.Fatalf("five minutes after the last report: %+v, want it played then", s)
 	}
 	if _, ok := f.listed(t)["s1"]; ok {

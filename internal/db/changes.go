@@ -25,6 +25,10 @@ type Changes struct {
 	// the copy that asks is of an epoch that the server does not vouch for
 	// (StartAgain). The page then holds nothing.
 	Reset bool
+	// Total is, on a page from 0, how many items a copy made from nothing
+	// holds once it has caught up: every item that is there, of every
+	// type. -1 on any other page.
+	Total int
 }
 
 // Changes opens a page of what changed for a user after since. The page
@@ -69,9 +73,15 @@ func (c *Changes) open(ctx context.Context, limit int) error {
 		  (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'tombstone_floor')`).Scan(&c.Latest, &floor); err != nil {
 		return err
 	}
+	c.Total = -1
 	if c.Reset || c.Since > c.Latest || (c.Since > 0 && c.Since < floor) {
 		c.Reset, c.Upto = true, c.Since
 		return nil
+	}
+	if c.Since == 0 {
+		if err := c.tx.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE gone_since IS NULL`).Scan(&c.Total); err != nil {
+			return err
+		}
 	}
 	rows, err := c.tx.QueryContext(ctx, `SELECT seq, sum(n) FROM (
 		  SELECT updated_seq AS seq, count(*) AS n FROM items WHERE updated_seq > ?1 AND gone_since IS NULL GROUP BY updated_seq
@@ -163,7 +173,7 @@ func (c *Changes) States(ctx context.Context, fn func(ChangedState) error) error
 	if c.Reset {
 		return nil
 	}
-	rows, err := c.tx.QueryContext(ctx, `SELECT item_id, position_ms, played, play_count, last_played_at, updated_seq
+	rows, err := c.tx.QueryContext(ctx, `SELECT item_id, position_ms, played, play_count, last_played_at, file_id, updated_seq
 		FROM user_state WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND item_id NOT IN `+goneItems+`
 		ORDER BY updated_seq, item_id`, c.user, c.Since, c.Upto)
 	if err != nil {
@@ -172,11 +182,11 @@ func (c *Changes) States(ctx context.Context, fn func(ChangedState) error) error
 	defer rows.Close()
 	for rows.Next() {
 		var s ChangedState
-		var last sql.NullInt64
-		if err := rows.Scan(&s.ItemID, &s.PositionMS, &s.Played, &s.PlayCount, &last, &s.Seq); err != nil {
+		var last, file sql.NullInt64
+		if err := rows.Scan(&s.ItemID, &s.PositionMS, &s.Played, &s.PlayCount, &last, &file, &s.Seq); err != nil {
 			return err
 		}
-		s.LastPlayedAt = last.Int64
+		s.LastPlayedAt, s.FileID = last.Int64, file.Int64
 		if err := fn(s); err != nil {
 			return err
 		}

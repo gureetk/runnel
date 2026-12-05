@@ -76,7 +76,7 @@ func TestProgress(t *testing.T) {
 	b.advance(8 * time.Second)
 	report("s1", "playing", 38_000, timed)
 	at := b.now().UnixMilli()
-	if s := b.state(t, b.token, film.ID); !sameJSON(s, stateBody{PositionMS: 38_000, LastPlayedAt: &at}) {
+	if s := b.state(t, b.token, film.ID); !sameJSON(s, stateBody{PositionMS: 38_000, LastPlayedAt: &at, FileID: &file}) {
 		t.Fatalf("after 10 s: %+v", s)
 	}
 	// Pausing always writes.
@@ -86,7 +86,7 @@ func TestProgress(t *testing.T) {
 	}
 	// The file runs a second, so a stop here is past 90% of it.
 	report("s1", "stopped", 40_000, nil)
-	if s := b.state(t, b.token, film.ID); !sameJSON(s, stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at}) {
+	if s := b.state(t, b.token, film.ID); !sameJSON(s, stateBody{Played: true, PlayCount: 1, LastPlayedAt: &at, FileID: &file}) {
 		t.Fatalf("stopped at the end: %+v", s)
 	}
 

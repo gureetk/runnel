@@ -4,8 +4,8 @@ import assert from 'node:assert/strict'
 import { duration, episodeCode, href, left, over, played, progress, recorded, sub } from './cards.ts'
 import type { Card } from './api.ts'
 
-const base: Card = { id: 1, type: 'movie', library_id: 1, title: 'Paper Comets', available: true, seq: 1 }
-const ep: Card = { ...base, id: 4812, type: 'episode', title: 'The Quiet Morning', series_id: 377, series_title: 'Harbor Lantern', season: 1, episode: 5, runtime_ms: 1_440_000, state: { position_ms: 480_000, played: false, play_count: 0, last_played_at: 1 } }
+const base: Card = { id: 1, type: 'movie', library_id: 1, title: 'Paper Comets', sort_title: 'paper comets', available: true, seq: 1 }
+const ep: Card = { ...base, id: 4812, type: 'episode', title: 'The Quiet Morning', series_id: 377, series_title: 'Harbor Lantern', season: 1, episode: 5, runtime_ms: 1_440_000, state: { position_ms: 480_000, played: false, play_count: 0, last_played_at: 1, file_id: null } }
 
 test('a card opens its item, an episode its series with the season', () => {
   assert.equal(href(base), '/item/1')
@@ -31,7 +31,7 @@ test('episodes are numbered as the design writes them', () => {
 
 test('second lines by row', () => {
   assert.equal(sub(ep, 'continue'), 'S1 E5 · 16 min left')
-  assert.equal(sub({ ...base, runtime_ms: 6_240_000, state: { position_ms: 1_980_000, played: false, play_count: 0, last_played_at: 1 } }, 'continue'), 'Film · 1 h 11 min left')
+  assert.equal(sub({ ...base, runtime_ms: 6_240_000, state: { position_ms: 1_980_000, played: false, play_count: 0, last_played_at: 1, file_id: null } }, 'continue'), 'Film · 1 h 11 min left')
   assert.equal(sub(ep, 'next'), 'S1 E5 · The Quiet Morning')
   assert.equal(sub({ ...ep, episode: null }, 'next'), 'S1 · The Quiet Morning')
   assert.equal(sub({ ...base, type: 'series', new_episodes: 2, counts: { seasons: 2 } }, 'recent'), '2 new episodes')

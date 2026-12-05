@@ -319,7 +319,12 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 				if err := items.Err(); err != nil {
 					return err
 				}
-				// The tracks beside the copy are the file's now.
+				// The tracks beside the copy are the file's now. No item
+				// that plays the copy holds watch state (untouched), but a
+				// state that names it is told that it went.
+				if err := tx.forgetFiles(ctx, `SELECT ?`, p.y.id); err != nil {
+					return err
+				}
 				for _, q := range []string{
 					`DELETE FROM external_tracks WHERE file_id = ?1`,
 					`UPDATE external_tracks SET file_id = ?1 WHERE file_id = ?2`,

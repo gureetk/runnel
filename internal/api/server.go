@@ -47,6 +47,11 @@ var features = []string{
 	"sign_out_others", // PUT /auth/me/password takes sign_out_others
 	"move_roots",      // PATCH /admin/libraries/{id} takes move_roots: a folder at another path, with nothing deleted
 	"track_flags",     // a track choice keeps the audio track's title and channels and the subtitle track's title and forced flag; comment, original and dub on files[].audio and files[].subtitles
+	"card_order",      // sort_title on every card, and episode_order on an episode without a number, in lists and the feed
+	"state_file",      // file_id in watch state: on cards, in the feed's state, in previous, and taken by Undo
+	"card_play",       // play on a card that can be played: the file it starts with, its video's facts, and its versions
+	"sync_total",      // total on a page of GET /changes from 0: how many items the copy will hold
+	"library_formats", // formats in GET /libraries: the kinds of video each library holds
 }
 
 // revision is api.revision: it rises by one with each name in features, so

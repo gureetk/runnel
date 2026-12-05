@@ -547,16 +547,23 @@ func TestGoneItemsInChanges(t *testing.T) {
 		t.Fatalf("with the items back, the copy that never read they went differs from a fresh one: %s", d)
 	}
 	// Everything is back as it was: the same ids, and the same rows of
-	// Ada's on them, whatever their sequence values are now.
+	// Ada's on them, whatever their sequence values are now. A state's
+	// file is not: the files' rows were deleted after their 30 days, and
+	// the files that came back are new ones, so no state names a file.
 	if len(fresh.items) != len(before.items) || len(fresh.state) != len(before.state) || len(fresh.list) != len(before.list) ||
 		len(fresh.prefs) != len(before.prefs) {
 		t.Errorf("back: %d items, %d states, %d listings, %d choices; before: %d, %d, %d, %d", len(fresh.items), len(fresh.state),
 			len(fresh.list), len(fresh.prefs), len(before.items), len(before.state), len(before.list), len(before.prefs))
 	}
 	seq := regexp.MustCompile(`"seq":\d+`)
+	file := regexp.MustCompile(`"file_id":(\d+|null)`)
 	for id, was := range before.state {
-		if now := fresh.state[id]; seq.ReplaceAllString(string(now), "") != seq.ReplaceAllString(string(was), "") {
+		now := fresh.state[id]
+		if file.ReplaceAllString(seq.ReplaceAllString(string(now), ""), "") != file.ReplaceAllString(seq.ReplaceAllString(string(was), ""), "") {
 			t.Errorf("the watch state of item %d: %s, was %s", id, now, was)
+		}
+		if !strings.Contains(string(now), `"file_id":null`) {
+			t.Errorf("the watch state of item %d names a file that was deleted: %s", id, now)
 		}
 	}
 	for id, was := range before.list {

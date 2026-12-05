@@ -202,10 +202,20 @@ func TestImport(t *testing.T) {
 	e1 := e.itemOfPath["Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E01.mkv"]
 	e2 := e.itemOfPath["Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E02.mkv"]
 	ada, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{low, e1, e2})
+	// A position is in the file it was saved from, which the import
+	// writes: the file Jellyfin's item was.
+	var e2File int64
+	shows, _ := e.db.LibraryItems(ctx, e.shows.ID)
+	for _, it := range shows {
+		if it.ID == e2 && len(it.FileIDs) == 1 {
+			e2File = it.FileIDs[0]
+		}
+	}
 	want := map[int64]db.State{
 		low: {ItemID: low, Played: true, PlayCount: 2, LastPlayedAt: time.Date(2026, 10, 1, 20, 0, 0, 0, time.UTC).UnixMilli()},
 		e1:  {ItemID: e1, Played: true, PlayCount: 1, LastPlayedAt: time.Date(2026, 10, 3, 20, 0, 0, 0, time.UTC).UnixMilli()},
-		e2:  {ItemID: e2, PositionMS: 300_000, LastPlayedAt: time.Date(2026, 10, 4, 20, 0, 0, 0, time.UTC).UnixMilli()},
+		e2: {ItemID: e2, PositionMS: 300_000, LastPlayedAt: time.Date(2026, 10, 4, 20, 0, 0, 0, time.UTC).UnixMilli(),
+			FileID: e2File},
 	}
 	for id, w := range want {
 		if ada[id] != w {

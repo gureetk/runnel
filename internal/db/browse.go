@@ -12,7 +12,6 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 
 	"github.com/gureetk/runnel/internal/model"
@@ -60,6 +59,33 @@ type Card struct {
 	// CollectionID is a film's collection, when its library shows one.
 	// A collection's count of films is in Episodes.
 	CollectionID int64
+
+	// Play is what a film, an episode or a home video plays from the
+	// start, nil when none of its files is offered for playback yet
+	// (playColumn).
+	Play *Play
+}
+
+// EpisodeOrder is the decimal that places an episode without a number in
+// its season, such as 8.5 (D51), and false for any other card.
+func (c Card) EpisodeOrder() (float64, bool) {
+	if c.Type != "episode" || !c.Unnumbered || c.Place == afterEveryNumber {
+		return 0, false
+	}
+	return c.Place, true
+}
+
+// Play is the file a card plays from the start, with the facts of its
+// video that a client chooses how to play by (docs/04-api.md, sections
+// 2.1 and 7.1), and how many versions the item has. Its fields are named as
+// on the detail's video.
+type Play struct {
+	FileID   int64   `json:"file_id"`
+	Codec    *string `json:"codec"`
+	Profile  *string `json:"profile"`
+	BitDepth *int    `json:"bit_depth"`
+	HDR      *string `json:"hdr"`
+	Versions int     `json:"versions"`
 }
 
 // CardImage is an image as a card shows it: its key, the widths stored,
@@ -77,7 +103,7 @@ type CardImage struct {
 // folder (docs/04-api.md, section 2.1). An item that is gone (D59) is in
 // no count; every query that reads cards leaves the gone items out
 // itself, with "i.gone_since IS NULL".
-const cardColumns = `i.id, i.type, i.library_id, i.root_id, i.title, i.sort_title, i.year, i.parent_id, i.series_id,
+var cardColumns = `i.id, i.type, i.library_id, i.root_id, i.title, i.sort_title, i.year, i.parent_id, i.series_id,
   (SELECT s.title FROM items s WHERE s.id = i.series_id), i.season_number, i.episode_number,
   i.episode_number_end, i.absolute_number, COALESCE(i.episode_number, i.episode_order, 1e9),
   CASE i.type
@@ -103,7 +129,51 @@ const cardColumns = `i.id, i.type, i.library_id, i.root_id, i.title, i.sort_titl
   i.overview, i.release_date, i.content_rating, i.original_title, i.runtime_ms, i.rating,
   CASE WHEN i.type IN ('movie', 'series') THEN (SELECT json_group_array(g.genre) FROM
     (SELECT genre FROM item_genres WHERE item_id = i.id ORDER BY genre) g) END,
-  i.collection_id, CASE WHEN i.type = 'video' THEN i.path_key END`
+  i.collection_id, CASE WHEN i.type = 'video' THEN i.path_key END,
+  ` + playColumn
+
+// offered is, as SQL, whether the file f is offered for playback: probed,
+// and read by ffprobe (docs/06-library-and-metadata.md, section 3).
+func offered(f string) string {
+	return f + ".probe_version > 0 AND " + f + ".probe_error IS NULL"
+}
+
+// versionOrder orders the files of an item, item_files l, as the detail
+// lists them (docs/04-api.md, section 2.2): the main version, which has no
+// label, first; then the versions whose label is a number and a p or an
+// i, such as 1080p, the highest first; then the others by label, whatever
+// the case of its ASCII letters; and the parts of a version in order.
+// Every list of an item's files orders by it, so that the file a card
+// plays and the first of the detail's files agree.
+func versionOrder(l string) string {
+	label := l + ".label"
+	number := "substr(" + label + ", 1, length(" + label + ") - 1)"
+	resolution := "(length(" + label + ") > 1 AND lower(substr(" + label + ", -1)) IN ('p', 'i') AND " + number + " NOT GLOB '*[^0-9]*')"
+	return label + " IS NOT NULL, NOT " + resolution + ", CASE WHEN " + resolution + " THEN -CAST(" + number + " AS INTEGER) END, " +
+		"lower(" + label + "), " + label + ", " + l + ".part"
+}
+
+// playColumn is, as JSON, what a film, an episode or a home video plays
+// from the start (Play): the first part of the first version, in the
+// detail's order, whose files are all there, or of the first version when
+// none is; its first video stream, which is never a cover's picture; and
+// how many versions the item has. NULL for any other card, and while none
+// of the item's files is offered for playback. It depends only on the
+// item's files, and each change to them stamps the item
+// (docs/03-data-model.md, section 5), so a copy kept by the change feed
+// holds it as it is.
+var playColumn = `CASE WHEN i.type IN ('movie', 'episode', 'video') THEN (
+    SELECT json_object('file_id', f.id, 'codec', v.codec, 'profile', v.profile, 'bit_depth', v.bit_depth, 'hdr', v.hdr,
+      'versions', (SELECT count(DISTINCT COALESCE(m.label, '')) FROM item_files m JOIN files g ON g.id = m.file_id
+                   WHERE m.item_id = i.id AND ` + offered("g") + `))
+    FROM item_files l JOIN files f ON f.id = l.file_id
+    LEFT JOIN streams v ON v.file_id = f.id
+      AND v.idx = (SELECT min(s.idx) FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
+    WHERE l.item_id = i.id AND ` + offered("f") + `
+    ORDER BY EXISTS (SELECT 1 FROM item_files m JOIN files g ON g.id = m.file_id
+                     WHERE m.item_id = i.id AND m.label IS l.label AND g.missing_since IS NOT NULL),
+      ` + versionOrder("l") + `, f.id
+    LIMIT 1) END`
 
 func scanCards(rows *sql.Rows) ([]Card, error) { return scanCardsWith(rows, nil) }
 
@@ -136,10 +206,10 @@ func scanCard(rows *sql.Rows, extra any) (Card, error) {
 	var overview, date, contentRating, original, genres sql.NullString
 	var runtime, collection sql.NullInt64
 	var rating sql.NullFloat64
-	var videoKey sql.NullString
+	var videoKey, play sql.NullString
 	dest := []any{&c.ID, &c.Type, &c.LibraryID, &root, &c.Title, &c.SortTitle, &year, &parent, &series,
 		&seriesTitle, &season, &episode, &end, &absolute, &c.Place, &c.Available, &c.Episodes, &c.Seasons, &images, &c.AddedAt, &c.Seq,
-		&overview, &date, &contentRating, &original, &runtime, &rating, &genres, &collection, &videoKey}
+		&overview, &date, &contentRating, &original, &runtime, &rating, &genres, &collection, &videoKey, &play}
 	if extra != nil {
 		dest = append(dest, extra)
 	}
@@ -154,6 +224,12 @@ func scanCard(rows *sql.Rows, extra any) (Card, error) {
 	if genres.String != "" && genres.String != "[]" {
 		if err := json.Unmarshal([]byte(genres.String), &c.Genres); err != nil {
 			return Card{}, fmt.Errorf("db: read a card's genres: %w", err)
+		}
+	}
+	if play.Valid {
+		c.Play = new(Play)
+		if err := json.Unmarshal([]byte(play.String), c.Play); err != nil {
+			return Card{}, fmt.Errorf("db: read what a card plays: %w", err)
 		}
 	}
 	c.Overview, c.Date, c.ContentRating, c.OriginalTitle = overview.String, date.String, contentRating.String, original.String
@@ -199,6 +275,62 @@ func (d *DB) ItemCounts(ctx context.Context) (map[int64]int, error) {
 		out[lib] = n
 	}
 	return out, rows.Err()
+}
+
+// Format is a kind of video that a library holds, by its codec and bit
+// depth, with how many files of it there are. Codec is "" and BitDepth 0
+// where the probe gave none.
+type Format struct {
+	Codec    string
+	BitDepth int
+	Files    int
+}
+
+// LibraryFormats lists, for each library, the kinds of video it holds
+// (docs/04-api.md, section 4.1): the first video stream of each file that
+// is offered for playback, is there, and plays an item that is there,
+// counted by codec and bit depth, the most files first. Versions and parts
+// are files of their own. A library without such a file is absent.
+//
+// The files are counted here and not by a GROUP BY: SQLite would sort a
+// row for every file of every library, and the memory of that sort stays
+// with the process after the answer (docs/03-data-model.md, section 6).
+func (d *DB) LibraryFormats(ctx context.Context) (map[int64][]Format, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT r.library_id, COALESCE(v.codec, ''), COALESCE(v.bit_depth, 0)
+		FROM files f JOIN roots r ON r.id = f.root_id
+		JOIN streams v ON v.file_id = f.id AND v.idx = (SELECT min(s.idx) FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
+		WHERE f.kind = 'video' AND `+offered("f")+` AND f.missing_since IS NULL
+		  AND EXISTS (SELECT 1 FROM item_files l JOIN items i ON i.id = l.item_id WHERE l.file_id = f.id AND i.gone_since IS NULL)`)
+	if err != nil {
+		return nil, fmt.Errorf("db: read the formats of libraries: %w", err)
+	}
+	defer rows.Close()
+	type key struct {
+		lib   int64
+		codec string
+		depth int
+	}
+	counts := map[key]int{}
+	for rows.Next() {
+		var k key
+		if err := rows.Scan(&k.lib, &k.codec, &k.depth); err != nil {
+			return nil, err
+		}
+		counts[k]++
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := map[int64][]Format{}
+	for k, n := range counts {
+		out[k.lib] = append(out[k.lib], Format{Codec: k.codec, BitDepth: k.depth, Files: n})
+	}
+	for _, list := range out {
+		slices.SortFunc(list, func(a, b Format) int {
+			return cmp.Or(cmp.Compare(b.Files, a.Files), cmp.Compare(a.Codec, b.Codec), cmp.Compare(a.BitDepth, b.BitDepth))
+		})
+	}
+	return out, nil
 }
 
 // ItemsByTitle is a page of a library's films or series, sorted by title,
@@ -398,25 +530,15 @@ type FileDetail struct {
 }
 
 // ItemFiles lists the files that play an item, with their streams and
-// chapters. A file not probed yet, or that ffprobe could not read, is
-// left out: it is not offered for playback
-// (docs/06-library-and-metadata.md, section 3).
+// chapters, in the order of its versions and their parts (versionOrder). A
+// file not probed yet, or that ffprobe could not read, is left out: it is
+// not offered for playback (docs/06-library-and-metadata.md, section 3).
 func (d *DB) ItemFiles(ctx context.Context, itemID int64) ([]FileDetail, error) {
-	out, err := d.fileDetails(ctx,
+	return d.fileDetails(ctx,
 		`SELECT `+fileColumns+`
 		 FROM item_files l JOIN files f ON f.id = l.file_id JOIN roots r ON r.id = f.root_id
-		 WHERE l.item_id = ? AND f.probe_version > 0 AND f.probe_error IS NULL
-		 ORDER BY l.part, f.id`, itemID)
-	if err != nil {
-		return nil, err
-	}
-	slices.SortStableFunc(out, func(a, b FileDetail) int {
-		if c := compareLabels(a.Label, b.Label); c != 0 {
-			return c
-		}
-		return cmp.Compare(a.Part, b.Part)
-	})
-	return out, nil
+		 WHERE l.item_id = ? AND `+offered("f")+`
+		 ORDER BY `+versionOrder("l")+`, f.id`, itemID)
 }
 
 // FileDetailOf is one file as the detail shows it, with the label and
@@ -477,32 +599,6 @@ func (d *DB) fileDetails(ctx context.Context, query string, args ...any) ([]File
 		}
 	}
 	return out, nil
-}
-
-// compareLabels orders versions (docs/04-api.md, section 2.2): the main
-// version, without a label, first; then labels that name a resolution, a
-// number with a p or an i, from the highest; then the others by name.
-func compareLabels(a, b string) int {
-	rank := func(l string) (int, int) {
-		if l == "" {
-			return 0, 0
-		}
-		if n := len(l); n > 1 && strings.ContainsRune("pPiI", rune(l[n-1])) {
-			if v, err := strconv.Atoi(l[:n-1]); err == nil {
-				return 1, -v
-			}
-		}
-		return 2, 0
-	}
-	ra, va := rank(a)
-	rb, vb := rank(b)
-	if ra != rb {
-		return cmp.Compare(ra, rb)
-	}
-	if va != vb {
-		return cmp.Compare(va, vb)
-	}
-	return cmp.Compare(strings.ToLower(a), strings.ToLower(b))
 }
 
 func (d *DB) streams(ctx context.Context, fileID int64) ([]model.Stream, error) {
