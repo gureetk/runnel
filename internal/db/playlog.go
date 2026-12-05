@@ -62,7 +62,7 @@ func (d *DB) LogPlay(ctx context.Context, p PlayStart) error {
 		var series sql.NullString
 		var season, episode, end sql.NullInt64
 		err := tx.tx.QueryRowContext(ctx, `SELECT i.type, i.title, s.title, i.season_number, i.episode_number, i.episode_number_end
-			FROM items i LEFT JOIN items s ON s.id = i.series_id WHERE i.id = ?`, p.ItemID).
+			FROM items i LEFT JOIN items s ON s.id = i.series_id WHERE i.id = ? AND i.gone_since IS NULL`, p.ItemID).
 			Scan(&typ, &title, &series, &season, &episode, &end)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -173,17 +173,18 @@ type Stats struct {
 	Libraries, Movies, Series, Episodes, Videos, Files, Users int
 }
 
-// StatsOf counts what the database holds.
+// StatsOf counts what the database holds. Items that are gone are not
+// counted (D59).
 func (d *DB) StatsOf(ctx context.Context) (Stats, error) {
 	var s Stats
 	err := d.r.QueryRowContext(ctx, `SELECT
 		  (SELECT page_count FROM pragma_page_count()) * (SELECT page_size FROM pragma_page_size()),
 		  (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'),
 		  (SELECT count(*) FROM libraries),
-		  (SELECT count(*) FROM items WHERE type = 'movie'),
-		  (SELECT count(*) FROM items WHERE type = 'series'),
-		  (SELECT count(*) FROM items WHERE type = 'episode'),
-		  (SELECT count(*) FROM items WHERE type = 'video'),
+		  (SELECT count(*) FROM items WHERE type = 'movie' AND gone_since IS NULL),
+		  (SELECT count(*) FROM items WHERE type = 'series' AND gone_since IS NULL),
+		  (SELECT count(*) FROM items WHERE type = 'episode' AND gone_since IS NULL),
+		  (SELECT count(*) FROM items WHERE type = 'video' AND gone_since IS NULL),
 		  (SELECT count(*) FROM files),
 		  (SELECT count(*) FROM users)`).Scan(&s.Size, &s.Seq, &s.Libraries, &s.Movies, &s.Series, &s.Episodes, &s.Videos, &s.Files, &s.Users)
 	if err != nil {
@@ -203,10 +204,9 @@ type Playing struct {
 	Title          string
 }
 
-// PlayingOf reads who plays what: the token's person and device, and the
-// item, or the item a file plays when itemID is 0. What is gone reads as
-// empty.
-func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Playing, error) {
+// WhoOf reads a token's person and device, and leaves the item out. What
+// is gone reads as empty.
+func (d *DB) WhoOf(ctx context.Context, tokenID int64) (Playing, error) {
 	var p Playing
 	var user, device, client sql.NullString
 	var userID sql.NullInt64
@@ -216,6 +216,17 @@ func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Play
 		return p, fmt.Errorf("db: read who plays: %w", err)
 	}
 	p.UserID, p.User, p.Device, p.Client = userID.Int64, user.String, device.String, client.String
+	return p, nil
+}
+
+// PlayingOf reads who plays what: the token's person and device, and the
+// item, or the item a file plays when itemID is 0. What is gone reads as
+// empty.
+func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Playing, error) {
+	p, err := d.WhoOf(ctx, tokenID)
+	if err != nil {
+		return p, err
+	}
 	if itemID == 0 {
 		err := d.r.QueryRowContext(ctx, `SELECT item_id FROM item_files WHERE file_id = ? ORDER BY item_id LIMIT 1`, fileID).Scan(&itemID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -226,7 +237,7 @@ func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Play
 	var series sql.NullString
 	var season, episode, end sql.NullInt64
 	err = d.r.QueryRowContext(ctx, `SELECT i.type, i.title, s.title, i.season_number, i.episode_number, i.episode_number_end
-		FROM items i LEFT JOIN items s ON s.id = i.series_id WHERE i.id = ?`, itemID).
+		FROM items i LEFT JOIN items s ON s.id = i.series_id WHERE i.id = ? AND i.gone_since IS NULL`, itemID).
 		Scan(&typ, &title, &series, &season, &episode, &end)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

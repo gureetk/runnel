@@ -5,11 +5,13 @@ package api
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
+	"slices"
 	"strconv"
 	"sync"
 	"sync/atomic"
@@ -40,6 +42,12 @@ type Transcodes interface {
 // busyRetry is the Retry-After of a transcode refused for want of a slot.
 const busyRetry = "5"
 
+// stallAfter is how long a stream's client takes no byte before the
+// stream counts as stalled. A transcode request that finds every slot
+// taken ends the stream stalled longest, once it is past this, and takes
+// its slot (D63; docs/05-playback.md, section 4.4).
+const stallAfter = 60 * time.Second
+
 // transcodeStream is one transcode as it runs, and after, for the
 // start-time log.
 type transcodeStream struct {
@@ -56,6 +64,12 @@ type transcodeStream struct {
 	// -1 until then.
 	firstByteMS atomic.Int64
 	ended       atomic.Int64 // unix ms; 0 while it runs
+	// waiting is when the write under way to the client began, by the
+	// server's clock (unix ms), and 0 while none waits: a client that takes
+	// no byte holds the write, so the stream has been stalled since then.
+	waiting atomic.Int64
+	// conn is the client's connection, nil when it is not known.
+	conn *net.TCPConn
 	// abort ends the request's write in progress, so that a stream that is
 	// stopped ends at once also for a client that reads slowly or not at
 	// all, which would hold the write until it read on. It resets the
@@ -129,6 +143,29 @@ func (st *transcodeStream) finish(why play.End) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	st.finished, st.end = true, why
+}
+
+// stalledFor is how long the stream's client has taken no byte, in
+// milliseconds at now: 0 while it reads, or while the stream waits on
+// ffmpeg.
+func (st *transcodeStream) stalledFor(now int64) int64 {
+	if w := st.waiting.Load(); w != 0 && now > w {
+		return now - w
+	}
+	return 0
+}
+
+// stallWriter marks the stream as waiting on its client from the start of
+// each write; the flush that follows the write clears it.
+type stallWriter struct {
+	w   io.Writer
+	st  *transcodeStream
+	now func() time.Time
+}
+
+func (sw stallWriter) Write(p []byte) (int, error) {
+	sw.st.waiting.Store(sw.now().UnixMilli())
+	return sw.w.Write(p)
 }
 
 // endedFor is why the stream ended, or "" while it runs.
@@ -290,11 +327,17 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		child, err = s.transcodes.Start(r.Context(), src, t)
 		// A device's new request, a seek or a change of track, comes
 		// before its own stream, which it is leaving and which may not have
-		// noticed yet; and a playback comes before a warm-up.
+		// noticed yet; a playback comes before a warm-up; and someone who
+		// waits comes before a stream whose client has taken nothing for a
+		// minute (D63). A stream that is being read is never ended for
+		// another's sake.
 		if errors.Is(err, play.ErrNoSlot) && s.stopStreamsOf(c.tokenID) {
 			child, err = s.transcodes.Start(r.Context(), src, t)
 		}
 		if errors.Is(err, play.ErrNoSlot) && s.dropTranscodeWarmups() {
+			child, err = s.transcodes.Start(r.Context(), src, t)
+		}
+		if errors.Is(err, play.ErrNoSlot) && s.evictStalled() {
 			child, err = s.transcodes.Start(r.Context(), src, t)
 		}
 	}
@@ -307,13 +350,14 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	defer stopWhenGone()
 
 	rc := http.NewResponseController(w)
-	reset := resetter(r)
+	conn := connOf(r)
+	reset := resetter(conn)
 	abort := reset
 	if abort == nil {
 		abort = func() { _ = rc.SetWriteDeadline(time.Now()) }
 	}
 	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: q.Get("session")}, child: child, tokenID: c.tokenID, fileID: id,
-		target: t, encoder: child.Encoder, warmed: warmed, started: arrived, abort: abort}
+		target: t, encoder: child.Encoder, warmed: warmed, started: arrived, conn: conn, abort: abort}
 	st.firstByteMS.Store(-1)
 	s.streams.add(st, s.now().UnixMilli())
 	// Listed until its slot is free, so that the device's next request
@@ -324,6 +368,11 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	_ = rc.SetWriteDeadline(time.Time{})
+	// A client that no longer acknowledges what it is sent is taken for
+	// gone, and one that is paused and answers is not (watchPeer).
+	if conn != nil {
+		defer watchPeer(conn, peerTimeout, peerEvery)()
+	}
 	h := w.Header()
 	h.Set("Content-Type", "video/x-matroska")
 	h.Set("Cache-Control", "no-store")
@@ -335,8 +384,9 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(http.StatusOK)
 	first := true
-	err = child.Relay(w, func() {
+	err = child.Relay(stallWriter{w, st, s.now}, func() {
 		_ = rc.Flush()
+		st.waiting.Store(0)
 		if first {
 			first = false
 			st.firstByteMS.Store(time.Since(arrived).Milliseconds())
@@ -383,6 +433,13 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 	return context.WithValue(ctx, connKey{}, c)
 }
 
+// connOf is a request's TCP connection, or nil when it is not known or not
+// TCP.
+func connOf(r *http.Request) *net.TCPConn {
+	tc, _ := r.Context().Value(connKey{}).(*net.TCPConn)
+	return tc
+}
+
 // resetter is how a transcode's response is cut so that its client sees
 // an error, not the end of the body (docs/04-api.md, section 7.3): its TCP
 // connection is reset, from any goroutine, also while a write to a client
@@ -392,10 +449,9 @@ func ConnContext(ctx context.Context, c net.Conn) context.Context {
 // with its connection, as HTTP/1.0's does, has no other way to say it.
 // A write's deadline cannot cut a write under way for it: net/http closes
 // a connection whose write failed, in order, before the handler can reset
-// it. nil for a request whose connection is not known, or not TCP.
-func resetter(r *http.Request) func() {
-	tc, ok := r.Context().Value(connKey{}).(*net.TCPConn)
-	if !ok {
+// it. nil for a connection that is not known.
+func resetter(tc *net.TCPConn) func() {
+	if tc == nil {
 		return nil
 	}
 	return func() {
@@ -425,6 +481,68 @@ func (s *Server) stopStreamsOf(tokenID int64) bool {
 		}
 	}
 	return stopped
+}
+
+// evictStalled ends the stream whose client has taken no byte for longest,
+// when that is stallAfter or more, and reports whether it ended one. Its
+// slot is free when it returns. The stream ends with an error, so that its
+// player asks again when it is wanted (D63).
+func (s *Server) evictStalled() bool {
+	now := s.now().UnixMilli()
+	var stalled *transcodeStream
+	var longest int64
+	for _, st := range s.streams.list() {
+		if d := st.stalledFor(now); d >= stallAfter.Milliseconds() && d > longest {
+			stalled, longest = st, d
+		}
+	}
+	if stalled == nil {
+		return false
+	}
+	s.log.Info("a stalled transcode gave its slot to another request", "session", stalled.id, "file", stalled.fileID,
+		"stalled_s", longest/1000)
+	stalled.stop(play.EndEvicted)
+	return true
+}
+
+// holderBody is who holds a transcode slot, in the body of 503 busy: the
+// person and the device, never what plays (docs/04-api.md, section 7.3).
+type holderBody struct {
+	User      *string `json:"user"`
+	Device    *string `json:"device"`
+	StalledMS int64   `json:"stalled_ms"`
+}
+
+// busy answers 503 busy for a transcode that found every slot taken, with
+// who holds them, so that a client can say who is watching where.
+func (s *Server) busy(w http.ResponseWriter, r *http.Request) {
+	now := s.now().UnixMilli()
+	streams := s.streams.list()
+	slices.SortFunc(streams, func(a, b *transcodeStream) int { return a.started.Compare(b.started) })
+	holders := make([]holderBody, 0, len(streams))
+	for _, st := range streams {
+		h := holderBody{StalledMS: st.stalledFor(now)}
+		who, err := s.db.WhoOf(r.Context(), st.tokenID)
+		if err != nil {
+			// The answer is still busy: the holder is not known.
+			s.log.Warn("who holds a transcode slot could not be read", "err", err)
+		}
+		if who.User != "" {
+			h.User = &who.User
+		}
+		if who.Device != "" {
+			h.Device = &who.Device
+		}
+		holders = append(holders, h)
+	}
+	var b struct {
+		errorBody
+		Holders []holderBody `json:"holders"`
+	}
+	b.Error.Code, b.Error.Message = "busy", "every transcode slot is in use"
+	b.Holders = holders
+	w.Header().Set("Retry-After", busyRetry)
+	writeJSON(w, http.StatusServiceUnavailable, b)
 }
 
 // transcodeRequest finds a transcode's file and reads its parameters,
@@ -486,8 +604,7 @@ func (s *Server) startFailed(w http.ResponseWriter, r *http.Request, id int64, t
 	case err == nil:
 		return false
 	case errors.Is(err, play.ErrNoSlot):
-		w.Header().Set("Retry-After", busyRetry)
-		s.fail(w, r, http.StatusServiceUnavailable, "busy", "every transcode slot is in use")
+		s.busy(w, r)
 	case errors.Is(err, play.ErrUnsupported):
 		s.unsupported(w, "this server cannot encode "+t.V+" at "+strconv.Itoa(t.Depth)+" bits")
 	case errors.Is(err, play.ErrClosed):

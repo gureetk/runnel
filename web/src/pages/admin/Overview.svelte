@@ -1,7 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Overview: what the server is doing now. Four numbers, what is playing,
-     and the background work, read again every 5 s while the page is open;
-     rows keep their places (docs/04-api.md, sections 8.2, 8.3 and 8.7). -->
+<!-- Overview: what the server is doing now. A scan whose changes are held
+     for an admin, four numbers, what is playing, and the background work,
+     read again every 5 s while the page is open; rows keep their places
+     (docs/04-api.md, sections 8.2, 8.3 and 8.7). -->
 <script lang="ts">
   import Button from '../../components/Button.svelte'
   import Banner from '../../components/Banner.svelte'
@@ -11,7 +12,9 @@
   import Progress from '../../components/Progress.svelte'
   import StatTile from '../../components/StatTile.svelte'
   import Status from '../../components/Status.svelte'
-  import { api, ApiError, type AdminLibrary, type Stats, type UpdateState } from '../../lib/api.ts'
+  import { api, ApiError, type AdminLibrary, type HeldBuild, type Stats, type UpdateState } from '../../lib/api.ts'
+  import { heldLine } from '../../lib/libraryadmin.ts'
+  import { here } from '../../lib/location.svelte.ts'
   import HowToUpdate from './HowToUpdate.svelte'
   import { how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
   import { session as signedIn } from '../../lib/session.svelte.ts'
@@ -55,6 +58,10 @@
   })
 
   const libraryName = (id: number) => libraries.find((l) => l.id === id)?.name
+
+  // The libraries whose last scan is held: it would remove or merge more
+  // than a few items at once, and waits for an admin on Libraries.
+  const held = $derived(libraries.filter((l): l is AdminLibrary & { held: HeldBuild } => l.held !== null))
 
   // The 02-architecture.md budget for the server under API load: up to 35 MB.
   const budget = 35 * 1_048_576
@@ -128,6 +135,11 @@
   <Button busy={scanning} onclick={scanAll}><Icon shape={refresh} size={18} />Scan all libraries</Button>
 </div>
 
+{#each held as l (l.id)}
+  <div class="banner">
+    <Banner action="Look at it" onaction={() => here.go(`/server/libraries?held=${l.id}`)}>{heldLine(l)}</Banner>
+  </div>
+{/each}
 {#if update?.newer && update.newest && update.url}
   <div class="banner">
     <Banner kind="info">

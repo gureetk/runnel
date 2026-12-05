@@ -51,6 +51,33 @@ test('a library as an admin reads it', async () => {
   assert.deepEqual(state({ scan: { state: 'failed' }, roots: [root(null, false)] }), { label: 'Folder away', tone: 'warn' })
   assert.deepEqual(state({ scan: { state: 'failed' }, roots: [root(null)] }), { label: 'Failed', tone: 'error' })
   assert.deepEqual(state({ scan: { state: 'idle' }, roots: [root(null)] }), { label: 'Idle', tone: 'plain' })
+  // A scan whose changes are held for an admin.
+  const { heldChanged, heldLine, heldSince, heldFolder, heldExample, letThrough } = await import('./libraryadmin.ts')
+  const held = {
+    since: now - 7_200_000,
+    removes: 1284,
+    folders: [{ root_id: 1, path: '/m/films', removes: 1284 }],
+    examples: [
+      { type: 'movie' as const, title: 'Paper Comets', path: '/m/films/Paper Comets (2019)', removes: 1, into: '/m/films' },
+      { type: 'series' as const, title: 'Harbor Lantern', path: '/m/Harbor Lantern', removes: 13, into: null },
+      { type: 'series' as const, title: 'Salt Road', path: '/m/Salt Road', removes: 2, into: null },
+    ],
+  }
+  assert.deepEqual(state({ scan: { state: 'idle' }, roots: [root(null, false)], held }), { label: 'Held', tone: 'warn' })
+  assert.deepEqual(state({ scan: { state: 'walking' }, roots: [root(null)], held }), { label: 'Scanning', tone: 'busy' })
+  assert.deepEqual(state({ scan: { state: 'idle' }, roots: [root(null)], held: null }), { label: 'Idle', tone: 'plain' })
+  assert.equal(heldLine({ name: 'Films', held }), 'A scan of Films would remove or merge 1,284 items at once. The folders they are in are left as they were.')
+  assert.equal(
+    heldLine({ name: 'Films', held: { ...held, removes: 3 } }),
+    'A scan of Films would remove or merge 3 items at once. The folders they are in are left as they were.',
+  )
+  assert.equal(heldSince(held, now), 'Held 2 h ago')
+  assert.equal(heldFolder(held.folders[0]), '/m/films: 1,284 items')
+  assert.deepEqual(heldExample(held.examples[0]), { title: 'Paper Comets', fate: 'would become part of /m/films' })
+  assert.deepEqual(heldExample(held.examples[1]), { title: 'Harbor Lantern, with 12 episodes', fate: 'would be removed' })
+  assert.deepEqual(heldExample(held.examples[2]), { title: 'Salt Road, with 1 episode', fate: 'would be removed' })
+  assert.equal(letThrough({ name: 'Films' }), 'Films is being scanned again, and its changes let through')
+  assert.equal(heldChanged, 'What the scan would change is not what was shown any more. Look at it again.')
   assert.equal(removing({ kind: 'shows', items: 41 }), "Its 41 series and everyone's progress in them are removed from Runnel. The files stay on disk.")
   const f = { file_id: 1, library_id: 1, path: 'a', title: 'Salt Road', year: 2010, season: 1, episode: 7 }
   assert.equal(readAs({ ...f, class: 'guess' }), 'Salt Road (2010) S01E07')
@@ -90,6 +117,8 @@ test('review and match as an admin reads it', async () => {
   assert.equal(why({ reason: 'too_close', candidates: 2, best: 0.9, second: 0.9 }), '2 candidates too close to tell apart, 0.90 and 0.90')
   assert.equal(why({ reason: 'unmapped', files: 3 }), "3 files do not map to TMDB's episodes")
   assert.equal(why({ reason: 'unnumbered' }), 'An episode without a number')
+  assert.equal(why({ reason: 'stray', stray: true }), 'Its folder has no year and no season folder, so it was read as a title of its own')
+  assert.equal(why({ reason: 'no_results', candidates: 0, stray: true }), 'No results. Its folder has no year and no season folder, so it was read as a title of its own')
   assert.deepEqual(pill('unmatched'), { label: 'Unmatched', tone: 'error' })
   assert.deepEqual(pill('review'), { label: 'Not sure', tone: 'warn' })
   assert.equal(kindName('movie'), 'Film')

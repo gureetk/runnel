@@ -35,10 +35,26 @@ func Build(ctx context.Context, d *db.DB, libraryID int64, now int64) (db.BuildR
 // section 5). A nil scope is the whole library. The scope is widened to the
 // top folders of the items that play its files now, so that an item whose
 // file moved in from another top folder is read with it and can follow
-// it, until nothing more is added. Titles never reach past a top folder of
+// it, until nothing more is added. While a build is held on the library,
+// it is widened the other way too, to the top folders of the files that
+// its items play now: a file that moved out of a held folder is read with
+// the folder it moved to. Titles never reach past a top folder of
 // a root, so what it builds is what a build of the whole library would
 // build there.
+//
+// A build never deletes an item, and one that would make many items go
+// at once is held where they would go: it writes nothing below those top
+// folders, builds the rest of what it read, and its result says how many
+// would go (D59; db.HoldAbove, db.HoldTitles).
 func BuildIn(ctx context.Context, d *db.DB, libraryID int64, scope db.Scope, now int64) (db.BuildResult, error) {
+	return BuildWith(ctx, d, libraryID, db.BuildOptions{Scope: scope}, now)
+}
+
+// BuildWith builds as BuildIn does, with the options given: Allow lets
+// through a build that would be held, where it makes no more items go
+// below a top folder than the admin who asks for it read there.
+func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions, now int64) (db.BuildResult, error) {
+	scope := o.Scope
 	lib, err := d.Library(ctx, libraryID)
 	if err != nil {
 		return db.BuildResult{}, err
@@ -50,6 +66,18 @@ func BuildIn(ctx context.Context, d *db.DB, libraryID int64, scope db.Scope, now
 	if err != nil {
 		return db.BuildResult{}, err
 	}
+	// A file lies outside its item's top folder only when no build has
+	// read the two together since it moved: the one folder was held, and
+	// the other waited with it. So the files that the scope's items play
+	// are looked for only while something is held on the library.
+	waits := false
+	if scope != nil {
+		held, err := d.HeldOf(ctx, libraryID)
+		if err != nil {
+			return db.BuildResult{}, err
+		}
+		waits = held != nil
+	}
 	for scope != nil {
 		ids := make([]int64, len(files))
 		for i, f := range files {
@@ -59,12 +87,20 @@ func BuildIn(ctx context.Context, d *db.DB, libraryID int64, scope db.Scope, now
 		if err != nil {
 			return db.BuildResult{}, err
 		}
+		var played db.Scope
+		if waits {
+			if played, err = d.PlayedOutside(ctx, libraryID, scope); err != nil {
+				return db.BuildResult{}, err
+			}
+		}
 		grown := false
-		for root, tops := range owners {
-			for _, t := range tops {
-				if !scope.Has(root, t) {
-					scope.Add(root, t)
-					grown = true
+		for _, more := range []db.Scope{owners, played} {
+			for root, tops := range more {
+				for _, t := range tops {
+					if !scope.Has(root, t) {
+						scope.Add(root, t)
+						grown = true
+					}
 				}
 			}
 		}
@@ -76,7 +112,7 @@ func BuildIn(ctx context.Context, d *db.DB, libraryID int64, scope db.Scope, now
 		}
 	}
 	p := plan(lib, files)
-	return d.BuildItemsIn(ctx, libraryID, scope, p.films, p.series, parse.SortTitle, now)
+	return d.BuildItemsWith(ctx, libraryID, db.BuildOptions{Scope: scope, Allow: o.Allow}, p.films, p.series, parse.SortTitle, now)
 }
 
 // planned is what a library's files say its items should be.
@@ -118,12 +154,17 @@ type title struct {
 	lone  bool
 	at    []int    // its files, as indexes into the files given to plan
 	inner []string // their paths below the grouping folders
+	// unfit is a folder in a grouping folder that fits none of its
+	// rules, and is a title of its own all the same (D59).
+	unfit bool
 }
 
 // titlesOf finds the titles of a library's files: for each root, the
 // grouping folders are read through, and each folder below them, or at
-// the top of the root, is a title's.
-func titlesOf(files []db.LibraryFile) []*title {
+// the top of the root, is a title's. loose are the files that sit in a
+// grouping folder itself, which only a missing file can: they are no
+// title's.
+func titlesOf(files []db.LibraryFile) (titles []*title, loose []int) {
 	byRoot := map[int64][]int{}
 	var roots []int64
 	for i, f := range files {
@@ -132,35 +173,49 @@ func titlesOf(files []db.LibraryFile) []*title {
 		}
 		byRoot[f.RootID] = append(byRoot[f.RootID], i)
 	}
-	var out []*title
 	for _, r := range roots {
 		at := byRoot[r]
-		rels := make([]string, len(at))
+		rels, missing := make([]string, len(at)), make([]int64, len(at))
 		for i, n := range at {
-			rels[i] = files[n].RelPath
+			rels[i], missing[i] = files[n].RelPath, files[n].MissingSince
 		}
 		byKey := map[string]*title{}
-		for i, g := range parse.Groups(rels) {
+		for i, p := range parse.Place(rels, missing) {
+			if p.Loose {
+				loose = append(loose, at[i])
+				continue
+			}
 			inner := rels[i]
-			if g != "" {
-				inner = inner[len(g)+1:]
+			if p.Group != "" {
+				inner = inner[len(p.Group)+1:]
 			}
 			top, _, nested := strings.Cut(inner, "/")
 			key := rels[i]
 			if nested {
-				key = path.Join(g, top)
+				key = path.Join(p.Group, top)
 			}
 			t := byKey[key]
 			if t == nil {
-				t = &title{root: r, key: key, lone: !nested}
+				t = &title{root: r, key: key, lone: !nested, unfit: p.Unfit}
 				byKey[key] = t
-				out = append(out, t)
+				titles = append(titles, t)
 			}
 			t.at = append(t.at, at[i])
 			t.inner = append(t.inner, inner)
 		}
 	}
-	return out
+	return titles, loose
+}
+
+// looseNote is the note on a missing file that sits in a grouping
+// folder itself.
+const looseNote = "missing, and in a grouping folder itself, in no folder of a title's: it makes no item"
+
+// unfitNote is the note on the files of a title whose folder, in a
+// grouping folder, fits none of its rules.
+func unfitNote(t *title) string {
+	return fmt.Sprintf("in the folder %q, which has no year in its name and holds no season folder, in the grouping folder %q: read as a title of its own",
+		path.Base(t.key), path.Dir(t.key))
 }
 
 // plan parses every file and groups the files into the items they make.
@@ -173,7 +228,11 @@ func plan(lib model.Library, files []db.LibraryFile) planned {
 		p.addVideos(files)
 		return p
 	}
-	for _, t := range titlesOf(files) {
+	titles, loose := titlesOf(files)
+	for _, n := range loose {
+		p.read[n] = reading{class: parse.None, note: looseNote}
+	}
+	for _, t := range titles {
 		var eps []parse.Episode
 		if lib.Kind != "movies" {
 			eps = parse.ParseEpisodes(t.inner)
@@ -192,6 +251,12 @@ func plan(lib model.Library, files []db.LibraryFile) planned {
 			p.addFilm(files, t, eps)
 		default:
 			p.addSeries(files, t, eps)
+		}
+		if t.unfit {
+			note := unfitNote(t)
+			for _, n := range t.at {
+				p.read[n].note = joinNotes(p.read[n].note, note)
+			}
 		}
 	}
 	return p
@@ -253,7 +318,7 @@ func (p *planned) addFilm(files []db.LibraryFile, t *title, eps []parse.Episode)
 	if !t.lone {
 		folder, _, _ = strings.Cut(t.inner[0], "/")
 	}
-	p.films = append(p.films, db.DesiredFilm{RootID: t.root, Key: t.key, Title: pf.Title, Year: pf.Year,
+	p.films = append(p.films, db.DesiredFilm{RootID: t.root, Key: t.key, Stray: t.unfit, Title: pf.Title, Year: pf.Year,
 		IDs: filmIDs(t), Files: versions(files, t.at, folder)})
 	p.groups = append(p.groups, group{files: t.at, what: "the film"})
 	if eps != nil && len(numbers(t, eps, parse.Anchored, parse.Dash, parse.Guess)) > 1 {
@@ -330,7 +395,7 @@ func (p *planned) addSeries(files []db.LibraryFile, t *title, eps []parse.Episod
 		return
 	}
 	first := all[0].p
-	s := db.DesiredSeries{RootID: t.root, Key: t.key, Title: first.SeriesTitle, Year: first.SeriesYear,
+	s := db.DesiredSeries{RootID: t.root, Key: t.key, Stray: t.unfit, Title: first.SeriesTitle, Year: first.SeriesYear,
 		IDs: parse.IDs(path.Base(t.key))}
 	// A number past what a season holds, without a token, makes the
 	// series one running count: then every such number is the episode's

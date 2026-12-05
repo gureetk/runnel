@@ -29,7 +29,7 @@ func (d *DB) FramesWanted(ctx context.Context, rootID, fileID int64) ([]FrameWan
 		  COALESCE(f.duration_ms, 0), COALESCE(im.key, ''), COALESCE(im.widths, '[]')
 		FROM items i JOIN item_files l ON l.item_id = i.id JOIN files f ON f.id = l.file_id
 		LEFT JOIN images im ON im.item_id = i.id AND im.kind = 'thumb' AND im.source = 'frame' AND im.source_ref = f.fingerprint
-		WHERE i.type = 'video' AND (?1 = 0 OR f.root_id = ?1) AND (?2 = 0 OR f.id = ?2)
+		WHERE i.type = 'video' AND i.gone_since IS NULL AND (?1 = 0 OR f.root_id = ?1) AND (?2 = 0 OR f.id = ?2)
 		  AND f.fingerprint IS NOT NULL AND f.probe_version > 0 AND f.probe_error IS NULL AND f.missing_since IS NULL
 		  AND EXISTS (SELECT 1 FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
 		  AND NOT EXISTS (SELECT 1 FROM images x WHERE x.item_id = i.id AND x.kind = 'thumb' AND x.source = 'local')
