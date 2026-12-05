@@ -30,11 +30,12 @@ type Warm struct {
 
 // Warm starts a transcode as Start does, without the file's attachments
 // whatever tg says, and holds its output up to limit bytes, and never more
-// than WarmBuffer.
+// than WarmBuffer. Its place streams nothing, and is not judged, until it
+// is claimed (D76).
 func (t *Transcoder) Warm(ctx context.Context, src Source, tg Target, limit int) (*Warm, error) {
 	tg.Fonts = false
 	limit = min(limit, WarmBuffer)
-	c, err := t.Start(ctx, src, tg)
+	c, err := t.begin(ctx, src, tg, false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +98,8 @@ func (w *Warm) Claim() *Child {
 	w.mu.Lock()
 	w.c.first, w.chunks = w.chunks, nil
 	w.mu.Unlock()
+	// It streams from now, and is judged from now (D76).
+	w.c.streaming()
 	return w.c
 }
 

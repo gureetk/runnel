@@ -74,8 +74,10 @@ type Config struct {
 	// nothing.
 	Encoders Encoders
 	// Slots is how many transcodes run at once (RUNNEL_TRANSCODE_SLOTS);
-	// one when zero.
-	Slots int
+	// one when zero. AutoSlots lets in as many as the machine keeps up
+	// with instead, at most play.MaxSlots (D76).
+	Slots     int
+	AutoSlots bool
 	// Transcodes runs the ffmpeg children of transcodes. Nil transcodes
 	// nothing.
 	Transcodes Transcodes
@@ -133,6 +135,7 @@ type Server struct {
 	backups    Backups
 	install    string
 	slots      int
+	autoSlots  bool
 	transcodes Transcodes
 	extracts   Extracts
 	metadata   Metadata
@@ -201,6 +204,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		backups:       d,
 		install:       cmp.Or(c.Install, "service"),
 		slots:         max(c.Slots, 1),
+		autoSlots:     c.AutoSlots,
 		transcodes:    c.Transcodes,
 		extracts:      c.Extracts,
 		metadata:      c.Metadata,

@@ -1,0 +1,504 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package play
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/gureetk/runnel/internal/testmedia"
+)
+
+// The transcodes let in by measure (D76; docs/05-playback.md, section
+// 4.4).
+
+// element is an EBML element of known size, its size written in eight
+// bytes.
+func element(id uint32, body ...[]byte) []byte {
+	var b []byte
+	for shift := 24; shift >= 0; shift -= 8 {
+		if v := byte(id >> shift); v != 0 || len(b) > 0 {
+			b = append(b, v)
+		}
+	}
+	n := len(slices.Concat(body...))
+	b = append(b, 0x01, 0, 0, 0, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+	return append(b, slices.Concat(body...)...)
+}
+
+// unknownSize is the head of an element of unknown size.
+func unknownSize(id uint32) []byte {
+	b := element(id)
+	return append(b[:len(b)-8], 0x01, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff)
+}
+
+// uintElement is an element holding a number.
+func uintElement(id uint32, v uint64) []byte {
+	var b []byte
+	for shift := 56; shift >= 0; shift -= 8 {
+		if x := byte(v >> shift); x != 0 || len(b) > 0 || shift == 0 {
+			b = append(b, x)
+		}
+	}
+	return element(id, b)
+}
+
+// streamHead is the start of a Matroska stream as ffmpeg pipes one: its
+// header, and a Segment of unknown size.
+func streamHead() []byte {
+	return slices.Concat(element(idEBML, []byte{0x42, 0x86, 0x81, 0x01}), unknownSize(idSegment))
+}
+
+// cluster is a Cluster at ms, with a frame whose data holds what looks
+// like another Cluster.
+func cluster(ms int64) []byte {
+	frame := []byte{0x81, 0x00, 0x00, 0x80, 0x1f, 0x43, 0xb6, 0x75, 0x81, 0xe7, 0x81, 0x09}
+	return element(idCluster, uintElement(idTimestamp, uint64(ms)), element(0xa3, frame))
+}
+
+// times feeds p to a clock in pieces of n bytes, and returns the times it
+// read.
+func times(p []byte, n int) (ms []int64, broken bool) {
+	var c mkvClock
+	for len(p) > 0 {
+		k := min(n, len(p))
+		c.feed(p[:k], func(v int64) { ms = append(ms, v) })
+		p = p[k:]
+	}
+	return ms, c.broken
+}
+
+// TestTheClusterClockWalksTheStream: the clock walks elements by their
+// sizes, so four bytes of a frame that look like a Cluster are not one; it
+// takes the scale of the times from the Segment's Info, Clusters of unknown
+// size too, and stops for good at an element it cannot walk.
+func TestTheClusterClockWalksTheStream(t *testing.T) {
+	info := element(idInfo, uintElement(idScale, 2_000_000)) // two milliseconds a tick
+	stream := slices.Concat(streamHead(), info, element(0x1654ae6b, []byte{0xae, 0x80}), cluster(0), cluster(500),
+		unknownSize(idCluster), uintElement(idTimestamp, 1000), element(0xa3, []byte{0x1f, 0x43, 0xb6, 0x75}),
+		cluster(1500), unknownSize(0x1254c367), cluster(2000))
+	want := []int64{0, 1000, 2000, 3000}
+	for _, n := range []int{1, 2, 3, 5, 7, 64, len(stream)} {
+		got, broken := times(stream, n)
+		if !slices.Equal(got, want) || !broken {
+			t.Errorf("in pieces of %d: %v, broken %v; want %v, broken", n, got, broken, want)
+		}
+	}
+}
+
+// TestTheClusterClockOnFFmpegsStream: what the software command writes,
+// read in pieces of any size, gives the same times, from where the stream
+// starts to the film's end.
+func TestTheClusterClockOnFFmpegsStream(t *testing.T) {
+	src := film(t)
+	tr, _ := newTranscoder(t, softwareOnly, 1)
+	from := h264
+	from.StartMS = 4000
+	c, err := tr.Start(context.Background(), src, from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := c.Relay(&out, func() {}); err != nil {
+		t.Fatal(err)
+	}
+	c.Stop()
+	all, broken := times(out.Bytes(), out.Len())
+	if broken || len(all) < 10 || all[0] > 4000 || all[0] < 3000 || all[len(all)-1] < 18000 || all[len(all)-1] > 20500 {
+		t.Fatalf("%d times from %v to %v, broken %v", len(all), all[0], all[len(all)-1], broken)
+	}
+	if !slices.IsSorted(all) {
+		t.Errorf("times go back: %v", all)
+	}
+	for _, n := range []int{1, 333, 64 << 10} {
+		if got, broken := times(out.Bytes(), n); !slices.Equal(got, all) || broken {
+			t.Errorf("in pieces of %d: %d times, broken %v", n, len(got), broken)
+		}
+	}
+}
+
+// clock is a time that tests move by hand.
+type clock struct {
+	mu  sync.Mutex
+	now time.Time
+}
+
+func (c *clock) Now() time.Time {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.now
+}
+
+func (c *clock) advance(d time.Duration) {
+	c.mu.Lock()
+	c.now = c.now.Add(d)
+	c.mu.Unlock()
+}
+
+// moves feeds a meter for d from at: a Cluster every quarter of a second,
+// speed seconds of media a second, each write waiting held of its quarter
+// on the client.
+func moves(m *meter, at time.Time, from int64, d time.Duration, speed, held float64) int64 {
+	ms := from
+	for step := time.Duration(0); step < d; step += sampleEvery {
+		now := at.Add(step)
+		m.relayed(now, cluster(ms), 12*time.Second)
+		m.waits(now)
+		m.done(now.Add(time.Duration(held * float64(sampleEvery))))
+		ms += int64(speed * float64(sampleEvery.Milliseconds()))
+	}
+	return ms
+}
+
+// TestPace: a stream is judged once it has streamed for the time judged.
+// It is behind when it moved slower than real time while its client did
+// not hold it back; one that its client holds back, as a player that reads
+// at real time or a paused one does, is not, whatever its speed.
+func TestPace(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	w := DefaultJudging
+	for _, c := range []struct {
+		name    string
+		speed   float64
+		held    float64
+		pausing bool
+		behind  bool
+	}{
+		{"below real time, read as it comes", 0.5, 0, false, true},
+		{"just below real time", 0.95, 0.05, false, true},
+		{"filling the player's buffer", 3, 0, false, false},
+		{"at real time, held back by its player", 1, 0.9, false, false},
+		{"a little under, held back by a slow network", 0.9, 0.5, false, false},
+		{"paused", 1, 0.9, true, false},
+	} {
+		var m meter
+		m.relayed(t0, streamHead(), 12*time.Second)
+		if p := m.pace(t0.Add(5*time.Second), w); p.Judged {
+			t.Errorf("%s: judged after 5 s: %+v", c.name, p)
+		}
+		end := t0.Add(15 * time.Second)
+		if c.pausing {
+			moves(&m, t0, 0, 4*time.Second, c.speed, c.held)
+			m.waits(t0.Add(4 * time.Second)) // a write that waits from then on
+		} else {
+			moves(&m, t0, 0, 15*time.Second, c.speed, c.held)
+		}
+		p := m.pace(end, w)
+		if !p.Judged || p.Behind != c.behind {
+			t.Errorf("%s: %+v, want behind %v", c.name, p, c.behind)
+		}
+		// Judged up to now, from the last Cluster before it, a quarter of
+		// a second at most here.
+		if !c.pausing && math.Abs(p.Speed-c.speed) > 0.05*c.speed {
+			t.Errorf("%s: speed %.2f, want %.2f", c.name, p.Speed, c.speed)
+		}
+	}
+}
+
+// machine is a machine the test sets.
+type machine struct {
+	mu     sync.Mutex
+	idle   int64
+	cpu    map[int]int64
+	memory int64
+}
+
+func (m *machine) IdleTicks() (int64, bool) { m.mu.Lock(); defer m.mu.Unlock(); return m.idle, true }
+func (m *machine) CPUTicks(pid int) (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.cpu[pid], true
+}
+func (m *machine) MemAvailable() (int64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.memory, true
+}
+
+// plenty is a machine with room for anything.
+func plenty() *machine { return &machine{idle: 1 << 40, memory: 1 << 40, cpu: map[int]int64{}} }
+
+// stand is a transcode that streams from since, with nothing behind it but
+// its meter: what is judged.
+func (t *Transcoder) stand(since time.Time) *Child {
+	p := &place{since: since}
+	c := &Child{t: t, place: p}
+	p.child = c
+	t.mu.Lock()
+	t.places[p] = true
+	t.mu.Unlock()
+	c.meter.relayed(since, streamHead(), 12*time.Second)
+	return c
+}
+
+// busy is why admit refused, or "" when it let the transcode in.
+func busy(t *testing.T, tr *Transcoder, inPlace bool) (string, time.Duration) {
+	t.Helper()
+	p, err := tr.admit(inPlace, false)
+	var b *BusyError
+	switch {
+	case err == nil:
+		tr.leave(p)
+		return "", 0
+	case errors.As(err, &b) && errors.Is(err, ErrNoSlot):
+		return b.Reason, b.RetryAfter
+	}
+	t.Fatalf("admit: %v", err)
+	return "", 0
+}
+
+// TestTheMachineDecides: with no number set, one transcode is always let
+// in. Beyond it, one is let in only once every other that streams has
+// streamed for the time judged; while none is behind; while the processors
+// were idle for as long as one running transcode took; while the machine
+// has the memory a child may take; and while fewer than 16 hold a place.
+// A request that ended another to free its place takes it whatever the
+// machine says, but never a seventeenth. A number set is a number of slots,
+// and nothing is measured (D76).
+func TestTheMachineDecides(t *testing.T) {
+	clk := &clock{now: time.Unix(1_800_000_000, 0)}
+	m := plenty()
+	tr := NewTranscoder(TranscoderConfig{FFmpeg: "ffmpeg", Machine: m}, softwareOnly)
+	tr.now = clk.Now
+	if !tr.Auto() || tr.Slots() != MaxSlots {
+		t.Fatalf("auto %v, slots %d", tr.Auto(), tr.Slots())
+	}
+	expect := func(what, want string) {
+		t.Helper()
+		if got, _ := busy(t, tr, false); got != want {
+			t.Errorf("%s: %q, want %q", what, got, want)
+		}
+		if got := tr.Full(); got != want {
+			t.Errorf("%s: Full %q, want %q", what, got, want)
+		}
+	}
+
+	// The first, whatever the machine has.
+	m.memory = 0
+	expect("none running, no memory", "")
+	m.memory = 1 << 40
+
+	a := tr.stand(clk.Now())
+	clk.advance(3 * time.Second)
+	if why, after := busy(t, tr, false); why != FullStarting || after != 7*time.Second {
+		t.Errorf("3 s after the first: %q, retry after %v", why, after)
+	}
+	moves(&a.meter, clk.Now().Add(-3*time.Second), 0, 15*time.Second, 1, 0.9)
+	clk.advance(12 * time.Second)
+	expect("the first at real time, held back by its player", "")
+
+	// The processors: what one transcode took, against the idle time.
+	keep := 12 * time.Second
+	for i := 0; i <= 6; i++ {
+		at := clk.Now().Add(time.Duration(i-6) * 2 * time.Second)
+		a.cpu.add(at, int64(i*100), 0, keep)  // 50 ticks a second
+		tr.idle.add(at, int64(i*80), 0, keep) // 40 ticks a second
+	}
+	expect("idle for less than one transcode took", FullCPU)
+	tr.idle = ticks{}
+	for i := 0; i <= 6; i++ {
+		tr.idle.add(clk.Now().Add(time.Duration(i-6)*2*time.Second), int64(i*200), 0, keep)
+	}
+	expect("idle for more than one transcode took", "")
+
+	m.memory = DefaultMaxRSS - 1
+	expect("less memory than a child may take", FullMemory)
+	m.memory = 1 << 40
+
+	// A second, below real time while read as it comes.
+	b := tr.stand(clk.Now().Add(-15 * time.Second))
+	moves(&b.meter, clk.Now().Add(-15*time.Second), 0, 15*time.Second, 0.6, 0)
+	expect("a stream behind", FullBehind)
+	if why, _ := busy(t, tr, true); why != "" {
+		t.Errorf("in the place of one ended: %q", why)
+	}
+
+	// A warm-up streams nothing until it is claimed, and is not judged.
+	tr.mu.Lock()
+	delete(tr.places, b.place)
+	tr.mu.Unlock()
+	warm, err := tr.admit(false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expect("a warm-up held", "")
+	w := &Child{t: tr, place: warm}
+	w.streaming()
+	expect("a warm-up just claimed", FullStarting)
+	tr.leave(warm)
+
+	// Sixteen at most, in place or not.
+	for tr.Running() < MaxSlots {
+		tr.stand(clk.Now().Add(-time.Minute))
+	}
+	expect("sixteen", FullSlots)
+	if why, _ := busy(t, tr, true); why != FullSlots {
+		t.Errorf("a seventeenth in place: %q", why)
+	}
+
+	// A number set: two places, and the machine is not judged.
+	fixed := NewTranscoder(TranscoderConfig{FFmpeg: "ffmpeg", Slots: 2, Machine: m}, softwareOnly)
+	fixed.now = clk.Now
+	m.memory = 0
+	behind := fixed.stand(clk.Now().Add(-15 * time.Second))
+	moves(&behind.meter, clk.Now().Add(-15*time.Second), 0, 15*time.Second, 0.5, 0)
+	if why, _ := busy(t, fixed, false); why != "" || fixed.Auto() || fixed.Slots() != 2 {
+		t.Errorf("a number set, with a stream behind and no memory: %q", why)
+	}
+	fixed.stand(clk.Now())
+	if why, _ := busy(t, fixed, false); why != FullSlots {
+		t.Errorf("both slots held: %q", why)
+	}
+}
+
+// relayTo reads a child's stream to its end into w, and says how it ended.
+func relayTo(c *Child, w io.Writer) chan error {
+	done := make(chan error, 1)
+	go func() {
+		err := c.Relay(w, func() {})
+		c.Stop()
+		done <- err
+	}()
+	return done
+}
+
+// slowly is a client that takes 250 KB a second, slower than ffmpeg
+// writes the film here and faster than real time.
+type slowly struct{}
+
+func (slowly) Write(p []byte) (int, error) {
+	time.Sleep(time.Duration(len(p)) * time.Second / 250_000)
+	return len(p), nil
+}
+
+// TestSeveralTranscodesAtOnce: with no number set, three transcodes of a
+// generated film run at once, each let in once the one before it has
+// streamed for the time judged, and each reaches the film's end. One asked
+// for sooner is refused as starting, with when to try again.
+func TestSeveralTranscodesAtOnce(t *testing.T) {
+	src := film(t)
+	ffmpeg, _ := testmedia.Tools(t)
+	tr := NewTranscoder(TranscoderConfig{FFmpeg: ffmpeg, Judging: 500 * time.Millisecond, Machine: plenty()}, softwareOnly)
+	t.Cleanup(tr.Close)
+	var ends []chan error
+	for i := 0; i < 3; i++ {
+		c, err := tr.Start(context.Background(), src, h264)
+		if err != nil {
+			t.Fatalf("transcode %d: %v", i+1, err)
+		}
+		ends = append(ends, relayTo(c, slowly{}))
+		if i == 2 {
+			break
+		}
+		var b *BusyError
+		if _, err := tr.Start(context.Background(), src, h264); !errors.As(err, &b) || b.Reason != FullStarting ||
+			b.RetryAfter <= 0 || b.RetryAfter > 500*time.Millisecond {
+			t.Fatalf("right after transcode %d: %v", i+1, err)
+		}
+		time.Sleep(600 * time.Millisecond)
+	}
+	if n := tr.Running(); n != 3 {
+		t.Errorf("%d run at once", n)
+	}
+	for i, end := range ends {
+		if err := <-end; err != nil {
+			t.Errorf("transcode %d ended with %v, not at the film's end", i+1, err)
+		}
+	}
+	if n := tr.Running(); n != 0 {
+		t.Errorf("%d still hold a place", n)
+	}
+}
+
+// halfSpeed is an ffmpeg that reads its input at half its rate, as one
+// on a machine that does not keep up would make it.
+func halfSpeed(t *testing.T) string {
+	t.Helper()
+	ffmpeg, _ := testmedia.Tools(t)
+	path := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(path, []byte("#!/bin/sh\nexec '"+ffmpeg+"' -readrate 0.5 \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestAStreamBelowRealTimeFillsTheMachine: a stream that moves at half
+// real time, read as fast as it comes, is behind once it has been judged,
+// and the machine is full: a new transcode is refused as behind, and one
+// that takes the place of one ended is let in.
+func TestAStreamBelowRealTimeFillsTheMachine(t *testing.T) {
+	src := film(t)
+	tr := NewTranscoder(TranscoderConfig{FFmpeg: halfSpeed(t), Judging: 2 * time.Second, Machine: plenty()}, softwareOnly)
+	t.Cleanup(tr.Close)
+	a, err := tr.Start(context.Background(), src, h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	end := relayTo(a, io.Discard)
+	deadline := time.Now().Add(10 * time.Second)
+	for tr.Full() != FullBehind && time.Now().Before(deadline) {
+		time.Sleep(100 * time.Millisecond)
+	}
+	p := a.Pace()
+	if !p.Judged || !p.Behind || p.Speed < 0.3 || p.Speed > 0.7 || p.Held > 0.1 {
+		t.Fatalf("the stream at half speed: %+v, full %q", p, tr.Full())
+	}
+	var b *BusyError
+	if _, err := tr.Start(context.Background(), src, h264); !errors.As(err, &b) || b.Reason != FullBehind || b.RetryAfter != 0 {
+		t.Fatalf("a second while it is behind: %v", err)
+	}
+	c, err := tr.StartInPlace(context.Background(), src, h264)
+	if err != nil {
+		t.Fatalf("in the place of one ended: %v", err)
+	}
+	c.Stop()
+	a.Stop()
+	<-end
+}
+
+// TestARungIsNotBlamedWhileAnotherRuns: a rung that fails while another
+// transcode holds a place is not remembered, since a full machine, or a
+// GPU whose memory or sessions are taken, may be what failed; the next
+// rung plays all the same. Alone, it is remembered as before (D63, D76).
+func TestARungIsNotBlamedWhileAnotherRuns(t *testing.T) {
+	src := film(t)
+	tr, logs := newTranscoder(t, gpuThatFails, 2)
+	first, err := tr.Start(context.Background(), src, h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(tr.Failures()) != 2 {
+		t.Fatalf("alone, remembered %+v", tr.Failures())
+	}
+	tr.ClearFailures()
+	second, err := tr.Start(context.Background(), src, h264)
+	if err != nil || second.Rung != SoftwareH264 {
+		t.Fatalf("beside another: %v", err)
+	}
+	if got := tr.Failures(); len(got) != 0 {
+		t.Errorf("beside another, remembered %+v", got)
+	}
+	if n := strings.Count(logs.String(), "while another ran; the rung is not blamed"); n != 2 {
+		t.Errorf("%d rungs said not to be blamed:\n%s", n, logs.String())
+	}
+	first.Stop()
+	second.Stop()
+	third, err := tr.Start(context.Background(), src, h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	third.Stop()
+	if len(tr.Failures()) != 2 {
+		t.Errorf("alone again, remembered %+v", tr.Failures())
+	}
+}

@@ -39,7 +39,9 @@ type Config struct {
 	HWAccel string
 	// VAAPIDevice is the render device. Always an absolute path.
 	VAAPIDevice string
-	// TranscodeSlots is how many transcodes run at once: 1 to 16.
+	// TranscodeSlots is how many transcodes run at once, 1 to 16, or 0
+	// for auto, the default: as many as the machine keeps up with, at
+	// most 16 (D76).
 	TranscodeSlots int
 	// FFmpegMaxRSSMB is the resident memory above which an ffmpeg child is
 	// killed, in megabytes.
@@ -86,7 +88,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		DataDir:        DefaultDataDir,
 		HWAccel:        DefaultHWAccel,
 		VAAPIDevice:    DefaultVAAPIDevice,
-		TranscodeSlots: 1,
+		TranscodeSlots: 0,
 		FFmpegMaxRSSMB: 1024,
 		SidecarCacheMB: 4096,
 		LogLevel:       slog.LevelInfo,
@@ -139,10 +141,10 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		}
 		c.VAAPIDevice = filepath.Clean(v)
 	}
-	if v := getenv("RUNNEL_TRANSCODE_SLOTS"); v != "" {
+	if v := getenv("RUNNEL_TRANSCODE_SLOTS"); v != "" && !strings.EqualFold(v, "auto") {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > 16 {
-			return Config{}, fmt.Errorf("RUNNEL_TRANSCODE_SLOTS=%q: want a number from 1 to 16", v)
+			return Config{}, fmt.Errorf("RUNNEL_TRANSCODE_SLOTS=%q: want auto, or a number from 1 to 16", v)
 		}
 		c.TranscodeSlots = n
 	}
