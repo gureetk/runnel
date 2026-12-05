@@ -219,9 +219,12 @@ func TestAFontIsFetchedOnce(t *testing.T) {
 }
 
 // TestATextTrackIsFetchedAsASS: a file's text subtitle tracks, each
-// written as ASS in one read of the file, with the file's own times: an
-// ASS track as the file holds it, a SubRip track and an MP4's mov_text
-// converted.
+// written as ASS in one read of the file, with the file's own times less
+// its start time, as a transcode's stream has them: an ASS track as the
+// file holds it, a SubRip track and an MP4's mov_text converted. The
+// Matroska file starts with its sound, AAC's priming 23 ms before its
+// picture, so its events are 2 hundredths of a second later than its
+// script says, as its picture is.
 func TestATextTrackIsFetchedAsASS(t *testing.T) {
 	b := newBrowse(t)
 	makeFontsFilm(t, filepath.Join(b.films, fontsFilm), "8", 1<<10, 1)
@@ -244,16 +247,16 @@ func TestATextTrackIsFetchedAsASS(t *testing.T) {
 		rec.Header().Get("Cache-Control") != "private, max-age=31536000, immutable" {
 		t.Fatalf("the ASS track: %d %v", rec.Code, rec.Header())
 	}
-	// Copied: the file's own events, styles and times.
-	for _, line := range []string{"Style: Default,Invented Sans,24,", "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\b1}A styled invented line",
-		"Dialogue: 0,0:00:05.00,0:00:07.00,Default,,0,0,0,,Another invented line"} {
+	// Copied: the file's own events and styles, at its times.
+	for _, line := range []string{"Style: Default,Invented Sans,24,", "Dialogue: 0,0:00:01.02,0:00:03.02,Default,,0,0,0,,{\\b1}A styled invented line",
+		"Dialogue: 0,0:00:05.02,0:00:07.02,Default,,0,0,0,,Another invented line"} {
 		if !strings.Contains(body, line) {
 			t.Errorf("the ASS track lacks %q:\n%s", line, body)
 		}
 	}
 	rec = b.call(t, "GET", subsURL(f, *f.Subtitles[1].Idx), b.token, "", nil, nil)
 	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "[Events]") ||
-		!strings.Contains(rec.Body.String(), "Dialogue: 0,0:00:02.00,0:00:04.00,Default,,0,0,0,,A plain invented line") {
+		!strings.Contains(rec.Body.String(), "Dialogue: 0,0:00:02.02,0:00:04.02,Default,,0,0,0,,A plain invented line") {
 		t.Errorf("the SubRip track as ASS: %d\n%s", rec.Code, rec.Body.String())
 	}
 	if x.Ran() != 1 {

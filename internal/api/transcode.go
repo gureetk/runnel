@@ -573,10 +573,16 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 	for _, st := range d.Streams {
 		switch {
 		case st.Kind == "video" && !hasVideo:
+			// The probe's first video stream, which is never a cover's
+			// picture, with what the command does to it: its turn and its
+			// deinterlacing (docs/05-playback.md, section 4.1).
 			hasVideo = true
-			src.Codec, src.Profile, src.Depth, src.Height = st.Codec, st.Profile, st.BitDepth, st.Height
+			src.Video, src.Codec, src.Profile, src.Depth = st.Index, st.Codec, st.Profile, st.BitDepth
+			src.Width, src.Height, src.Rotation, src.Interlaced = st.Width, st.Height, st.Rotation, st.FieldOrder != ""
 		case st.Kind == "audio":
 			audio[st.Index] = true
+		case st.Kind == "subtitle":
+			src.Subs = append(src.Subs, play.Sub{Index: st.Index, Codec: st.Codec})
 		}
 	}
 	t, bad := transcodeTarget(q, src, audio)
