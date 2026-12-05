@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 
@@ -136,6 +137,16 @@ func TestChangeLibraryAPI(t *testing.T) {
 		{map[string]any{"remove_roots": []int64{films.Roots[0].ID, films.Roots[1].ID}}, 400, "bad_request"},
 		{map[string]any{"name": "Shows"}, 409, "conflict"},
 		{map[string]any{"add_roots": []string{dirA}}, 409, "conflict"},
+		{map[string]any{"move_roots": []any{map[string]any{"id": films.Roots[0].ID}}}, 400, "bad_request"},
+		{map[string]any{"move_roots": []any{map[string]any{"path": dirC}}}, 400, "bad_request"},
+		{map[string]any{"move_roots": map[string]any{"id": films.Roots[0].ID, "path": dirC}}, 400, "bad_request"},
+		{map[string]any{"move_roots": []any{map[string]any{"id": films.Roots[0].ID, "path": "relative"}}}, 400, "bad_request"},
+		{map[string]any{"move_roots": []any{map[string]any{"id": films.Roots[0].ID, "path": filepath.Join(dirC, "absent")}}}, 400, "bad_request"},
+		{map[string]any{"move_roots": []any{map[string]any{"id": 999, "path": dirC}}}, 400, "bad_request"},
+		{map[string]any{"move_roots": []any{map[string]any{"id": films.Roots[0].ID, "path": dirC}},
+			"remove_roots": []int64{films.Roots[0].ID}}, 400, "bad_request"},
+		{map[string]any{"move_roots": []any{map[string]any{"id": films.Roots[0].ID, "path": dirB}}}, 409, "conflict"},
+		{map[string]any{"move_roots": []any{map[string]any{"id": films.Roots[0].ID, "path": dirC}}, "add_roots": []string{dirC}}, 409, "conflict"},
 	} {
 		e = apiError{}
 		if rec := ts.call(t, "PATCH", path, ts.adminToken, local, c.body, &e); rec.Code != c.status || e.Error.Code != c.code {
@@ -206,6 +217,63 @@ func TestChangeLibraryAPI(t *testing.T) {
 	}
 	if libs, _ := ts.db.Libraries(ctx); len(libs) != 1 || libs[0].Name != "Shows" {
 		t.Fatalf("libraries left: %+v", libs)
+	}
+}
+
+// TestMoveALibrarysFolder: move_roots gives a folder the path it is at
+// now. The folder keeps its id, and its files, its items and what hangs
+// on them are as they were: nothing is deleted, no item is written, and
+// the library is scanned, with the old path watched no more
+// (docs/04-api.md, section 8.2).
+func TestMoveALibrarysFolder(t *testing.T) {
+	ts := newTestServer(t)
+	scans := &scansAsked{}
+	ts.scans = scans
+	ctx := context.Background()
+	was, now := t.TempDir(), t.TempDir()
+	films, _ := ts.db.CreateLibrary(ctx, "Films", "movies", "default", []string{was, t.TempDir()}, 1)
+	if err := ts.db.ApplyScan(ctx, films.Roots[0].ID, db.ScanChanges{New: filmFiles("North Light (1999)")}, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	library.Build(ctx, ts.db, films.ID, 2)
+	items, _ := ts.db.LibraryItems(ctx, films.ID)
+	files, _ := ts.db.LibraryFiles(ctx, films.ID)
+	if len(items) != 1 || len(files) != 1 {
+		t.Fatalf("%d items, %d files", len(items), len(files))
+	}
+	ada, err := ts.db.CreateUser(ctx, "ada", nil, false, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ts.db.MarkPlayed(ctx, ada.ID, []int64{items[0].ID}, true, 5); err != nil {
+		t.Fatal(err)
+	}
+
+	var lib adminLibraryBody
+	rec := ts.call(t, "PATCH", "/api/v1/admin/libraries/"+idStr(films.ID), ts.adminToken, local,
+		map[string]any{"move_roots": []any{map[string]any{"id": films.Roots[0].ID, "path": now}}}, &lib)
+	if rec.Code != 200 || len(lib.Roots) != 2 || lib.Roots[0].ID != films.Roots[0].ID || lib.Roots[0].Path != now ||
+		lib.Roots[1].Path != films.Roots[1].Path {
+		t.Fatalf("%d %+v", rec.Code, lib)
+	}
+	if got := scans.got(); !slices.Equal(got, []int64{films.ID}) {
+		t.Fatalf("scans asked for: %v, want the library's", got)
+	}
+	if !slices.Equal(scans.forgot, []int64{films.Roots[0].ID}) {
+		t.Fatalf("folders whose old path is watched no more: %v", scans.forgot)
+	}
+	after, _ := ts.db.LibraryItems(ctx, films.ID)
+	left, _ := ts.db.LibraryFiles(ctx, films.ID)
+	if !reflect.DeepEqual(after, items) || !reflect.DeepEqual(left, files) {
+		t.Fatalf("the move changed items or files: %+v, then %+v; %+v, then %+v", items, after, files, left)
+	}
+	if states, _ := ts.db.StatesOf(ctx, ada.ID, []int64{items[0].ID}); !states[items[0].ID].Played {
+		t.Fatalf("the film's played mark after the move: %+v", states)
+	}
+	// No delete marker was written, and no item: each has the sequence
+	// value it had.
+	if gone, err := ts.db.TombstonesSince(ctx, 0, 10); err != nil || len(gone) != 0 {
+		t.Fatalf("the move wrote delete markers: %+v (%v)", gone, err)
 	}
 }
 

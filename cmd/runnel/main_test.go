@@ -455,6 +455,35 @@ func TestLibraryAddAndScan(t *testing.T) {
 			t.Fatalf("no build after the change of kind:\n%s", srv.logs.String())
 		}
 	}
+	// The folder is at another path now: move-root says so. Nothing is
+	// removed, and the scan of the new path finds every file where it
+	// was below the folder, and builds nothing new.
+	moved := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.Rename(root, moved); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if err := libraryMoveRoot(ctx, client, 1, moved, &out); err != nil ||
+		!strings.HasPrefix(out.String(), "Folder 1 of library 1, Cinema, is at "+moved+" now; it was at "+root+".\nNothing was removed.") {
+		t.Fatalf("move-root: %q %v", out.String(), err)
+	}
+	srv.waitFor(t, `msg="scan done" root=`+regexp.QuoteMeta(moved)+` ms=\d+ files=2 added=0 back=0 changed=0 moved=0 missing=0`)
+	for deadline := time.Now().Add(20 * time.Second); len(builds.FindAllString(srv.logs.String(), -1)) < 3; time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("no build after the folder's move:\n%s", srv.logs.String())
+		}
+	}
+	out.Reset()
+	if err := libraryList(ctx, client, &out); err != nil || !strings.Contains(out.String(), "1  Cinema (mixed): 2 films and series;") ||
+		!strings.Contains(out.String(), "   folder 1  "+moved+"  scanned ") {
+		t.Fatalf("the list after the folder's move: %q %v", out.String(), err)
+	}
+	if err := libraryMoveRoot(ctx, client, 9, moved, &out); err == nil || !strings.Contains(err.Error(), "no folder 9") {
+		t.Fatalf("an unknown folder: %v", err)
+	}
+	if err := libraryMoveRoot(ctx, client, 1, filepath.Join(moved, "absent"), &out); err == nil || !strings.Contains(err.Error(), "not a folder") {
+		t.Fatalf("a path that is no folder: %v", err)
+	}
 	if err := libraryRemove(ctx, client, 1, false, nil, &out, io.Discard); err == nil || !strings.Contains(err.Error(), "--yes") {
 		t.Fatalf("without a terminal or --yes: %v", err)
 	}

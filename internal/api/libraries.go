@@ -372,6 +372,25 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 			if !field(k, &c.RemoveRoots) {
 				return
 			}
+		case "move_roots":
+			var moves []struct {
+				ID   *int64  `json:"id"`
+				Path *string `json:"path"`
+			}
+			if !field(k, &moves) {
+				return
+			}
+			var paths []string
+			for _, m := range moves {
+				if m.ID == nil || m.Path == nil {
+					s.fail(w, r, http.StatusBadRequest, "bad_request", "move_roots lists folders, each by its id, with the path it is at now")
+					return
+				}
+				c.MoveRoots, paths = append(c.MoveRoots, db.RootMove{ID: *m.ID, Path: *m.Path}), append(paths, *m.Path)
+			}
+			if !s.validFolders(w, r, paths) {
+				return
+			}
 		case "new_on_home":
 			if !field(k, &c.NewOnHome) {
 				return
@@ -389,7 +408,7 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		default:
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "a library's changes are name, kind, profile, new_on_home, add_roots and remove_roots")
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "a library's changes are name, kind, profile, new_on_home, add_roots, remove_roots and move_roots")
 			return
 		}
 	}
@@ -422,7 +441,7 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusConflict, "conflict", "a folder is, contains or lies inside one that a library already scans")
 		return
 	case errors.Is(err, db.ErrNoSuchRoot):
-		s.fail(w, r, http.StatusBadRequest, "bad_request", "a folder to remove is not one of this library's")
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "a folder to remove or to move is not one of this library's, or is named twice")
 		return
 	case errors.Is(err, db.ErrRootCount):
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "a library has 1 to 32 folders")
@@ -431,12 +450,19 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	if s.scans != nil && len(c.RemoveRoots) > 0 {
-		s.scans.Forget(c.RemoveRoots)
+	// A folder that was removed is watched no more, and neither is the
+	// path a moved folder had: the scan that follows watches it where it
+	// is now.
+	gone := slices.Clone(c.RemoveRoots)
+	for _, m := range c.MoveRoots {
+		gone = append(gone, m.ID)
 	}
-	// Folders added are scanned, and a library of a new kind is read again
-	// by it: a scan builds its items.
-	if s.scans != nil && (len(c.AddRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind)) {
+	if s.scans != nil && len(gone) > 0 {
+		s.scans.Forget(gone)
+	}
+	// Folders added or moved are scanned, and a library of a new kind is
+	// read again by it: a scan builds its items.
+	if s.scans != nil && (len(c.AddRoots) > 0 || len(c.MoveRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind)) {
 		s.scans.Request(id)
 	}
 	writeJSON(w, http.StatusOK, adminLibraryJSON(lib))

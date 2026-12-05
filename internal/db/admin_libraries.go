@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"path/filepath"
+	"slices"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -104,23 +106,37 @@ type LibraryChange struct {
 	NewOnHome   *bool
 	AddRoots    []string // absolute paths
 	RemoveRoots []int64
+	// MoveRoots gives folders of the library the paths they have now.
+	MoveRoots []RootMove
+}
+
+// RootMove is a folder of a library, by its id, and the absolute path
+// it is at now.
+type RootMove struct {
+	ID   int64
+	Path string
 }
 
 // ChangeLibrary renames a library, sets its profile, makes a films or a
-// shows library mixed, and adds and removes folders, all in one
+// shows library mixed, and adds, removes and moves folders, all in one
 // transaction, and returns the library as it is then. A removed folder
 // takes what was built from it: its items are deleted, each with a
 // tombstone, children before their parents, as a build deletes them
-// (docs/03-data-model.md, sections 4 and 5). A new kind changes no item:
-// the next build reads the library's folders by it.
+// (docs/03-data-model.md, sections 4 and 5). A moved folder is the same
+// folder at another path: only its path is written, and its files, its
+// items and what hangs on them stay as they are, for the scan that
+// follows to find at the new path. A new kind changes no item: the next
+// build reads the library's folders by it.
 //
 // ErrNotFound: no such library. ErrNameTaken: another library has the
 // name. ErrKindChange: a change of kind that is not to mixed, or not from
 // films or shows. ErrVideosProfile: the anime profile for a home-videos
-// library. ErrNoSuchRoot: a folder to remove is not the library's.
+// library. ErrNoSuchRoot: a folder to remove or to move is not the
+// library's, or one is moved twice, or moved and removed.
 // ErrRootCount: the library would have no folder, or too many.
-// ErrRootOverlap: a new folder is, contains or lies inside one that a
-// library scans, other than those removed.
+// ErrRootOverlap: a new folder, or a moved one's new path, is, contains
+// or lies inside one that a library scans, other than those removed and
+// the moved folder itself.
 func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now int64) (model.Library, error) {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var name, kind, profile string
@@ -188,7 +204,9 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 		if left := len(own) - len(removed) + len(c.AddRoots); left < 1 || left > MaxRoots {
 			return ErrRootCount
 		}
-		var others []string
+		// The paths that every library scans once this is done, by
+		// folder: those removed left out, those moved at their new paths.
+		paths := map[int64]string{}
 		all, err := tx.tx.QueryContext(ctx, `SELECT id, path FROM roots`)
 		if err != nil {
 			return err
@@ -201,17 +219,38 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 				return err
 			}
 			if !removed[rid] {
-				others = append(others, p)
+				paths[rid] = p
 			}
 		}
 		all.Close()
 		if err := all.Err(); err != nil {
 			return err
 		}
+		moved := map[int64]string{}
+		for _, m := range c.MoveRoots {
+			if _, ok := own[m.ID]; !ok || removed[m.ID] {
+				return ErrNoSuchRoot
+			}
+			if _, twice := moved[m.ID]; twice {
+				return ErrNoSuchRoot
+			}
+			p := filepath.Clean(m.Path)
+			for rid, other := range paths {
+				if rid != m.ID && overlaps(p, other) {
+					return ErrRootOverlap
+				}
+			}
+			moved[m.ID], paths[m.ID] = p, p
+		}
 		var added []string
 		for _, r := range c.AddRoots {
 			p := filepath.Clean(r)
-			for _, other := range append(others, added...) {
+			for _, other := range paths {
+				if overlaps(p, other) {
+					return ErrRootOverlap
+				}
+			}
+			for _, other := range added {
 				if overlaps(p, other) {
 					return ErrRootOverlap
 				}
@@ -225,6 +264,16 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 				ids = append(ids, rid)
 			}
 			if err := tx.removeRoots(ctx, id, ids, now); err != nil {
+				return err
+			}
+		}
+		// A moved folder keeps its row, and so its files and its items:
+		// only where it is changes.
+		for _, rid := range slices.Sorted(maps.Keys(moved)) {
+			if moved[rid] == own[rid] {
+				continue
+			}
+			if _, err := tx.tx.ExecContext(ctx, `UPDATE roots SET path = ? WHERE id = ?`, moved[rid], rid); err != nil {
 				return err
 			}
 		}

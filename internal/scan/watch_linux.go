@@ -66,6 +66,14 @@ func (s *watchSys) watching(root int64) bool {
 	return ok
 }
 
+// at is the path a root is watched at, or "" when it is not watched.
+func (s *watchSys) at(root int64) string {
+	if r := s.roots[root]; r != nil {
+		return r.path
+	}
+	return ""
+}
+
 // addTree watches a folder below a root, or the root with "", and every
 // folder under it that a scan walks. A folder that cannot be watched is
 // left out, unless it is the root, or the system's limit is reached.

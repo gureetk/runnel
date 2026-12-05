@@ -124,8 +124,16 @@ func (w *Watcher) Watch(root model.Root) {
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	if w.closed || w.sys.watching(root.ID) {
+	if w.closed {
 		return
+	}
+	if w.sys.watching(root.ID) {
+		if w.sys.at(root.ID) == root.Path {
+			return
+		}
+		// The root is at another path now (move_roots): it is watched
+		// there, and not where it was.
+		w.sys.removeTree(root.ID, "")
 	}
 	if err := w.sys.addTree(w.log, root.ID, root.Path, ""); err != nil {
 		w.sys.removeTree(root.ID, "")

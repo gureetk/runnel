@@ -269,3 +269,21 @@ func TestForget(t *testing.T) {
 		t.Fatal("still polled")
 	}
 }
+
+// TestWatchARootAtAnotherPath: a root that was given another path is
+// watched there from its next scan on, and not where it was, even when
+// nothing forgot it in between.
+func TestWatchARootAtAnotherPath(t *testing.T) {
+	e := newWatchEnv(t, "A Film (2001)")
+	was := e.root.Path
+	now := filepath.Join(t.TempDir(), "elsewhere")
+	if err := os.MkdirAll(filepath.Join(now, "A Film (2001)"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.root.Path = now
+	e.w.Watch(e.root)
+	os.WriteFile(filepath.Join(was, "A Film (2001)", "A Film (2001).mkv"), []byte("x"), 0o644)
+	e.nothing()
+	os.WriteFile(e.path("A Film (2001)/A Film (2001).mkv"), []byte("x"), 0o644)
+	e.want("A Film (2001)")
+}
