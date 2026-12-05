@@ -212,7 +212,7 @@ State on 4 December 2026: built (D48). Everything on the list is merged, and the
 
 Between stages 5 and 6. Fixes to the server as built, and nothing new. Five stages were built one after another, each checked against its own criteria, and before the first app was written against the server it was read again as a whole, documents and code. This is what that reading found that would lose a household's data, leave a hole open, or be baked into every app. It is numbered 7a so that the sections after it keep their numbers.
 
-Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71, D72 and D73 were written with the fixes they are for, lines 17, 10 and 6.
+Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71, D72 and D73 were written with the fixes they are for, lines 17, 10 and 6, and D74 with the change that keeps line 8 inside the memory budget.
 
 Build, each line an issue of the milestone "Hardening pass" (number 6), with a pull request that closes it:
 
