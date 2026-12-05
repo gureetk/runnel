@@ -9,7 +9,7 @@ One SQLite file holds everything the server knows. This document is the schema, 
 - **Identifiers** are SQLite integer primary keys. They are stable for the life of one database and are what the API exposes.
 - **Times** are Unix milliseconds in `INTEGER` columns. Durations and positions are milliseconds. Dates without a time (`release_date`) are `YYYY-MM-DD` text.
 - **Booleans** are `INTEGER` 0 or 1.
-- **Paths** are stored as a root plus a path relative to it, with `/` separators. A library that moves to another mount is one `UPDATE roots`.
+- **Paths** are stored as a root plus a path relative to it, with `/` separators. A library's folder that is at another path, as on another mount, is one `UPDATE roots`: `move_roots` of `PATCH /admin/libraries/{id}` writes it, and nothing else (`04-api.md`, section 8.2).
 - **Files and items are separate.** A file is something on disk. An item is something a person browses: a movie, a series, a season, an episode, or a collection of films. A file is playable as soon as it is probed, before any item metadata exists.
 - **Nothing is deleted because a disk is away.** Files get `missing_since`. Rows go only after the grace period in section 4.
 

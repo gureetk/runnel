@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Add a library, or edit one: its name, what it holds, whether its new
      items are on Home (D56), and its folders, chosen in the server's folder
-     browser (docs/04-api.md, section 8.2; docs/18-web-interface.md,
-     section 5). -->
+     browser: added, taken out, or given the path they are at now
+     (docs/04-api.md, section 8.2; docs/18-web-interface.md, section 5). -->
 <script lang="ts">
   import { untrack } from 'svelte'
   import Banner from '../../components/Banner.svelte'
@@ -14,8 +14,8 @@
   import Switch from '../../components/Switch.svelte'
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type AdminLibrary, type Library } from '../../lib/api.ts'
-  import { kindNames } from '../../lib/libraryadmin.ts'
-  import { close as closeIcon } from '../../lib/icons.ts'
+  import { emptiedFolder, kindNames, movedLine, movingFolder, removingFolder } from '../../lib/libraryadmin.ts'
+  import { close as closeIcon, folder as folderIcon, restart as undoIcon } from '../../lib/icons.ts'
 
   type Kind = Library['kind']
 
@@ -43,8 +43,13 @@
   let kind = $state<Kind>(start?.kind ?? 'movies')
   let anime = $state(start?.profile === 'anime')
   let onHome = $state(start?.new_on_home ?? true)
-  let kept = $state(start?.roots.map((r) => ({ id: r.id, path: r.path, available: r.available })) ?? [])
+  // to is the path a folder was given here: it moved (move_roots).
+  let kept = $state<{ id: number; path: string; available: boolean; to?: string }[]>(
+    start?.roots.map((r) => ({ id: r.id, path: r.path, available: r.available })) ?? [],
+  )
   let added = $state<string[]>([])
+  // The folder whose new path is being chosen in the browser, by id.
+  let moving = $state<number | null>(null)
   let path = $state('/')
   let chosen = $state<string | null>(null)
   let nameError = $state('')
@@ -53,8 +58,10 @@
   let nameField = $state<HTMLInputElement>()
 
   const folder = $derived(chosen ?? path)
-  const folders = $derived([...kept.map((r) => r.path), ...added])
+  const folders = $derived([...kept.map((r) => r.to ?? r.path), ...added])
   const removed = $derived(start ? start.roots.filter((r) => !kept.some((k) => k.id === r.id)) : [])
+  const moved = $derived(kept.filter((r) => r.to !== undefined))
+  const movingOne = $derived(kept.find((r) => r.id === moving))
 
   function kindChanged(k: Kind, before: Kind) {
     if (!start && name === kindNames[before]) name = kindNames[k]
@@ -65,6 +72,19 @@
     if (folders.includes(folder)) message = `${folder} is in this library already.`
     else if (folders.length >= 32) message = 'A library has at most 32 folders.'
     else added = [...added, folder]
+  }
+
+  // The folder being moved is at the path chosen in the browser.
+  function moveHere() {
+    message = ''
+    const r = movingOne
+    if (!r) return
+    if (folder === r.path) r.to = undefined
+    else if (folders.includes(folder)) {
+      message = `${folder} is in this library already.`
+      return
+    } else r.to = folder
+    moving = null
   }
 
   async function save() {
@@ -90,6 +110,7 @@
           new_on_home: onHome,
           add_roots: added.length ? added : undefined,
           remove_roots: removed.length ? removed.map((r) => r.id) : undefined,
+          move_roots: moved.length ? moved.map((r) => ({ id: r.id, path: r.to as string })) : undefined,
         })
         onsaved(l, false)
       } else {
@@ -130,9 +151,23 @@
     {#if folders.length}
       <ul>
         {#each kept as r (r.id)}
-          <li>
-            <span class="t-body-m path">{r.path}{r.available ? '' : ' · away'}</span>
-            <IconButton icon={closeIcon} label="Remove {r.path}" onclick={() => (kept = kept.filter((k) => k.id !== r.id))} />
+          <li class:moving={moving === r.id}>
+            <span class="t-body-m path">{r.to !== undefined ? movedLine({ path: r.path, to: r.to }) : r.path + (r.available ? '' : ' · away')}</span>
+            <span class="acts">
+              {#if r.to !== undefined}
+                <IconButton icon={undoIcon} label="Leave {r.path} where it was" onclick={() => (r.to = undefined)} />
+              {:else}
+                <IconButton icon={folderIcon} label="{r.path} is at another path now" onclick={() => (moving = moving === r.id ? null : r.id)} />
+              {/if}
+              <IconButton
+                icon={closeIcon}
+                label="Remove {r.path}"
+                onclick={() => {
+                  if (moving === r.id) moving = null
+                  kept = kept.filter((k) => k.id !== r.id)
+                }}
+              />
+            </span>
           </li>
         {/each}
         {#each added as p (p)}
@@ -146,13 +181,24 @@
       <p class="t-body-m ink2">None yet. Choose one below, then Add this folder.</p>
     {/if}
     {#if removed.length}
-      <p class="t-body-m warn">Removing a folder removes what was built from it, with everyone's progress in it. The files stay on disk.</p>
+      <p class="t-body-m warn">{removingFolder}</p>
+      <p class="t-body-m warn">{emptiedFolder}</p>
+    {/if}
+    {#if moved.length || movingOne}
+      <p class="t-body-m ink2">{movingFolder}</p>
     {/if}
   </div>
   <FolderBrowser {token} bind:path bind:chosen />
   <div class="add">
     <span class="t-body-m path">{folder}</span>
-    <Button variant="tonal" onclick={addFolder}>Add this folder</Button>
+    {#if movingOne}
+      <span class="acts">
+        <Button variant="text" onclick={() => (moving = null)}>Cancel</Button>
+        <Button variant="tonal" onclick={moveHere}>{movingOne.path} is here now</Button>
+      </span>
+    {:else}
+      <Button variant="tonal" onclick={addFolder}>Add this folder</Button>
+    {/if}
   </div>
   {#if message}<Banner kind="error">{message}</Banner>{/if}
   {#snippet actions()}
@@ -180,6 +226,17 @@
     justify-content: space-between;
     gap: var(--space-2);
     padding: 2px 4px 2px 16px;
+  }
+  li.moving {
+    outline: 2px solid var(--primary);
+    outline-offset: -2px;
+    border-radius: var(--radius-s);
+  }
+  .acts {
+    display: flex;
+    align-items: center;
+    gap: var(--space-1);
+    flex: none;
   }
   .path {
     overflow-wrap: anywhere;

@@ -171,10 +171,20 @@ type existing struct {
 	back      bool
 	// went is an item that this build marked gone.
 	went bool
+	// foreign is an item of another library that plays a file of this
+	// one, or played one when it went, or a season or an episode of such
+	// a series: the file moved here, and the item follows it when every
+	// file it plays lies here (outside: one that is there does not). For
+	// a series, its episodes' files.
+	foreign, outside bool
 }
 
 // live reports whether the item is there once this build has run.
 func (e *existing) live() bool { return !e.went && (!e.gone || e.back) }
+
+// empty reports whether an item that is there plays no file: for a
+// series, none of its episodes does.
+func (e *existing) empty() bool { return !e.gone && e.lowest == 0 }
 
 // later reports whether a gone item went after another, the higher id
 // breaking a tie: of two that could come back, the later is taken.
@@ -301,6 +311,7 @@ type builder struct {
 	written      map[int64]bool        // items stamped in this build
 	touched      map[int64]bool        // seasons and series whose episodes changed
 	overrides    map[string]Override   // "root|key" -> the manual match kept for that folder; nil until read
+	wanted       map[string]bool       // the keys of the series the build is asked for, as byKey has them
 	profile      string                // the library's profile; "" until read
 }
 
@@ -373,33 +384,79 @@ func (b *builder) load() error {
 			WHERE ` + played + `)))`
 		args = append(append(args, more...), files...)
 	}
-	rows, err := b.tx.tx.QueryContext(b.ctx, query+where, args...)
+	read := func(foreign bool, query string, args ...any) error {
+		rows, err := b.tx.tx.QueryContext(b.ctx, query, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			e := existing{links: map[int64]link{}, foreign: foreign}
+			var root, parent, series, season, episode, end, absolute, year, gone sql.NullInt64
+			var key, numbering sql.NullString
+			var order sql.NullFloat64
+			if err := rows.Scan(&e.id, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
+				&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime, &gone,
+				&e.collection, &e.stray); err != nil {
+				return err
+			}
+			e.rootID, e.key, e.parentID, e.seriesID = root.Int64, key.String, parent.Int64, series.Int64
+			e.season, e.episode, e.end, e.absolute = int(season.Int64), int(episode.Int64), int(end.Int64), int(absolute.Int64)
+			e.numbering, e.year = numbering.String, int(year.Int64)
+			e.unnumbered, e.order = e.typ == "episode" && !episode.Valid, order.Float64
+			if e.gone, e.goneSince = gone.Valid, gone.Int64; e.gone {
+				e.held = map[int64]bool{}
+			}
+			b.items[e.id] = &e
+		}
+		return rows.Err()
+	}
+	if err := read(false, query+where, args...); err != nil {
+		return err
+	}
+	own, err := json.Marshal(slices.Sorted(maps.Keys(b.items)))
 	if err != nil {
 		return err
 	}
-	for rows.Next() {
-		e := existing{links: map[int64]link{}}
-		var root, parent, series, season, episode, end, absolute, year, gone sql.NullInt64
-		var key, numbering sql.NullString
-		var order sql.NullFloat64
-		if err := rows.Scan(&e.id, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
-			&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime, &gone,
-			&e.collection, &e.stray); err != nil {
-			rows.Close()
+
+	// The films, series and home videos of other libraries that play a
+	// file of this library which the build reads, or played one when
+	// they went, with their seasons and episodes: the file moved here
+	// from a root of theirs. A library at rest has none.
+	inScope, scopeArgs := b.where("f.root_id", "f.rel_path")
+	var foreign []int64
+	titles, err := b.tx.tx.QueryContext(b.ctx, `SELECT COALESCE(x.series_id, x.id) FROM item_files l
+		  JOIN items x ON x.id = l.item_id JOIN files f ON f.id = l.file_id JOIN roots r ON r.id = f.root_id
+		WHERE r.library_id = ? AND x.library_id <> ? AND `+inScope+`
+		UNION SELECT COALESCE(x.series_id, x.id) FROM gone_files g
+		  JOIN items x ON x.id = g.item_id JOIN files f ON f.id = g.file_id JOIN roots r ON r.id = f.root_id
+		WHERE r.library_id = ? AND x.library_id <> ? AND x.gone_since IS NOT NULL AND `+inScope+` ORDER BY 1`,
+		append(append(append([]any{b.lib, b.lib}, scopeArgs...), b.lib, b.lib), scopeArgs...)...)
+	if err != nil {
+		return err
+	}
+	for titles.Next() {
+		var id int64
+		if err := titles.Scan(&id); err != nil {
+			titles.Close()
 			return err
 		}
-		e.rootID, e.key, e.parentID, e.seriesID = root.Int64, key.String, parent.Int64, series.Int64
-		e.season, e.episode, e.end, e.absolute = int(season.Int64), int(episode.Int64), int(end.Int64), int(absolute.Int64)
-		e.numbering, e.year = numbering.String, int(year.Int64)
-		e.unnumbered, e.order = e.typ == "episode" && !episode.Valid, order.Float64
-		if e.gone, e.goneSince = gone.Valid, gone.Int64; e.gone {
-			e.held = map[int64]bool{}
-		}
-		b.items[e.id] = &e
+		foreign = append(foreign, id)
 	}
-	rows.Close()
-	if err := rows.Err(); err != nil {
+	titles.Close()
+	if err := titles.Err(); err != nil {
 		return err
+	}
+	var others []byte
+	if len(foreign) > 0 {
+		if others, err = json.Marshal(foreign); err != nil {
+			return err
+		}
+		if err := read(true, query[:strings.Index(query, " FROM items i")]+` FROM items i
+			WHERE COALESCE(i.series_id, i.id) IN (SELECT value FROM json_each(?)) AND i.library_id <> ?
+			  AND i.type IN ('movie', 'series', 'season', 'episode', 'video')`, string(others), b.lib); err != nil {
+			return err
+		}
 	}
 	for _, e := range b.items {
 		switch e.typ {
@@ -425,62 +482,78 @@ func (b *builder) load() error {
 	}
 
 	// The files each item plays, and for an item that is gone, those it
-	// played when it went.
-	ids, err := json.Marshal(slices.Sorted(maps.Keys(b.items)))
-	if err != nil {
-		return err
-	}
-	linkQuery, linkArgs := `SELECT l.item_id, l.file_id, l.label, l.part FROM item_files l JOIN items i ON i.id = l.item_id WHERE i.library_id = ?`, []any{b.lib}
-	heldQuery := `SELECT g.item_id, g.file_id FROM gone_files g JOIN items i ON i.id = g.item_id WHERE i.library_id = ?`
+	// played when it went. away says that a file is there, and lies in
+	// another library.
+	linkQuery, linkArgs := `SELECT l.item_id, l.file_id, l.label, l.part, 0 FROM item_files l JOIN items i ON i.id = l.item_id WHERE i.library_id = ?`, []any{b.lib}
+	heldQuery := `SELECT g.item_id, g.file_id, 0 FROM gone_files g JOIN items i ON i.id = g.item_id WHERE i.library_id = ?`
 	if b.partial() {
-		linkQuery, linkArgs = `SELECT item_id, file_id, label, part FROM item_files WHERE item_id IN (SELECT value FROM json_each(?))`, []any{string(ids)}
-		heldQuery = `SELECT item_id, file_id FROM gone_files WHERE item_id IN (SELECT value FROM json_each(?))`
+		linkQuery, linkArgs = `SELECT item_id, file_id, label, part, 0 FROM item_files WHERE item_id IN (SELECT value FROM json_each(?))`, []any{string(own)}
+		heldQuery = `SELECT item_id, file_id, 0 FROM gone_files WHERE item_id IN (SELECT value FROM json_each(?))`
 	}
-	links, err := b.tx.tx.QueryContext(b.ctx, linkQuery, linkArgs...)
-	if err != nil {
-		return err
-	}
-	for links.Next() {
-		var item, file int64
-		var label sql.NullString
-		var part int
-		if err := links.Scan(&item, &file, &label, &part); err != nil {
-			links.Close()
+	plays := func(query string, args ...any) error {
+		links, err := b.tx.tx.QueryContext(b.ctx, query, args...)
+		if err != nil {
 			return err
 		}
-		if e := b.items[item]; e != nil && !e.gone {
-			e.links[file] = link{label.String, part}
-			b.itemOf[file] = item
-			if e.lowest == 0 || file < e.lowest {
-				e.lowest = file
+		defer links.Close()
+		for links.Next() {
+			var item, file int64
+			var label sql.NullString
+			var part int
+			var away bool
+			if err := links.Scan(&item, &file, &label, &part, &away); err != nil {
+				return err
+			}
+			if e := b.items[item]; e != nil && !e.gone {
+				e.links[file] = link{label.String, part}
+				b.itemOf[file] = item
+				if e.lowest == 0 || file < e.lowest {
+					e.lowest = file
+				}
+				e.outside = e.outside || away
 			}
 		}
+		return links.Err()
 	}
-	links.Close()
-	if err := links.Err(); err != nil {
-		return err
-	}
-	held, err := b.tx.tx.QueryContext(b.ctx, heldQuery+` ORDER BY 1, 2`, linkArgs...)
-	if err != nil {
-		return err
-	}
-	for held.Next() {
-		var item, file int64
-		if err := held.Scan(&item, &file); err != nil {
-			held.Close()
+	played := func(query string, args ...any) error {
+		held, err := b.tx.tx.QueryContext(b.ctx, query, args...)
+		if err != nil {
 			return err
 		}
-		if e := b.items[item]; e != nil && e.gone {
-			e.held[file] = true
-			b.heldBy[file] = append(b.heldBy[file], e)
-			if e.lowest == 0 || file < e.lowest {
-				e.lowest = file
+		defer held.Close()
+		for held.Next() {
+			var item, file int64
+			var away bool
+			if err := held.Scan(&item, &file, &away); err != nil {
+				return err
+			}
+			if e := b.items[item]; e != nil && e.gone {
+				e.held[file] = true
+				b.heldBy[file] = append(b.heldBy[file], e)
+				if e.lowest == 0 || file < e.lowest {
+					e.lowest = file
+				}
+				e.outside = e.outside || away
 			}
 		}
+		return held.Err()
 	}
-	held.Close()
-	if err := held.Err(); err != nil {
+	if err := plays(linkQuery, linkArgs...); err != nil {
 		return err
+	}
+	if err := played(heldQuery+` ORDER BY 1, 2`, linkArgs...); err != nil {
+		return err
+	}
+	if len(foreign) > 0 {
+		const away = `(r.library_id <> ? AND f.missing_since IS NULL) FROM `
+		const of = ` JOIN files f ON f.id = x.file_id JOIN roots r ON r.id = f.root_id
+			JOIN items i ON i.id = x.item_id WHERE i.library_id <> ? AND COALESCE(i.series_id, i.id) IN (SELECT value FROM json_each(?))`
+		if err := plays(`SELECT x.item_id, x.file_id, x.label, x.part, `+away+`item_files x`+of, b.lib, b.lib, string(others)); err != nil {
+			return err
+		}
+		if err := played(`SELECT x.item_id, x.file_id, `+away+`gone_files x`+of+` ORDER BY 1, 2`, b.lib, b.lib, string(others)); err != nil {
+			return err
+		}
 	}
 	for _, e := range b.items {
 		if e.typ != "episode" {
@@ -488,9 +561,12 @@ func (b *builder) load() error {
 		}
 		// A series' lowest file is that of its episodes: of those that are
 		// there for one that is there, of those that went for one that is
-		// gone.
-		if s := b.items[e.seriesID]; s != nil && s.gone == e.gone && e.lowest != 0 && (s.lowest == 0 || e.lowest < s.lowest) {
-			s.lowest = e.lowest
+		// gone. So with whether one of its files lies in another library.
+		if s := b.items[e.seriesID]; s != nil && s.gone == e.gone {
+			if e.lowest != 0 && (s.lowest == 0 || e.lowest < s.lowest) {
+				s.lowest = e.lowest
+			}
+			s.outside = s.outside || e.outside
 		}
 		// Episodes are keyed once their files are known: one without a
 		// number by its file.
@@ -558,7 +634,9 @@ func (b *builder) addedAt(files []DesiredFile) int64 {
 // successor finds the existing item of type typ that the files were
 // played by and whose own key nothing wants any more, so that the item
 // follows its files. Where its files now make several items, it goes with
-// the one that holds its lowest file.
+// the one that holds its lowest file. An item of another library follows
+// only when every file it plays that is there lies in this library: a
+// title that is in two libraries stays where it was.
 func (b *builder) successor(typ string, files []int64, free func(*existing) bool) *existing {
 	have := map[int64]bool{}
 	for _, f := range files {
@@ -569,7 +647,7 @@ func (b *builder) successor(typ string, files []int64, free func(*existing) bool
 		if typ == "series" && e != nil && e.typ == "episode" {
 			e = b.items[e.seriesID]
 		}
-		if e == nil || e.typ != typ || e.matched || !free(e) || (e.lowest != 0 && !have[e.lowest]) {
+		if e == nil || e.typ != typ || e.matched || !free(e) || (e.lowest != 0 && !have[e.lowest]) || (e.foreign && e.outside) {
 			continue
 		}
 		return e
@@ -593,7 +671,7 @@ func (b *builder) returning(typ string, files []int64) *existing {
 			if typ == "series" && e.typ == "episode" {
 				e = b.items[e.seriesID]
 			}
-			if e == nil || !e.gone || e.typ != typ || e.matched || (e.lowest != 0 && !have[e.lowest]) {
+			if e == nil || !e.gone || e.typ != typ || e.matched || (e.lowest != 0 && !have[e.lowest]) || (e.foreign && e.outside) {
 				continue
 			}
 			if best == nil || e.later(best) {
@@ -640,6 +718,10 @@ func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 	// Each series' episodes take the numbers they are shown by, before
 	// they are keyed: a manual match's numbering and offsets, and a
 	// running count's mapping to the provider's seasons.
+	b.wanted = map[string]bool{}
+	for _, s := range series {
+		b.wanted[keyOf("series", s.RootID, s.Key)] = true
+	}
 	unmapped := make([]int, len(series))
 	for i := range series {
 		n, err := b.number(&series[i])
@@ -696,6 +778,11 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	// item that played its files and is gone. But for a title's own, an
 	// item that is there comes before any that is gone, so that what a
 	// person watched last is what they find.
+	//
+	// An item that has the key and plays no file gives way to the one
+	// that played the files and would follow them (empty): it was made
+	// of a copy of them, found before the originals were deleted, and
+	// the files have taken the copies' places since (Reunite).
 	wantedFilm := map[string]bool{}
 	for _, f := range films {
 		wantedFilm[keyOf(f.typ(), f.RootID, f.Key)] = true
@@ -707,8 +794,10 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if e == nil || e.matched {
 			e = b.own(idsOf(f.Files), func(o *existing) bool { return o.typ == f.typ() && keyOf(o.typ, o.rootID, o.key) == k })
 		}
-		if e == nil {
-			e = b.successor(f.typ(), idsOf(f.Files), func(o *existing) bool { return !wantedFilm[keyOf(o.typ, o.rootID, o.key)] })
+		if e == nil || e.empty() {
+			if o := b.successor(f.typ(), idsOf(f.Files), func(o *existing) bool { return !wantedFilm[keyOf(o.typ, o.rootID, o.key)] }); o != nil {
+				e = o
+			}
 		}
 		if e != nil {
 			e.matched = true
@@ -745,8 +834,10 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if e == nil || e.matched {
 			e = b.own(seriesFiles[i], func(o *existing) bool { return o.typ == "series" && keyOf(o.typ, o.rootID, o.key) == k })
 		}
-		if e == nil {
-			e = b.successor("series", seriesFiles[i], func(o *existing) bool { return !wantedSeries[keyOf(o.typ, o.rootID, o.key)] })
+		if e == nil || e.empty() {
+			if o := b.successor("series", seriesFiles[i], func(o *existing) bool { return !wantedSeries[keyOf(o.typ, o.rootID, o.key)] }); o != nil {
+				e = o
+			}
 		}
 		if e != nil {
 			e.matched = true
@@ -820,8 +911,10 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 					})
 				}
 			}
-			if e == nil {
-				e = b.successor("episode", idsOf(ep.Files), free)
+			if e == nil || e.empty() {
+				if o := b.successor("episode", idsOf(ep.Files), free); o != nil {
+					e = o
+				}
 			}
 			if e != nil {
 				e.matched = true
@@ -855,11 +948,19 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	// no desired item is. A build that would make many go at once, while
 	// their files are still known, is held where they would go: it writes
 	// nothing there, and builds the rest of what it read.
+	// An item of another library is that library's to mark gone, unless
+	// its series came to this one: then its seasons and episodes that no
+	// file makes here go as any other's.
 	var leaving []*existing
 	for _, id := range slices.Sorted(maps.Keys(b.items)) {
-		if e := b.items[id]; !e.gone && !e.matched {
-			leaving = append(leaving, e)
+		e := b.items[id]
+		if e.gone || e.matched {
+			continue
 		}
+		if t := b.items[e.seriesID]; e.foreign && (t == nil || !t.matched) {
+			continue
+		}
+		leaving = append(leaving, e)
 	}
 	held, err := b.hold(leaving, films, filmItems, series, seriesItems)
 	if err != nil {
@@ -869,13 +970,13 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		return b.rest(held, films, series, unmapped)
 	}
 
-	// In a mixed library a folder read now as the other kind makes a new
-	// item, and the item it made goes below. It is marked first, so that
-	// the two are never there with one key at once.
+	// An item that goes below while another takes its key is marked
+	// first, so that the two are never there with one key at once: in a
+	// mixed library, the item of a folder read now as the other kind,
+	// and anywhere, the one that played no file and gave way.
 	for _, e := range leaving {
-		if e.key == "" ||
-			!(e.typ == "movie" && wantedSeries[keyOf("series", e.rootID, e.key)]) &&
-				!(e.typ == "series" && wantedFilm[keyOf("movie", e.rootID, e.key)]) {
+		if e.key == "" || !(wantedSeries[keyOf("series", e.rootID, e.key)] ||
+			wantedFilm[keyOf("movie", e.rootID, e.key)] || wantedFilm[keyOf("video", e.rootID, e.key)]) {
 			continue
 		}
 		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET gone_since = ? WHERE id = ?`, b.now, e.id); err != nil {
@@ -1019,8 +1120,10 @@ func (b *builder) readOverrides() error {
 		return nil
 	}
 	b.overrides = map[string]Override{}
+	// Those of every library: a title that came from another brings its
+	// own (moveOverride). They are few, one for each match made by hand.
 	rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT o.root_id, o.path_key, o.provider, o.value, o.season_offset, o.episode_offset,
-		COALESCE(o.numbering, '') FROM overrides o JOIN roots r ON r.id = o.root_id WHERE r.library_id = ?`, b.lib)
+		COALESCE(o.numbering, '') FROM overrides o`)
 	if err != nil {
 		return err
 	}
@@ -1255,7 +1358,7 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		e.numbering == f.numbering && e.title == f.title && e.sort == f.sort && e.year == f.year &&
 		e.addedAt == f.addedAt && maps.Equal(e.links, f.links) &&
 		(f.typ != "video" || (e.date == f.date && e.runtime == f.runtime))
-	if same && !e.gone {
+	if same && !e.gone && !e.foreign {
 		return e.id, nil
 	}
 	if (f.typ == "movie" || f.typ == "series") && e.typ == f.typ && e.key != "" && (e.key != f.key || e.rootID != f.rootID) {
@@ -1268,13 +1371,29 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		return 0, err
 	}
 	if _, err := b.tx.tx.ExecContext(b.ctx,
-		`UPDATE items SET root_id = ?, path_key = ?, parent_id = ?, series_id = ?, season_number = ?, episode_number = ?,
+		`UPDATE items SET library_id = ?, root_id = ?, path_key = ?, parent_id = ?, series_id = ?, season_number = ?, episode_number = ?,
 		   episode_number_end = ?, absolute_number = ?, numbering = ?, title = ?, sort_title = ?, year = ?,
 		   added_at = ?, updated_seq = ?, episode_order = ?, gone_since = NULL WHERE id = ?`,
-		nullInt(f.rootID), nullString(f.key), nullInt(f.parentID), nullInt(f.seriesID), seasonOf(f), episodeOf(f),
+		b.lib, nullInt(f.rootID), nullString(f.key), nullInt(f.parentID), nullInt(f.seriesID), seasonOf(f), episodeOf(f),
 		nullInt(int64(f.end)), nullInt(int64(f.absolute)), nullString(f.numbering), f.title, f.sort,
 		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), e.id); err != nil {
 		return 0, err
+	}
+	if e.foreign {
+		// It came from another library with its files, and is this
+		// library's now: with it a series' seasons and episodes, those
+		// that are gone too. A film is in no collection of the library
+		// it left: this library's are made from its films after the
+		// build (SyncCollections).
+		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET library_id = ?1 WHERE series_id = ?2 AND library_id <> ?1`, b.lib, e.id); err != nil {
+			return 0, err
+		}
+		if e.collection != 0 {
+			if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET collection_id = NULL WHERE id = ?`, e.id); err != nil {
+				return 0, err
+			}
+			b.touched[e.collection] = true
+		}
 	}
 	if e.title != f.title {
 		if err := b.index(f.typ, e.id, f.title, true); err != nil {

@@ -23,6 +23,7 @@ import (
 const libraryUsage = `Usage: runnel library add --name <name> --kind movies|shows|mixed|videos [--profile anime] --root <folder>...
        runnel library list
        runnel library change <id> [--name <name>] [--profile default|anime] [--kind mixed] [--yes]
+       runnel library move-root <folder id> <path>
        runnel library remove <id> [--yes]
 
 add adds a library to the running server, with one or more folders
@@ -36,6 +37,13 @@ library mixed, which cannot be undone: what reads the same keeps its
 watch state, and a film read now as a series, or a series read now as a
 film, is a new item without it. Before a change of kind it asks on a
 terminal; elsewhere it needs --yes.
+
+move-root tells the server that one of a library's folders is at
+another path now, as after a disk was mounted elsewhere or a folder was
+renamed: list prints each folder's id. Nothing is removed: the folder's
+items and everyone's watch state stay as they are, and the library is
+scanned at the new path. Move the folder itself first; the path must be
+a folder the server can open.
 
 remove removes a library, with its items and everyone's watch state for
 them. It asks first on a terminal; elsewhere it needs --yes.
@@ -82,6 +90,22 @@ func libraryCmd(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 			return 2
 		}
 		return subcommand(stderr, func(ctx context.Context, c *adminClient) error { return libraryList(ctx, c, stdout) })
+	case "move-root":
+		var root int64
+		var abs string
+		var err error
+		if len(args) == 3 {
+			if root, err = strconv.ParseInt(args[1], 10, 64); err == nil {
+				abs, err = filepath.Abs(args[2])
+			}
+		}
+		if err != nil || len(args) != 3 || root <= 0 {
+			fmt.Fprint(stderr, libraryUsage)
+			return 2
+		}
+		return subcommand(stderr, func(ctx context.Context, c *adminClient) error {
+			return libraryMoveRoot(ctx, c, root, abs, stdout)
+		})
 	case "remove":
 		fs := flag.NewFlagSet("runnel library remove", flag.ContinueOnError)
 		fs.SetOutput(stderr)
@@ -243,6 +267,31 @@ func libraryList(ctx context.Context, c *adminClient, stdout io.Writer) error {
 		}
 	}
 	return nil
+}
+
+// libraryMoveRoot gives one of a library's folders the path it is at
+// now, with move_roots of PATCH /admin/libraries/{id}: it finds the
+// folder's library in GET /admin/libraries.
+func libraryMoveRoot(ctx context.Context, c *adminClient, root int64, path string, stdout io.Writer) error {
+	libs, err := adminLibraries(ctx, c)
+	if err != nil {
+		return err
+	}
+	for _, l := range libs {
+		for _, r := range l.Roots {
+			if r.ID != root {
+				continue
+			}
+			body := map[string]any{"move_roots": []map[string]any{{"id": root, "path": path}}}
+			if err := c.do(ctx, "PATCH", "/admin/libraries/"+strconv.FormatInt(l.ID, 10), body, nil); err != nil {
+				return err
+			}
+			fmt.Fprintf(stdout, "Folder %d of library %d, %s, is at %s now; it was at %s.\nNothing was removed. "+
+				"The library is being scanned; the server's log says when it is done.\n", root, l.ID, l.Name, path, r.Path)
+			return nil
+		}
+	}
+	return fmt.Errorf("there is no folder %d; runnel library list prints each library's folders", root)
 }
 
 // libraryRemove removes a library, with DELETE /admin/libraries/{id},

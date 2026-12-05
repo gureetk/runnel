@@ -18,6 +18,7 @@ func newWatchSys() (*watchSys, error) { return nil, errors.New("this system has 
 
 func (s *watchSys) close()                                            {}
 func (s *watchSys) watching(int64) bool                               { return false }
+func (s *watchSys) at(int64) string                                   { return "" }
 func (s *watchSys) addTree(*slog.Logger, int64, string, string) error { return errors.ErrUnsupported }
 func (s *watchSys) removeTree(int64, string)                          {}
 func (w *Watcher) read(context.Context)                               {}

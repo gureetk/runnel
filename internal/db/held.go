@@ -159,7 +159,9 @@ type topFolder struct {
 func (b *builder) hold(leaving []*existing, films []DesiredFilm, filmItems []*existing, series []DesiredSeries, seriesItems []*existing) (Scope, error) {
 	going := map[topFolder][]*existing{}
 	for _, e := range leaving {
-		if !counted(e) {
+		// What goes of a series that came from another library is not
+		// held: its folder there is no folder of this library.
+		if !counted(e) || e.foreign {
 			continue
 		}
 		t := b.titleOf(e)

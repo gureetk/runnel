@@ -45,6 +45,7 @@ var features = []string{
 	"media_token",     // POST /auth/media-token; ?t= takes a media token and no device's token (D62)
 	"token_scope",     // a token is full or playback: scope in sign-ins, device lists and POST /auth/pair/approve, and 403 playback_only
 	"sign_out_others", // PUT /auth/me/password takes sign_out_others
+	"move_roots",      // PATCH /admin/libraries/{id} takes move_roots: a folder at another path, with nothing deleted
 }
 
 // revision is api.revision: it rises by one with each name in features, so

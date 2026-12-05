@@ -32,7 +32,7 @@ test('how a playback is played', () => {
 })
 
 test('a library as an admin reads it', async () => {
-  const { items, lastScan, state, removing, readAs, showQuery, className } = await import('./libraryadmin.ts')
+  const { items, lastScan, state, removing, removingFolder, emptiedFolder, movingFolder, movedLine, readAs, showQuery, className } = await import('./libraryadmin.ts')
   const now = 1_800_000_000_000
   const scan = (at: number, added = 0, changed = 0, removed = 0, error: string | null = null) => ({ at, ms: 10, added, changed, removed, error })
   assert.equal(items({ kind: 'movies', items: 1284 }), '1,284 films')
@@ -79,6 +79,18 @@ test('a library as an admin reads it', async () => {
   assert.equal(letThrough({ name: 'Films' }), 'Films is being scanned again, and its changes let through')
   assert.equal(heldChanged, 'What the scan would change is not what was shown any more. Look at it again.')
   assert.equal(removing({ kind: 'shows', items: 41 }), "Its 41 series and everyone's progress in them are removed from Runnel. The files stay on disk.")
+  // Where a folder is taken out, the page says that it goes at once, not
+  // after the 30 days of what a scan finds missing, and that a folder
+  // which only moved is moved.
+  assert.match(removingFolder, /at once/)
+  assert.match(removingFolder, /not kept for 30 days/)
+  assert.match(removingFolder, /moved, not removed/)
+  // And that a folder emptied into another is not removed while it is
+  // empty, with what to do first.
+  assert.match(emptiedFolder, /do not remove it while it is empty/)
+  assert.match(emptiedFolder, /Put any file into it and scan the library first/)
+  assert.match(movingFolder, /keeps what was built from it/)
+  assert.equal(movedLine({ path: '/media/films', to: '/mnt/disk2/films' }), '/mnt/disk2/films · was /media/films')
   const f = { file_id: 1, library_id: 1, path: 'a', title: 'Salt Road', year: 2010, season: 1, episode: 7 }
   assert.equal(readAs({ ...f, class: 'guess' }), 'Salt Road (2010) S01E07')
   assert.equal(readAs({ ...f, class: 'explicit', episode_end: 8 }), 'Salt Road (2010) S01E07-E08')
