@@ -287,9 +287,21 @@ func TestOneServerToADataDirectory(t *testing.T) {
 	if err := userAdd(ctx, admin(), "ada", "correct horse", false, &out); err != nil {
 		t.Fatal(err)
 	}
+	root := filepath.Join(t.TempDir(), "films")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := libraryAdd(ctx, admin(), "Films", "movies", "", []string{root}, &out); err != nil {
+		t.Fatal(err)
+	}
+	srv.waitFor(t, `msg="items built" library=1 `)
 	instance, first := serverEpoch(t, srv.addr)
 	tv := &app{addr: srv.addr, token: signIn(t, srv.addr, "ada", "correct horse"), libraries: map[int64]string{}}
-	tv.sync(t)
+	// The app's copy is above 0: from there a server that did not vouch
+	// for its epoch would tell it to start again.
+	if tv.sync(t); tv.since == 0 {
+		t.Fatal("the app's copy is at sequence 0")
+	}
 	token, err := os.ReadFile(filepath.Join(data, "admin.token"))
 	if err != nil {
 		t.Fatal(err)

@@ -858,3 +858,52 @@ func TestTheCopyBeforeAMigrationPutBack(t *testing.T) {
 		t.Errorf("the copy put back: %+v, want it to carry on from %s up to %d", e, before, stopped)
 	}
 }
+
+// writesFail makes every write of a database fail from here on, as a disk
+// that is full does: its writing connection may only read.
+func writesFail(t *testing.T, d *DB) {
+	t.Helper()
+	if _, err := d.w.Exec(`PRAGMA query_only = 1`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestAStartOrAStopThatCannotBeWritten: a start whose epoch cannot be
+// written fails, and leaves the database as the stop before left it, so
+// the next start carries on from that stop. A clean stop that cannot be
+// recorded says so, and leaves a database that says a server was running:
+// the next start carries on from nothing.
+func TestAStartOrAStopThatCannotBeWritten(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	d := openIn(t, dir)
+	first := startEpoch(t, d)
+	seq := takeSeq(t, d, 2)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	d = openIn(t, dir)
+	writesFail(t, d)
+	if e, err := d.StartEpoch(ctx); err == nil {
+		t.Fatalf("a start that could not write its epoch went on: %+v", e)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatalf("closing a database whose start failed: %v", err)
+	}
+	d = openIn(t, dir)
+	second := startEpoch(t, d)
+	if second.Why != EpochCarriesOn || !reflect.DeepEqual(second.Before, []Stopped{{first.ID, seq}}) {
+		t.Fatalf("the start after one that could not write: %+v, want it to carry on from %s at %d", second, first.ID, seq)
+	}
+
+	takeSeq(t, d, 1)
+	writesFail(t, d)
+	if err := d.Close(); err == nil {
+		t.Fatal("a stop that could not be recorded said nothing")
+	}
+	d = openIn(t, dir)
+	if e := startEpoch(t, d); e.Why != EpochNotStopped || len(e.Before) != 0 || vouches(e, second.ID, 1) {
+		t.Fatalf("the start after a stop that could not be recorded: %+v, want an epoch that carries on from none", e)
+	}
+}

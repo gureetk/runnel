@@ -269,12 +269,22 @@ func TestASecondBinaryOnTheSameDataDirectory(t *testing.T) {
 			t.Fatalf("runnel %s: %v\n%s", strings.Join(args, " "), err, out)
 		}
 	}
+	root := filepath.Join(t.TempDir(), "films")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	first := serveBinary(t, bin, env)
 	first.waitFor(t, `msg=listening addr=`+regexp.QuoteMeta(addr))
 	run("correct horse\n", "user", "add", "ada")
+	run("", "library", "add", "--name", "Films", "--kind", "movies", "--root", root)
+	first.waitFor(t, `msg="items built" library=1 `)
 	instance, epoch := serverEpoch(t, addr)
 	tv := &app{addr: addr, token: signIn(t, addr, "ada", "correct horse"), libraries: map[int64]string{}}
-	tv.sync(t)
+	// The app's copy is above 0: from there a server that did not vouch
+	// for its epoch would tell it to start again.
+	if tv.sync(t); tv.since == 0 {
+		t.Fatal("the app's copy is at sequence 0")
+	}
 	token, err := os.ReadFile(filepath.Join(data, "admin.token"))
 	if err != nil {
 		t.Fatal(err)
@@ -342,16 +352,27 @@ func TestTwoBinariesStartedAtOnce(t *testing.T) {
 	data := filepath.Join(t.TempDir(), "data")
 	addr := freeAddr(t)
 	env := serveEnv(addr, data)
+	root := filepath.Join(t.TempDir(), "films")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	first := serveBinary(t, bin, env)
 	first.waitFor(t, `msg=listening addr=`+regexp.QuoteMeta(addr))
-	add := exec.Command(bin, "user", "add", "ada")
-	add.Env = env
-	add.Stdin = strings.NewReader("correct horse\n")
-	if out, err := add.CombinedOutput(); err != nil {
-		t.Fatalf("runnel user add: %v\n%s", err, out)
+	for _, c := range [][]string{{"correct horse\n", "user", "add", "ada"}, {"", "library", "add", "--name", "Films", "--kind", "movies", "--root", root}} {
+		cmd := exec.Command(bin, c[1:]...)
+		cmd.Env = env
+		cmd.Stdin = strings.NewReader(c[0])
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("runnel %s: %v\n%s", strings.Join(c[1:], " "), err, out)
+		}
 	}
+	first.waitFor(t, `msg="items built" library=1 `)
 	tv := &app{addr: addr, token: signIn(t, addr, "ada", "correct horse"), libraries: map[int64]string{}}
-	tv.sync(t)
+	// The app's copy is above 0: from there a server that did not vouch
+	// for its epoch would tell it to start again.
+	if tv.sync(t); tv.since == 0 {
+		t.Fatal("the app's copy is at sequence 0")
+	}
 	_, before := serverEpoch(t, addr)
 	first.end(t, syscall.SIGTERM)
 
