@@ -314,8 +314,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 12,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds"],
+    "revision": 13,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -340,6 +340,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `transcode_ended`: `transcode_ended` in `GET /admin/sessions`, why a session's transcode ended (8.7).
   - `backup`: `POST /admin/backup`, a copy of the database on request (8.9).
   - `held_builds`: a build never deletes an item (D59). An id in `deleted` of `/changes` can come back, with the rows that hang on it (5); `held` in `GET /admin/libraries` and `allow_removes` in `POST /admin/scan`, for a scan whose changes wait for an admin (8.2); `stray` in the review list (8.4).
+  - `busy_holders`: `holders` in a transcode's `503 busy`, who holds each slot, and a stream stalled for a minute that gives its slot up, `evicted` in `transcode_ended` (7.3, 8.7).
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
@@ -657,11 +658,24 @@ Behaviour:
 - Timestamps are the original file's. A stream that starts at 12:45 says 12:45. With mpv, set `rebase-start-time=no` so the position it reports is the real one.
 - The stream may carry a duration, and may not. ffmpeg writes one into the stream's header from the `DURATION` tags of the source's streams, the longest of them, so a Matroska file that has them gives the whole file's duration, whatever `start_ms` is, and an MP4, or a Matroska file without them, gives none [checked with ffmpeg 6.1.1 in a development sandbox on 4 December 2026, on generated files, by running the software command of `05-playback.md`, section 4.1 and probing what it wrote]. The client never relies on either: it takes the duration from `files[].duration_ms`.
 - A seek outside what the player has buffered is a new request with a new `start_ms`. So is an audio switch when the sidecar is not in use. A device's new request that finds every slot taken ends that device's own running transcode and takes its slot, so that it never waits for a stream its player is leaving to notice.
+- **Who gives way** (D63). A request that finds every slot taken frees one in this order: the device's own stream (above), then a transcode's warm-up (7.5), then the stream that has stalled longest. A stream is stalled when its client has taken no byte for 60 seconds, as a paused player's has once its buffers are full: a write to it has waited that long. That stream ends with its connection reset, as every early end does (below), and its session says `evicted`, so that its player asks again from its position when it is wanted. A stream whose client reads is never ended for another's sake, and with nobody waiting a stalled stream keeps its slot: a viewer who pauses for an hour plays on at once. A `prepare` never ends a stream (7.5).
+- **A client that is gone.** A client that leaves what it was sent unacknowledged for 30 seconds, as a TV that lost its power does, is taken for gone: the server gives its connection up (`TCP_USER_TIMEOUT`), the stream ends as `client`, and its slot is free. A paused client whose system still answers keeps its connection, however long the pause (`05-playback.md`, section 5). On a system without the option, a client that is gone is found by the system's own retries, which take many minutes [not measured].
 - The stream ends cleanly only at the file's end (below). On disconnect the server kills ffmpeg at once.
 - Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`1` when a warm-up was claimed, `0` otherwise).
 - The answer starts once ffmpeg's output holds the first of the media (a Matroska Cluster), or comes to 64 KiB, as a header with many fonts does, or once ffmpeg has ended well. Until then nothing is sent, so an error is still an ordinary answer. ffmpeg that writes the start of a header and then exits is a failed start, not a short stream: it does that for an MP4 with `mov_text` subtitles, a codec Matroska cannot hold, writing 282 bytes in a development sandbox.
 
-Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use. `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error. An MP4 with `mov_text` subtitles is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
+Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use and none gives way (above), with who holds each slot (below). `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error. An MP4 with `mov_text` subtitles is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
+
+**Who holds the slots.** The body of `503 busy` says who holds each slot, so that a client can say who is watching, and where:
+
+```json
+{"error": {"code": "busy", "message": "every transcode slot is in use"},
+ "holders": [{"user": "noor", "device": "Bedroom TV", "stalled_ms": 0}]}
+```
+
+- `holders` has one entry for each stream that holds a slot, the oldest first: the person by name, the device by the name it signed in with, null where either is not known, and `stalled_ms`, how long the stream's client has taken no byte, 0 while it reads. A request that finds a holder at 60,000 or more takes its slot, so a `503` to a transcode request lists only holders below that; one to a `prepare` (7.5) may list more.
+- It says who and where, and never what plays: the one who holds a slot is often another person of the household, and the one who asks is told who is watching, not what.
+- A slot whose ffmpeg is still starting is not listed, so `holders` can be shorter than the slots, or empty.
 
 **How the stream ends.** The body ends cleanly, with the last chunk of its chunked encoding, only when ffmpeg exited with status 0 and everything it wrote was sent: the file's end. Any other end resets the connection (a TCP reset) after what was sent:
 
@@ -669,6 +683,7 @@ Errors: `400` for a bad parameter. `404` for a file that is unknown or not offer
 - ffmpeg went past its memory limit (`05-playback.md`, section 4.4);
 - an admin stopped the session (8.7);
 - the device's own next request took its slot, a seek or a change of track;
+- its client had taken no byte for a minute, and another device's request took its slot (`evicted`, above);
 - the server is shutting down.
 
 Why it ended is kept with the session (`transcode_ended`, 8.7). A chunked body cut short, without its last chunk, would not do: ffmpeg's HTTP client, which players build on, reads it as the end of the stream, and only the reset as an error (`Connection reset by peer`). A reset also says it to a client on HTTP/1.0, whose body ends with its connection. Behind a reverse proxy, what the player sees is the proxy's doing: untested.
@@ -715,6 +730,7 @@ The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `star
 - A ticket is good for one request and for 30 seconds. A transcode request with a ticket that is gone, or with different parameters, starts fresh. It never fails because of the ticket.
 - One warm-up per token. A new `prepare` replaces the one before it, of either mode.
 - One transcode's warm-up is held on the server at a time, and it takes a transcode slot while it waits. A newer transcode `prepare`, from anyone, replaces it. A transcode request that finds every slot taken puts it aside and takes its slot.
+- A `prepare` never ends a stream, not even a stalled one: a warm-up is a guess, and a paused film is given up only for a real request (7.3). With every slot held by streams it answers `503 busy`, with who holds them.
 - `X-Runnel-Warmed: 1` on the transcode says that the ticket was claimed.
 - `prepare` is always optional. A client that never calls it still works.
 
@@ -1099,7 +1115,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 - `session` is the client's id. A transcode asked for without one has an id of the server's, `s_` and a number, and a warm-up has its ticket.
 - `state`, `position_ms`, `reported_at` and `started_in_ms` come from the session's reports, and are null for a transcode or a warm-up that has none. `started_in_ms` is the report's time from Play to the first frame.
 - `transcode` is null for a direct play. Its `state` is `warming`, `held` or `streaming` (`05-playback.md`, section 5), `memory` is the ffmpeg child's resident memory, read every 2 seconds, and `first_byte_ms` is the time from the request to its first byte sent, null until then.
-- `transcode_ended` is why the session's last transcode ended, and when, once it has ended and until the session's next one starts: `{"reason": "failed", "at": 1795200030000}`. `reason` is `eof` (the file's end), `client` (the client went), `failed` (ffmpeg exited with an error, or was killed by something other than the server), `memory` (ffmpeg went past its memory limit), `stopped` (an admin stopped it), `replaced` (the device's next request took its slot) or `shutdown` (`05-playback.md`, section 5). It is null while a transcode runs and for a session that had none. Only the row of a session that reports progress keeps it: a transcode without reports leaves the list when it ends.
+- `transcode_ended` is why the session's last transcode ended, and when, once it has ended and until the session's next one starts: `{"reason": "failed", "at": 1795200030000}`. `reason` is `eof` (the file's end), `client` (the client went), `failed` (ffmpeg exited with an error, or was killed by something other than the server), `memory` (ffmpeg went past its memory limit), `stopped` (an admin stopped it), `replaced` (the device's next request took its slot), `evicted` (its client had taken no byte for a minute, and another device's request took its slot, 7.3) or `shutdown` (`05-playback.md`, section 5). It is null while a transcode runs and for a session that had none. Only the row of a session that reports progress keeps it: a transcode without reports leaves the list when it ends.
 - Rows come oldest first, so that a page that refreshes keeps them in place.
 - `DELETE /admin/sessions/{session}` stops a transcode or a warm-up: its ffmpeg child is killed and the stream ends, at once, also for a client that reads slowly or not at all, whose write in progress is cut off. The client sees its connection reset (7.3). When it answers, the transcode has left the list: its row is gone, or, for a session that reports progress, has `transcode` null, and `transcode_ended` says `stopped` once its request has ended, a moment later. It answers `204`. A player may ask again. A session that only plays a file as it is is `409` with code `conflict`: the player reads the file by itself, and the server cannot stop it. An unknown id is `404`.
 
@@ -1213,7 +1229,7 @@ From D65. The server copies its whole database file into `backup/` in its data d
 | 429 | `too_many` | Too many wrong sign-ins, setup codes or code lookups, or too many pairings started. |
 | 502 | `upstream` | TMDB or Jellyfin could not be reached, or answered with something unexpected. |
 | 503 | `unavailable` | The file is missing or its disk is away. |
-| 503 | `busy` | Every transcode slot is in use, or the encoders' check is asked for while a transcode runs, or a person's photo cannot be fetched now (6). |
+| 503 | `busy` | Every transcode slot is in use, with who holds each (7.3), or the encoders' check is asked for while a transcode runs, or a person's photo cannot be fetched now (6). |
 | 507 | `no_room` | The data directory has no room for the copy of the database that was asked for (8.9). |
 | 500 | `internal` | A bug. The message carries an id that is also in the server's log. |
 

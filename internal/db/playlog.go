@@ -204,10 +204,9 @@ type Playing struct {
 	Title          string
 }
 
-// PlayingOf reads who plays what: the token's person and device, and the
-// item, or the item a file plays when itemID is 0. What is gone reads as
-// empty.
-func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Playing, error) {
+// WhoOf reads a token's person and device, and leaves the item out. What
+// is gone reads as empty.
+func (d *DB) WhoOf(ctx context.Context, tokenID int64) (Playing, error) {
 	var p Playing
 	var user, device, client sql.NullString
 	var userID sql.NullInt64
@@ -217,6 +216,17 @@ func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Play
 		return p, fmt.Errorf("db: read who plays: %w", err)
 	}
 	p.UserID, p.User, p.Device, p.Client = userID.Int64, user.String, device.String, client.String
+	return p, nil
+}
+
+// PlayingOf reads who plays what: the token's person and device, and the
+// item, or the item a file plays when itemID is 0. What is gone reads as
+// empty.
+func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Playing, error) {
+	p, err := d.WhoOf(ctx, tokenID)
+	if err != nil {
+		return p, err
+	}
 	if itemID == 0 {
 		err := d.r.QueryRowContext(ctx, `SELECT item_id FROM item_files WHERE file_id = ? ORDER BY item_id LIMIT 1`, fileID).Scan(&itemID)
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {

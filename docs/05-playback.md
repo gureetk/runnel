@@ -118,8 +118,10 @@ Checked in a development sandbox with ffmpeg 6.1.1, by the package's tests: a fi
 
 | Limit | Default | Notes |
 |---|---|---|
-| Transcode slots | 1 | Streams running at once. A request beyond that is `503 busy`, unless the device that asks has a stream of its own running: a seek or a change of track ends it and takes its slot. |
+| Transcode slots | 1 | Streams running at once. A request beyond that is `503 busy`, which says who holds each slot (`04-api.md`, section 7.3), unless a slot gives way: the asking device's own stream (a seek or a change of track ends it and takes its slot), then a warm-up, then a stalled stream. |
 | Warm-ups held | 1 | A held warm-up takes a transcode slot. A real request without its ticket that finds every slot taken evicts it, and a newer `prepare` replaces it. |
+| A stream is stalled after | 60 s | Of its client taking no byte: a write to it has waited that long, as one to a paused player does once its buffers are full. A transcode request that finds every slot taken, and no stream of its device's or warm-up to end, ends the stream stalled longest, if one has stalled this long, and takes its slot (D63; section 5, `evicted`). With nobody waiting, a stalled stream keeps its slot for as long as it is paused. A `prepare` never ends one. Not a setting. |
+| A client that does not acknowledge | 30 s | What a transcode's client leaves unacknowledged for this long ends its stream (`TCP_USER_TIMEOUT`), lifted while the client is paused and answers (section 5). Not a setting. |
 | ffmpeg resident memory | 1024 MB | Read from `/proc/<pid>/statm` every 2 s, from the child's start. Above the limit the child is killed, the stream ends with its connection reset (section 5), and the server logs it. This does not see GPU memory. |
 | Time to a rung's first output | 10 s | From ffmpeg's start to its first media (4.3). A rung that gives none in that time is killed with SIGKILL, and the next rung runs in the same slot. Not a setting. |
 | A rung's failure remembered | 10 minutes | Section 4.3. Cleared by a check of the encoders. Not a setting. |
@@ -159,11 +161,12 @@ A session is one playback as the client sees it. The client makes its id and sen
 | Reason | What happened | The body |
 |---|---|---|
 | `eof` | ffmpeg exited with status 0 and everything it wrote was sent. | Ends cleanly. |
-| `client` | The client went, or a write to it failed. | No one is reading. |
+| `client` | The client went, or a write to it failed, as it does when the client left what it was sent unacknowledged for 30 seconds (below). | No one is reading. |
 | `failed` | ffmpeg exited with an error, or was killed by something other than the server, such as a crash. What it said is logged. | Reset. |
 | `memory` | ffmpeg went past its memory limit (4.4). | Reset. |
 | `stopped` | An admin stopped the session (`DELETE /admin/sessions/{session}`). | Reset. |
 | `replaced` | The device's own next request, a seek or a change of track, took its slot. | Reset. |
+| `evicted` | Its client had taken no byte for 60 seconds, and another device's request found every slot taken and took this one (4.4). | Reset. |
 | `shutdown` | The server is stopping. | Reset. |
 
 - The first reason given stands. Each is recorded before ffmpeg is killed for it, so the request that sees ffmpeg gone finds why; a stream an admin stops is `stopped`, not `failed`, though its ffmpeg dies of SIGKILL.
@@ -171,6 +174,10 @@ A session is one playback as the client sees it. The client makes its id and sen
 - A stop resets the connection at once, also while a write waits on a client that reads slowly, as a player that is ahead does. A deadline on that write would not do: net/http then closes the connection in the ordinary way, which curl and ffmpeg read as the end in a development sandbox.
 - A stop that comes after the request has finished its response leaves the connection alone: by then it may carry the client's next request.
 - A stream that ends before its first media sent nothing, and is not here: it is a failed rung (4.3), answered with an error.
+
+**A stalled stream.** The server marks the time each write to the client begins, and clears it once the write and its flush are done. A stream whose write has waited 60 seconds is stalled: the player has stopped reading, and the system's buffers between them are full. A stream that waits on ffmpeg is not. The time is the server's own clock, which the tests move by hand: a paused client keeps its slot through an hour with nobody waiting, and gives it up at 60 seconds to a request from another device, whose client sees its connection reset; asking again from where it was, it is told who holds the slot now (`internal/api/slots_test.go`).
+
+**A client that is gone, and one that is paused.** A player that is gone without closing, as a TV stick that loses its power, sends no reset, and a write to it waits on acknowledgements that never come. Left to the system that lasts many minutes. So a transcode's connection has a limit of 30 seconds on what is left unacknowledged (`TCP_USER_TIMEOUT`), after which the system gives the connection up and the write fails. But Linux counts against the same limit the time a client keeps its receive window shut, as a paused player does once its buffers are full, though its system still answers every probe sent into that window: with the limit alone, a paused client was cut once its window had been shut for the limit (checked on Linux 6.18 in a development sandbox, and in the repository's tests on whatever kernel runs them, `internal/api/peer_linux_test.go`). So every 5 seconds the server reads the connection's state (`TCP_INFO`). While the client has nothing unacknowledged and fewer than two probes in a row unanswered, it is paused and answering, and the limit is lifted. Once data is unacknowledged again, because the client reads or because it went while data was in flight, or once two probes in a row go unanswered, because it went while paused, the limit is put back. Then a client that is gone is cut once the limit has passed: for one that went while paused, the time since its window shut is already past it, and the next probe ends it. The system spaces its probes further apart the longer a window stays shut, so for a client that went after a long pause that takes a few minutes. Measured in a development sandbox on 4 December 2026 (Linux 6.18, a built server and a client on the loopback address, the client made gone by dropping its packets): the probes into a shut window went about 1, 1.5, 3, 7, 13, 27, 53 and 106 seconds apart, then 120; a client gone while it read was given up 30 seconds later; one gone 20 seconds into a pause, 90 seconds later; one gone 150 seconds into a pause, 310 seconds later; and a paused client that answered kept its stream through pauses of 90 and 200 seconds and read on. Over a real network, and with other systems as the client: untested. Someone who asks for the slot meanwhile does not wait for any of this: a client that is gone takes no byte, and its stream is stalled after 60 seconds (above). When the stream ends, the limit is taken off, since the connection may carry the client's next request. Where the system has no such option, as on other systems than Linux, nothing is set.
 
 ## 6. Warm-up
 
