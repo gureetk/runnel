@@ -393,8 +393,9 @@ func extractArgs(f Extractable, pass, tmp string) (args, names []string, sizes [
 		return args, names, sizes
 	}
 	// Each text track to an ASS file of its own, in one read of the file,
-	// with the file's own timestamps, as a transcode's stream has them.
-	args = append(args, "-copyts", "-i", f.Path)
+	// its times the file's own less its start time, as a transcode's stream
+	// has them (docs/05-playback.md, section 4.1).
+	args = append(args, "-copyts", "-start_at_zero", "-i", f.Path)
 	for _, idx := range sortedKeys(f.Texts) {
 		codec := f.Texts[idx]
 		if !TextSubtitle(codec) {

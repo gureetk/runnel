@@ -39,6 +39,7 @@ var features = []string{
 	"prepare_limit",   // a token starts one transcode warm-up every 3 s (429 too_many); only its own next prepare replaces it
 	"progress_seq",    // seq orders a session's progress reports; a stop's stats replace the start's in play_log (D64)
 	"extracts",        // GET /files/{id}/attachments/{idx} and /subs/{idx}.ass with files[].fingerprint; a warm-up never carries fonts
+	"in_transcode",    // files[].subtitles[].in_transcode; a transcode maps subtitles by codec, is upright and progressive, and counts from the file's start
 }
 
 // revision is api.revision: it rises by one with each name in features, so

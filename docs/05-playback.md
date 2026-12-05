@@ -23,7 +23,7 @@ Each rule comes from a measurement.
 2. The client decides. The item detail carries every fact it needs, so there is no negotiation call before playback.
 3. Resume with a keyframe seek, on the server and in the player. An exact seek decodes and discards everything from the previous keyframe: 916 ms against 123 ms in the test.
 4. Pipe the transcode. Do not cut it into segments: a segment is only usable when complete, so its length divided by the encode speed is dead time.
-5. Re-encode video only. Copy audio, subtitles and attachments.
+5. Re-encode video only. Copy audio, subtitles and attachments. A subtitle stream that Matroska cannot hold is converted to SubRip when it is MP4's timed text, and left out otherwise (section 4.1).
 6. Give the muxer `-max_interleave_delta 500000` whenever a subtitle stream is copied. Without it a subtitle track with nothing to say held the first packet back by 4.9 s.
 7. Never give ffmpeg an output time limit (`-t`, `-to`) together with a copied subtitle stream. It kept decoding and held every frame: 3.3 GB and 6.1 GB in two runs.
 8. Do not switch tracks inside a stream that cannot seek. mpv starts the new track where its buffer ends, which was 223 s away in the test.
@@ -52,31 +52,61 @@ One ffmpeg child per stream. Its standard output is relayed to the HTTP response
 
 ### 4.1 The command
 
-Built as an argument array, never as a shell string. In order:
+Built as an argument array, never as a shell string, from the request and from what the probe found in the file (`06-library-and-metadata.md`, section 3). In order:
 
 | Part | Arguments | Why |
 |---|---|---|
 | Quiet | `-hide_banner -loglevel error -nostdin` | Errors only, on standard error, which the server logs. |
 | Hardware input, when used | `-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate` on the first rung of the ladder (4.3), `-vaapi_device <device>` on the second | Decode on the GPU and keep frames there. These three are taken from a command that is known to work with VAAPI, and ran on real hardware as they are: ffmpeg found the render device. A device other than `/dev/dri/renderD128` is named with `-hwaccel_device`, which is untested. |
-| Seek | `-ss <seconds>` and, for `seek=key`, `-noaccurate_seek` | Before `-i`, so ffmpeg seeks in the file. `-noaccurate_seek` starts output at the keyframe. |
+| Seek | `-ss <seconds>` and, for `seek=key`, `-noaccurate_seek` | Before `-i`, so ffmpeg seeks in the file. `-noaccurate_seek` starts output at the keyframe. The seconds count from the file's start: ffmpeg adds the file's start time to them. |
+| The file's own turn set aside | `-display_rotation:<idx> 0`, when the probe found a turn | The filters make the turn, the same on every rung (below). |
 | Input | `-i <path>` | |
-| Streams | `-map 0:v:0`, then audio, then `-map 0:s?` and `-map 0:t?` as asked | Audio is `-map 0:a?` for all, nothing for none, `-map 0:<idx>` for one. The `?` keeps a file without audio, subtitles or attachments from failing: without it ffmpeg stops at once on a file with no audio [checked with ffmpeg 6.1]. |
+| Streams | `-map 0:<idx>` for the video, then audio, then `-map 0:<idx>?` for each subtitle stream kept, then `-map 0:t?`, as asked | The video is the probe's first video stream, which is never a cover's picture (below). Audio is `-map 0:a?` for all, nothing for none, `-map 0:<idx>` for one. Subtitles are mapped one by one, by codec (below). The `?` keeps a file without audio or attachments from failing: without it ffmpeg stops at once on a file with no audio [checked with ffmpeg 6.1]. On a subtitle stream it keeps one that is gone, from a file replaced since its probe, from failing the start. |
 | Copy by default | `-c copy` | Everything is copied unless overridden. |
-| Video encoder | See 4.2 | Overrides the copy for video. |
-| Timestamps | `-copyts` | Output keeps the file's own timestamps, so the player's position is the real one. |
+| Subtitles converted | `-c:s:<n> srt` for each `mov_text` stream, `<n>` its place among the subtitle streams kept | Below. |
+| Video filters and encoder | See 4.2 | Overrides the copy for video. Deinterlacing, then the turn, then the scale, in one `-vf`. |
+| Timestamps | `-copyts -start_at_zero` | Output keeps the file's own timestamps less its start time, so that the player's position is the real one, counted from the file's start (below). |
 | Interleaving | `-max_interleave_delta 500000` | Rule 6. |
 | Output | `-f matroska -flush_packets 1 pipe:1` | Every packet leaves ffmpeg as soon as it is muxed. |
 
-The software form of this command is the one that was tested:
+The software form of this command, for a Matroska file whose video is stream 0 and with an ASS track at stream 3, as the package's tests run it:
 
 ```
 ffmpeg -hide_banner -loglevel error -nostdin \
   -ss 65 -noaccurate_seek -i INPUT.mkv \
-  -map 0:v:0 -map 0:a? -map 0:s? -map 0:t? \
+  -map 0:0 -map 0:a? -map 0:3? -map 0:t? \
   -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p \
-  -copyts -max_interleave_delta 500000 \
+  -copyts -start_at_zero -max_interleave_delta 500000 \
   -f matroska -flush_packets 1 pipe:1
 ```
+
+What phones, cameras, broadcasts and taggers write needs four things more of it. Each was run with ffmpeg 6.1.1 and 8.0.1 in a development sandbox on 5 December 2026, on generated files, as the server's tests do (`internal/api/shapes_test.go`): a phone's video, a broadcast's interlaced recording, a camera's MP4 that starts 10 s in with its lines as timed text and as TTML, and an MP4 whose cover is its first stream. The GPU's filters are built from ffmpeg's documentation and source, and are untested (section 12, item 11).
+
+**The video stream the probe chose.** The probe skips a cover's picture, a video stream marked as attached, and the command maps the probe's first video stream by its index. ffmpeg's own first video stream, `0:v:0`, can be the cover: an MP4 whose tags come before its tracks, as some taggers write them, has its cover as stream 0, and `0:v:0` gave a stream of one frame of the cover. ffmpeg's own MP4 muxer writes the tags after the tracks.
+
+**Subtitles by codec.** A stream that Matroska cannot hold stops the whole transcode: ffmpeg writes a few hundred bytes of header and exits (4.3). So each subtitle stream is mapped by its codec:
+
+- **Copied**: SubRip, ASS, WebVTT and plain text (`text`, which Matroska keeps as SubRip), and the pictures of PGS, VobSub (`dvd_subtitle`) and DVB. Each was copied into the stream: the text tracks made from SubRip, ASS and WebVTT files, the pictures from a PGS track generated byte by byte, which ffmpeg converted to VobSub and to DVB.
+- **Converted to SubRip**: MP4's timed text, `mov_text`, which Matroska cannot hold. It keeps its bold, italics and underlining as SubRip's tags (checked with both versions), and leaves the rest of its look to the player, as the person set it. Converted to ASS it would carry a look ffmpeg makes up, Arial at 16 on a 384×288 canvas.
+- **Left out**: every other codec, such as TTML, which ffmpeg reads from an MP4 and which Matroska cannot hold (`Subtitle codec 94232 is not supported.`, in ffmpeg 6.1.1's words), closed captions as a stream of their own (`eia_608`), and teletext (`dvb_teletext`). Matroska's muxer also takes Blu-ray's text subtitles (`hdmv_text_subtitle`) and ARIB captions (`arib_caption`), by its source, but ffmpeg cannot make them to try: they are left out until a run shows that they copy.
+
+`files[].subtitles[].in_transcode` says which of a file's tracks a transcode carries (`04-api.md`, section 2.2), and the stream holds them in the order of their indexes.
+
+**A turned picture.** A phone records a landscape picture and a display matrix that turns it for showing. The probe keeps the turn, and the command makes it on every rung, ahead of any scaling, so that the stream is upright and carries no turn for a player to make:
+
+| Turn, clockwise | Software | On the GPU |
+|---|---|---|
+| 90° | `transpose=clock` | `transpose_vaapi=dir=clock` |
+| 180° | `hflip,vflip` | `transpose_vaapi=dir=reversal` |
+| 270° | `transpose=cclock` | `transpose_vaapi=dir=cclock` |
+
+`-display_rotation:<idx> 0`, before the input, replaces the file's matrix with one that turns nothing. Left with the file's own, ffmpeg turns the picture itself on the software rungs and takes the turn out of the stream; but it does not turn frames that are on the GPU (its source skips them: `fftools/ffmpeg_filter.c`), and with `-noautorotate`, as the first rung has, it writes the turn into the Matroska stream for the player to make. So the stream was upright or on its side by the rung that made it. Checked in software, with `-noautorotate` standing in for frames on the GPU: on its side, with the turn in the stream; and with the command, upright, with none. The software filters gave the frames of ffmpeg's own turn of the file, to the bit, for each of the three turns. `max_h` counts the height as shown, which is the coded width for a quarter turn. A turn that is not a quarter or a half, which a phone does not write, is set aside and made on no rung: the picture comes as it is coded. A matrix that only mirrors the picture, which the probe does not keep, is left to ffmpeg, as before. One that mirrors and turns it is kept as its turn alone (`06-library-and-metadata.md`, section 3), so it is turned and not mirrored, on every rung: the mirror is lost. No phone is known here to write one; untested on real files.
+
+The GPU's filter takes the same three directions, in both builds, and turns by VA-API's own rotation (`libavfilter/vf_transpose_vaapi.c`). A driver that cannot turn fails it as it starts (`VAAPI driver doesn't support transpose`), before any output: the second rung, which turns in software, plays (4.3). That failure is remembered as the rung's, by the source's codec, profile and bit depth and the target (4.3), so files of that kind skip the first rung for those 10 minutes, upright ones too. Untested.
+
+**An interlaced picture.** Video whose field order the probe found, `tt`, `bb`, `tb` or `bt`, is deinterlaced on every rung, first among the filters: `yadif` in software, and `deinterlace_vaapi` on the GPU. Both at their defaults, which make one picture of each frame, so the stream keeps the file's frame rate, and deinterlace every frame. A broadcast's recording, 720×576 MPEG-2 in a transport stream and H.264 in MP4 and Matroska, each frame two fields a 50th of a second apart: without the filter, ffmpeg's detector of interlacing (`idet`) found all 100 of the stream's frames interlaced, top field first, and ffprobe read the stream's field order as `tb`; with it, 96 progressive and 4 top field first, the field order `progressive`, and 100 frames at 25 a second. The same in each of the three containers. `bwdif` was not chosen: at its defaults it makes a picture of each field, 200 frames at 50 a second. On the GPU the driver chooses its best way to deinterlace, and a driver that cannot fails the first rung as it starts, as for the turn. Untested.
+
+**A start time that is not 0.** A transport stream starts past 0, about 1.4 s as ffmpeg writes one, and a camera's cut of a longer recording may start anywhere. ffmpeg's `-ss` counts from the file's start, so with `-copyts` alone the stream of such a file said the file's start plus `start_ms`: a transport stream that starts at 1.46 s, asked for 2 s, began at 3.48 s, and a camera's MP4 that starts at 10 s, asked for 2 s exactly, at 12 s. A player that reports that position, and a client that resumes from it, were off by the start time. `-start_at_zero` takes the start time off: both began at 2.04 s, the picture at 2 s plus the 23 and 24 ms by which each file's audio starts before its picture, on the encoder's grid of a 25th of a second. Positions then count from the file's start, from 0 to its `files[].duration_ms`. A Matroska file whose AAC starts 23 ms before its picture, as ffmpeg writes one, has its times 23 ms later than before: its picture began at 0.04 s, where it began at 0. The text tracks given as files count the same way (section 10.1), so that a line meets its picture: 2.02 s as ASS and 2.024 s in the stream. A transport stream has no index, and ffmpeg's seek in one lands on the keyframe after the time asked as often as on the one before: asked for 2.5 s, with a keyframe each second, both seeks began at 3.04 s. That was so before this change too.
 
 ### 4.2 Video encoder arguments
 
@@ -86,7 +116,8 @@ ffmpeg -hide_banner -loglevel error -nostdin \
 | `v=hevc`, `depth=8`, VAAPI | `-vf scale_vaapi=format=nv12 -c:v hevc_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0` | Ran on real hardware (section 12). Jellyfin uses the same filter and encoder, with a bitrate target. |
 | `v=h264`, VAAPI | `-vf scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0` | Untested. |
 | `v=h264`, software | `-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p` | Tested. 220 MB of memory at 1080p. |
-| `max_h` set | Add `w=-2:h=<max_h>` to `scale_vaapi`, put `scale=-2:<max_h>` before `hwupload` on the second rung, or `-vf scale=-2:<max_h>` in software. Only when the source is taller. | Untested. |
+| `max_h` set | Add `w=-2:h=<max_h>` to `scale_vaapi`, put `scale=-2:<max_h>` before `hwupload` on the second rung, or `-vf scale=-2:<max_h>` in software. Only when the source is taller as it is shown, turned (4.1). | Software tested: a phone's 640×360 picture, turned a quarter, came out 270×480 for `max_h=480`. The hardware rungs untested. |
+| Interlaced, or turned (4.1) | Ahead of the rest of the filters: `deinterlace_vaapi`, then `transpose_vaapi=dir=<dir>`, on the first rung; `yadif`, then `transpose=<dir>` or `hflip,vflip`, on the second, before `format` and `hwupload`, and in software. | Software tested (4.1). The GPU's filters untested. |
 
 Choices behind these:
 
@@ -110,7 +141,7 @@ For each request the server tries, in order, and moves down when a rung fails: i
 - **Not for memory.** A child killed for its memory before its first output fails the request without blaming its rung, since the next would hold as much.
 - **A check of the encoders clears every failure** (section 8). What the check finds working is tried again at once, and what it finds not working is off the ladder anyway.
 
-A rung that gives no output within its 10 seconds is blamed like one that stopped, whatever held it: a GPU that hangs, or a disk that is slow to wake. A disk that wakes in time for the next rung costs that kind of source its first rung for 10 minutes, which is slower but plays. When every rung failed, the request is refused with `500 encode_failed` and ffmpeg's first and last lines of error, without the addresses ffmpeg puts in them, and the server logs each rung that failed. The first line is often the cause and the last the sum, as with an MP4 whose `mov_text` subtitles Matroska cannot hold: `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.`. `GET /admin/encoders` lists what is remembered, with what ffmpeg said and until when (`04-api.md`, section 8.7).
+A rung that gives no output within its 10 seconds is blamed like one that stopped, whatever held it: a GPU that hangs, or a disk that is slow to wake. A disk that wakes in time for the next rung costs that kind of source its first rung for 10 minutes, which is slower but plays. When every rung failed, the request is refused with `500 encode_failed` and ffmpeg's first and last lines of error, without the addresses ffmpeg puts in them, and the server logs each rung that failed. The first line is often the cause and the last the sum, as with a file replaced since its probe by an MP4 with a subtitle stream that Matroska cannot hold, copied because the probe found SubRip there (4.1): `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.`. `GET /admin/encoders` lists what is remembered, with what ffmpeg said and until when (`04-api.md`, section 8.7).
 
 Checked in a development sandbox with ffmpeg 6.1.1, by the package's tests: a file that is not there blames no rung, and a healthy file of the same codec, profile and bit depth then plays; a failure is tried again 10 minutes later; a file that fails on every rung leaves nothing remembered; and an ffmpeg that stalls before its first output, on an input that never answers, is killed when its time is up while the next rung plays. Hardware rungs were stood in for by a render device that is not one, which fails at once: how a real GPU fails or hangs is untested.
 
@@ -257,10 +288,10 @@ Confirmed on desktop: one sidecar with audio, subtitles and a font worked, the f
 
 - Subtitles are never burned in.
 - In direct play the player reads subtitles and fonts from the file.
-- In a piped transcode they are copied in, with rule 6, and the fonts only with `fonts=1`, the default. Attachments are written before the first video packet, so the player downloads every font before the first frame. Harmless for one small font, costly for a release with tens of megabytes of them. Measured in stage 3's check, on the same machine as the player, so that no network carried the fonts: a file with 30 MB of fonts gave its first byte after 0.27 to 0.38 s and mpv its first frame after 0.45 to 0.63 s, against 0.11 to 0.21 s and 0.20 to 0.35 s without them. Over a network the fonts come first: at 100 Mbit/s, 30 MB takes about 2.4 s, and a seek outside the buffer or a change of audio track is a new request that carries them again (section 7).
+- In a piped transcode they are copied in, with rule 6, and the fonts only with `fonts=1`, the default. Subtitles are mapped by codec: MP4's timed text is converted to SubRip, and a codec that Matroska cannot hold is left out (section 4.1). Attachments are written before the first video packet, so the player downloads every font before the first frame. Harmless for one small font, costly for a release with tens of megabytes of them. Measured in stage 3's check, on the same machine as the player, so that no network carried the fonts: a file with 30 MB of fonts gave its first byte after 0.27 to 0.38 s and mpv its first frame after 0.45 to 0.63 s, against 0.11 to 0.21 s and 0.20 to 0.35 s without them. Over a network the fonts come first: at 100 Mbit/s, 30 MB takes about 2.4 s, and a seek outside the buffer or a change of audio track is a new request that carries them again (section 7).
 - **So a client fetches a file's fonts once, as files, and asks for `fonts=0`** (D67). `GET /files/{id}/attachments/{idx}` gives one attachment byte for byte, under an address that carries the file's fingerprint, so that a client keeps it for as long as the file is the same (`04-api.md`, section 7.9). An app fetches a file's fonts when its page opens, keeps them for that file, gives them to its player, and asks for every transcode of it with `fonts=0` (`10-clients.md`, section 3). `fonts=1` stays the default, for a player that is given an address and nothing else. A warm-up never carries fonts (section 6). The sidecar (section 9), and a font cache shared between files and keyed by a font's hash, come later.
 - A file's text subtitle tracks are given as files the same way, as ASS: `GET /files/{id}/subs/{idx}.ass`. A page draws them (section 13). A track in ASS is copied as it is. SSA, SubRip, WebVTT, MP4's `mov_text` and plain text are converted by ffmpeg.
-- Image-based subtitles (PGS, VobSub) are copied into a transcode the same way. A generated PGS track was copied into a transcode in a development sandbox, and started within the limits of section 14 (stage 3's check, 27 November 2026). VobSub is untested, and so is how a TV's player draws either. They are not given as files in version 1, and a page does not show them (section 13).
+- Image-based subtitles (PGS, VobSub, DVB) are copied into a transcode the same way. A generated PGS track was copied into a transcode in a development sandbox, and started within the limits of section 14 (stage 3's check, 27 November 2026). VobSub, and DVB's pictures from a transport stream, were copied into Matroska with `-c copy`, as the command copies them, by ffmpeg 6.1.1 and 8.0.1 in a development sandbox (section 4.1). How a TV's player draws any of them is untested. They are not given as files in version 1, and a page does not show them (section 13).
 
 ### 10.1 Extracting them
 
@@ -277,12 +308,12 @@ ffmpeg -hide_banner -loglevel error -nostdin \
 The first request for one of its text tracks makes the second pass, which reads the whole file once and writes every text track:
 
 ```
-ffmpeg -hide_banner -loglevel error -nostdin -copyts -i INPUT.mkv \
+ffmpeg -hide_banner -loglevel error -nostdin -copyts -start_at_zero -i INPUT.mkv \
   -map 0:2 -c copy -f ass DIR/2.ass \
   -map 0:3 -c ass -f ass DIR/3.ass
 ```
 
-`-copyts` keeps the file's own times, as a transcode's stream has them (section 4.1). Without it, the events of a file that starts before zero, as one with AAC often does, came out later by that much: 23 ms in the test. A track with no events gives a file with its header and no events.
+`-copyts -start_at_zero` gives the events the times a transcode's stream has (section 4.1): the file's own, less its start time, so that a line drawn from the file meets its picture in the stream. In a camera's MP4 that starts at 10 s, a line 2 s into its picture came out at 2.02 s, and was at 2.024 s in the stream; with `-copyts` alone, as the pass was before, at 12.00 s. A Matroska file that starts 23 ms before zero, as one with AAC often does, has its events 23 ms later than with `-copyts` alone, as its stream does. A track with no events gives a file with its header and no events.
 
 Each was run in a development sandbox on 5 December 2026, with ffmpeg 6.1.1 and 8.0.1, on generated files held in memory: a 238 MB Matroska file of two minutes of 720p H.264 with AAC, an ASS track, a SubRip track and three attachments of 10 MB each; and smaller ones with WebVTT, SSA (which Matroska holds as ASS), an MP4 with `mov_text`, and plain text in NUT, whose file held no durations, so that its events came out ending where they start. On the large file the fonts took 0.17 to 0.27 s and the tracks 0.21 to 0.29 s. Through the server, the first request for a font was answered after 0.22 to 0.29 s, and the first for a track after 0.25 to 0.29 s, in three runs; the next ones after 2 to 11 ms. ffmpeg held 184 to 211 MiB at its peak for either pass, since it holds a file's attachments as it opens it, and 55 to 57 MiB over the same file without them. From a disk, the tracks take as long as reading the whole file, and the fonts as long as reading the header and the fonts: untested.
 
@@ -303,7 +334,7 @@ For an mpv-based client, which every Runnel app is.
 | `hr-seek` | `no` for the load that resumes | not used | Rule 3. mpv's default for a start position is an exact seek. |
 | `cache-pause-initial` | `no` | `no` | Waiting for an initial buffer suits live TV. For a library file that wait is start-up delay, and a transcode at 3.7× needs 0.8 s to produce 3 s of video. |
 | `demuxer-readahead-secs` | 10 or more | 3 to 5 | Rule 9. |
-| `rebase-start-time` | default | `no` | The stream keeps the file's timestamps. Without this mpv reports the position from zero. |
+| `rebase-start-time` | default | `no` | The stream keeps the file's timestamps, counted from its start (section 4.1). Without this mpv reports the position from zero. |
 | `demuxer-max-back-bytes` | default | 32 MiB or more | Lets short backward seeks stay inside the buffer. |
 | Duration | from the file | from `files[].duration_ms` | A piped Matroska stream may carry the source's whole duration and may carry none (`04-api.md`, section 7.3), so it is never read from the stream. |
 | Second source | none | `audio-add <sidecar url>` and subtitles from the same file, when ready | Section 9. |
@@ -323,6 +354,7 @@ In this order, before building on any number in this document:
 8. **Disconnect.** Stop the player mid-stream. ffmpeg must be gone within a second.
 9. **Rules 6, 7 and 12 on the ffmpeg version the server will use.** They were found on 6.1.
 10. **Browsers.** The tests of section 13.4 in Firefox, and in Safari on a Mac and on an iPhone, with real files and with the devices' hardware decoders. What Safari says about Opus in MP4.
+11. **A turned picture and an interlaced one on the GPU** (4.1). A phone's portrait video, and a broadcast's interlaced recording, each through a transcode that runs on the first rung: `X-Runnel-Encoder` names a VAAPI encoder, the phone's picture is upright and taller than it is wide, and ffprobe finds no display matrix in the stream; the recording's is progressive, at the file's frame rate. A driver that cannot turn or deinterlace fails the first rung before any output, the second rung plays, and `GET /admin/encoders` remembers the first for that codec.
 
 **Items 1, 2 and 9 ran on 27 November 2026**, by hand on real hardware: VAAPI on an Intel GPU, ffmpeg 8.1, an AV1 10-bit file. Their figures are kept outside the repository (D28). What they settled:
 
@@ -365,6 +397,7 @@ What each part is for, as the tests showed:
 - `-frag_duration`: a fragment leaves ffmpeg only when it is complete. Half a second for a copy, which reads fast, and a fifth of a second for a re-encode (P8).
 - Rule 7 holds here as well. With `-copyts`, an output `-t` wrote nothing at all.
 - AAC was tested in stereo only. More channels are untested.
+- These fragments keep a file's own times, where a transcode's stream counts them from the file's start (4.1). A page that seeks in a file whose start time is not 0, such as a transport stream, has to count the same way as the rest of the server, by taking the start time off or with `-start_at_zero`. Which, is stage 7's to decide; neither is tested.
 
 ### 13.3 What a browser can decode
 

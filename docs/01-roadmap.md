@@ -250,7 +250,7 @@ How it is built:
 
 1. 30 film folders under `films/`, all played. A folder with one video and no year is added beside them: the 30 titles stay, and the new one is on the review list. A grouping folder taken away and brought back leaves every id and every played mark as it was. A second build changes nothing.
 2. A start on a file that is not there, then one on a healthy file of the same kind: the second plays. A child that writes nothing is killed after ten seconds, and the next rung runs.
-3. With ffmpeg killed mid-stream, the client sees a broken connection, not the end of the body. An MP4 with `mov_text` subtitles answers an error, not `200` with a few hundred bytes.
+3. With ffmpeg killed mid-stream, the client sees a broken connection, not the end of the body. An ffmpeg that writes part of a header and exits, as it does for a file replaced since its probe by one whose subtitles Matroska cannot hold, answers an error, not `200` with a few hundred bytes.
 4. A migration that only adds a column leaves a copy in `backup/`. `runnel backup` answers a path and a size.
 5. An install from source without Node builds and starts. With one full release and a newer pre-release published, a plain install takes the full release.
 6. An older copy of the database is put back and the sequence passes a client's `since`: the client is reset at its next sync. The same after a stop that was not clean. An `ETag` from before gets no `304`.
@@ -273,6 +273,7 @@ The pass is built when the twenty are merged with their tests. What it changes i
 
 - a folder that fits no rule, added to a copy of a real library;
 - a transcode on the GPU through the server, which stage 3's criteria have not had yet;
+- a phone's portrait video and an interlaced recording, each transcoded on the GPU's first rung, upright and progressive (`05-playback.md`, section 12, item 11);
 - two transcodes at once, to see whether a second slot fits (P2, D63);
 - one run with the collector set tighter (D68);
 - the time a request takes from a TV to the server, and the decoding test on that TV (`00-start-here.md`, section 6), both before stage 6's sync layer is written;

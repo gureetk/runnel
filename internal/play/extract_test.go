@@ -43,7 +43,7 @@ func TestExtractArgs(t *testing.T) {
 		t.Error("a path is one argument")
 	}
 	args, names, _ = extractArgs(f, passSubs, "/tmp/x")
-	want = "-hide_banner -loglevel error -nostdin -copyts -i /films/a b.mkv " +
+	want = "-hide_banner -loglevel error -nostdin -copyts -start_at_zero -i /films/a b.mkv " +
 		"-map 0:2 -c copy -f ass /tmp/x/2.ass -map 0:3 -c ass -f ass /tmp/x/3.ass"
 	if strings.Join(args, " ") != want || !slices.Equal(names, []string{"2.ass", "3.ass"}) {
 		t.Errorf("the tracks' pass:\n%s\n%v", strings.Join(args, " "), names)

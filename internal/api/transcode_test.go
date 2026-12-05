@@ -42,7 +42,8 @@ var softwareH264 = play.Result{CheckedAt: time.UnixMilli(1795000001000), Rows: [
 }}
 
 // longFilm is the path of the transcode fixture's minute-long film, and
-// movTextFilm that of its MP4 with mov_text subtitles.
+// movTextFilm that of its MP4 with mov_text subtitles, which a transcode
+// converts.
 const (
 	longFilm    = "Long Water (2020)/Long Water (2020).mkv"
 	movTextFilm = "Quiet Captions (2018)/Quiet Captions (2018).mp4"
@@ -755,16 +756,37 @@ func TestAStreamEndsCleanlyOnlyAtTheFilesEnd(t *testing.T) {
 	}
 }
 
-// TestAnMP4WithMovTextAnswersAnError: ffmpeg writes a few hundred bytes of
-// header and stops, which is a failed start: 500 encode_failed with what
-// ffmpeg said, not 200 and a stream that ends at once. Without the
-// subtitles the same file plays.
-func TestAnMP4WithMovTextAnswersAnError(t *testing.T) {
+// TestAHeaderThatStopsAnswersAnError: ffmpeg that is asked to copy
+// mov_text subtitles into Matroska writes a few hundred bytes of header and
+// stops, which is a failed start: 500 encode_failed with what ffmpeg said,
+// not 200 and a stream that ends at once. The command converts such a
+// track, so this is a file replaced since its probe, which found SubRip
+// where the new file has mov_text. Without the subtitles it plays, and the
+// MP4 its probe read as it is plays with them.
+func TestAHeaderThatStopsAnswersAnError(t *testing.T) {
 	b, tr := newTranscodes(t, 1)
+	replaced := filepath.Join(b.films, "Replaced Captions (2019)", "Replaced Captions (2019).mkv")
+	os.MkdirAll(filepath.Dir(replaced), 0o755)
+	srt := filepath.Join(t.TempDir(), "lines.srt")
+	os.WriteFile(srt, []byte("1\n00:00:01,000 --> 00:00:03,000\nAn invented line\n"), 0o644)
+	tm.Make(t, replaced, tm.Join(tm.Video("10"), tm.Tone("440", "10"),
+		[]string{"-i", srt, "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt"})...)
+	b.scanFilms(t)
+	f := b.fileOf(t, "Replaced Captions")
+	if len(f.Subtitles) != 1 || *f.Subtitles[0].Codec != "subrip" {
+		t.Fatalf("the probe: %+v", f.Subtitles)
+	}
+	mp4, err := os.ReadFile(filepath.Join(b.films, movTextFilm))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replaced, mp4, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	srv := streamServer(b.Handler())
 	defer srv.Close()
-	captions := b.fileOf(t, "Quiet Captions")
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&t=" + b.token)
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(f.ID) + "/transcode.mkv?v=h264&t=" + b.token)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -778,14 +800,19 @@ func TestAnMP4WithMovTextAnswersAnError(t *testing.T) {
 	if tr.Running() != 0 || len(tr.Failures()) != 0 {
 		t.Errorf("running %d, remembered %+v", tr.Running(), tr.Failures())
 	}
-	resp, err = http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&subs=none&t=" + b.token)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || err != nil || len(body) < 20<<10 {
-		t.Errorf("without the subtitles: %d, %d bytes, %v", resp.StatusCode, len(body), err)
+	for _, c := range []struct {
+		file  int64
+		query string
+	}{{f.ID, "subs=none"}, {b.fileOf(t, "Quiet Captions").ID, "subs=all"}} {
+		resp, err = http.Get(srv.URL + "/api/v1/files/" + idStr(c.file) + "/transcode.mkv?v=h264&" + c.query + "&t=" + b.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || err != nil || len(body) < 20<<10 {
+			t.Errorf("file %d, %s: %d, %d bytes, %v", c.file, c.query, resp.StatusCode, len(body), err)
+		}
 	}
 }
 
