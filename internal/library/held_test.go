@@ -298,6 +298,95 @@ func TestASmallCategoryIsHeld(t *testing.T) {
 	})
 }
 
+// TestATitleThatLeavesItsCategoryIsNotOfIt: the titles of a grouping
+// folder, of which more than half must go for a build to be held, are
+// those that stay in it and those that would go. A title that follows its
+// files out of the folder in the same build is neither. Before, it was
+// counted with those that stay. So with four films and a stray video
+// held, moving one film to another category made the two that would still
+// go no more than half of four: the build went through, the record was
+// cleared, and two films went with nobody told while the stray video was
+// still there. The same when the film was moved in the scan that found
+// the stray video.
+func TestATitleThatLeavesItsCategoryIsNotOfIt(t *testing.T) {
+	for _, heldFirst := range []bool{true, false} {
+		name := "moved in the scan that finds the stray video"
+		if heldFirst {
+			name = "moved while the folder is held"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, "movies")
+			user := e.user()
+			e.films("films", 4)
+			e.put("more/Other 01 (1951)/Other 01 (1951).mkv")
+			e.scan()
+			ids := titled(e.items(), "movie")
+			played := e.playAll(user)
+			e.list(user, ids["Film 03"], 7)
+			e.fingerprint()
+			same := func(when string) {
+				t.Helper()
+				now := titled(e.items(), "movie")
+				for title, id := range ids {
+					if now[title] != id {
+						t.Errorf("%s: %s has id %d, want %d", when, title, now[title], id)
+					}
+				}
+				if len(now) != len(ids) {
+					t.Errorf("%s: %d films, want %d", when, len(now), len(ids))
+				}
+				marks := e.marks(user)
+				for id := range played {
+					if !marks[id] {
+						t.Errorf("%s: film %d lost its played mark", when, id)
+					}
+				}
+				if at := e.listed(user, ids["Film 03"]); at != 7 {
+					t.Errorf("%s: the third film's place on My list: %d, want 7", when, at)
+				}
+				if g := e.gone(); len(g) != 0 {
+					t.Errorf("%s: gone: %+v, want none", when, g)
+				}
+			}
+
+			e.put("films/Stray.mkv")
+			if heldFirst {
+				e.scan()
+				if e.built != (db.BuildResult{Held: 3}) {
+					t.Fatalf("four films and a stray video: %+v, want three held and nothing written", e.built)
+				}
+			}
+			// The second film goes to another category. Its item follows
+			// its file there, so two of the category's titles would go and
+			// none would stay.
+			e.move("films/Film 02 (1982)", "more/Film 02 (1982)")
+			e.scan()
+			if e.built != (db.BuildResult{Held: 2}) {
+				t.Fatalf("with a film moved out of the category: %+v, want two held and nothing written", e.built)
+			}
+			h := e.held()
+			if h == nil || h.Removes() != 2 || len(h.Folders) != 1 || h.Folders[0].Top != "films" {
+				t.Fatalf("held: %+v, want two below films", h)
+			}
+			same("held")
+			e.unchanged("held")
+
+			// Put right, the film that moved has followed its file, and
+			// the others are as they were.
+			e.remove("films/Stray.mkv")
+			e.scan()
+			if e.built.Held != 0 || e.held() != nil {
+				t.Fatalf("after the stray video went: %+v, held %+v", e.built, e.held())
+			}
+			same("put right")
+			if f := byTitle(e.items(), "movie", "Film 02"); f == nil || f.PathKey != "more/Film 02 (1982)" {
+				t.Errorf("the film moved to another category: %+v, want it there", f)
+			}
+			e.unchanged("put right")
+		})
+	}
+}
+
 // TestSeriesWhoseEpisodesFollowAreHeld: eight series whose seasons have
 // different numbers, read as one series, keep every episode, which
 // follows its file, so only the seven series would go. That is below ten

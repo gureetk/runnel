@@ -861,7 +861,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			leaving = append(leaving, e)
 		}
 	}
-	held, err := b.hold(leaving, films, series)
+	held, err := b.hold(leaving, films, filmItems, series, seriesItems)
 	if err != nil {
 		return err
 	}
