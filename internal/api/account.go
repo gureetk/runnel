@@ -79,7 +79,8 @@ func (s *Server) handleMediaToken(w http.ResponseWriter, r *http.Request) {
 
 // handleSetMyPassword is PUT /auth/me/password. A wrong current password
 // counts with failed sign-ins. Tokens stay valid, unless sign_out_others
-// asks that the person's other devices be signed out (D62).
+// asks that the person's other devices be signed out, and with them the
+// pairings approved as the person that no device has collected (D62).
 func (s *Server) handleSetMyPassword(w http.ResponseWriter, r *http.Request) {
 	addr := remoteIP(r).String()
 	if blocked, wait := s.logins.Blocked(addr); blocked {
@@ -128,7 +129,8 @@ func (s *Server) handleSetMyPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if req.SignOutOthers {
-		s.log.Info("a change of password signed the person's other devices out", "user", c.user.ID, "devices", out)
+		s.log.Info("a change of password signed the person's other devices out", "user", c.user.ID,
+			"devices", out.Devices, "approvals", out.Approvals)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

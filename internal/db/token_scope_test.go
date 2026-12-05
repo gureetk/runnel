@@ -214,16 +214,16 @@ func TestSetPasswordSignsOthersOut(t *testing.T) {
 	}
 	pw := model.Password{Hash: []byte("new"), Salt: []byte("s"), Iter: 2}
 
-	if out, err := d.SetPassword(ctx, ada.ID, pw, 0); err != nil || out != 0 {
-		t.Fatalf("a change that signs nothing out: %d (%v)", out, err)
+	if out, err := d.SetPassword(ctx, ada.ID, pw, 0); err != nil || out != (SignedOut{}) {
+		t.Fatalf("a change that signs nothing out: %+v (%v)", out, err)
 	}
 	if n := count(t, d, `SELECT count(*) FROM tokens WHERE user_id = ?`, ada.ID); n != 3 {
 		t.Fatalf("%d of ada's tokens left, want 3", n)
 	}
 
 	pw.Hash = []byte("newer")
-	if out, err := d.SetPassword(ctx, ada.ID, pw, phone.TokenID); err != nil || out != 2 {
-		t.Fatalf("a change that signs the others out: %d (%v), want 2", out, err)
+	if out, err := d.SetPassword(ctx, ada.ID, pw, phone.TokenID); err != nil || out != (SignedOut{Devices: 2}) {
+		t.Fatalf("a change that signs the others out: %+v (%v), want 2 devices", out, err)
 	}
 	if got, err := d.UserByToken(ctx, []byte("token of ada")); err != nil || got.TokenID != phone.TokenID {
 		t.Fatalf("the device that changed the password: %+v (%v)", got, err)
@@ -241,14 +241,102 @@ func TestSetPasswordSignsOthersOut(t *testing.T) {
 	}
 	// Signing the others out again finds none, and noor's own change
 	// leaves ada's device alone.
-	if out, err := d.SetPassword(ctx, ada.ID, pw, phone.TokenID); err != nil || out != 0 {
-		t.Fatalf("again: %d (%v)", out, err)
+	if out, err := d.SetPassword(ctx, ada.ID, pw, phone.TokenID); err != nil || out != (SignedOut{}) {
+		t.Fatalf("again: %+v (%v)", out, err)
 	}
 	nt, _ := d.UserByToken(ctx, []byte("token of noor"))
-	if out, err := d.SetPassword(ctx, noor.ID, pw, nt.TokenID); err != nil || out != 0 {
-		t.Fatalf("noor's change: %d (%v)", out, err)
+	if out, err := d.SetPassword(ctx, noor.ID, pw, nt.TokenID); err != nil || out != (SignedOut{}) {
+		t.Fatalf("noor's change: %+v (%v)", out, err)
 	}
 	if _, err := d.UserByToken(ctx, []byte("token of ada")); err != nil {
 		t.Errorf("ada was signed out by noor's change: %v", err)
+	}
+}
+
+// TestSetPasswordWithdrawsApprovals: a change of password that signs the
+// others out also deletes the pairings approved as the person that no
+// device has collected, in the same transaction, so that none of them
+// gives a token afterwards. A change that signs nothing out leaves them,
+// and so does someone else's (D62).
+func TestSetPasswordWithdrawsApprovals(t *testing.T) {
+	d, u := peopleFixture(t)
+	ctx := context.Background()
+	ada, noor := u[0], u[1]
+	phone, err := d.UserByToken(ctx, []byte("token of ada"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const now, ends = 10, 1000
+	start := func(code string, approvedAs int64, scope model.Scope) {
+		t.Helper()
+		if err := d.StartPairing(ctx, code, []byte("secret "+code), model.Device{ID: "tv " + code}, now, ends, 20); err != nil {
+			t.Fatal(err)
+		}
+		if approvedAs != 0 {
+			if err := d.ApprovePairing(ctx, code, approvedAs, scope, now); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	claim := func(code string) (bool, error) {
+		_, _, approved, err := d.ClaimPairing(ctx, code, []byte("secret "+code), []byte("token "+code), now+1)
+		return approved, err
+	}
+	start("AAAAAA", ada.ID, model.ScopeFull)     // approved as ada, in full, and not collected
+	start("BBBBBB", ada.ID, model.ScopePlayback) // the same, for playback
+	start("CCCCCC", ada.ID, model.ScopePlayback) // approved as ada, and collected
+	start("DDDDDD", noor.ID, model.ScopeFull)    // approved as noor
+	start("EEEEEE", 0, "")                       // still waits for its approval
+	if approved, err := claim("CCCCCC"); err != nil || !approved {
+		t.Fatalf("CCCCCC collects its token: %v (%v)", approved, err)
+	}
+	pw := model.Password{Hash: []byte("new"), Salt: []byte("s"), Iter: 2}
+
+	// Without the sign-out, every approval stands.
+	if out, err := d.SetPassword(ctx, ada.ID, pw, 0); err != nil || out != (SignedOut{}) {
+		t.Fatalf("a change that signs nothing out: %+v (%v)", out, err)
+	}
+	if n := count(t, d, `SELECT count(*) FROM pairings`); n != 5 {
+		t.Fatalf("%d pairings after a change that signs nothing out, want 5", n)
+	}
+	// Someone else's change leaves ada's approvals alone.
+	nt, _ := d.UserByToken(ctx, []byte("token of noor"))
+	start("FFFFFF", noor.ID, model.ScopePlayback)
+	if out, err := d.SetPassword(ctx, noor.ID, pw, nt.TokenID); err != nil || out != (SignedOut{Approvals: 2}) {
+		t.Fatalf("noor's change: %+v (%v), want her two approvals", out, err)
+	}
+	if n := count(t, d, `SELECT count(*) FROM pairings WHERE approved_user_id = ?`, ada.ID); n != 3 {
+		t.Fatalf("%d pairings approved as ada after noor's change, want 3", n)
+	}
+
+	// With it: ada's two that were not collected are gone, with the token
+	// CCCCCC collected, which is one of her other devices.
+	if out, err := d.SetPassword(ctx, ada.ID, pw, phone.TokenID); err != nil || out != (SignedOut{Devices: 1, Approvals: 2}) {
+		t.Fatalf("a change that signs the others out: %+v (%v), want 1 device and 2 approvals", out, err)
+	}
+	for _, code := range []string{"AAAAAA", "BBBBBB"} {
+		if approved, err := claim(code); !errors.Is(err, ErrNotFound) || approved {
+			t.Errorf("%s after the change: %v (%v), want ErrNotFound", code, approved, err)
+		}
+		if _, err := d.UserByToken(ctx, []byte("token "+code)); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s holds a token after the change: %v", code, err)
+		}
+		if _, err := d.PairingOf(ctx, code, now+1); !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s looked up after the change: %v, want ErrNotFound", code, err)
+		}
+	}
+	// The pairing that was spent is still said to be spent, and the one
+	// that waits still waits, for whoever approves it next.
+	if _, err := d.PairingOf(ctx, "CCCCCC", now+1); !errors.Is(err, ErrExpired) {
+		t.Errorf("the spent pairing: %v, want ErrExpired", err)
+	}
+	if approved, err := claim("EEEEEE"); err != nil || approved {
+		t.Errorf("the pairing that waits: %v (%v)", approved, err)
+	}
+	if err := d.ApprovePairing(ctx, "EEEEEE", ada.ID, model.ScopePlayback, now+2); err != nil {
+		t.Fatal(err)
+	}
+	if approved, err := claim("EEEEEE"); err != nil || !approved {
+		t.Errorf("a pairing approved after the change: %v (%v)", approved, err)
 	}
 }

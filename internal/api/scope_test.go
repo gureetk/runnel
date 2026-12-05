@@ -611,3 +611,128 @@ func TestAPasswordChangeSignsOtherDevicesOut(t *testing.T) {
 		t.Errorf("sign_out_others as a string: %d, want 400", rec.Code)
 	}
 }
+
+// TestAPasswordChangeWithdrawsApprovals: a pairing that was approved as a
+// person and that no device has collected goes with a change of password
+// that signs the person's other devices out. Without that, whoever holds
+// a token that is about to be signed out approves a code for a device of
+// their own, leaves it waiting, and collects a new token after the
+// sign-out (D62; docs/04-api.md, section 3.5).
+func TestAPasswordChangeWithdrawsApprovals(t *testing.T) {
+	for _, scope := range []model.Scope{model.ScopePlayback, model.ScopeFull} {
+		t.Run(string(scope), func(t *testing.T) {
+			ts := newTestServer(t)
+			ada := ts.addUser(t, "ada", "correct horse", true)
+			noor := ts.person(t, "noor", false)
+			phone := ts.token(t, ada, "phone", model.ScopeFull)
+			lost := ts.token(t, ada, "lost", scope)
+			noorPhone := ts.token(t, noor, "noor's phone", model.ScopeFull)
+
+			approved := func(device, approver string, extra map[string]any) pairStart {
+				t.Helper()
+				ts.advance(61 * time.Second)
+				p, code := ts.startPairing(t, "192.0.2.9:4000", device)
+				if code != 200 {
+					t.Fatalf("start a pairing for %s: %d", device, code)
+				}
+				body := map[string]any{"code": p.Code}
+				for k, v := range extra {
+					body[k] = v
+				}
+				if rec := ts.call(t, "POST", "/api/v1/auth/pair/approve", approver, "", body, nil); rec.Code != 204 {
+					t.Fatalf("approve %s: %d %s", device, rec.Code, rec.Body.String())
+				}
+				return p
+			}
+			poll := func(p pairStart) (int, signedInBody) {
+				t.Helper()
+				rec := ts.call(t, "POST", "/api/v1/auth/pair/poll", "", "", map[string]string{"code": p.Code, "secret": p.Secret}, nil)
+				var s signedInBody
+				if rec.Code == 200 {
+					if err := json.Unmarshal(rec.Body.Bytes(), &s); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return rec.Code, s
+			}
+			change := func(current, next string, others bool) {
+				t.Helper()
+				body := map[string]any{"current": current, "new": next, "sign_out_others": others}
+				if rec := ts.call(t, "PUT", "/api/v1/auth/me/password", phone, "", body, nil); rec.Code != 204 {
+					t.Fatalf("the change of password: %d %s", rec.Code, rec.Body.String())
+				}
+			}
+
+			// A change that signs nothing out leaves an approval as it is:
+			// the device collects its token afterwards.
+			kept := approved("kept", lost, map[string]any{"scope": string(scope)})
+			change("correct horse", "a second horse", false)
+			if code, s := poll(kept); code != 200 || s.Scope != scope {
+				t.Fatalf("an approval after a change that signs nothing out: %d %+v", code, s)
+			}
+
+			// The token that is about to be signed out approves a device
+			// of its holder's, which waits. The person's own phone has
+			// approved one too, an admin's as someone else, and so has
+			// someone else, and one device waits with no approval.
+			spare := approved("spare", lost, map[string]any{"scope": string(scope)})
+			own := approved("own", phone, nil)
+			forNoor := approved("for noor", phone, map[string]any{"user_id": noor.ID})
+			noors := approved("noor's", noorPhone, nil)
+			ts.advance(61 * time.Second)
+			waits, code := ts.startPairing(t, "192.0.2.9:4000", "waits")
+			if code != 200 {
+				t.Fatalf("start a pairing: %d", code)
+			}
+
+			change("a second horse", "a third horse", true)
+			if rec := ts.call(t, "GET", "/api/v1/auth/me", lost, "", nil, nil); rec.Code != 401 {
+				t.Fatalf("the token that was signed out: %d", rec.Code)
+			}
+			// Its approval gives nothing, now and for as long as the code
+			// would have lasted, and neither does the phone's own.
+			for _, after := range []time.Duration{0, 5 * time.Minute} {
+				ts.advance(after)
+				for what, p := range map[string]pairStart{"the signed-out token's": spare, "the phone's own": own} {
+					if code, s := poll(p); code != 404 || s.Token != "" {
+						t.Fatalf("%s approval, %s after the change: %d, a token %v, want 404", what, after, code, s.Token != "")
+					}
+					if rec := ts.call(t, "GET", "/api/v1/auth/pair/"+p.Code, phone, "", nil, nil); rec.Code != 404 {
+						t.Errorf("%s code looked up after the change: %d, want 404", what, rec.Code)
+					}
+				}
+				ts.advance(61 * time.Second) // a token looks up ten codes a minute
+			}
+			var mine struct {
+				Devices []myDeviceBody `json:"devices"`
+			}
+			ts.call(t, "GET", "/api/v1/auth/me/devices", phone, "", nil, &mine)
+			if len(mine.Devices) != 1 || !mine.Devices[0].Current {
+				t.Errorf("ada's devices after the change: %+v", mine.Devices)
+			}
+			if !strings.Contains(ts.log.String(), "approvals=2") {
+				t.Errorf("the log does not say that two approvals went: %s", ts.log.String())
+			}
+
+			// Other people's sign-ins are theirs: the one ada approved as
+			// noor, and noor's own.
+			for what, p := range map[string]pairStart{"approved as noor by ada": forNoor, "approved by noor": noors} {
+				if code, s := poll(p); code != 200 || s.User.Name != "noor" || s.Scope != model.ScopePlayback {
+					t.Errorf("the pairing %s: %d %+v", what, code, s)
+				}
+			}
+			// A device that waited with no approval still waits, and is let
+			// in by an approval given after the change.
+			if code, _ := poll(waits); code != 202 {
+				t.Errorf("the device that waits: %d, want 202", code)
+			}
+			ts.advance(61 * time.Second)
+			if rec := ts.call(t, "POST", "/api/v1/auth/pair/approve", phone, "", map[string]any{"code": waits.Code}, nil); rec.Code != 204 {
+				t.Fatalf("an approval after the change: %d %s", rec.Code, rec.Body.String())
+			}
+			if code, s := poll(waits); code != 200 || s.User.Name != "ada" {
+				t.Errorf("a device approved after the change: %d %+v", code, s)
+			}
+		})
+	}
+}

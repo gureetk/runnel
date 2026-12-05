@@ -400,7 +400,7 @@ For a TV, where typing a password with a D-pad is slow.
    - `202` with `{"waiting": true}` while it waits.
    - `200` with the same body as a password sign-in, once, with the `scope` the approval gave. The pairing is then spent.
    - `410` with code `expired` after ten minutes or once spent.
-   - `404` for a code that no device waits with, or a secret that is not the code's.
+   - `404` for a code that no device waits with, or a secret that is not the code's. An approval that went with a change of password (3.5) leaves no code: the device starts again.
 
 Codes are six characters from an alphabet without look-alikes (no 0, O, 1, I, L). A code is taken as typed in small or capital letters, with spaces or dashes. The secret is `s_` and 32 hexadecimal characters, and only its SHA-256 is stored. Only the device that holds the secret can collect the token.
 
@@ -433,7 +433,7 @@ Returns `200` with the same body as a password sign-in, and a `full` token. The 
 | `GET /auth/me` | The user and the device of the token: `{"user": {"id": 1, "name": "ada", "is_admin": true, "has_password": true}, "device": {…}}`, the device shaped as in the list below. |
 | `POST /auth/logout` | Revokes the token it is called with, and its media tokens with it. `204`. |
 | `POST /auth/media-token` | A media token for the device that asks, to put in a media call's address: `{"media_token": "rm_…", "expires_in": 43200}`. Below. |
-| `PUT /auth/me/password` | `{"current": "…", "new": "…", "sign_out_others": true}`. `204`. A wrong `current` is `401` with code `wrong_login`, counted with failed sign-ins, and limited with them. With `"sign_out_others": true` the change signs the person's other devices out: every token of theirs but the one that asks, in the same step as the password. Without it tokens stay valid, and a device is signed out from the list below. The web interface asks for it unless the person turns it off (D62). Someone who has no password yet, because they sign in by pairing only, gets `403` and asks an admin to set one. |
+| `PUT /auth/me/password` | `{"current": "…", "new": "…", "sign_out_others": true}`. `204`. A wrong `current` is `401` with code `wrong_login`, counted with failed sign-ins, and limited with them. With `"sign_out_others": true` the change signs the person's other devices out: every token of theirs but the one that asks, in the same step as the password. The same step takes back every pairing approved as them that no device has collected (3.3), whoever approved it, so that no device comes in afterwards on an approval given before the change: its poll answers `404`. Without it tokens and approvals stay valid, and a device is signed out from the list below. Either scope may make the change, since it needs the current password. The web interface asks for it unless the person turns it off (D62). Someone who has no password yet, because they sign in by pairing only, gets `403` and asks an admin to set one. |
 | `GET /auth/me/devices` | The person's signed-in devices, the one used last first. |
 | `DELETE /auth/me/devices/{id}` | Signs one of them out. `204`, and `404` for a device that is not the person's. |
 | `GET /auth/me/prefs`, `PUT /auth/me/prefs` | Track defaults, and the series with a choice of their own (7.8). |

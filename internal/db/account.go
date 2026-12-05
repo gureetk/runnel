@@ -103,15 +103,23 @@ func (d *DB) PasswordOf(ctx context.Context, userID int64) (*model.Password, err
 	return &p, nil
 }
 
+// SignedOut is what a change of password that signs the others out ended.
+type SignedOut struct {
+	Devices   int // the user's other tokens
+	Approvals int // pairings approved as the user that no device had collected
+}
+
 // SetPassword stores a user's new password. Their tokens stay valid,
-// unless keepOnly names one: then every other token of theirs is deleted
-// in the same transaction, so that the devices they signed in on before
-// are signed out, and it returns how many were (docs/04-api.md, section
-// 3.5; D62).
-func (d *DB) SetPassword(ctx context.Context, userID int64, p model.Password, keepOnly int64) (int, error) {
-	out := 0
+// unless keepOnly names one: then, in the same transaction, every other
+// token of theirs is deleted, so that the devices they signed in on before
+// are signed out, and so is every pairing that was approved as them and
+// not collected yet, so that no device comes in afterwards on an approval
+// given before. It returns what was ended (docs/04-api.md, section 3.5;
+// D62).
+func (d *DB) SetPassword(ctx context.Context, userID int64, p model.Password, keepOnly int64) (SignedOut, error) {
+	var out SignedOut
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		out = 0
+		out = SignedOut{}
 		if _, err := tx.tx.ExecContext(ctx, `UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ?`, p.Hash, p.Salt, p.Iter, userID); err != nil {
 			return err
 		}
@@ -123,11 +131,22 @@ func (d *DB) SetPassword(ctx context.Context, userID int64, p model.Password, ke
 			return err
 		}
 		n, err := res.RowsAffected()
-		out = int(n)
+		if err != nil {
+			return err
+		}
+		out.Devices = int(n)
+		// A pairing that is spent stays, so that its code is still said to
+		// have run out (PairingKept).
+		res, err = tx.tx.ExecContext(ctx, `DELETE FROM pairings WHERE approved_user_id = ? AND claimed_at IS NULL`, userID)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		out.Approvals = int(n)
 		return err
 	})
 	if err != nil {
-		return 0, fmt.Errorf("db: store a password: %w", err)
+		return SignedOut{}, fmt.Errorf("db: store a password: %w", err)
 	}
 	return out, nil
 }

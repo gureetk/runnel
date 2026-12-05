@@ -712,7 +712,7 @@ ALTER TABLE pairings ADD COLUMN approved_scope TEXT;                   -- the sc
 - `tokens.last_used_at` is written at most once in ten minutes for a token (P7). Otherwise every request would be a write.
 - `tokens.scope` is `full` or `playback` (D62). A sign-in with a password and the first run write `full`. Claiming a pairing writes the pairing's `approved_scope`, which is `playback` unless its approver asked for `full`, and `playback` too when it is NULL. Only the exact text `full` is read as `full`: any other value is `playback`. A device that signs in again gets a new row, with the scope of the new sign-in.
 - A media token is not in the database (`02-architecture.md`, section 10). It names a `tokens` row by its id and is signed over that row's `hash`, so it ends when the row is deleted, and nothing is written when one is given.
-- A person's change of password that signs their other devices out deletes their other `tokens` rows in the transaction that writes the password (`04-api.md`, section 3.5).
+- A person's change of password that signs their other devices out deletes their other `tokens` rows in the transaction that writes the password, and with them the `pairings` rows approved as them (`approved_user_id`) that are not claimed, so that none of them gives a token afterwards (`04-api.md`, section 3.5). A claimed row stays for its hour.
 - A pairing is deleted an hour after it expires or is claimed. Until then a lookup can say that the code has expired. The deleting is done when a pairing starts, and a row older than the hour answers as if it were gone already.
 
 **Background work and the start-time log**
