@@ -219,6 +219,11 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	st.value(s.info.Epoch)
 	st.raw(`,"since":` + strconv.FormatInt(page.Since, 10) + `,"upto":` + strconv.FormatInt(page.Upto, 10) +
 		`,"latest":` + strconv.FormatInt(page.Latest, 10) + `,"reset":` + strconv.FormatBool(page.Reset))
+	if page.Total >= 0 {
+		// The first page of a copy made from nothing: how many items the
+		// copy will hold, for a first sync's progress.
+		st.raw(`,"total":{"items":` + strconv.Itoa(page.Total) + `}`)
+	}
 	st.array("items", func(put func(any) error) error {
 		return page.Items(ctx, func(c db.Card) error { return put(cardJSON(c, personal{})) })
 	})

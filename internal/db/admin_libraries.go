@@ -353,7 +353,12 @@ func (t *Tx) removeRoots(ctx context.Context, libraryID int64, rootIDs []int64, 
 			return err
 		}
 	}
-	// The folders' items, files, tracks and images go with them.
+	// The folders' items, files, tracks and images go with them, and a
+	// watch state of an item elsewhere that names one of the files is
+	// told that it went.
+	if err := t.forgetFiles(ctx, `SELECT id FROM files WHERE root_id IN (SELECT value FROM json_each(?))`, string(list)); err != nil {
+		return err
+	}
 	if _, err = t.tx.ExecContext(ctx, `DELETE FROM roots WHERE library_id = ? AND id IN (SELECT value FROM json_each(?))`,
 		libraryID, string(list)); err != nil {
 		return err
@@ -387,6 +392,11 @@ func (d *DB) DeleteLibrary(ctx context.Context, id int64) ([]int64, error) {
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE library_id = ?)`, id); err != nil {
+			return err
+		}
+		// A watch state of an item of another library that names one of
+		// its files is told that the file went.
+		if err := tx.forgetFiles(ctx, `SELECT f.id FROM files f JOIN roots r ON r.id = f.root_id WHERE r.library_id = ?`, id); err != nil {
 			return err
 		}
 		res, err := tx.tx.ExecContext(ctx, `DELETE FROM libraries WHERE id = ?`, id)

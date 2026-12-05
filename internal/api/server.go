@@ -46,6 +46,11 @@ var features = []string{
 	"token_scope",     // a token is full or playback: scope in sign-ins, device lists and POST /auth/pair/approve, and 403 playback_only
 	"sign_out_others", // PUT /auth/me/password takes sign_out_others
 	"move_roots",      // PATCH /admin/libraries/{id} takes move_roots: a folder at another path, with nothing deleted
+	"card_order",      // sort_title on every card, and episode_order on an episode without a number, in lists and the feed
+	"state_file",      // file_id in watch state: on cards, in the feed's state, in previous, and taken by Undo
+	"card_play",       // play on a card that can be played: the file it starts with, its video's facts, and its versions
+	"sync_total",      // total on a page of GET /changes from 0: how many items the copy will hold
+	"library_formats", // formats in GET /libraries: the kinds of video each library holds
 }
 
 // revision is api.revision: it rises by one with each name in features, so

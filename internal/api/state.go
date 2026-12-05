@@ -36,17 +36,20 @@ const (
 	maxRestored = 2000
 )
 
-// stateBody is a user's watch state of a film or an episode
-// (docs/04-api.md, section 2.1).
+// stateBody is a user's watch state of a film, an episode or a home
+// video (docs/04-api.md, section 2.1), with the file a playback last saved
+// it from, or null.
 type stateBody struct {
 	PositionMS   int64  `json:"position_ms"`
 	Played       bool   `json:"played"`
 	PlayCount    int    `json:"play_count"`
 	LastPlayedAt *int64 `json:"last_played_at"`
+	FileID       *int64 `json:"file_id"`
 }
 
 func stateJSON(s db.State) *stateBody {
-	return &stateBody{PositionMS: s.PositionMS, Played: s.Played, PlayCount: s.PlayCount, LastPlayedAt: int64OrNil(s.LastPlayedAt)}
+	return &stateBody{PositionMS: s.PositionMS, Played: s.Played, PlayCount: s.PlayCount, LastPlayedAt: int64OrNil(s.LastPlayedAt),
+		FileID: int64OrNil(s.FileID)}
 }
 
 // personal is what belongs to the signed-in user on a set of cards: the
@@ -615,6 +618,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 			Played       bool   `json:"played"`
 			PlayCount    int    `json:"play_count"`
 			LastPlayedAt *int64 `json:"last_played_at"`
+			FileID       *int64 `json:"file_id"`
 		} `json:"states"`
 	}
 	if !s.decodeUpTo(w, r, &b, 512<<10) {
@@ -630,8 +634,8 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		case e.ItemID == nil:
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "every state has an item_id")
 			return
-		case e.PositionMS < 0 || e.PlayCount < 0 || negative(e.LastPlayedAt):
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "positions, counts and times are not negative")
+		case e.PositionMS < 0 || e.PlayCount < 0 || negative(e.LastPlayedAt, e.FileID):
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "positions, counts, times and files are not negative")
 			return
 		case e.Played && e.PositionMS != 0:
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "a played item has no position")
@@ -640,6 +644,9 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		st := db.State{ItemID: *e.ItemID, PositionMS: e.PositionMS, Played: e.Played, PlayCount: e.PlayCount}
 		if e.LastPlayedAt != nil {
 			st.LastPlayedAt = *e.LastPlayedAt
+		}
+		if e.FileID != nil {
+			st.FileID = *e.FileID
 		}
 		states = append(states, st)
 	}

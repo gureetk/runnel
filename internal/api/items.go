@@ -27,8 +27,17 @@ type libraryBody struct {
 	NewOnHome bool            `json:"new_on_home"`
 	Items     int             `json:"items"`
 	Unplayed  int             `json:"unplayed"`
+	Formats   []formatBody    `json:"formats"`
 	Roots     []rootStateBody `json:"roots"`
 	Seq       int64           `json:"seq"`
+}
+
+// formatBody is a kind of video a library holds (docs/04-api.md, section
+// 4.1), named as on the detail's video.
+type formatBody struct {
+	Codec    *string `json:"codec"`
+	BitDepth *int    `json:"bit_depth"`
+	Files    int     `json:"files"`
 }
 
 // handleLibraries is GET /libraries (docs/04-api.md, section 4.1).
@@ -48,10 +57,22 @@ func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	formats, err := s.db.LibraryFormats(r.Context())
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	out := []libraryBody{}
 	for _, l := range libs {
 		b := libraryBody{ID: l.ID, Name: l.Name, Kind: l.Kind, NewOnHome: l.NewOnHome, Items: counts[l.ID], Unplayed: unplayed[l.ID],
-			Roots: []rootStateBody{}, Seq: l.UpdatedSeq}
+			Formats: []formatBody{}, Roots: []rootStateBody{}, Seq: l.UpdatedSeq}
+		for _, f := range formats[l.ID] {
+			fb := formatBody{Codec: strOrNil(f.Codec), Files: f.Files}
+			if f.BitDepth != 0 {
+				fb.BitDepth = &f.BitDepth
+			}
+			b.Formats = append(b.Formats, fb)
+		}
 		for _, root := range l.Roots {
 			b.Roots = append(b.Roots, rootStateBody{ID: root.ID, Available: root.Available})
 		}
@@ -69,6 +90,7 @@ type cardBody struct {
 	RootID        *int64                  `json:"root_id,omitempty"`
 	Folder        *string                 `json:"folder,omitempty"`
 	Title         string                  `json:"title"`
+	SortTitle     string                  `json:"sort_title"`
 	Overview      string                  `json:"overview,omitempty"`
 	Year          *int                    `json:"year,omitempty"`
 	Date          string                  `json:"date,omitempty"`
@@ -82,11 +104,13 @@ type cardBody struct {
 	SeriesTitle   string                  `json:"series_title,omitempty"`
 	Season        *int                    `json:"season,omitempty"`
 	Episode       *episodeNumber          `json:"episode,omitempty"`
+	EpisodeOrder  *float64                `json:"episode_order,omitempty"`
 	EpisodeEnd    *int                    `json:"episode_end,omitempty"`
 	Absolute      *int                    `json:"absolute,omitempty"`
 	Available     bool                    `json:"available"`
 	Images        map[string]db.CardImage `json:"images,omitempty"`
 	State         *stateBody              `json:"state,omitempty"`
+	Play          *db.Play                `json:"play,omitempty"`
 	Counts        *countsBody             `json:"counts,omitempty"`
 	ListedAt      *int64                  `json:"listed_at,omitempty"`
 	NewEpisodes   *int                    `json:"new_episodes,omitempty"`
@@ -119,8 +143,8 @@ func (p personal) unplayedOf(id int64) *int {
 // count, when a film or a series went on My list. A zero p leaves them
 // out.
 func cardJSON(c db.Card, p personal) cardBody {
-	b := cardBody{ID: c.ID, Type: c.Type, LibraryID: c.LibraryID, Title: c.Title, Available: c.Available, Images: c.Images,
-		AddedAt: c.AddedAt, Seq: c.Seq}
+	b := cardBody{ID: c.ID, Type: c.Type, LibraryID: c.LibraryID, Title: c.Title, SortTitle: c.SortTitle, Available: c.Available,
+		Images: c.Images, Play: c.Play, AddedAt: c.AddedAt, Seq: c.Seq}
 	if c.RootID != 0 {
 		b.RootID = &c.RootID
 	}
@@ -144,6 +168,9 @@ func cardJSON(c db.Card, p personal) cardBody {
 	case "episode":
 		b.SeriesID, b.SeriesTitle = &c.SeriesID, c.SeriesTitle
 		b.Season, b.Episode = &c.Season, &episodeNumber{N: c.Episode, None: c.Unnumbered}
+		if order, ok := c.EpisodeOrder(); ok {
+			b.EpisodeOrder = &order
+		}
 		if c.EpisodeEnd != 0 {
 			b.EpisodeEnd = &c.EpisodeEnd
 		}

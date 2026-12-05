@@ -37,7 +37,7 @@ How a browser is fed: two MP4 streams made on request, video and audio, which th
 
 These come from how the server is built. A design that fights them cannot be made fast.
 
-1. **Screens draw from a local copy.** Every app keeps the library on the device and asks the server only for what changed. Home, a library and a detail page appear at once, with no spinner for anything already known. The first sync after sign-in is the one place a progress screen belongs. The web interface keeps no copy: it asks the server for each page, which measured as fast, and a browser on a plain-HTTP address cannot open a page while the server is away (D58).
+1. **Screens draw from a local copy.** Every app keeps the library on the device and asks the server only for what changed. Home, a library and a detail page appear at once, with no spinner for anything already known. The first sync after sign-in is the one place a progress screen belongs: its first page says how many items the copy will hold (`total`, `04-api.md`, section 5), so the screen can count them. The copy holds what a grid sorts by, each card's `sort_title`, and a season's order, its episodes' numbers and, for an episode without one, its `episode_order` (section 2.1 there), so a list drawn from the copy is in the server's order. The web interface keeps no copy: it asks the server for each page, which measured as fast, and a browser on a plain-HTTP address cannot open a page while the server is away (D58).
 
    **A local copy belongs to one instance id and one person, and is of one epoch of the server's change feed. It is built again when the instance id or the person is another, and when the feed says so** (D60, D73; `04-api.md`, sections 3.1 and 5). The instance id says which server, and the person whose watch state, list and track choices are in the copy. The epoch says which run of the server the copy last synced with: every start of the server makes a new one, and the server knows which of the epochs before it its sequence carries on from. So every app:
    - keeps the three with its copy, and never reads a copy made for one server or person as a copy for another: an app that two people use, or that knows two servers, keeps a copy for each or builds its copy again at each change;
@@ -56,8 +56,8 @@ These come from how the server is built. A design that fights them cannot be mad
 
    A feed that starts again is not an error and needs no word to the person: the server was stopped uncleanly, or an admin put a copy of its database back (`03-data-model.md`, sections 4 and 7). It costs one full sync, which for 20,000 generated items was 3.8 MiB (D58). An app that keeps its place on a screen by id checks that the item is still there after the sync.
 2. **Artwork arrives into a prepared space.** For every image the server supplies its aspect ratio and a placeholder colour. Nothing jumps when an image loads.
-3. **Focus is a signal.** When an item has rested in focus for about half a second, the app tells the server to get ready to play it. Do not hang anything heavy on focus: no trailers that start by themselves, no moving backdrops.
-4. **Play is one press.** A detail page has one main action. It resumes where the person left off, or plays the next unwatched episode, or starts from the beginning, and says which.
+3. **Focus is a signal.** When an item has rested in focus for about half a second, the app tells the server to get ready to play it. The card's `play` names the file Play starts with, and its codec, profile, bit depth and HDR, so the app decides from the card whether the device plays it as it is, and warms it up, without waiting for the detail (`04-api.md`, sections 2.1, 7.1 and 7.5). Do not hang anything heavy on focus: no trailers that start by themselves, no moving backdrops.
+4. **Play is one press.** A detail page has one main action. It resumes where the person left off, or plays the next unwatched episode, or starts from the beginning, and says which. A position is in the file it was saved from, the state's `file_id`: a resume plays that file, which may be another version or part than the card's `play`, and the detail lists it.
 5. **The player gets out of the way.** The audio and subtitle choice is remembered for each series. The next episode starts on the same tracks.
 6. **States are honest.** A file whose disk is away says so and cannot be played. An item without metadata yet shows the title from its file name and a plain tile. A server that cannot be reached leaves the app browsable from its local copy, and says the server is away.
 7. **Technical detail stays out of the way and within reach.** Whether a file is played as it is or re-encoded, which decoder, dropped frames, start time: all of it in a stats overlay, none of it in the normal interface.
@@ -99,7 +99,7 @@ All of it is in `04-api.md`. In a designer's terms:
 
 **To show**
 
-- Libraries, each of films, of shows, of both (a mixed library), or of home videos.
+- Libraries, each of films, of shows, of both (a mixed library), or of home videos, with the kinds of video each holds (codec and bit depth, and how many files of each), for a page of playback settings.
 - A card for every film, series, season, episode and home video: title, year, runtime, overview, genres, a rating, an age rating, artwork (poster, backdrop, episode thumbnail, logo; a frame of a home video), how far the person has watched, whether it is played, whether it is on their list, and whether its file is there. All of that is in the device's local copy, so it draws at once.
 - For a series: number of episodes, number unwatched, number of seasons, and the episode to resume.
 - A home-videos library by its folders, such as `2019/Summer`, with the videos in each.

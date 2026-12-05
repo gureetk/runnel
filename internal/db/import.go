@@ -178,8 +178,8 @@ func (d *DB) ImportStates(ctx context.Context, in []ImportState, write bool) (in
 		}
 	}
 	type row struct {
-		user, file int64
-		state      State
+		user  int64
+		state State
 	}
 	decide := func(q querier) ([]row, error) {
 		var out []row
@@ -199,22 +199,21 @@ func (d *DB) ImportStates(ctx context.Context, in []ImportState, write bool) (in
 					continue
 				}
 				next := State{ItemID: s.ItemID, Played: s.Played, PlayCount: max(here.PlayCount, s.PlayCount),
-					LastPlayedAt: s.LastPlayedAt, PositionMS: s.PositionMS}
+					LastPlayedAt: s.LastPlayedAt, PositionMS: s.PositionMS, FileID: here.FileID}
 				if next.LastPlayedAt == 0 {
 					next.LastPlayedAt = here.LastPlayedAt
 				}
 				if next.Played {
 					next.PositionMS = 0
 				}
+				if next.PositionMS > 0 && s.FileID != 0 {
+					next.FileID = s.FileID
+				}
 				if ok && next == here {
 					continue
 				}
 				have[s.ItemID] = next // a second row for the item here compares with this one
-				file := int64(0)
-				if next.PositionMS > 0 {
-					file = s.FileID
-				}
-				out = append(out, row{user, file, next})
+				out = append(out, row{user, next})
 			}
 		}
 		return out, nil
@@ -233,7 +232,7 @@ func (d *DB) ImportStates(ctx context.Context, in []ImportState, write bool) (in
 			return err
 		}
 		for _, r := range out {
-			if err := tx.putStates(ctx, r.user, []State{r.state}, r.file); err != nil {
+			if err := tx.putStates(ctx, r.user, []State{r.state}); err != nil {
 				return err
 			}
 		}

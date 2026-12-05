@@ -690,6 +690,7 @@ ALTER TABLE pairings ADD COLUMN approved_scope TEXT;                   -- the sc
 **Watch state**
 
 - State hangs on items, never on files, so replacing a file with a better copy keeps the position. `file_id` is the file the position was saved from: its version, and for an item in parts the part that was playing.
+- `file_id` is written by a playback's report that keeps a position or marks the item played, from the report's file (`04-api.md`, section 7.6). A report below 30 seconds leaves it as it was, and so do Mark as played and Mark as unplayed. Undo writes the file its entry names when that is one of the item's files, and otherwise keeps the one the row has (section 7.7 there). The Jellyfin import writes the file of a position it brings. Nothing else writes it, and nothing writes a file away: a row's `file_id` becomes NULL only when its file is deleted, 30 days after it went missing, with its folder or its library, or as the copy of a file that moved. That transaction stamps each row it clears, before it deletes the file, since `ON DELETE SET NULL` would clear it without a sequence value, and a client's copy would go on naming a file that is not there (section 5).
 - `played = 1` sets `position_ms = 0`, and a position that is kept sets `played = 0`. The play count stays either way. The thresholds that turn progress into `played` are in `04-api.md`, section 7.6: they are applied when a playback ends, by its stop or by the server's close of a session that sent no report for five minutes, the 90% rule before the 30-second rule (D64). A playback raises `play_count` once at most.
 - What the server knows of a playback in progress, the session, is in its memory and not in the database: what its last report said, when its position was last written, the highest `seq` it took, whether it ended, and whether it counted a play. A session that ended is kept for 30 minutes after its last report, so that a report that comes late is known for one. A restart forgets them all, and a session that went silent less than five minutes before it is not closed.
 - Only films, episodes and home videos have rows (`04-api.md`, section 7.6). A series' and a season's `unplayed` counts are the user's and are counted when asked for, so a row changes nothing on any item, and no item's `updated_seq` moves for it.
@@ -768,7 +769,8 @@ Clients keep a local copy of the library and ask "what changed since I last look
 - A client whose S is ahead of the sequence is told to start again too.
 - Tombstones older than 90 days are pruned, at start and each night before the walk at 04:00, and `meta.tombstone_floor` moves up to the highest pruned value. A client whose S is below the floor is told to start again from a full copy. The same pruning deletes the rows of `user_list` taken off and of `series_prefs` reset at or below the floor (section 4).
 - A transaction may take a value and stamp no row, when what changed shows only through other rows: a user's track defaults, which a detail's `prefs` applies. That moves the `ETag`s (`04-api.md`, section 1).
-- An image change, a genre change, a credits change or a file change bumps the `updated_seq` of the item it belongs to. That includes a file going missing or coming back. A new episode also bumps its season and series, because their counts changed.
+- An image change, a genre change, a credits change or a file change bumps the `updated_seq` of the item it belongs to. That includes a file going missing or coming back, and a probe, which changes what a card plays (`04-api.md`, section 2.1). A new episode also bumps its season and series, because their counts changed.
+- A file that is deleted stamps the rows of `user_state` that name it, which it sets to no file (section 4).
 - A root going away or coming back bumps its library, not the items under it.
 - Removing a library writes no tombstones. `/changes` lists the libraries that exist, and a client drops a removed library together with its items.
 
@@ -924,19 +926,57 @@ WHERE e.series_id = :series AND e.type = 'episode' AND e.season_number > 0 AND e
 
 Only episodes with a number are counted (`e.episode_number IS NOT NULL`, D51), as Next up steps over the others: a series whose numbered episodes are all played has none unplayed, and reads as played, with an episode without a number left in it. A series whose episodes outside the specials all lack a number has none to count, and reads as played. The count of one season is over its own episodes, all of them, without that condition: a season's Mark as played, and what it says is left in it, go by the episodes it lists.
 
-**The files of an item with their streams**, as the detail response needs them:
+**The files of an item**, as the detail response lists them (`04-api.md`, section 2.2): the main version, then the versions whose label is a number and a `p` or an `i`, the highest first, then the others by label, and a version's parts in order. Each file's streams and chapters are read after, by its id. A file not probed yet, or that ffprobe could not read, is not offered for playback, and is left out.
 
 ```sql
-SELECT f.id, f.container, f.size, f.duration_ms, f.bit_rate, f.attachments_bytes, f.missing_since,
-       l.label, l.part,
-       st.idx, st.kind, st.codec, st.profile, st.lang, st.title, st.is_default, st.is_forced,
-       st.width, st.height, st.bit_depth, st.fps_num, st.fps_den, st.hdr, st.channels
-FROM item_files l
-JOIN files f ON f.id = l.file_id
-LEFT JOIN streams st ON st.file_id = f.id AND st.kind <> 'attachment'
-WHERE l.item_id = :item
-ORDER BY l.part, f.id, st.idx;
+-- :resolution stands for the test that the label is a number and a p or an i:
+-- length(l.label) > 1 AND lower(substr(l.label, -1)) IN ('p', 'i')
+--   AND substr(l.label, 1, length(l.label) - 1) NOT GLOB '*[^0-9]*'
+SELECT f.id, l.label, COALESCE(l.part, 0), f.missing_since IS NULL AND r.available = 1 AS available,
+       f.container, f.size, f.duration_ms, f.bit_rate, f.attachments_bytes
+FROM item_files l JOIN files f ON f.id = l.file_id JOIN roots r ON r.id = f.root_id
+WHERE l.item_id = :item AND f.probe_version > 0 AND f.probe_error IS NULL
+ORDER BY l.label IS NOT NULL, NOT :resolution,
+         CASE WHEN :resolution THEN -CAST(substr(l.label, 1, length(l.label) - 1) AS INTEGER) END,
+         lower(l.label), l.label, l.part, f.id;
 ```
+
+`lower` changes the letters A to Z alone, so a label in other letters is compared as it is written.
+
+**What a card plays** (`play`, `04-api.md`, section 2.1), a column of every card of a film, an episode or a home video: the first file in the order above, of the first version none of whose files is missing, with its first video stream and how many versions the item has. A card shows the same whoever asks, so the change feed can send it.
+
+```sql
+SELECT json_object('file_id', f.id, 'codec', v.codec, 'profile', v.profile, 'bit_depth', v.bit_depth, 'hdr', v.hdr,
+         'versions', (SELECT count(DISTINCT COALESCE(m.label, '')) FROM item_files m JOIN files g ON g.id = m.file_id
+                      WHERE m.item_id = i.id AND g.probe_version > 0 AND g.probe_error IS NULL))
+FROM item_files l JOIN files f ON f.id = l.file_id
+LEFT JOIN streams v ON v.file_id = f.id
+  AND v.idx = (SELECT min(s.idx) FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
+WHERE l.item_id = i.id AND f.probe_version > 0 AND f.probe_error IS NULL
+ORDER BY EXISTS (SELECT 1 FROM item_files m JOIN files g ON g.id = m.file_id
+                 WHERE m.item_id = i.id AND m.label IS l.label AND g.missing_since IS NOT NULL),
+         -- then the order of the files above
+         l.label IS NOT NULL, NOT :resolution, …, f.id
+LIMIT 1;
+```
+
+A cover's picture is a stream of kind `attachment`, so the stream is the film itself. An item none of whose files is offered for playback yet has no `play`.
+
+**The formats of each library** (`formats`, `04-api.md`, section 4.1):
+
+```sql
+SELECT r.library_id, v.codec, v.bit_depth, count(*) AS files
+FROM files f JOIN roots r ON r.id = f.root_id
+JOIN streams v ON v.file_id = f.id
+  AND v.idx = (SELECT min(s.idx) FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
+WHERE f.kind = 'video' AND f.probe_version > 0 AND f.probe_error IS NULL AND f.missing_since IS NULL
+  AND EXISTS (SELECT 1 FROM item_files l JOIN items i ON i.id = l.item_id
+              WHERE l.file_id = f.id AND i.gone_since IS NULL)
+GROUP BY r.library_id, v.codec, v.bit_depth
+ORDER BY r.library_id, files DESC, v.codec, v.bit_depth;
+```
+
+It reads every file of every library, and is asked once for each `GET /libraries`.
 
 **Whether an item's own files are there**, for `available` on a card. For a series the same test runs over its episodes.
 
@@ -1035,7 +1075,7 @@ SELECT id, type, title, updated_seq FROM items WHERE updated_seq > :since AND go
 ```
 
 ```sql
-SELECT item_id, position_ms, played, play_count, last_played_at, updated_seq
+SELECT item_id, position_ms, played, play_count, last_played_at, file_id, updated_seq
 FROM user_state WHERE user_id = :user AND updated_seq > :since
   AND item_id NOT IN (SELECT id FROM items WHERE gone_since IS NOT NULL)  -- an item that is gone takes its rows out of the feed
 ORDER BY updated_seq LIMIT :limit;
@@ -1050,6 +1090,12 @@ ORDER BY updated_seq LIMIT :limit;
 
 ```sql
 SELECT seq, item_id FROM tombstones WHERE seq > :since ORDER BY seq LIMIT :limit;
+```
+
+A page from 0 also counts what the copy will hold, in the same read, for the first sync's `total`:
+
+```sql
+SELECT count(*) FROM items WHERE gone_since IS NULL;
 ```
 
 **The scanner's comparison set** for one root:

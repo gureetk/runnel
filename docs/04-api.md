@@ -48,6 +48,7 @@ The short form of an item, used in every list. A client's local copy is made of 
   "type": "episode",
   "library_id": 2,
   "title": "The Quiet Morning",
+  "sort_title": "quiet morning",
   "overview": "A storm closes the harbor.",
   "year": 2021,
   "date": "2021-04-12",
@@ -64,7 +65,8 @@ The short form of an item, used in every list. A client's local copy is made of 
   "images": {
     "thumb": {"key": "5b1c0e9a3f6d4c7e8a2b9d0f1e3c5a7b", "w": [300], "ar": 1.778, "color": "#1b2a3c"}
   },
-  "state": {"position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000},
+  "state": {"position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000, "file_id": 9901},
+  "play": {"file_id": 9901, "codec": "av1", "profile": "Main", "bit_depth": 10, "hdr": null, "versions": 1},
   "added_at": 1795100000000,
   "seq": 1259
 }
@@ -79,6 +81,7 @@ A film's card, to show the fields an episode does not have:
   "library_id": 1,
   "root_id": 1,
   "title": "Paper Comets",
+  "sort_title": "paper comets",
   "overview": "Two sisters chart a comet from a rooftop.",
   "year": 2019,
   "date": "2019-03-08",
@@ -92,25 +95,36 @@ A film's card, to show the fields an episode does not have:
     "poster": {"key": "0e9a3f6d4c7e8a2b9d0f1e3c5a7b5b1c", "w": [342, 500], "ar": 0.667, "color": "#22313f"},
     "backdrop": {"key": "3f6d4c7e8a2b9d0f1e3c5a7b5b1c0e9a", "w": [1280], "ar": 1.778, "color": "#0e1622"}
   },
-  "state": {"position_ms": 1980000, "played": false, "play_count": 0, "last_played_at": 1795200000000},
+  "state": {"position_ms": 1980000, "played": false, "play_count": 0, "last_played_at": 1795200000000, "file_id": 9120},
+  "play": {"file_id": 9120, "codec": "hevc", "profile": "Main 10", "bit_depth": 10, "hdr": "hdr10", "versions": 2},
   "listed_at": 1795150000000,
   "added_at": 1795100000000,
   "seq": 1244
 }
 ```
 
+An episode without a number whose name gives a decimal, `08.5`, shortened:
+
+```json
+{"id": 4817, "type": "episode", "library_id": 2, "title": "Copper Tower - 08.5", "sort_title": "copper tower - 08.5",
+ "series_id": 380, "series_title": "Copper Tower", "season": 1, "episode": null, "episode_order": 8.5, "available": true, "seq": 1262}
+```
+
 | Field | Notes |
 |---|---|
 | `type` | `movie`, `series`, `season`, `episode`, `collection` (2.3) or `video`, a home video (D49). |
+| `sort_title` | Every card: the title as it sorts, in lower case and without a leading `the`, `a` or `an` (`06-library-and-metadata.md`, section 5). A list by title goes by it, then by `id`. It is compared byte by byte as UTF-8, as SQLite's default collation compares text, which puts characters in the order of their code points; its first character gives the letter of 4.3. So a client with a local copy sorts, and finds a letter, as the server does. |
 | `overview`, `date`, `runtime_ms`, `rating`, `content_rating` | The same values as on the detail. Absent until metadata has arrived (`06-library-and-metadata.md`, section 6.3), and absent again when it is dropped after 180 days without a refresh (D53). A home video's `date` and `runtime_ms` come from its file instead: the day it was recorded, which its container says, or else the day its file was last modified, in UTC, and its duration once it is probed (6 there, section 4.11). `rating` is the provider's average of its users' votes, out of 10. `content_rating` is the certification of one country (6.3 there). |
 | `genres` | Films and series only, by name. Absent until metadata has arrived. |
 | `series_id`, `series_title`, `season`, `episode`, `episode_end`, `absolute` | Seasons and episodes only. `episode_end` is set when one file holds several episodes. `absolute` is set for series numbered in one running count. `episode` is null for an episode without a number (D51): a file whose name gives none, or only a decimal such as `08.5`, titled from its name. |
+| `episode_order` | Episodes without a number only, whose name gives a decimal: the decimal, such as `8.5` for `08.5`. Absent on every other card. An episode's place in its season is its `episode`, or else its `episode_order`, or else after every number; episodes at one place go by `sort_title`, then `id`. That is the order of a season's list, of `prev` and `next` (2.2) and of `03-data-model.md`, section 4, so a client with a local copy puts 8.5 after 8 as the server does, specials last. |
 | `root_id` | Films, series and home videos: the library folder the item was built from. Seasons and episodes are in their series' folder. |
 | `folder` | Home videos only: the folder the video is in, below its library folder, such as `"2019/Summer"`, or `""` at the top. A client with a local copy builds a view by folder from it (4.3). |
 | `available` | False when none of the item's own files is there. For a series or a season: none of its episodes' files. A folder that is away does not change it: that is said once, for the folder, in `GET /libraries` and `/changes`. A client shows an item as unavailable when either says so. |
 | `collection_id` | Films only: the collection the film belongs to, when the library shows one (2.3). |
 | `images` | By kind: `poster`, `backdrop`, `thumb`, `logo`. Each has a `key`, the widths stored, the aspect ratio and a placeholder colour. The URL is `/img/{key}/{w}`. A kind that is missing is absent. |
-| `state` | The signed-in user's, on films, episodes and home videos, also before they are played: `position_ms` 0, `played` false, `play_count` 0, `last_played_at` null. `position_ms` is from the start of the item, across its parts (7.6). Absent on seasons and collections. On a series it is replaced by `counts`. |
+| `state` | The signed-in user's, on films, episodes and home videos, also before they are played: `position_ms` 0, `played` false, `play_count` 0, `last_played_at` null, `file_id` null. `position_ms` is from the start of the item, across its parts (7.6). `file_id` is the file a playback last saved the state from (7.6): the version it played, and for an item in parts the part that was playing. It stays when the item is marked played or unplayed (7.7), and is null where no playback saved one, or once that file is deleted. Absent on seasons and collections. On a series it is replaced by `counts`. |
+| `play` | Films, episodes and home videos: the file that Play starts from the beginning, with what a client chooses how to play it by, so that a card can be warmed up and played without its detail (7.1, 7.5). `file_id` is the first part of the first version, in the order of the detail's `files` (2.2), whose files are all there; or of the first version, when none is. `codec`, `profile`, `bit_depth` and `hdr` are its video's, as `files[].video` gives them, each null when the file has no video. `versions` counts the item's versions. Absent until one of the item's files has been probed, and while none could be read (`06-library-and-metadata.md`, section 3). It is the same for everyone. A `state.file_id` that is another file says that the person was last on another version, or another part: a client that resumes takes that file, and its facts, from the detail. |
 | `counts` | Series and seasons: `{"episodes": 24, "unplayed": 20, "seasons": 2}`. Collections: `{"films": 2}`. A series counts its episodes and seasons without the specials. The specials' season counts its own episodes. `unplayed` is the signed-in user's: on a series, the episodes counted that are not played and have a number (D51), which are the ones Next up goes through, so a series whose numbered episodes are all played has none; on a season, all of its own episodes that are not played. |
 | `listed_at` | Films, series and home videos: when the signed-in user put the item on My list (4.7). Absent when it is not on it. |
 | `seq` | The change sequence at which this card last changed. |
@@ -127,6 +141,7 @@ Everything on the card, and what a detail screen and the player need besides: th
   "type": "episode",
   "library_id": 2,
   "title": "The Quiet Morning",
+  "sort_title": "quiet morning",
   "original_title": null,
   "overview": "A storm closes the harbor.",
   "year": 2021,
@@ -147,7 +162,8 @@ Everything on the card, and what a detail screen and the player need besides: th
     "thumb": {"key": "5b1c0e9a3f6d4c7e8a2b9d0f1e3c5a7b", "w": [300], "ar": 1.778, "color": "#1b2a3c"},
     "backdrop": {"key": "9d0f1e3c5a7b5b1c0e9a3f6d4c7e8a2b", "w": [1280], "ar": 1.778, "color": "#0e1622"}
   },
-  "state": {"position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000},
+  "state": {"position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000, "file_id": 9901},
+  "play": {"file_id": 9901, "codec": "av1", "profile": "Main", "bit_depth": 10, "hdr": null, "versions": 1},
   "prefs": {"audio_lang": "eng", "sub_lang": null, "sub_mode": "off"},
   "files": [
     {
@@ -189,7 +205,7 @@ Everything on the card, and what a detail screen and the player need besides: th
 |---|---|
 | `original_title` | The title in its original language, where it differs from `title`; null otherwise, and until metadata has arrived. |
 | `prefs` | Films, episodes and series: the track choice to start with. For an episode or a series, the user's choice for the series if there is one, otherwise the user's defaults; for a film, the defaults. `sub_mode` is `off`, `forced`, `auto` or `on`. `auto` means subtitles are shown when the audio is not in `audio_lang`. |
-| `files` | Versions and parts. `part` 0 is a whole item. Parts 1..n play in order. The main version, whose `label` is null, comes first, then versions whose label is a number and a `p` or an `i`, such as `1080p`, the highest first, then the others by label. A version's parts follow each other. |
+| `files` | Versions and parts. `part` 0 is a whole item. Parts 1..n play in order. The main version, whose `label` is null, comes first, then versions whose label is a number and a `p` or an `i`, such as `1080p`, the highest first, then the others by label, the letters A to Z taken as a to z. A version's parts follow each other. The card's `play` (2.1) is the first of them, or, when a file of that version is missing, the first of the first version whose files are all there. |
 | `numbering` | Series only: `seasons`, or `absolute` when its files carry one running count (`06-library-and-metadata.md`, section 5). |
 | `seasons` | Series only: its seasons in order, the specials last, each with its id, number, title and counts. |
 | `files[].available` | False while the file is missing or its disk is away. |
@@ -318,8 +334,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 22,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots"],
+    "revision": 27,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "card_order", "state_file", "card_play", "sync_total", "library_formats"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -358,6 +374,11 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `token_scope`: a token's `scope`, `full` or `playback`: in the answer of every sign-in and in every list of devices, as `scope` in `POST /auth/pair/approve`, where a pairing gives `playback` unless more is asked, and with the code `playback_only` (3.2, 3.3, 9; D62).
   - `sign_out_others`: `sign_out_others` in `PUT /auth/me/password`, which signs the person's other devices out with the change (3.5).
   - `move_roots`: `move_roots` in `PATCH /admin/libraries/{id}`, a folder of a library at another path, with nothing deleted (8.2).
+  - `card_order`: `sort_title` on every card, and `episode_order` on an episode without a number whose name gives a decimal, in every list and in the feed (2.1, 5).
+  - `state_file`: `file_id` in watch state, the file a playback last saved it from: on cards and details, in the feed's `state`, in `previous`, and taken by Undo (2.1, 5, 7.7).
+  - `card_play`: `play` on a card that can be played: the file Play starts with, its video's codec, profile, bit depth and HDR, and how many versions the item has (2.1).
+  - `sync_total`: `total` on a page of `GET /changes` from `since=0`, how many items the copy will hold (5).
+  - `library_formats`: `formats` in `GET /libraries`, the kinds of video each library holds (4.1).
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
@@ -485,8 +506,12 @@ Proposed (P6). Not researched yet, and not final.
 
 ```json
 {"libraries": [
-  {"id": 1, "name": "Films", "kind": "movies", "new_on_home": true, "items": 3120, "unplayed": 212, "roots": [{"id": 1, "available": true}], "seq": 1190},
-  {"id": 2, "name": "Anime", "kind": "shows", "new_on_home": true, "items": 241, "unplayed": 9, "roots": [{"id": 2, "available": true}, {"id": 3, "available": false}], "seq": 1259}
+  {"id": 1, "name": "Films", "kind": "movies", "new_on_home": true, "items": 3120, "unplayed": 212,
+   "formats": [{"codec": "hevc", "bit_depth": 10, "files": 2210}, {"codec": "h264", "bit_depth": 8, "files": 1004}],
+   "roots": [{"id": 1, "available": true}], "seq": 1190},
+  {"id": 2, "name": "Anime", "kind": "shows", "new_on_home": true, "items": 241, "unplayed": 9,
+   "formats": [{"codec": "av1", "bit_depth": 10, "files": 3920}, {"codec": "hevc", "bit_depth": 10, "files": 2104}],
+   "roots": [{"id": 2, "available": true}, {"id": 3, "available": false}], "seq": 1259}
 ]}
 ```
 
@@ -494,6 +519,7 @@ Proposed (P6). Not researched yet, and not final.
 - `new_on_home` is false when an admin keeps the library's new items off Home's Recently added (D56; 4.2).
 - `items` counts films, series and home videos, not episodes.
 - `unplayed` is the signed-in user's: films and home videos not played, or series with an episode not played outside the specials, not counting episodes without a number (D51).
+- `formats` are the kinds of video the library holds, for a client's playback settings, which list the formats it would convert and those it would play as they are (D37): each `codec` and `bit_depth` of a video stream, named as `files[].video` names them (2.2), with how many `files` have it, the most first. A file counts by its first video stream, as the detail shows it, once it has been probed, while it is there and plays an item that is there. Every version and every part is a file. A value the probe did not give is null. `[]` for a library with no such file yet.
 - `roots` are the library's folders. `available` is false while a folder is away, for example a disk that is not mounted. Every item built from that folder (`root_id` on its card) is then unavailable, whatever its own `available` says. Paths are not shown here: they are for admins (8.2).
 
 ### 4.2 `GET /home`
@@ -516,7 +542,7 @@ The first screen in one response. Parameters: `limit` (each row, default 20, at 
 - `library` keeps every row to one library. `404` for a library that does not exist.
 - Home's `ETag` also carries the day, so that it moves when Recently added does.
 
-The cards are shortened here. They are whole cards, so `recent` carries the `overview` and `genres` that Home's large cards draw.
+The cards are shortened here. They are whole cards, so `recent` carries the `overview` and `genres` that Home's large cards draw, and every card of a film, an episode or a home video carries its `play` (2.1), so that Play on Home starts without another request.
 
 ### 4.3 `GET /items`
 
@@ -605,8 +631,8 @@ Parameters: `since` (a sequence number, 0 for everything), `epoch` (the epoch th
   "upto": 1259,
   "latest": 1259,
   "reset": false,
-  "items": [{"id": 4813, "type": "episode", "library_id": 2, "title": "Low Tide", "overview": "The ferry does not come.", "series_id": 377, "series_title": "Harbor Lantern", "season": 1, "episode": 6, "runtime_ms": 1440000, "available": true, "added_at": 1795100000000, "seq": 1257}],
-  "state": [{"item_id": 4812, "position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000, "seq": 1259}],
+  "items": [{"id": 4813, "type": "episode", "library_id": 2, "title": "Low Tide", "sort_title": "low tide", "overview": "The ferry does not come.", "series_id": 377, "series_title": "Harbor Lantern", "season": 1, "episode": 6, "runtime_ms": 1440000, "available": true, "play": {"file_id": 9902, "codec": "av1", "profile": "Main", "bit_depth": 10, "hdr": null, "versions": 1}, "added_at": 1795100000000, "seq": 1257}],
+  "state": [{"item_id": 4812, "position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000, "file_id": 9901, "seq": 1259}],
   "prefs": [{"series_id": 377, "audio_lang": "eng", "sub_lang": null, "sub_mode": "off", "seq": 1250}],
   "list": [{"item_id": 5031, "listed_at": 1795150000000, "seq": 1244}],
   "deleted": [4790, 4791],
@@ -617,7 +643,7 @@ Parameters: `since` (a sequence number, 0 for everything), `epoch` (the epoch th
 
 How a client uses it:
 
-1. Start with `since=0`. Apply what comes back: upsert `items`, `state`, `prefs`, `list` and `libraries`, remove `deleted`, and drop any library that is not in `library_ids`, with its items. Keep the `instance_id` and the `epoch` of the page with the copy, in the same write as its rows: the copy belongs to that instance and to the person signed in, and is of that epoch.
+1. Start with `since=0`. Apply what comes back: upsert `items`, `state`, `prefs`, `list` and `libraries`, remove `deleted`, and drop any library that is not in `library_ids`, with its items. Keep the `instance_id` and the `epoch` of the page with the copy, in the same write as its rows: the copy belongs to that instance and to the person signed in, and is of that epoch. A page from `since=0` also carries `"total": {"items": 4398}`: how many items the copy will hold once it has caught up, of every type. It is for the first sync's progress: the client counts each id it has applied once against it. Items added while the sync runs, and a parent sent again (below), can take the count past the total, and a client shows that as done.
 2. Call again with `since` set to the `upto` it was given and `epoch` to the one it was given, until `upto` equals `latest`.
 3. Keep `latest`. Later, ask again from there, with the copy's `epoch`: when the app opens, when a screen that shows the library opens, and after its own playback.
 4. If `reset` is true, the copy cannot carry on from its `since`. Drop the local copy, and with it everything else kept by id, and start from 0. **`reset` is the one thing in the feed that tells a client to do so.** There are three reasons, and a client does the same for each:
@@ -642,7 +668,8 @@ Rules on the server side:
 - Collections arrive in `items` like any item. One leaves through `deleted` when its library no longer holds two of its films.
 - **An id in `deleted` is an item that is no longer in the library**: its files are gone, or they are read as something else now. A client removes the item, and with it what it holds of the user's on it: its rows of `state`, `list` and `prefs`. The server keeps such an item for 30 days before it deletes it (D59; `06-library-and-metadata.md`, section 5), and while it is kept nothing of it is in the feed: not the item, and no `state`, `list` or `prefs` row that names it, from `since=0` or from later.
 - **An id that was in `deleted` can come back.** When a scan finds the item again in those 30 days, it is in `items` again with the id it had, and every `state`, `list` and `prefs` row of the user's that names it comes with it, each at a new `seq`: a client that removed them receives them again. Its delete marker goes when it returns, so a client that had not yet read the page with the delete never sees it leave, and receives the item as changed. A client applies pages in order, and takes an id in `items` as there, whatever an earlier page said.
-- `libraries` are the entries of `GET /libraries` without `items` and `unplayed`, which a client counts from its own copy. Each carries its folders in `roots`. A disk that goes away changes one library entry here, not the cards under it.
+- `libraries` are the entries of `GET /libraries` without `items`, `unplayed` and `formats`, which change without stamping the library: a client counts the first two from its own copy, and asks `GET /libraries` for the formats when it shows them. Each carries its folders in `roots`. A disk that goes away changes one library entry here, not the cards under it.
+- A state's `file_id` (2.1) is a fact of the row: a playback that saves it from another file stamps the row, and so does the deletion of that file, 30 days after it went missing or with its folder, which makes it null (`03-data-model.md`, section 4).
 - `library_ids` lists every library that exists now, in every response. That is how a client learns that a library was removed. It drops the library and every item in it: those items are not listed in `deleted`.
 
 What the copy does not hold: files with their streams and chapters, credits, and people. Those come with `GET /items/{id}`, and the client keeps what it fetched. An item's `seq` moves when its files or credits change. A client that kept a detail from an earlier `seq` fetches it again when the page is next opened.
@@ -661,7 +688,7 @@ What the copy does not hold: files with their streams and chapters, credits, and
 
 ### 7.1 Choosing how to play
 
-The client decides, from the `files[]` entry and what it knows about its device:
+The client decides, from the `files[]` entry and what it knows about its device. From a card, `play` gives the same facts of the file Play starts with (2.1), so a client can decide, and warm it up (7.5), before the detail has arrived:
 
 1. If the device can decode the video codec, profile and bit depth, play the original file (7.2). Whether a format the device decodes only in software counts is the client's setting: on by default, off by default on a TV (D37).
 2. If it cannot, ask for a transcode to something it can decode (7.3), and take audio and subtitles from the sidecar when it is ready (7.4).
@@ -841,12 +868,12 @@ All four return `204`. With `?return=previous` they return `200` and what they r
 
 ```json
 {"previous": [
-  {"item_id": 4811, "position_ms": 0, "played": false, "play_count": 0, "last_played_at": null},
-  {"item_id": 4812, "position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000}
+  {"item_id": 4811, "position_ms": 0, "played": false, "play_count": 0, "last_played_at": null, "file_id": null},
+  {"item_id": 4812, "position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000, "file_id": 9901}
 ]}
 ```
 
-**Undo.** `PUT /items/state` with `{"states": [ … ]}` writes each entry as given, for the signed-in user, and returns `204`. Entries have the shape above, at most 2000 of them, so a longer `previous` goes back in several requests. An entry is for a film, an episode or a home video, and one with `played` true has `position_ms` 0: anything else is `400`. An entry for an item that no longer exists is skipped. A client asks for `previous`, keeps it while its Undo is on screen, and sends it back if Undo is pressed. Nothing else sets a position or a play count directly: playback uses `POST /progress`.
+**Undo.** `PUT /items/state` with `{"states": [ … ]}` writes each entry as given, for the signed-in user, and returns `204`. Entries have the shape above, at most 2000 of them, so a longer `previous` goes back in several requests. An entry is for a film, an episode or a home video, and one with `played` true has `position_ms` 0: anything else is `400`. An entry for an item that no longer exists is skipped. Its `file_id` is written when it is one of the item's files; null, left out, or a file that is no longer the item's keeps the file the state has, since nothing but a playback names one. A client asks for `previous`, keeps it while its Undo is on screen, and sends it back if Undo is pressed. Nothing else sets a position or a play count directly: playback uses `POST /progress`.
 
 ### 7.8 Track preferences
 
@@ -1315,7 +1342,7 @@ From D65. The server copies its whole database file into `backup/` in its data d
 
 **Opening a film's page.** With a local copy, the title, artwork, overview, genres, rating and progress draw from the card at once. `GET /items/5031` adds the files, the credits and the collection, and the client keeps them. With the server away the page shows what it has: the card, and the rest if the page was opened before.
 
-**Playing an episode the TV can decode.** Focus rests on the episode: `POST /files/9901/prepare` with `mode: direct`. Play is pressed: the player opens `/files/9901/raw` with a keyframe seek to the saved position and the tracks from `prefs`, and sends the token in its header. A player that cannot send one opens `/files/9901/raw?t=…` with a media token from `POST /auth/media-token`. Progress is reported every 10 seconds. At the end: `stopped`, then the client asks `/changes` and moves to `next`.
+**Playing an episode the TV can decode.** Focus rests on the episode's card: its `play` names file 9901, AV1 at 10 bits, which the TV decodes, so it sends `POST /files/9901/prepare` with `mode: direct` without fetching the detail. Play is pressed: the player opens `/files/9901/raw` with a keyframe seek to the saved position and the tracks from `prefs`, and sends the token in its header. A player that cannot send one opens `/files/9901/raw?t=…` with a media token from `POST /auth/media-token`. Progress is reported every 10 seconds. At the end: `stopped`, then the client asks `/changes` and moves to `next`.
 
 **Playing an episode the TV cannot decode.** The episode's page opens: the app has no fonts kept for file 9901 with its `fingerprint`, so it fetches `/files/9901/attachments/4?fp=…` and keeps it. Focus rests: `prepare` with `mode: transcode` returns a ticket. Play is pressed: the player opens `/files/9901/transcode.mkv?v=hevc&depth=10&start_ms=512000&fonts=0&ticket=…`, with its header, or with `&t=…` and a media token, and with the kept fonts given to it. Had the fonts not arrived, the request would say `fonts=1`, without the ticket, and the fonts would come in the stream. If `sidecar.ready` was true, the request says `audio=none&subs=none&fonts=0` and the player adds `/files/9901/sidecar.mkv` as its audio and subtitle source.
 

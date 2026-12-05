@@ -18,6 +18,10 @@ type State struct {
 	Played       bool
 	PlayCount    int
 	LastPlayedAt int64 // 0 when never
+	// FileID is the file the state was last saved from by a playback: its
+	// version, and for an item in parts the part that was playing. 0 when
+	// none is known.
+	FileID int64
 }
 
 // KeptFromMS is the first position that a progress report keeps. Below it
@@ -61,7 +65,7 @@ func statesOf(ctx context.Context, q querier, userID int64, ids []int64) (map[in
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT item_id, position_ms, played, play_count, last_played_at FROM user_state
+	rows, err := q.QueryContext(ctx, `SELECT item_id, position_ms, played, play_count, last_played_at, file_id FROM user_state
 		WHERE user_id = ? AND item_id IN (SELECT value FROM json_each(?))`, userID, string(list))
 	if err != nil {
 		return nil, err
@@ -69,11 +73,11 @@ func statesOf(ctx context.Context, q querier, userID int64, ids []int64) (map[in
 	defer rows.Close()
 	for rows.Next() {
 		var s State
-		var last sql.NullInt64
-		if err := rows.Scan(&s.ItemID, &s.PositionMS, &s.Played, &s.PlayCount, &last); err != nil {
+		var last, file sql.NullInt64
+		if err := rows.Scan(&s.ItemID, &s.PositionMS, &s.Played, &s.PlayCount, &last, &file); err != nil {
 			return nil, err
 		}
-		s.LastPlayedAt = last.Int64
+		s.LastPlayedAt, s.FileID = last.Int64, file.Int64
 		out[s.ItemID] = s
 	}
 	return out, rows.Err()
@@ -89,9 +93,10 @@ func stateOr(states map[int64]State, id int64) State {
 }
 
 // putStates writes states, each row stamped with this transaction's
-// sequence values (docs/03-data-model.md, section 5). A file of 0 keeps
-// the file a row has.
-func (t *Tx) putStates(ctx context.Context, userID int64, states []State, fileID int64) error {
+// sequence values (docs/03-data-model.md, section 5). A state's FileID of
+// 0 keeps the file a row has: nothing writes a file away, and only a
+// file's deletion clears it (ON DELETE SET NULL).
+func (t *Tx) putStates(ctx context.Context, userID int64, states []State) error {
 	if len(states) == 0 {
 		return nil
 	}
@@ -111,7 +116,67 @@ func (t *Tx) putStates(ctx context.Context, userID int64, states []State, fileID
 			return err
 		}
 		if _, err := stmt.ExecContext(ctx, userID, s.ItemID, s.PositionMS, s.Played, s.PlayCount,
-			nullInt(s.LastPlayedAt), nullInt(fileID), seq); err != nil {
+			nullInt(s.LastPlayedAt), nullInt(s.FileID), seq); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// forgetFiles clears the file of each watch state saved from one of the
+// files that query selects, and stamps each row it clears: the file is
+// part of the state a client is sent (docs/03-data-model.md, sections 4
+// and 5). It runs before those files' rows are deleted, which would
+// otherwise clear it with no sequence value (ON DELETE SET NULL), and
+// leave a client's copy naming a file that is not there. It reads the
+// watch state only when the query selects a file.
+func (t *Tx) forgetFiles(ctx context.Context, query string, args ...any) error {
+	rows, err := t.tx.QueryContext(ctx, query, args...)
+	if err != nil {
+		return err
+	}
+	var files []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		files = append(files, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil || len(files) == 0 {
+		return err
+	}
+	list, err := json.Marshal(files)
+	if err != nil {
+		return err
+	}
+	rows, err = t.tx.QueryContext(ctx, `SELECT user_id, item_id FROM user_state WHERE file_id IN (SELECT value FROM json_each(?))
+		ORDER BY user_id, item_id`, string(list))
+	if err != nil {
+		return err
+	}
+	var states [][2]int64
+	for rows.Next() {
+		var s [2]int64
+		if err := rows.Scan(&s[0], &s[1]); err != nil {
+			rows.Close()
+			return err
+		}
+		states = append(states, s)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, s := range states {
+		seq, err := t.Seq(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := t.tx.ExecContext(ctx, `UPDATE user_state SET file_id = NULL, updated_seq = ? WHERE user_id = ? AND item_id = ?`,
+			seq, s[0], s[1]); err != nil {
 			return err
 		}
 	}
@@ -196,17 +261,13 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved,
 			return err
 		}
 		before := stateOr(cur, p.ItemID)
-		after, withFile := progressed(before, p, runtime)
+		after := progressed(before, p, runtime)
 		saved.Counted = after.PlayCount > before.PlayCount
 		if after == before {
 			return nil
 		}
 		saved.Changed = true
-		file := int64(0)
-		if withFile {
-			file = p.FileID
-		}
-		return tx.putStates(ctx, userID, []State{after}, file)
+		return tx.putStates(ctx, userID, []State{after})
 	})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNoState) || errors.Is(err, ErrWrongFile) {
@@ -241,12 +302,13 @@ func goneRuntime(ctx context.Context, tx *Tx, itemID, fileID int64) (int64, erro
 }
 
 // progressed is a state after a report, by the rules of docs/04-api.md,
-// section 7.6, and whether the report's file becomes the state's file. A
-// runtime of 0 is not known.
+// section 7.6. A runtime of 0 is not known. A report that keeps a position,
+// or marks the item played, makes its file the state's; one below 30
+// seconds leaves the file as it was.
 //
 // The 90% rule comes before the 30-second rule (D64), so that a clip
 // shorter than 30 seconds is played when it is watched to its end.
-func progressed(cur State, p Progress, runtime int64) (State, bool) {
+func progressed(cur State, p Progress, runtime int64) State {
 	next := cur
 	switch {
 	case p.Stopped && runtime > 0 && p.PositionMS*10 >= runtime*playedTenths:
@@ -256,11 +318,12 @@ func progressed(cur State, p Progress, runtime int64) (State, bool) {
 		}
 	case p.PositionMS < KeptFromMS:
 		next.PositionMS = 0
-		return next, false
+		return next
 	default:
 		next.Played, next.PositionMS, next.LastPlayedAt = false, p.PositionMS, p.At
 	}
-	return next, true
+	next.FileID = p.FileID
+	return next
 }
 
 // MarkPlayed marks played, or unplayed, every film and episode that ids
@@ -299,7 +362,7 @@ func (d *DB) MarkPlayed(ctx context.Context, userID int64, ids []int64, played b
 			prev = append(prev, c)
 			next = append(next, n)
 		}
-		return tx.putStates(ctx, userID, next, 0)
+		return tx.putStates(ctx, userID, next)
 	})
 	if err != nil {
 		return nil, fmt.Errorf("db: mark played: %w", err)
@@ -357,7 +420,9 @@ func (t *Tx) reach(ctx context.Context, ids []int64) ([]int64, error) {
 // (docs/04-api.md, section 7.7). The state of an item that no longer
 // exists, or is gone, is skipped, and one that equals what is stored is not written. A
 // later state of the same item wins. ErrNoState: a state is for an item
-// that is not a film or an episode.
+// that is not a film or an episode. A state's file is written when it is
+// one of the item's files; a FileID of 0, or of a file that is not the
+// item's now, keeps the file the stored state has.
 func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		last := map[int64]int{}
@@ -376,6 +441,10 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) er
 		if err != nil {
 			return err
 		}
+		files, err := tx.filesOf(ctx, ids)
+		if err != nil {
+			return err
+		}
 		var next []State
 		for _, id := range ids {
 			typ, ok := types[id]
@@ -385,11 +454,15 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) er
 			if typ != "movie" && typ != "episode" && typ != "video" {
 				return ErrNoState
 			}
-			if s := states[last[id]]; s != stateOr(cur, id) {
+			s, was := states[last[id]], stateOr(cur, id)
+			if !files[[2]int64{id, s.FileID}] {
+				s.FileID = was.FileID
+			}
+			if s != was {
 				next = append(next, s)
 			}
 		}
-		return tx.putStates(ctx, userID, next, 0)
+		return tx.putStates(ctx, userID, next)
 	})
 	if err != nil {
 		if errors.Is(err, ErrNoState) {
@@ -398,6 +471,32 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) er
 		return fmt.Errorf("db: restore watch state: %w", err)
 	}
 	return nil
+}
+
+// filesOf reads which files play each item of ids, as pairs of an item
+// and a file.
+func (t *Tx) filesOf(ctx context.Context, ids []int64) (map[[2]int64]bool, error) {
+	out := map[[2]int64]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := t.tx.QueryContext(ctx, `SELECT item_id, file_id FROM item_files WHERE item_id IN (SELECT value FROM json_each(?))`, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var pair [2]int64
+		if err := rows.Scan(&pair[0], &pair[1]); err != nil {
+			return nil, err
+		}
+		out[pair] = true
+	}
+	return out, rows.Err()
 }
 
 // typesOf reads the type of each item of ids that exists and is not gone.

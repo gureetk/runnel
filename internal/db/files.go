@@ -182,7 +182,12 @@ func (d *DB) ApplyScan(ctx context.Context, rootID int64, c ScanChanges, now, pu
 		}
 
 		// After the grace period a missing file goes. Items left with no
-		// file are removed when items are built.
+		// file are removed when items are built. The watch state saved
+		// from it no longer names it.
+		if err := tx.forgetFiles(ctx, `SELECT id FROM files WHERE root_id = ? AND missing_since IS NOT NULL AND missing_since < ?`,
+			rootID, purgeBefore); err != nil {
+			return err
+		}
 		if _, err := tx.tx.ExecContext(ctx,
 			`DELETE FROM files WHERE root_id = ? AND missing_since IS NOT NULL AND missing_since < ?`, rootID, purgeBefore); err != nil {
 			return err
