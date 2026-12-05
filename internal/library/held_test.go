@@ -495,3 +495,67 @@ func TestAFolderHeldEarlierKeepsItsTitlesNamed(t *testing.T) {
 		}
 	}
 }
+
+// TestAGoneFilmOfAHeldFolderFollowsItsFile: an item that is gone comes
+// back to the first title that asks for it, by its folder before its
+// file. While its folder is held, no title there is built, so a title
+// elsewhere that is made of its file takes it. With nothing held, a
+// title in its old folder comes first. Either way the row is back, with
+// what hangs on it, on a title of the film it was.
+func TestAGoneFilmOfAHeldFolderFollowsItsFile(t *testing.T) {
+	for _, held := range []bool{false, true} {
+		name := "nothing held"
+		if held {
+			name = "its folder held"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, "movies")
+			user := e.user()
+			ids := e.films("films", 5)
+			e.put("Lone Lantern (1999)/Lone Lantern (1999).mkv")
+			e.scan()
+			e.list(user, ids["Film 02"], 6)
+			e.fingerprint()
+			// The second film's file is made a version of another film,
+			// outside the category: the second film goes.
+			e.move("films/Film 02 (1982)/Film 02 (1982).mkv", "Lone Lantern (1999)/Lone Lantern (1999) - Extended.mkv")
+			e.scan()
+			if g := e.gone(); len(g) != 1 || g[0].ID != ids["Film 02"] {
+				t.Fatalf("gone: %+v, want the second film", g)
+			}
+			// Then a new copy is put where it was, and the file it played
+			// gets a folder of its own, in one scan.
+			e.put("films/Film 02 (1982)/Film 02 (1982).mkv")
+			e.move("Lone Lantern (1999)/Lone Lantern (1999) - Extended.mkv", "Second Copy (1982)/Second Copy (1982).mkv")
+			if held {
+				e.put("films/Stray.mkv")
+			}
+			e.scan()
+			if held {
+				if e.built.Held != 3 {
+					t.Fatalf("the build with the stray file: %+v, want three held", e.built)
+				}
+				e.remove("films/Stray.mkv")
+				e.scan()
+			}
+			now := titled(e.items(), "movie")
+			back, other := "Film 02", "Second Copy"
+			if held {
+				back, other = other, back
+			}
+			if now[back] != ids["Film 02"] {
+				t.Errorf("%s has id %d, want the row that went, %d", back, now[back], ids["Film 02"])
+			}
+			if now[other] == 0 || now[other] == ids["Film 02"] {
+				t.Errorf("%s has id %d, want a new item", other, now[other])
+			}
+			if at := e.listed(user, ids["Film 02"]); at != 6 {
+				t.Errorf("the place on My list of the row that went: %d, want 6", at)
+			}
+			if g := e.gone(); len(g) != 0 {
+				t.Errorf("gone: %+v, want none", g)
+			}
+			e.unchanged("back")
+		})
+	}
+}
