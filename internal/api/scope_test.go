@@ -108,13 +108,13 @@ var routeAccess = map[string]access{
 	"GET /files/{id}/raw":                    mediaAddress,
 	"GET /files/{id}/transcode.mkv":          mediaAddress,
 	"GET /files/{id}/external/{external_id}": mediaAddress,
+	"GET /files/{id}/attachments/{idx}":      mediaAddress,
+	"GET /files/{id}/subs/{name}":            mediaAddress,
 
 	// What a later stage builds, behind the token as it will be.
-	"GET /files/{id}/video.mp4":         mediaAddress,
-	"GET /files/{id}/audio.mp4":         mediaAddress,
-	"GET /files/{id}/subs/{idx}":        mediaAddress,
-	"GET /files/{id}/attachments/{idx}": mediaAddress,
-	"GET /files/{id}/sidecar.mkv":       mediaAddress,
+	"GET /files/{id}/video.mp4":   mediaAddress,
+	"GET /files/{id}/audio.mp4":   mediaAddress,
+	"GET /files/{id}/sidecar.mkv": mediaAddress,
 
 	"GET /admin/setup-code": localAdminOnly,
 }

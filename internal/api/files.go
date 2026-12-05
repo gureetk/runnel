@@ -106,7 +106,7 @@ var trackTypes = map[string]string{
 // (docs/04-api.md, section 7.2).
 func (s *Server) handleExternal(w http.ResponseWriter, r *http.Request) {
 	if strings.HasSuffix(r.PathValue("external_id"), ".ass") {
-		s.noRoute(w, r) // the browser's subtitles of section 7.9, built in stage 7
+		s.noRoute(w, r) // a track's file as ASS, for a page (section 7.9), built in stage 7
 		return
 	}
 	id, err1 := strconv.ParseInt(r.PathValue("id"), 10, 64)

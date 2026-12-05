@@ -17,9 +17,7 @@ import (
 var laterStages = map[string]string{
 	"GET /files/{id}/video.mp4":                  "7: playing in a browser",
 	"GET /files/{id}/audio.mp4":                  "7: playing in a browser",
-	"GET /files/{id}/subs/{idx}.ass":             "7: playing in a browser",
 	"GET /files/{id}/external/{external_id}.ass": "7: playing in a browser",
-	"GET /files/{id}/attachments/{idx}":          "7: playing in a browser",
 	"GET /files/{id}/sidecar.mkv":                "10: the sidecar",
 	"GET /System/Info/Public":                    "Jellyfin's, not this server's",
 }

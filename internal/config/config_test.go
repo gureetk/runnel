@@ -19,7 +19,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Listen != ":8610" || c.DataDir != "/var/lib/runnel" || c.Name != "" || c.LogLevel != slog.LevelInfo ||
-		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 1 || c.FFmpegMaxRSSMB != 1024 || !c.UpdateCheck || !c.NightlyBackup {
+		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 1 || c.FFmpegMaxRSSMB != 1024 || c.SidecarCacheMB != 4096 || !c.UpdateCheck || !c.NightlyBackup {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -34,6 +34,7 @@ func TestValues(t *testing.T) {
 		"RUNNEL_VAAPI_DEVICE":      "/dev/dri/renderD129/",
 		"RUNNEL_TRANSCODE_SLOTS":   "2",
 		"RUNNEL_FFMPEG_MAX_RSS_MB": "512",
+		"RUNNEL_SIDECAR_CACHE_MB":  "256",
 		"RUNNEL_TMDB_KEY":          " an-invented-key-0123 ",
 		"RUNNEL_UPDATE_CHECK":      "Off",
 		"RUNNEL_NIGHTLY_BACKUP":    "Off",
@@ -66,7 +67,7 @@ func TestValues(t *testing.T) {
 	if c.Install != InstallContainer {
 		t.Errorf("Install = %q with RUNNEL_INSTALL=Container", c.Install)
 	}
-	if c.HWAccel != "none" || c.VAAPIDevice != "/dev/dri/renderD129" || c.TranscodeSlots != 2 || c.FFmpegMaxRSSMB != 512 {
+	if c.HWAccel != "none" || c.VAAPIDevice != "/dev/dri/renderD129" || c.TranscodeSlots != 2 || c.FFmpegMaxRSSMB != 512 || c.SidecarCacheMB != 256 {
 		t.Errorf("HWAccel = %q, VAAPIDevice = %q", c.HWAccel, c.VAAPIDevice)
 	}
 }
@@ -81,6 +82,7 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_TRANSCODE_SLOTS": "0"},
 		{"RUNNEL_TRANSCODE_SLOTS": "two"},
 		{"RUNNEL_FFMPEG_MAX_RSS_MB": "10"},
+		{"RUNNEL_SIDECAR_CACHE_MB": "1"},
 		{"RUNNEL_TMDB_KEY": "an invented key"},
 		{"RUNNEL_UPDATE_CHECK": "daily"},
 		{"RUNNEL_NIGHTLY_BACKUP": "0"},

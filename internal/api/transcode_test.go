@@ -42,7 +42,8 @@ var softwareH264 = play.Result{CheckedAt: time.UnixMilli(1795000001000), Rows: [
 }}
 
 // longFilm is the path of the transcode fixture's minute-long film, and
-// movTextFilm that of its MP4 with mov_text subtitles.
+// movTextFilm that of its MP4 with mov_text subtitles, which a transcode
+// converts.
 const (
 	longFilm    = "Long Water (2020)/Long Water (2020).mkv"
 	movTextFilm = "Quiet Captions (2018)/Quiet Captions (2018).mp4"
@@ -405,7 +406,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 		t.Fatalf("a warm-up: %d slots, gate held %d times", held(), g.held())
 	}
 	// Claimed by the request with its ticket and the same parameters.
-	if warmed := play(b.token, "v=h264&start_ms=10000&session=w1&ticket="+a.Ticket, false); warmed != "1" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&session=w1&ticket="+a.Ticket, false); warmed != "1" {
 		t.Fatalf("with the ticket: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -424,14 +425,23 @@ func TestTranscodeWarmUps(t *testing.T) {
 	}
 
 	// The ticket is good once.
-	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+a.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+a.Ticket, true); warmed != "0" {
 		t.Errorf("the ticket again: warmed %q", warmed)
+	}
+	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
+
+	// A warm-up carries no fonts, whatever its prepare said (D67): a
+	// request that asks for them starts fresh, with them, and the warm-up
+	// goes.
+	a = prepare(b.token, body)
+	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+a.Ticket, true); warmed != "0" {
+		t.Errorf("fonts=1 with the ticket: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
 
 	// Other parameters start fresh, and the warm-up goes.
 	a = prepare(b.token, body)
-	if warmed := play(b.token, "v=h264&start_ms=20000&ticket="+a.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=20000&fonts=0&ticket="+a.Ticket, true); warmed != "0" {
 		t.Errorf("other parameters: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -443,7 +453,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 		t.Errorf("another's playback: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
-	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+a.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+a.Ticket, true); warmed != "0" {
 		t.Errorf("a ticket whose warm-up was put aside: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -458,7 +468,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	if held() != 1 {
 		t.Fatalf("two prepares hold %d slots", held())
 	}
-	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+first.Ticket, true); warmed != "1" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+first.Ticket, true); warmed != "1" {
 		t.Errorf("a warm-up after another device's prepare: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -467,7 +477,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	if held() != 1 {
 		t.Fatalf("a token's two prepares hold %d slots", held())
 	}
-	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+first.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+first.Ticket, true); warmed != "0" {
 		t.Errorf("a replaced warm-up: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -476,7 +486,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	b.warmLife = 300 * time.Millisecond
 	a = prepare(b.token, body)
 	waitUntil(t, "the warm-up ends", func() bool { return held() == 0 && g.held() == 0 })
-	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+a.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+a.Ticket, true); warmed != "0" {
 		t.Errorf("an expired ticket: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free and the gate open", func() bool { return held() == 0 && g.held() == 0 })
@@ -746,16 +756,37 @@ func TestAStreamEndsCleanlyOnlyAtTheFilesEnd(t *testing.T) {
 	}
 }
 
-// TestAnMP4WithMovTextAnswersAnError: ffmpeg writes a few hundred bytes of
-// header and stops, which is a failed start: 500 encode_failed with what
-// ffmpeg said, not 200 and a stream that ends at once. Without the
-// subtitles the same file plays.
-func TestAnMP4WithMovTextAnswersAnError(t *testing.T) {
+// TestAHeaderThatStopsAnswersAnError: ffmpeg that is asked to copy
+// mov_text subtitles into Matroska writes a few hundred bytes of header and
+// stops, which is a failed start: 500 encode_failed with what ffmpeg said,
+// not 200 and a stream that ends at once. The command converts such a
+// track, so this is a file replaced since its probe, which found SubRip
+// where the new file has mov_text. Without the subtitles it plays, and the
+// MP4 its probe read as it is plays with them.
+func TestAHeaderThatStopsAnswersAnError(t *testing.T) {
 	b, tr := newTranscodes(t, 1)
+	replaced := filepath.Join(b.films, "Replaced Captions (2019)", "Replaced Captions (2019).mkv")
+	os.MkdirAll(filepath.Dir(replaced), 0o755)
+	srt := filepath.Join(t.TempDir(), "lines.srt")
+	os.WriteFile(srt, []byte("1\n00:00:01,000 --> 00:00:03,000\nAn invented line\n"), 0o644)
+	tm.Make(t, replaced, tm.Join(tm.Video("10"), tm.Tone("440", "10"),
+		[]string{"-i", srt, "-map", "0", "-map", "1", "-map", "2", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", "-c:s", "srt"})...)
+	b.scanFilms(t)
+	f := b.fileOf(t, "Replaced Captions")
+	if len(f.Subtitles) != 1 || *f.Subtitles[0].Codec != "subrip" {
+		t.Fatalf("the probe: %+v", f.Subtitles)
+	}
+	mp4, err := os.ReadFile(filepath.Join(b.films, movTextFilm))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(replaced, mp4, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	srv := streamServer(b.Handler())
 	defer srv.Close()
-	captions := b.fileOf(t, "Quiet Captions")
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token))
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(f.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,14 +800,19 @@ func TestAnMP4WithMovTextAnswersAnError(t *testing.T) {
 	if tr.Running() != 0 || len(tr.Failures()) != 0 {
 		t.Errorf("running %d, remembered %+v", tr.Running(), tr.Failures())
 	}
-	resp, err = http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&subs=none&t=" + b.mediaToken(t, b.token))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body, err := io.ReadAll(resp.Body)
-	resp.Body.Close()
-	if resp.StatusCode != 200 || err != nil || len(body) < 20<<10 {
-		t.Errorf("without the subtitles: %d, %d bytes, %v", resp.StatusCode, len(body), err)
+	for _, c := range []struct {
+		file  int64
+		query string
+	}{{f.ID, "subs=none"}, {b.fileOf(t, "Quiet Captions").ID, "subs=all"}} {
+		resp, err = http.Get(srv.URL + "/api/v1/files/" + idStr(c.file) + "/transcode.mkv?v=h264&" + c.query + "&t=" + b.mediaToken(t, b.token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if resp.StatusCode != 200 || err != nil || len(body) < 20<<10 {
+			t.Errorf("file %d, %s: %d, %d bytes, %v", c.file, c.query, resp.StatusCode, len(body), err)
+		}
 	}
 }
 
