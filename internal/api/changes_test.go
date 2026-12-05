@@ -19,12 +19,15 @@ import (
 )
 
 type changesPage struct {
-	InstanceID string            `json:"instance_id"`
-	Epoch      string            `json:"epoch"`
-	Since      int64             `json:"since"`
-	Upto       int64             `json:"upto"`
-	Latest     int64             `json:"latest"`
-	Reset      bool              `json:"reset"`
+	InstanceID string `json:"instance_id"`
+	Epoch      string `json:"epoch"`
+	Since      int64  `json:"since"`
+	Upto       int64  `json:"upto"`
+	Latest     int64  `json:"latest"`
+	Reset      bool   `json:"reset"`
+	Total      *struct {
+		Items int `json:"items"`
+	} `json:"total"`
 	Items      []json.RawMessage `json:"items"`
 	State      []json.RawMessage `json:"state"`
 	Prefs      []json.RawMessage `json:"prefs"`
@@ -56,6 +59,8 @@ type localCopy struct {
 	items, state, prefs, list map[int64]json.RawMessage
 	libraries                 map[int64]json.RawMessage
 	rows                      map[int64]row // items
+	// total is what the first page from 0 said the copy would hold.
+	total int
 
 	// startsAgain lets sync do what a client does when a page says reset:
 	// drop the copy and build it again from 0. Without it such a page
@@ -119,6 +124,14 @@ func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 		c.instance, c.epoch = p.InstanceID, p.Epoch
 		if p.Since != c.latest || p.Upto < p.Since || p.Upto > p.Latest {
 			t.Fatalf("page %d: since %d upto %d latest %d", pages, p.Since, p.Upto, p.Latest)
+		}
+		// A page from 0 says how many items the copy will hold, and no
+		// other page does.
+		if (p.Total != nil) != (p.Since == 0) {
+			t.Fatalf("page %d from %d: total %+v", pages, p.Since, p.Total)
+		}
+		if p.Total != nil {
+			c.total = p.Total.Items
 		}
 		counted := 0
 		count := func(seq int64) {
@@ -316,8 +329,8 @@ func TestFirstSyncOfTwentyThousandItems(t *testing.T) {
 
 	first := newCopy()
 	pages := b.sync(t, b.token, 2000, first)
-	if len(first.items) != 20_000 || len(first.libraries) != 2 {
-		t.Fatalf("%d items and %d libraries in %d pages", len(first.items), len(first.libraries), pages)
+	if len(first.items) != 20_000 || len(first.libraries) != 2 || first.total != 20_000 {
+		t.Fatalf("%d items and %d libraries in %d pages, of a total of %d", len(first.items), len(first.libraries), pages, first.total)
 	}
 	if pages < 10 {
 		t.Fatalf("20,000 items in %d pages of at most 2,000", pages)
@@ -372,8 +385,8 @@ func TestFirstSyncOfTwentyThousandItems(t *testing.T) {
 	if d := first.diff(fresh); d != "" {
 		t.Fatalf("the copy kept up to date differs from a fresh one: %s", d)
 	}
-	if len(fresh.items) != 20_000+51+1-len(gone) || len(fresh.state) == 0 || len(fresh.list) == 0 {
-		t.Fatalf("%d items, %d states, %d listings", len(fresh.items), len(fresh.state), len(fresh.list))
+	if len(fresh.items) != 20_000+51+1-len(gone) || len(fresh.state) == 0 || len(fresh.list) == 0 || fresh.total != len(fresh.items) {
+		t.Fatalf("%d items, %d states, %d listings, of a total of %d", len(fresh.items), len(fresh.state), len(fresh.list), fresh.total)
 	}
 }
 

@@ -200,6 +200,9 @@ export interface Library {
   new_on_home: boolean
   items: number
   unplayed: number
+  // formats are the kinds of video the library holds, the most files
+  // first (section 4.1).
+  formats: { codec: string | null; bit_depth: number | null; files: number }[]
   roots: { id: number; available: boolean }[]
   seq: number
 }
@@ -362,6 +365,18 @@ export interface PlayState {
   played: boolean
   play_count: number
   last_played_at: number | null
+  // file_id is the file a playback last saved the state from, or null.
+  file_id: number | null
+}
+
+// Play is what Play on a card starts from the beginning (section 2.1).
+export interface Play {
+  file_id: number
+  codec: string | null
+  profile: string | null
+  bit_depth: number | null
+  hdr: string | null
+  versions: number
 }
 
 // Card is the short form of an item, in every list (section 2.1). Fields
@@ -372,6 +387,7 @@ export interface Card {
   library_id: number
   root_id?: number
   title: string
+  sort_title: string
   overview?: string
   year?: number
   date?: string
@@ -383,6 +399,7 @@ export interface Card {
   series_title?: string
   season?: number
   episode?: number | null
+  episode_order?: number
   episode_end?: number | null
   absolute?: number | null
   folder?: string
@@ -390,6 +407,7 @@ export interface Card {
   available: boolean
   images?: Partial<Record<'poster' | 'backdrop' | 'thumb' | 'logo', Image>>
   state?: PlayState
+  play?: Play
   counts?: { episodes?: number; unplayed?: number; seasons?: number; films?: number }
   listed_at?: number
   added_at?: number
@@ -463,6 +481,7 @@ export interface Previous {
   played: boolean
   play_count: number
   last_played_at: number | null
+  file_id: number | null
 }
 
 export interface HomeRows {

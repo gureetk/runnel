@@ -9,13 +9,14 @@ const film: Detail = {
   type: 'movie',
   library_id: 1,
   title: 'Paper Comets',
+  sort_title: 'paper comets',
   year: 2019,
   runtime_ms: 6_720_000,
   content_rating: '12',
   rating: 7.4,
   genres: ['Drama', 'Adventure'],
   available: true,
-  state: { position_ms: 2_460_000, played: false, play_count: 0, last_played_at: null },
+  state: { position_ms: 2_460_000, played: false, play_count: 0, last_played_at: null, file_id: null },
   added_at: Date.UTC(2026, 2, 3, 12),
   original_title: 'Papirkometer',
   credits: {
@@ -37,17 +38,18 @@ test('the main action says what would happen', () => {
     type: 'series',
     library_id: 2,
     title: 'Harbor Lantern',
+    sort_title: 'harbor lantern',
     available: true,
     counts: { episodes: 24, unplayed: 20, seasons: 2 },
     resume: { id: 4812, season: 1, episode: 5, position_ms: 512_000 },
     seq: 1,
   }
-  assert.equal(mainAction(series, { runtime_ms: 1_440_000, state: { position_ms: 512_000, played: false, play_count: 0, last_played_at: null } }), 'Resume S1 E5 · 15 min left')
+  assert.equal(mainAction(series, { runtime_ms: 1_440_000, state: { position_ms: 512_000, played: false, play_count: 0, last_played_at: null, file_id: null } }), 'Resume S1 E5 · 15 min left')
   assert.equal(mainAction({ ...series, resume: { id: 4813, season: 1, episode: 6, position_ms: 0 } }), 'Play S1 E6')
   assert.equal(mainAction({ ...series, resume: { id: 4813, season: 1, episode: null, position_ms: 0 } }), 'Play S1')
   assert.equal(mainAction({ ...series, counts: { episodes: 24, unplayed: 0, seasons: 2 } }), 'Play from start')
-  const items: Card[] = [{ id: 1, type: 'movie', library_id: 1, title: 'Paper Comets', year: 2019, available: true, seq: 1 }]
-  assert.equal(mainAction({ id: 9, type: 'collection', library_id: 1, title: 'C', available: true, items, resume: { id: 1, position_ms: 9 }, seq: 1 }), 'Resume Paper Comets')
+  const items: Card[] = [{ id: 1, type: 'movie', library_id: 1, title: 'Paper Comets', sort_title: 'paper comets', year: 2019, available: true, seq: 1 }]
+  assert.equal(mainAction({ id: 9, type: 'collection', library_id: 1, title: 'C', sort_title: 'c', available: true, items, resume: { id: 1, position_ms: 9 }, seq: 1 }), 'Resume Paper Comets')
 })
 
 test('meta lines and facts', () => {
@@ -97,12 +99,13 @@ test('episodes', () => {
     type: 'episode',
     library_id: 2,
     title: 'The Quiet Morning',
+    sort_title: 'quiet morning',
     season: 1,
     episode: 5,
     date: '2021-04-12',
     runtime_ms: 1_440_000,
     available: true,
-    state: { position_ms: 480_000, played: false, play_count: 0, last_played_at: null },
+    state: { position_ms: 480_000, played: false, play_count: 0, last_played_at: null, file_id: null },
     seq: 1,
   }
   assert.equal(episodeTitle(e), '5. The Quiet Morning')
@@ -123,9 +126,10 @@ test('collections and questions', () => {
     type: 'movie',
     library_id: 1,
     title: 'F',
+    sort_title: 'f',
     year,
     available: true,
-    state: { position_ms, played: false, play_count: 0, last_played_at: null },
+    state: { position_ms, played: false, play_count: 0, last_played_at: null, file_id: null },
     seq: 1,
   })
   assert.deepEqual(collectionLine({ items: [f(1, 2019, 5), f(2, 2023)] }), ['2 films', '2019–2023', '1 in progress'])

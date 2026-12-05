@@ -136,7 +136,12 @@ type cvCard struct {
 	SeriesTitle string   `json:"series_title"`
 	Season      *int     `json:"season"`
 	Available   bool     `json:"available"`
-	Seq         int64    `json:"seq"`
+	Play        *struct {
+		FileID int64      `json:"file_id"`
+		Codec  *codecName `json:"codec"`
+		HDR    *hdrKind   `json:"hdr"`
+	} `json:"play"`
+	Seq int64 `json:"seq"`
 }
 
 type cvLibrary struct {
@@ -144,7 +149,10 @@ type cvLibrary struct {
 	Name      string      `json:"name"`
 	Kind      libraryKind `json:"kind"`
 	NewOnHome bool        `json:"new_on_home"`
-	Seq       int64       `json:"seq"`
+	Formats   []struct {
+		Codec *codecName `json:"codec"`
+	} `json:"formats"`
+	Seq int64 `json:"seq"`
 }
 
 type cvServer struct {
