@@ -139,6 +139,10 @@ type reading struct {
 	year    int
 	episode *parse.Episode // nil for a film's file
 	note    string
+	// extra: a word in the name says the file is an extra of its series
+	// (docs/06-library-and-metadata.md, sections 4.3 and 4.6). It makes no
+	// item, and the report leaves it out, as it does the scanner's extras.
+	extra bool
 }
 
 // title is a film's or a series' folder below a root, with grouping
@@ -380,7 +384,7 @@ func (p *planned) addSeries(files []db.LibraryFile, t *title, eps []parse.Episod
 	var all []ep
 	for i, n := range t.at {
 		e := eps[i]
-		r := reading{class: e.Class, title: e.SeriesTitle, year: e.SeriesYear, note: e.Note}
+		r := reading{class: e.Class, title: e.SeriesTitle, year: e.SeriesYear, note: e.Note, extra: e.Extra}
 		if e.Class != parse.None {
 			r.episode = &eps[i]
 			all = append(all, ep{n, e})
@@ -508,7 +512,8 @@ type ReportRow struct {
 // several files make one item and their names do not tell them apart as
 // versions or parts, every one of them gets a note: that is how a wrong
 // number in a trusted class shows (docs/06-library-and-metadata.md,
-// section 4.4).
+// section 4.4). A file that a word in its name makes an extra (section
+// 4.3 there) is left out, as the scanner's extras are.
 func Report(ctx context.Context, d *db.DB, libs []model.Library) ([]ReportRow, error) {
 	var rows []ReportRow
 	for _, lib := range libs {
@@ -543,6 +548,15 @@ func Report(ctx context.Context, d *db.DB, libs []model.Library) ([]ReportRow, e
 				rows[start+n].Note = joinNotes(rows[start+n].Note, note)
 			}
 		}
+		// An extra told by a word in its name is not listed, as the
+		// scanner's extras are not.
+		kept := rows[:start]
+		for i, r := range rows[start:] {
+			if !p.read[i].extra {
+				kept = append(kept, r)
+			}
+		}
+		rows = kept
 	}
 	return rows, nil
 }
