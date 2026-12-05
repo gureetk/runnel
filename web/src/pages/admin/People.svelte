@@ -18,7 +18,7 @@
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type AdminDevice, type AdminUser, type Pairing as Waiting } from '../../lib/api.ts'
   import { devices as deviceCount, lastAdmin, role, waiting } from '../../lib/peopleadmin.ts'
-  import { clientName, lastUsed, shortDate } from '../../lib/settings.ts'
+  import { deviceLine, lastUsed, shortDate } from '../../lib/settings.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
   import { more as moreIcon, pair as pairIcon, plus } from '../../lib/icons.ts'
@@ -278,7 +278,7 @@
     <DataTable label="Signed-in devices" columns={deviceColumns} rows={signedIn}>
       {#snippet cell(d: AdminDevice, key: string)}
         {#if key === 'device'}
-          <span class="two"><span>{d.current ? 'This browser' : d.name}</span><span class="sub">{d.current ? d.name : clientName(d.client)}</span></span>
+          <span class="two"><span>{d.current ? 'This browser' : d.name}</span><span class="sub">{d.current ? d.name : deviceLine(d.client, d.scope)}</span></span>
         {:else if key === 'who'}
           {d.user.name}
         {:else if key === 'since'}

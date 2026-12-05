@@ -15,7 +15,7 @@
   import { session } from '../../lib/session.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
-  import { clientName, lastUsed, shortDate } from '../../lib/settings.ts'
+  import { deviceLine, lastUsed, shortDate } from '../../lib/settings.ts'
   import { person as personIcon, plus } from '../../lib/icons.ts'
 
   const me = $derived(session.current)
@@ -99,7 +99,7 @@
           {#if key === 'device'}
             <span class="dev">
               <span>{d.current ? 'This browser' : d.name}</span>
-              <span class="t-body-m ink2">{d.current ? d.name : clientName(d.client)}</span>
+              <span class="t-body-m ink2">{d.current ? d.name : deviceLine(d.client, d.scope)}</span>
             </span>
           {:else if key === 'signed'}{shortDate(d.signed_in_at)}
           {:else if key === 'used'}{d.current ? 'Now' : lastUsed(d.last_used_at)}
@@ -125,7 +125,7 @@
     <Button variant="danger" onclick={signOutHere}>Sign out of this browser</Button>
   </div>
 
-  <Password bind:open={changing} />
+  <Password bind:open={changing} onchanged={(others) => others && load()} />
 
   <Dialog open={leaving !== null} title="Sign out {leaving?.name ?? ''}?" onclose={() => (leaving = null)}>
     <p class="t-body-l">It will need to sign in again, with a password or a code from another device.</p>

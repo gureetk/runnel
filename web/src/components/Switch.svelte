@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- A setting that is on or off: its label, a line under it, and the switch
-     at the end of the row. The whole row turns it. -->
+     at the end of the row. The whole row turns it. With flush the row has
+     no room at its sides, to line up with rows around it that have none. -->
 <script lang="ts">
   import type { Snippet } from 'svelte'
 
@@ -8,14 +9,16 @@
     label,
     on = $bindable(false),
     disabled = false,
+    flush = false,
     children,
-  }: { label: string; on?: boolean; disabled?: boolean; children?: Snippet } = $props()
+  }: { label: string; on?: boolean; disabled?: boolean; flush?: boolean; children?: Snippet } = $props()
 
   const id = $props.id()
 </script>
 
 <button
   class="row"
+  class:flush
   type="button"
   role="switch"
   aria-checked={on}
@@ -46,6 +49,10 @@
     color: var(--ink);
     text-align: left;
     cursor: pointer;
+  }
+  .row.flush {
+    padding-left: 0;
+    padding-right: 0;
   }
   .row::before {
     content: '';

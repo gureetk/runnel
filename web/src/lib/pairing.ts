@@ -23,3 +23,12 @@ export function cleanCode(typed: string): string {
 export function boxes(code: string): string[] {
   return Array.from({ length: codeLength }, (_, i) => code[i] ?? '')
 }
+
+// signedInAs is the line under "… is signed in": who the device is signed
+// in as, and for an admin what it may do, since an admin's device is let
+// in to browse and to watch unless it was let in to manage the server too
+// (docs/04-api.md, section 3.3; D62).
+export function signedInAs(name: string, admin: boolean, full: boolean): string {
+  if (!admin) return `As ${name}.`
+  return full ? `As ${name}. It can manage the server.` : `As ${name}, to browse and play. It cannot manage the server.`
+}

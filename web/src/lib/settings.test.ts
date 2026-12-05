@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { clientName, languageOptions, lastUsed, seriesLine, subLine } from './settings.ts'
+import { clientName, deviceLine, languageOptions, lastUsed, seriesLine, subLine } from './settings.ts'
 
 test('a client is named as a person reads it', () => {
   assert.equal(clientName('runnel-androidtv/1.0.0'), 'Runnel for Android TV 1.0.0')
@@ -34,4 +34,13 @@ test('subtitles and a series choice in words', () => {
   assert.equal(subLine('off', 'eng'), 'Off')
   assert.equal(seriesLine({ audio_lang: 'jpn', sub_lang: 'eng', sub_mode: 'on' }), 'Japanese audio · English subtitles')
   assert.equal(seriesLine({ audio_lang: 'eng', sub_lang: null, sub_mode: 'off' }), 'English audio · subtitles off')
+})
+
+test('a device let in to browse and play only says so', () => {
+  assert.equal(deviceLine('runnel-web/0.5.0', 'full'), 'Runnel in a browser 0.5.0')
+  assert.equal(deviceLine('runnel-androidtv/1.0.0', 'playback'), 'Runnel for Android TV 1.0.0 · Browse and play only')
+  assert.equal(deviceLine('', 'playback'), 'Browse and play only')
+  // A scope this page does not know, and none, are read as the smaller one.
+  assert.equal(deviceLine('kodi-thing/2', 'guest'), 'kodi-thing/2 · Browse and play only')
+  assert.equal(deviceLine('kodi-thing/2', undefined), 'kodi-thing/2 · Browse and play only')
 })

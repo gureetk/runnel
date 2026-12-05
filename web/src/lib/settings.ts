@@ -35,6 +35,16 @@ export function clientName(client: string): string {
   return version ? `${known} ${version}` : known
 }
 
+// deviceLine is the line under a device's name: its client, and for a
+// device that was let in to browse and to watch only, that it is
+// (docs/04-api.md, section 3.2; D62). Only 'full' is full: a scope this
+// page does not know is read as the smaller one.
+export function deviceLine(client: string, scope: string | undefined): string {
+  const name = clientName(client)
+  if (scope === 'full') return name
+  return name ? `${name} · Browse and play only` : 'Browse and play only'
+}
+
 // shortDate is "3 Nov 2026".
 export function shortDate(at: number): string {
   return new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
