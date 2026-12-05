@@ -14,7 +14,7 @@
   import Switch from '../../components/Switch.svelte'
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type AdminLibrary, type Library } from '../../lib/api.ts'
-  import { kindNames, movedLine, movingFolder, removingFolder } from '../../lib/libraryadmin.ts'
+  import { emptiedFolder, kindNames, movedLine, movingFolder, removingFolder } from '../../lib/libraryadmin.ts'
   import { close as closeIcon, folder as folderIcon, restart as undoIcon } from '../../lib/icons.ts'
 
   type Kind = Library['kind']
@@ -182,6 +182,7 @@
     {/if}
     {#if removed.length}
       <p class="t-body-m warn">{removingFolder}</p>
+      <p class="t-body-m warn">{emptiedFolder}</p>
     {/if}
     {#if moved.length || movingOne}
       <p class="t-body-m ink2">{movingFolder}</p>

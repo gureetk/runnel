@@ -102,6 +102,14 @@ export const heldChanged = 'What the scan would change is not what was shown any
 export const removingFolder =
   "Removing a folder removes what was built from it at once, with everyone's progress in it. It is not kept for 30 days, as what a scan finds missing is. The files stay on disk. A folder that is only at another path now is moved, not removed: nothing is lost then."
 
+// emptiedFolder says, beside it, what to do first with a folder whose
+// files were all moved into another folder, as when a disk is retired:
+// an empty folder reads as a disk that is away, so nothing has followed
+// its files, and removing it as it is loses what was built from it
+// (docs/06-library-and-metadata.md, section 2.1).
+export const emptiedFolder =
+  "If its files were moved into another folder, do not remove it while it is empty: an empty folder reads as a disk that is away, so nothing has followed its files yet. Put any file into it and scan the library first. What was built from it then follows its files, with everyone's progress, and the folder can be removed after."
+
 // movingFolder says what giving a folder another path does.
 export const movingFolder =
   "A folder at a new path keeps what was built from it, with everyone's progress. Move the folder itself first; saving scans the library there."
