@@ -879,7 +879,7 @@ func (s *Scanner) matchMoves(rootPath string, known map[string]db.KnownFile, w w
 	// A file of another root that its root's last scan found is taken
 	// for moved only when it is not on disk now, and its root is: a
 	// root that is away holds every file it held.
-	there := map[string]bool{}
+	there, asked := map[string]bool{}, map[int64]bool{}
 	left := func(k db.FileElsewhere) bool {
 		if k.MissingSince != 0 {
 			return true
@@ -887,22 +887,35 @@ func (s *Scanner) matchMoves(rootPath string, known map[string]db.KnownFile, w w
 		if !k.Available {
 			return false
 		}
-		ok, asked := there[k.RootPath]
-		if !asked {
+		if gone, ok := asked[k.ID]; ok {
+			return gone
+		}
+		ok, listed := there[k.RootPath]
+		if !listed {
 			ok = holdsSomething(k.RootPath)
 			there[k.RootPath] = ok
 		}
-		if !ok {
-			return false
+		if ok {
+			_, err := os.Lstat(filepath.Join(k.RootPath, filepath.FromSlash(k.RelPath)))
+			ok = errors.Is(err, fs.ErrNotExist)
 		}
-		_, err := os.Lstat(filepath.Join(k.RootPath, filepath.FromSlash(k.RelPath)))
-		return errors.Is(err, fs.ErrNotExist)
+		asked[k.ID] = ok
+		return ok
 	}
 
 	moved := map[int64]bool{}
 	var from []db.FileElsewhere
 	for _, f := range w.new {
-		candidates, others := bySize[f.Size], otherBySize[f.Size]
+		// A file of another root is asked for on disk before the new
+		// path is read: a second copy of a library, whose every file has
+		// the size of one that is there, has no file read for it.
+		candidates := bySize[f.Size]
+		var others []db.FileElsewhere
+		for _, k := range otherBySize[f.Size] {
+			if !moved[k.ID] && left(k) {
+				others = append(others, k)
+			}
+		}
 		if len(candidates) > 0 || len(others) > 0 {
 			fp, err := Fingerprint(filepath.Join(rootPath, filepath.FromSlash(f.RelPath)))
 			if err == nil {
@@ -918,7 +931,7 @@ func (s *Scanner) matchMoves(rootPath string, known map[string]db.KnownFile, w w
 					if f.ID != 0 {
 						break
 					}
-					if !moved[k.ID] && k.Fingerprint == fp && left(k) {
+					if k.Fingerprint == fp {
 						moved[k.ID] = true
 						f.ID = k.ID
 						c.Moved = append(c.Moved, f)

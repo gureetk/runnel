@@ -37,7 +37,7 @@ type Orphan struct {
 // an item, in id order. A library at rest has none.
 func (d *DB) Orphans(ctx context.Context) ([]Orphan, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, f.rel_path, f.size, f.fingerprint, f.missing_since FROM files f
-		WHERE f.missing_since IS NOT NULL AND f.fingerprint IS NOT NULL
+		WHERE f.missing_since IS NOT NULL AND f.fingerprint IS NOT NULL AND f.kind = 'video'
 		  AND EXISTS (SELECT 1 FROM item_files l WHERE l.file_id = f.id) ORDER BY f.id`)
 	if err != nil {
 		return nil, fmt.Errorf("db: read missing files: %w", err)
@@ -54,8 +54,9 @@ func (d *DB) Orphans(ctx context.Context) ([]Orphan, error) {
 	return out, rows.Err()
 }
 
-// FileCopy is a file that is there and may be a copy of a missing one:
-// it has its size, and its fingerprint or none yet.
+// FileCopy is a video file that is there and may be a copy of a missing
+// one: it has its size, and its fingerprint or none yet. A file that the
+// scan reads as an extra is not one: an item would lose its file to it.
 type FileCopy struct {
 	ID          int64
 	RootID      int64
@@ -80,7 +81,7 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan) ([]FileCopy, error)
 	printList, _ := json.Marshal(slices.Sorted(maps.Keys(prints)))
 	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.path, f.rel_path, f.size, COALESCE(f.fingerprint, '')
 		FROM files f JOIN roots r ON r.id = f.root_id
-		WHERE f.missing_since IS NULL AND r.available = 1 AND f.size IN (SELECT value FROM json_each(?1))
+		WHERE f.missing_since IS NULL AND f.kind = 'video' AND r.available = 1 AND f.size IN (SELECT value FROM json_each(?1))
 		  AND (f.fingerprint IS NULL OR f.fingerprint IN (SELECT value FROM json_each(?2))) ORDER BY f.id`,
 		string(sizeList), string(printList))
 	if err != nil {
