@@ -127,7 +127,7 @@ func libraryCmd(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		fs.SetOutput(stderr)
 		var ch libraryChanges
 		fs.Func("name", "a new name", func(v string) error { ch.name = &v; return nil })
-		fs.Func("profile", "default, or anime for a library of anime series", func(v string) error { ch.profile = &v; return nil })
+		fs.Func("profile", "default, or anime for a library of anime, films or series", func(v string) error { ch.profile = &v; return nil })
 		fs.Func("kind", "mixed, for a films or a shows library", func(v string) error { ch.kind = &v; return nil })
 		yes := fs.Bool("yes", false, "change the kind without asking")
 		rest, err := parseArgs(fs, args[1:])
@@ -150,7 +150,7 @@ func libraryCmd(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	name := fs.String("name", "", "the library's name")
 	kind := fs.String("kind", "", "movies, shows, mixed or videos")
-	profile := fs.String("profile", "", "anime, for a library of anime series")
+	profile := fs.String("profile", "", "anime, for a library of anime, films or series")
 	var roots []string
 	fs.Func("root", "a folder the library scans; give it once for each", func(v string) error {
 		abs, err := filepath.Abs(v)

@@ -8,6 +8,7 @@
   import LibraryKind from '../../components/LibraryKind.svelte'
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type Library } from '../../lib/api.ts'
+  import { profileOf } from '../../lib/libraryadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { setup } from '../../lib/setup.svelte.ts'
@@ -45,7 +46,7 @@
     if (nameError) return nameField?.focus()
     busy = true
     try {
-      await api.addLibrary(token, { name: n, kind, profile: anime && (kind === 'shows' || kind === 'mixed') ? 'anime' : 'default', roots: [folder] })
+      await api.addLibrary(token, { name: n, kind, profile: profileOf(kind, anime), roots: [folder] })
       setup.pass('library')
       await Promise.all([setup.load(token).catch(() => {}), libraries.load(true)])
       here.go('/setup/key')
