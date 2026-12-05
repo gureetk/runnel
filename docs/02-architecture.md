@@ -123,7 +123,7 @@ Rules for the code:
 - For direct play the request is `GET /files/{id}/raw`, and for a transcode `GET /files/{id}/transcode.mkv`. Each one holds the gate from its arrival until 10 seconds after its first byte. One that is refused, or sends no body, lets it go when it ends.
 - A `prepare` holds the gate for 5 seconds at most: until the request for its file comes from the same token, which then holds it itself; until the token's next `prepare` replaces it; or until 5 seconds have passed. A `prepare` that is refused holds nothing. Someone who browses asks for a warm-up of each item that keeps the focus, so the gate stays held while they browse and opens 5 seconds after the last; that is why work that only waits on the provider goes on meanwhile, among it the details of the items being browsed.
 
-**Shutdown.** On SIGTERM or an interrupt: kill every ffmpeg child, which ends the streams it fed, each with its connection reset (`04-api.md`, section 7.3); stop accepting requests; stop the other children; let the writer finish its transaction; close the database. Within 5 seconds. A request still open after 3 seconds, such as a player's stream, is cut.
+**Shutdown.** On SIGTERM or an interrupt: kill every ffmpeg child, which ends the streams it fed, each with its connection reset (`04-api.md`, section 7.3); stop accepting requests; stop the other children; let the writer finish its transaction; record in the database, as its last write, that the stop was clean and where the change sequence stood (`03-data-model.md`, section 4); close the database. Within 5 seconds. A request still open after 3 seconds, such as a player's stream, is cut. A server that is killed before it has recorded its stop, or that loses power, leaves a database that records no stop, and the next start's epoch for the change feed carries on from none: every app fetches its copy of the library again (D60, D73).
 
 ## 6. Configuration
 
@@ -177,6 +177,7 @@ Subcommands that change data talk to the running server over its API on localhos
 
 ```
 runnel.db, runnel.db-wal, runnel.db-shm   the database
+server.lock                               empty; the running server holds a lock on it, so that a second one does not start here
 admin.token                               for the subcommands, readable by the service user only; new at every start (section 6)
 images/ab/<key>_<width>.jpg               artwork; a logo is .png
 sidecar/<file id>-<fingerprint>.mkv       audio-and-subtitle files, a capped cache
@@ -186,6 +187,10 @@ backup/                                   copies of the whole database: before e
 ```
 
 The server makes the directory at its first start, readable by its own user only, if it is not there. Everything except the database can be deleted and will be rebuilt. `images/` also holds people's photos, which arrive only when a client first asks for one (D33).
+
+**One server to a data directory** (D73). `runnel serve` takes a lock on `server.lock` before it opens the database or writes anything here: `flock(2)`, exclusive and not waited for, held for the life of the process. A second server started on the directory, by hand or by a unit started twice, stops at once with `another runnel server is running on this data directory` and status 1, and has changed nothing: not the database, and not `admin.token`, which the first server's subcommands go on using. The lock is the system's, on the open file, and nothing is written into the file. So the system lets it go when the server ends, however it ends, and a file left behind by a server that was killed locks nothing [run with the built binary in a development sandbox, 5 December 2026: a second server on the first one's address, and on an address of its own; two started at the same moment, eight rounds, of which one served each time; a start after SIGKILL]. The file is left in place: deleting it while the server runs would let a second one start. On a file system that cannot lock, the server says so in its log and starts without one: untested, and so is a directory that two machines reach over a network. The subcommands take no lock: they talk to the running server (section 6).
+
+Putting the directory back from a copy of it, or the database from one of `backup/`, needs no step here beyond stopping the server first: the server sees at its next start that its change sequence went back, and has every app fetch its copy of the library again (`03-data-model.md`, sections 4 and 7).
 
 The server's instance id, its settings and the setup code are rows in the database (`03-data-model.md`, section 4), not files here.
 

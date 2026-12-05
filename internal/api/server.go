@@ -10,6 +10,7 @@ type serverBody struct {
 	Name       string        `json:"name"`
 	Version    string        `json:"version"`
 	InstanceID string        `json:"instance_id"`
+	Epoch      string        `json:"epoch"`
 	SetupDone  bool          `json:"setup_done"`
 	API        apiBody       `json:"api"`
 	Transcode  transcodeBody `json:"transcode"`
@@ -40,6 +41,7 @@ var features = []string{
 	"progress_seq",    // seq orders a session's progress reports; a stop's stats replace the start's in play_log (D64)
 	"extracts",        // GET /files/{id}/attachments/{idx} and /subs/{idx}.ass with files[].fingerprint; a warm-up never carries fonts
 	"in_transcode",    // files[].subtitles[].in_transcode; a transcode maps subtitles by codec, is upright and progressive, and counts from the file's start
+	"epoch",           // the feed takes and returns an epoch, with the instance id, and carries a copy on over a clean restart; GET /server and the ETags carry it
 }
 
 // revision is api.revision: it rises by one with each name in features, so
@@ -71,6 +73,7 @@ func (s *Server) handleServer(w http.ResponseWriter, r *http.Request) {
 		Name:       name,
 		Version:    s.info.Version,
 		InstanceID: s.info.InstanceID,
+		Epoch:      s.info.Epoch,
 		SetupDone:  done,
 		API: apiBody{
 			Version:   1,

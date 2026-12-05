@@ -42,8 +42,10 @@ func (b *syncBuffer) String() string {
 
 type testServer struct {
 	*Server
-	db  *db.DB
-	log *syncBuffer
+	db     *db.DB
+	path   string // the database's file
+	log    *syncBuffer
+	logger *slog.Logger
 
 	clockMu        sync.Mutex
 	clock          time.Time
@@ -64,9 +66,15 @@ func (ts *testServer) advance(d time.Duration) {
 	ts.clockMu.Unlock()
 }
 
+// testEpoch is the change feed's epoch of a test server. The server's
+// start-up check, which makes a real one, is tested where it is
+// (internal/db, cmd/runnel).
+const testEpoch = "5eed5eed5eed5eed"
+
 func newTestServer(t *testing.T) *testServer {
 	t.Helper()
-	d, err := db.Open(context.Background(), filepath.Join(t.TempDir(), "runnel.db"))
+	path := filepath.Join(t.TempDir(), "runnel.db")
+	d, err := db.Open(context.Background(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,14 +85,70 @@ func newTestServer(t *testing.T) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts := &testServer{db: d, log: logs, clock: time.Unix(1_800_000_000, 0)}
+	ts := &testServer{db: d, path: path, log: logs, logger: logger, clock: time.Unix(1_800_000_000, 0)}
 	ts.adminToken, ts.adminTokenHash = auth.NewToken()
 	ts.Server = New(d, logger, Config{
-		Info:           Info{Name: "Test", Version: "0.0.0-test", InstanceID: id},
+		Info:           Info{Name: "Test", Version: "0.0.0-test", InstanceID: id, Epoch: testEpoch},
 		AdminTokenHash: ts.adminTokenHash,
 		Now:            ts.now,
 	})
 	return ts
+}
+
+// startAgain replaces the server with one started on the same database in
+// another epoch, one that carries on from none, as a start that cannot
+// vouch for the sequence makes it (D60). The instance id, the people and
+// their tokens are the database's, and stay.
+func (ts *testServer) startAgain(epoch string) { ts.startFrom(epoch, nil) }
+
+// startFrom replaces the server with one started on the same database in
+// another epoch, which carries on from the epochs given, each up to the
+// sequence value its clean stop left (D73).
+func (ts *testServer) startFrom(epoch string, carriesOn map[string]int64) {
+	info := ts.info
+	info.Epoch, info.CarriesOn = epoch, carriesOn
+	ts.Server = New(ts.db, ts.logger, Config{Info: info, AdminTokenHash: ts.adminTokenHash, Now: ts.now})
+}
+
+// start runs the start-up check of the change feed's epoch on the test
+// server's database, as runnel serve does after it opens it, and replaces
+// the server with one of the epoch the check made, of the epochs that one
+// carries on from, and of the instance id the database holds.
+func (ts *testServer) start(t *testing.T) db.Epoch {
+	t.Helper()
+	ctx := context.Background()
+	e, err := ts.db.StartEpoch(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id, err := ts.db.InstanceID(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info := ts.info
+	info.InstanceID, info.Epoch, info.CarriesOn = id, e.ID, e.CarriesOn()
+	ts.Server = New(ts.db, ts.logger, Config{Info: info, AdminTokenHash: ts.adminTokenHash, Now: ts.now})
+	return e
+}
+
+// restart stops the server cleanly, as far as its database goes: the
+// database is closed. Then stopped, if not nil, does what an admin does
+// with the server stopped, and the server starts again on what is there.
+func (ts *testServer) restart(t *testing.T, stopped func()) db.Epoch {
+	t.Helper()
+	if err := ts.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if stopped != nil {
+		stopped()
+	}
+	d, err := db.Open(context.Background(), ts.path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	ts.db = d
+	return ts.start(t)
 }
 
 // do sends one request to the handler and decodes a JSON answer into out,
@@ -129,6 +193,7 @@ func TestServerInfo(t *testing.T) {
 		"name":        "Test",
 		"version":     "0.0.0-test",
 		"instance_id": ts.info.InstanceID,
+		"epoch":       testEpoch,
 		"setup_done":  false,
 		"api": map[string]any{"version": 1.0, "revision": float64(len(features)), "features": names, "min_client": map[string]any{
 			"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}},

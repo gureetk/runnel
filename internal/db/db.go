@@ -41,6 +41,11 @@ type DB struct {
 	// before the migrations it applied, or "" when none was made.
 	Backup string
 	path   string
+
+	// epoch is set by StartEpoch, for the server: the change feed's epoch
+	// of this run, whose clean stop Close records. Read and written only
+	// while holding lock.
+	epoch string
 }
 
 // ErrClosed is returned by a write after Close.
@@ -93,6 +98,12 @@ func Open(ctx context.Context, path string) (*DB, error) {
 // Close waits for a write in progress to finish, then closes every
 // connection. A write after Close returns ErrClosed. Closing twice is
 // harmless.
+//
+// For a server, one that called StartEpoch, this is the clean stop: its
+// last write records where the sequence stands, and the next start's epoch
+// carries on from this one. If that write fails, or is lost with the power
+// before a checkpoint has put it in the database file, the database says
+// that a server was running, and the next start carries on from nothing.
 func (d *DB) Close() error {
 	d.lock <- struct{}{}
 	defer func() { <-d.lock }()
@@ -101,6 +112,10 @@ func (d *DB) Close() error {
 	}
 	d.closed = true
 	var errs []error
+	if d.epoch != "" {
+		// No write follows this one: closed is set, and the lock is held.
+		errs = append(errs, d.stopEpoch())
+	}
 	if d.r != nil {
 		errs = append(errs, d.r.Close())
 	}

@@ -21,13 +21,13 @@ Added the same day, after the research on browsers (D39, D40): playing in a brow
 |---|---|
 | Base | `http://<host>:8610/api/v1`. The port is a setting. TLS, if wanted, is a reverse proxy's job: a client is then given an `https://` address and appends `/api/v1` to it. Tokens travel in requests, so plain HTTP is for a trusted network (D32). |
 | Format | JSON, UTF-8. Field names are `snake_case`. Unknown fields must be ignored by clients. |
-| Identifiers | Integers, as stored. Stable for the life of one server database. |
+| Identifiers | Integers, as stored. Stable for the life of one server database, which a client knows by `instance_id` and by the epoch of its change sequence (3.1). What a client keeps by id, it keeps with both, and drops when the `instance_id` is another, or when the change feed tells its copy to start again (section 5). |
 | Time | Unix milliseconds. Durations and positions are milliseconds. Dates are `YYYY-MM-DD`. |
 | Authentication | `Authorization: Bearer <token>`. Media and image URLs also take `?t=<token>`, for players that cannot send headers; other calls do not. The server never logs a query string. A token is one person on one device. The subcommands use the server's local admin token instead (section 8). |
 | Errors | An HTTP status and a body `{"error":{"code":"…","message":"…"}}`. Codes are in section 9. A client that does not know a code reads the answer by its status (Values, below). |
 | Wrong tries | A call that takes a secret (a password, a setup code, a pairing code) answers `429` with code `too_many` and a `Retry-After` header after too many wrong tries. The limit is given with each call. |
 | Paging | `limit` and `cursor`. A response carries `next`, a cursor for the following page, or `null`. Cursors are opaque. |
-| Caching | `GET /home`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. Other JSON is sent with `Cache-Control: no-store`. Images are immutable and cache forever, and so are a file's fonts and subtitle tracks, under addresses that carry its fingerprint (7.9). |
+| Caching | `GET /home`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the epoch of its change sequence (3.1), the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. The epoch is in it because the sequence can come to the same value again for other content, after a copy of the database was put back or a stop that was not clean: a tag from before is then never answered `304` (D60). Every start of the server makes an epoch (D73), so no tag from before a start is answered `304`: a page kept across one is sent once in full. A tag is opaque: a client sends back what it was given and reads nothing from it. Other JSON is sent with `Cache-Control: no-store`. Images are immutable and cache forever, and so are a file's fonts and subtitle tracks, under addresses that carry its fingerprint (7.9). |
 | Compression | JSON is gzip-compressed when the request allows it. Media is never compressed. |
 | Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields, new values in a list that may grow (Values, below). Anything else is `/api/v2`. Every addition has one name in `api.features`, added in the change that builds it, and `api.revision` rises by one with each name, so a client can ask before it uses something newer, and can tell a server that is too old for it (3.1). A call described here that this server has not built answers `404` with the code `no_route`; `not_found` is for a thing that is not there (section 9). |
 | Client | Every official client names itself and its version in `X-Runnel-Client`, on every request it can put a header on: `<app>/<version> (<platform>)`, such as `runnel-androidtv/1.0.0 (android-tv)`. `<app>/<version>` is what the client sends as `device.client` when it signs in (3.2). The version is `MAJOR.MINOR.PATCH`, with a `v` before it allowed, as a release's tag has one, and what follows a `-` or a `+` is left out when versions are compared. `<platform>` is one lower-case word for what the app runs on, such as `web`, `android-tv`, `android`, `ios`, `linux`, `windows` or `macos`. It is for a log and a bug report, and nothing is decided by it. A call from an app below its `api.min_client` (3.1) is refused with `400`, the code `client_too_old`, and in the body the version it needs: `{"error": {…}, "min_client": {"runnel-androidtv": "1.2.0"}}`. The app tells the person that it must be updated. `GET /server` is never refused, since it is where a client reads what it needs. A request without the header, one whose header does not read this way, and a client that is not one of Runnel's are served as before: the API is private to nobody. A raised minimum stops every copy of that app until someone updates it, so it is not a way around "only grows". It is for what growing cannot do, such as a fix to what a token may do. |
@@ -314,11 +314,12 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "name": "Upstairs",
   "version": "v0.4.0",
   "instance_id": "b6c1f0a2-5d3e-4c8a-9a51-2e7f6d1c0b34",
+  "epoch": "9f2c41d07b3a6e55",
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 17,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode"],
+    "revision": 18,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -328,6 +329,10 @@ No authentication. What a client reads first, to check an address it found (3.6)
 - `product` is always `runnel`. It is how a client knows that what answered is a Runnel server.
 - `version` is a release's tag, such as `v0.4.0` or `v0.4.0-rc.1`, and `dev` for a build from source (`02-architecture.md`, section 12).
 - `name` is the server's name, which an admin sets (8.1). Until one is set it is the machine's host name. Clients show it where a server is chosen and on the server chip.
+- `instance_id` is the server's own: made at its first start and kept in its database, so a database made anew at the same address has another, and a copy of the database put back has the same.
+- `epoch` is the epoch of the server's change sequence (section 5; D60, D73): a short text, made at random, which a client compares and reads nothing from. It is 16 hexadecimal digits in this release; a client takes any text of up to 64 characters that needs no escaping in an address. Every start of the server makes a new one. An app's copy is of one epoch, and the server says whether a copy of an epoch before its own carries on: it does after a clean stop, and it does not after a stop that was not clean, or when the database is not where the last clean stop left it, as a copy put back is (`03-data-model.md`, sections 4 and 7). The sequence, and the ids, may then have gone back, and an id may name another thing than it did.
+- **A client's copy belongs to one `instance_id` and one person, and is of one `epoch`: the one that the last page of `/changes` it applied carried.** What it keeps by id (the copy of section 5, the details it fetched, and anything it has still to send that names an id) it keeps with the three. It drops all of it when the `instance_id` here is another, when another person signs in, and when a page of `/changes` says `reset` (section 5). Images stay: their key is made from where an image came from, never from an id (section 6).
+- **Another `epoch` here than the copy's is not a reason to drop the copy.** It says that the server has started since the copy last synced, and no more. Whether the copy carries on is the answer of `GET /changes` to the copy's own `epoch` and `since`. So a client that reads another `epoch` here syncs before it draws on what it keeps by id for anything it sends: it sends nothing that names an id of its copy until a page has carried the copy on, and drops what it had still to send if the page says `reset`. With the same `epoch` here, the server has not started since, and every id of the copy names what it named, but for a machine set back with its memory, which the epoch does not catch (section 5). When an app reads this call for that, and what is still open in it, is in `10-clients.md`, section 3 (#204).
 - `setup_done` is false while no person exists. The web interface then opens the first run (3.4).
 - `transcode` is what the server found it can encode when it last checked (see `05-playback.md`, section 8). A client asks only for what is listed. A server that can encode nothing answers `{"hw": "none", "video": [], "depth10": [], "slots": 0}`.
 - `api.features` lists only what this server has built, so a client can tell an older server from a newer one. Each addition to the API has one name, added in the change that builds it. The names so far:
@@ -348,6 +353,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `progress_seq`: `seq` in a progress report, its place in its session, by which a report older than one the server took changes nothing; and the `stats` of the report that ends a playback, which replace the first ones in the start-time log (7.6; D64).
   - `extracts`: a file's fonts and text subtitle tracks as files, `GET /files/{id}/attachments/{idx}` and `GET /files/{id}/subs/{idx}.ass`, under addresses that carry `files[].fingerprint`, and the code `extract_failed` (7.9, 2.2); a transcode's warm-up never carries fonts, and is claimed with `fonts=0` (7.5; D67).
   - `in_transcode`: `files[].subtitles[].in_transcode`, whether a transcode's stream carries a subtitle track (2.2). With it a transcode maps subtitles by codec, converting MP4's timed text and leaving out what Matroska cannot hold, is upright and progressive, and counts its times from the file's start (7.3).
+  - `epoch`: `epoch` here, the `epoch` parameter of `GET /changes` with `epoch` and `instance_id` in its answer, a copy carried on from an epoch before the server's, and the epoch in every `ETag` (1, 5). A server without this name never tells a copy to start again for a sequence that went back: a client that keeps a copy needs it.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
@@ -568,10 +574,12 @@ The person object of section 2.4. `404` for an id that does not exist.
 
 A client keeps the library in its own database, draws its screens from that, and asks the server what changed.
 
-Parameters: `since` (a sequence number, 0 for everything), `limit` (default 500, 1 to 2000). Anything else is `400`.
+Parameters: `since` (a sequence number, 0 for everything), `epoch` (the epoch the copy is of, which is the `epoch` of the last page it applied, given with every `since` above 0), `limit` (default 500, 1 to 2000). Anything else is `400`.
 
 ```json
 {
+  "instance_id": "b6c1f0a2-5d3e-4c8a-9a51-2e7f6d1c0b34",
+  "epoch": "9f2c41d07b3a6e55",
   "since": 1200,
   "upto": 1259,
   "latest": 1259,
@@ -588,13 +596,22 @@ Parameters: `since` (a sequence number, 0 for everything), `limit` (default 500,
 
 How a client uses it:
 
-1. Start with `since=0`. Apply what comes back: upsert `items`, `state`, `prefs`, `list` and `libraries`, remove `deleted`, and drop any library that is not in `library_ids`, with its items.
-2. Call again with `since` set to the `upto` it was given, until `upto` equals `latest`.
-3. Keep `latest`. Later, ask again from there: when the app opens, when a screen that shows the library opens, and after its own playback.
-4. If `reset` is true, the server no longer has the delete markers that far back, or `since` is ahead of its sequence, which means the copy came from another database. Drop the local copy and start from 0. A `reset` page holds nothing else but `latest` and `library_ids`. `since=0` is never reset.
+1. Start with `since=0`. Apply what comes back: upsert `items`, `state`, `prefs`, `list` and `libraries`, remove `deleted`, and drop any library that is not in `library_ids`, with its items. Keep the `instance_id` and the `epoch` of the page with the copy, in the same write as its rows: the copy belongs to that instance and to the person signed in, and is of that epoch.
+2. Call again with `since` set to the `upto` it was given and `epoch` to the one it was given, until `upto` equals `latest`.
+3. Keep `latest`. Later, ask again from there, with the copy's `epoch`: when the app opens, when a screen that shows the library opens, and after its own playback.
+4. If `reset` is true, the copy cannot carry on from its `since`. Drop the local copy, and with it everything else kept by id, and start from 0. **`reset` is the one thing in the feed that tells a client to do so.** There are three reasons, and a client does the same for each:
+   - the server does not vouch for the `epoch` it sent, or it sent none. A copy of the database was put back, the server's directory or its disks were set back, or the server was not stopped cleanly (3.1; `03-data-model.md`, section 4). The sequence may have gone back and passed `since` again, with other rows at the same values and some ids given to other items, so nothing but the epoch tells;
+   - `since` is ahead of the server's sequence;
+   - the server no longer has the delete markers that far back.
+
+   A `reset` page holds nothing else but `instance_id`, `epoch`, `latest` and `library_ids`. Its `epoch` is the server's, which the pages from 0 carry too. `since=0` is never reset, with any `epoch` or none.
+5. **A page that is not a `reset` may carry another `epoch` than the one sent.** The server has started since, every start makes a new epoch, and this one carries on from the copy's: the sequence went on unbroken, and every id names what it named. Apply the page as any other, and keep its `epoch` with the copy in place of the old one. That is all a clean restart of the server costs a copy. A client never drops its copy because an epoch is another: it sends the epoch it has, and the server answers.
+6. Drop the copy too, and start from 0, when a page's `instance_id` is not the copy's, when `GET /server` gives another `instance_id` than the copy's (3.1), and when another person signs in.
 
 Rules on the server side:
 
+- **The epoch is checked before the sequence.** A request with `since` above 0 is answered as the sequence says when its `epoch` is this server's, or is one that this server's carries on from and `since` is at or below the value that epoch's clean stop left (`03-data-model.md`, section 4). The server carries on from the epoch before its own, and from those that one carried on from, the newest 256, when the stop before this start was clean and the database is where that stop left it; otherwise from none. A request whose `epoch` is missing, is given twice, or is any other is answered with a `reset` page, wherever `since` stands. It is compared as text, and is never a `400`. Every page carries this server's epoch.
+- **What the epoch does not catch.** A machine set back to a snapshot that holds its memory runs the server that ran when the snapshot was taken, in the epoch it had, and no start is made. A copy that synced after the snapshot names the server's own epoch, and once the sequence has passed its `since` again it is answered as the sequence says, with no `reset`, and an `ETag` from after the snapshot can be answered `304`. No client can tell either. What an admin does after such a snapshot, which is to kill that server and not to stop it, is in `03-data-model.md`, sections 4 and 7. A snapshot of the disks alone, or of a machine that was shut down, is caught: the server starts on it.
 - Everything returned has a `seq` above `since` and at or below `upto`, but for the parents below. A page ends at a sequence boundary, so the rows of one sequence value are never split across two pages. One value is on at most 500 rows (`03-data-model.md`, section 5), so a page holds at most `limit` rows, or 500 when `limit` is lower, besides those parents. Rows that only another user sees do not count. A transaction that changes more than 500 rows, such as the first build of a large library, takes several values, and its changes can arrive over several pages.
 - A parent comes before its children, so a page applied on its own never leaves an episode without its season. In `items`, films, series and collections come first, then seasons, then episodes. A season or a series whose own `seq` is above `upto`, because a later change counted a new episode, comes with its episodes and seasons on the page, and again at its own value.
 - The page is read in one read transaction and written as it is read.
@@ -1261,6 +1278,10 @@ From D65. The server copies its whole database file into `backup/` in its data d
 **Setting up a new server.** A browser opens the server's address. `GET /server` says `"setup_done": false`, so the web interface shows the first run. `POST /setup` with the code from the server's log makes the first person and signs the browser in. Then `GET /admin/fs` and `POST /admin/libraries` add a library, `PATCH /admin/settings` stores the metadata key, `GET /admin/encoders` shows what can be encoded, and `GET /admin/libraries` shows the first scan's progress.
 
 **First start on a TV.** `GET /server` → `POST /auth/pair/start` → show the code → poll → token. Then `GET /changes?since=0` until `upto` equals `latest`, and draw Home from the local copy. `GET /home` gives Home's rows without waiting for the copy.
+
+**After the server was restarted.** The TV holds a copy at sequence 1259 of epoch `9f2c41d07b3a6e55`. The server is updated overnight: it stops cleanly at 1259 and starts in epoch `c07d19e4a2b85f31`, which carries on from the TV's. The TV opens and calls `GET /changes?since=1259&epoch=9f2c41d07b3a6e55`. The answer is an ordinary page, `"reset": false`, with what changed since and `"epoch": "c07d19e4a2b85f31"`. The TV applies it and keeps that epoch with its copy.
+
+**After a copy of the database was put back.** The TV holds a copy at sequence 1259 of epoch `9f2c41d07b3a6e55`. An admin stops the server, puts last night's copy of the database in place, and starts it: the sequence is at 1100 again, and by the evening at 1300, with other changes. The server's epoch is `41d07b3a6e559f2c`, and it carries on from none, since last night's copy was made while the server ran. The TV opens and calls `GET /changes?since=1259&epoch=9f2c41d07b3a6e55`. The answer is `"reset": true` with the server's epoch. The TV drops its copy, and what it had still to send, and calls `GET /changes?since=0`. Without the epoch it would have been sent the changes from 1260 to 1300 and kept the rest of a library that the server no longer has.
 
 **Letting a TV in from a phone.** The TV calls `pair/start`, shows the code and polls. On the phone, `GET /auth/pair/K7Q2M9` returns the TV's name and client. The person compares the code with the TV's screen and presses Approve: `POST /auth/pair/approve`. The TV's next poll returns its token.
 
