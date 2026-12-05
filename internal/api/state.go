@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"strconv"
@@ -655,16 +656,40 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// prefsBody is a track choice (docs/04-api.md, section 7.8).
+// prefsBody is a track choice (docs/04-api.md, section 7.8). Besides the
+// languages it holds what the chosen tracks looked like: the audio track's
+// title and channels and the subtitle track's title and forced flag, each
+// null when it was not recorded.
 type prefsBody struct {
-	AudioLang *string `json:"audio_lang"`
-	SubLang   *string `json:"sub_lang"`
-	SubMode   *string `json:"sub_mode"`
+	AudioLang     *string `json:"audio_lang"`
+	AudioTitle    *string `json:"audio_title"`
+	AudioChannels *int    `json:"audio_channels"`
+	SubLang       *string `json:"sub_lang"`
+	SubTitle      *string `json:"sub_title"`
+	SubForced     *bool   `json:"sub_forced"`
+	SubMode       *string `json:"sub_mode"`
 }
 
 func prefsJSON(p db.Prefs) prefsBody {
-	return prefsBody{AudioLang: strOrNil(p.AudioLang), SubLang: strOrNil(p.SubLang), SubMode: strOrNil(p.SubMode)}
+	var channels *int
+	if p.AudioChannels > 0 {
+		channels = &p.AudioChannels
+	}
+	var forced *bool
+	if p.SubForced.Valid {
+		forced = &p.SubForced.Bool
+	}
+	return prefsBody{AudioLang: strOrNil(p.AudioLang), AudioTitle: strOrNil(p.AudioTitle), AudioChannels: channels,
+		SubLang: strOrNil(p.SubLang), SubTitle: strOrNil(p.SubTitle), SubForced: forced, SubMode: strOrNil(p.SubMode)}
 }
+
+const (
+	// maxTitle is the longest title of a track that a choice keeps, in
+	// bytes of UTF-8 (docs/04-api.md, section 7.8).
+	maxTitle = 200
+	// maxChannels is the most channels a choice names.
+	maxChannels = 255
+)
 
 var subModes = map[string]bool{"off": true, "forced": true, "auto": true, "on": true}
 
@@ -693,6 +718,9 @@ func (s *Server) readPrefs(w http.ResponseWriter, r *http.Request) (db.Prefs, bo
 		return db.Prefs{}, false
 	}
 	p := db.Prefs{SubMode: *b.SubMode}
+	if b.SubForced != nil {
+		p.SubForced = sql.NullBool{Bool: *b.SubForced, Valid: true}
+	}
 	for _, l := range []struct {
 		in  *string
 		out *string
@@ -705,6 +733,26 @@ func (s *Server) readPrefs(w http.ResponseWriter, r *http.Request) (db.Prefs, bo
 			return db.Prefs{}, false
 		}
 		*l.out = *l.in
+	}
+	for _, t := range []struct {
+		in  *string
+		out *string
+	}{{b.AudioTitle, &p.AudioTitle}, {b.SubTitle, &p.SubTitle}} {
+		if t.in == nil {
+			continue
+		}
+		if *t.in == "" || len(*t.in) > maxTitle {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "a title is 1 to 200 bytes of text, or null")
+			return db.Prefs{}, false
+		}
+		*t.out = *t.in
+	}
+	if b.AudioChannels != nil {
+		if *b.AudioChannels < 1 || *b.AudioChannels > maxChannels {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "audio_channels is a whole number from 1 to 255, or null")
+			return db.Prefs{}, false
+		}
+		p.AudioChannels = *b.AudioChannels
 	}
 	return p, true
 }

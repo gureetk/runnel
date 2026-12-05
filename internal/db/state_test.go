@@ -4,6 +4,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"maps"
@@ -471,6 +472,142 @@ func TestPrefs(t *testing.T) {
 	}
 	if err := d.SetSeriesPrefs(ctx, 2, 10, Prefs{}); err != nil || seqNow(t, d) != reset {
 		t.Fatalf("a reset without a choice: %v", err)
+	}
+}
+
+// TestPrefsKeepTheTracksChosen: a choice holds the audio track's title and
+// channels and the subtitle track's title and forced flag, by which two
+// subtitle tracks of one language are told apart. A write replaces the
+// whole choice, a write that changes none of it takes no sequence value,
+// and a reset clears every one of them.
+func TestPrefsKeepTheTracksChosen(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	prefs := func(user, series int64) Prefs {
+		t.Helper()
+		p, err := d.PrefsFor(ctx, user, series)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	flag := func(b bool) sql.NullBool { return sql.NullBool{Bool: b, Valid: true} }
+
+	// A person's defaults keep them too, and apply to a film and to a series with no choice.
+	defaults := Prefs{AudioLang: "jpn", AudioTitle: "FLAC 2.0", AudioChannels: 2, SubLang: "eng", SubTitle: "Full", SubForced: flag(false), SubMode: "auto"}
+	if err := d.SetDefaultPrefs(ctx, 1, defaults); err != nil {
+		t.Fatal(err)
+	}
+	if prefs(1, 0) != defaults || prefs(1, 10) != defaults || prefs(2, 10) != (Prefs{SubMode: "auto"}) {
+		t.Fatalf("defaults: %+v %+v, another person's %+v", prefs(1, 0), prefs(1, 10), prefs(2, 10))
+	}
+	before := seqNow(t, d)
+	if err := d.SetDefaultPrefs(ctx, 1, defaults); err != nil || seqNow(t, d) != before {
+		t.Fatalf("the same defaults again: %v, seq %d after %d", err, seqNow(t, d), before)
+	}
+	// One more thing changed is a change; a flag that was not recorded and is false now is one too.
+	moved := defaults
+	moved.SubForced = sql.NullBool{}
+	if err := d.SetDefaultPrefs(ctx, 1, moved); err != nil || seqNow(t, d) != before+1 || prefs(1, 0) != moved {
+		t.Fatalf("a flag no longer recorded: %v, seq %d after %d, %+v", err, seqNow(t, d), before, prefs(1, 0))
+	}
+	moved.SubForced = flag(false)
+	if err := d.SetDefaultPrefs(ctx, 1, moved); err != nil || seqNow(t, d) != before+2 || prefs(1, 0) != defaults {
+		t.Fatalf("a flag recorded as false: %v, seq %d after %d", err, seqNow(t, d), before)
+	}
+	// A write of the languages alone replaces the choice: the titles go.
+	if err := d.SetDefaultPrefs(ctx, 1, Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "auto"}); err != nil ||
+		prefs(1, 0) != (Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "auto"}) {
+		t.Fatalf("languages alone: %v %+v", err, prefs(1, 0))
+	}
+
+	// A series' own choice: the second of two English subtitle tracks.
+	second := Prefs{AudioLang: "jpn", AudioTitle: "FLAC 2.0", AudioChannels: 2, SubLang: "eng", SubTitle: "Signs & Songs", SubForced: flag(false), SubMode: "on"}
+	if err := d.SetSeriesPrefs(ctx, 1, 10, second); err != nil {
+		t.Fatal(err)
+	}
+	stamped := seqNow(t, d)
+	if prefs(1, 10) != second || prefs(1, 0) == second || prefs(2, 10) != (Prefs{SubMode: "auto"}) {
+		t.Fatalf("a series' choice: %+v, defaults %+v, another person's %+v", prefs(1, 10), prefs(1, 0), prefs(2, 10))
+	}
+	if err := d.SetSeriesPrefs(ctx, 1, 10, second); err != nil || seqNow(t, d) != stamped {
+		t.Fatalf("the same choice again: %v, seq %d after %d", err, seqNow(t, d), stamped)
+	}
+	// Another title of the same language is a change: it is what tells two tracks apart.
+	first := second
+	first.SubTitle = "Full"
+	if err := d.SetSeriesPrefs(ctx, 1, 10, first); err != nil || prefs(1, 10) != first || seqNow(t, d) <= stamped {
+		t.Fatalf("another title: %v %+v, seq %d after %d", err, prefs(1, 10), seqNow(t, d), stamped)
+	}
+	forced := first
+	forced.SubForced = flag(true)
+	forcedSeq := seqNow(t, d)
+	if err := d.SetSeriesPrefs(ctx, 1, 10, forced); err != nil || prefs(1, 10) != forced || seqNow(t, d) <= forcedSeq {
+		t.Fatalf("another flag: %v %+v", err, prefs(1, 10))
+	}
+	def, series, err := d.AllPrefs(ctx, 1)
+	if err != nil || def != prefs(1, 0) || len(series) != 1 || series[0] != (SeriesPrefs{SeriesID: 10, Title: "Harbor Lantern", Prefs: forced}) {
+		t.Fatalf("all: %+v %+v %v", def, series, err)
+	}
+
+	// The feed carries the same, with the sequence value of the write.
+	c, err := d.Changes(ctx, 1, 0, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fed []ChangedPrefs
+	if err := c.Prefs(ctx, func(p ChangedPrefs) error { fed = append(fed, p); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	c.Close()
+	if len(fed) != 1 || fed[0].SeriesID != 10 || fed[0].Prefs != forced || fed[0].Seq != seqNow(t, d) {
+		t.Fatalf("the feed: %+v, want %+v at %d", fed, forced, seqNow(t, d))
+	}
+
+	// A reset clears every choice, the new four with the rest, and the series follows the defaults.
+	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}); err != nil {
+		t.Fatal(err)
+	}
+	var cleared int
+	if err := d.r.QueryRow(`SELECT count(*) FROM series_prefs WHERE user_id = 1 AND series_id = 10 AND audio_lang IS NULL AND audio_title IS NULL
+		AND audio_channels IS NULL AND sub_lang IS NULL AND sub_title IS NULL AND sub_forced IS NULL AND sub_mode IS NULL`).Scan(&cleared); err != nil || cleared != 1 {
+		t.Fatalf("a reset row: %d (%v)", cleared, err)
+	}
+	if prefs(1, 10) != prefs(1, 0) {
+		t.Fatalf("after a reset: %+v, defaults %+v", prefs(1, 10), prefs(1, 0))
+	}
+}
+
+// TestChoicesMadeBeforeTheTracksWereKept: migration 0013 leaves a choice
+// that was there as a choice of languages, with the four new columns null.
+func TestChoicesMadeBeforeTheTracksWereKept(t *testing.T) {
+	ctx := context.Background()
+	path := oldDatabase(t, SchemaVersion()-1)
+	// The database it makes holds a person who prefers Japanese audio, and a choice of
+	// that person's for series 20: Japanese audio, English subtitles, always.
+	d, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer d.Close()
+	if v, _ := d.schemaVersion(ctx); v != SchemaVersion() {
+		t.Fatalf("schema version %d", v)
+	}
+	own, err := d.PrefsFor(ctx, 1, 20)
+	if err != nil || own != (Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}) {
+		t.Fatalf("a series' choice from before: %+v (%v)", own, err)
+	}
+	defaults, err := d.PrefsFor(ctx, 1, 0)
+	if err != nil || defaults != (Prefs{AudioLang: "jpn", SubMode: "auto"}) {
+		t.Fatalf("defaults from before: %+v (%v)", defaults, err)
+	}
+	// A choice made now keeps the tracks.
+	chosen := Prefs{AudioLang: "jpn", AudioChannels: 6, SubLang: "eng", SubTitle: "Signs & Songs", SubMode: "on"}
+	if err := d.SetSeriesPrefs(ctx, 1, 20, chosen); err != nil {
+		t.Fatal(err)
+	}
+	if p, err := d.PrefsFor(ctx, 1, 20); err != nil || p != chosen {
+		t.Fatalf("a choice made after: %+v (%v)", p, err)
 	}
 }
 

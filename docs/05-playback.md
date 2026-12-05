@@ -29,7 +29,7 @@ Each rule comes from a measurement.
 8. Do not switch tracks inside a stream that cannot seek. mpv starts the new track where its buffer ends, which was 223 s away in the test.
 9. Keep the player's readahead on a piped stream to a few seconds. Unbounded, the encoder was 222 s ahead after 10 s of playback.
 10. Start a transcode when its item has focus, not when Play is pressed (section 6).
-11. Remember track choices per series on the server, so the next episode starts on the right tracks.
+11. Remember track choices per series on the server, by language and by what the chosen tracks looked like (their title, and the audio's channels and the subtitle's forced flag), so the next episode starts on the right tracks even where a file has two of one language (`04-api.md`, section 7.8; `10-clients.md`, section 3).
 12. Kill ffmpeg the moment the client disconnects, with SIGKILL or by closing its pipe. SIGTERM can hang: ffmpeg tries to flush into a pipe nobody reads.
 13. Background work that uses the CPU or the disks does not compete with the first seconds of a playback. Probes, sidecar builds and image scaling pause while a session starts. Matching and fetching from the metadata provider go on: at the rate the provider allows they cost a transcode's start about 20 ms in 200 in the sandbox, where probes let through cost it 115 ms (D72).
 

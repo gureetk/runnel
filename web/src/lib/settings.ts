@@ -3,6 +3,7 @@
 // devices as a person reads them, and languages and subtitles as choices.
 // Pure, so that it is tested without a browser.
 import { language } from './facts.ts'
+import type { Prefs } from './api.ts'
 
 // The pages in Settings, by the part of their address after /settings.
 export const settingsPages = ['account', 'languages', 'appearance', 'pair', 'about'] as const
@@ -117,6 +118,39 @@ export function subLine(mode: SubMode, audio: string | null): string {
     case 'on':
       return 'Always'
   }
+}
+
+// choiceOf is a choice as the server takes it: all seven fields, none
+// left out. A call replaces the whole choice (docs/04-api.md, section
+// 7.8), so Undo sends back what a reset took, the tracks' titles and
+// channels with it.
+export function choiceOf(p: Prefs): Prefs {
+  return {
+    audio_lang: p.audio_lang,
+    audio_title: p.audio_title ?? null,
+    audio_channels: p.audio_channels ?? null,
+    sub_lang: p.sub_lang,
+    sub_title: p.sub_title ?? null,
+    sub_forced: p.sub_forced ?? null,
+    sub_mode: p.sub_mode,
+  }
+}
+
+// withChange is a choice with one thing changed on a settings page. A
+// title, a channel count and a forced flag belong to the track chosen in
+// a language, so a language that is another drops what went with the
+// one before: a page that picks a language knows no track.
+export function withChange(p: Prefs, change: Partial<Prefs>): Prefs {
+  const out = { ...choiceOf(p), ...change }
+  if ('audio_lang' in change && change.audio_lang !== p.audio_lang) {
+    out.audio_title = null
+    out.audio_channels = null
+  }
+  if ('sub_lang' in change && change.sub_lang !== p.sub_lang) {
+    out.sub_title = null
+    out.sub_forced = null
+  }
+  return out
 }
 
 // seriesLine says a series' own choice: "Japanese audio · English
