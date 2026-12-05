@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -164,6 +165,8 @@ type Server struct {
 	touchMu sync.Mutex
 	touched map[int64]int64 // token id -> when its use was last written
 
+	idem idempotency // the answers of calls that took an Idempotency-Key
+
 	changesMu   sync.Mutex
 	changesRows int // rows /changes wrote since memory was last handed back
 
@@ -266,15 +269,14 @@ func (s *Server) routes() {
 	s.handle("GET "+Prefix+"/files/{id}/subs/{name}", s.media(s.handleSubtitle))
 	s.handle("POST "+Prefix+"/files/{id}/prepare", s.json(s.signedIn(s.handlePrepare)))
 	s.handle("POST "+Prefix+"/progress", s.json(s.signedIn(s.handleProgress)))
-	s.handle("PUT "+Prefix+"/items/{id}/played", s.json(s.signedIn(s.handlePlayed(true))))
-	s.handle("DELETE "+Prefix+"/items/{id}/played", s.json(s.signedIn(s.handlePlayed(false))))
-	s.handle("PUT "+Prefix+"/items/played", s.json(s.signedIn(s.handlePlayedMany(true))))
-	s.handle("DELETE "+Prefix+"/items/played", s.json(s.signedIn(s.handlePlayedMany(false))))
+	s.handle("PUT "+Prefix+"/items/{id}/played", s.json(s.signedIn(s.idempotent(s.handlePlayed(true)))))
+	s.handle("DELETE "+Prefix+"/items/{id}/played", s.json(s.signedIn(s.idempotent(s.handlePlayed(false)))))
+	s.handle("PUT "+Prefix+"/items/played", s.json(s.signedIn(s.idempotent(s.handlePlayedMany))))
 	s.handle("PUT "+Prefix+"/items/state", s.json(s.signedIn(s.handleRestore)))
 	s.handle("PUT "+Prefix+"/items/{id}/list", s.json(s.signedIn(s.handleListed(true))))
 	s.handle("DELETE "+Prefix+"/items/{id}/list", s.json(s.signedIn(s.handleListed(false))))
-	s.handle("PUT "+Prefix+"/series/{id}/prefs", s.json(s.signedIn(s.handleSeriesPrefs(false))))
-	s.handle("DELETE "+Prefix+"/series/{id}/prefs", s.json(s.signedIn(s.handleSeriesPrefs(true))))
+	s.handle("PUT "+Prefix+"/items/{id}/prefs", s.json(s.signedIn(s.handleSeriesPrefs(false))))
+	s.handle("DELETE "+Prefix+"/items/{id}/prefs", s.json(s.signedIn(s.handleSeriesPrefs(true))))
 	s.handle("GET "+Prefix+"/auth/me/prefs", s.json(s.signedIn(s.handleMyPrefs)))
 	s.handle("PUT "+Prefix+"/auth/me/prefs", s.json(s.signedIn(s.handleSetMyPrefs)))
 	s.handle("GET "+Prefix+"/img/{key}/{w}", http.HandlerFunc(s.handleImage))
@@ -363,6 +365,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	}
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(v)
+}
+
+// flag reads a boolean parameter of a query, written as JSON writes one:
+// true or false, and no other text (docs/04-api.md, section 1). present
+// says whether the query has it. ok is false for any other text, which a
+// caller answers with 400.
+func flag(q url.Values, name string) (value, present, ok bool) {
+	if !q.Has(name) {
+		return false, false, true
+	}
+	switch q.Get(name) {
+	case "true":
+		return true, true, true
+	case "false":
+		return false, true, true
+	}
+	return false, true, false
 }
 
 type errorBody struct {

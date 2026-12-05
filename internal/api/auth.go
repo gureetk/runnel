@@ -266,21 +266,45 @@ func remoteIP(r *http.Request) net.IP {
 	return net.ParseIP(host)
 }
 
-// decode reads a JSON body of at most 64 KiB into v, or answers 400 and
-// reports false.
+// How large a request's JSON body may be (docs/04-api.md, section 1). A
+// call that needs no token takes a few kilobytes, since anyone can send it.
+const (
+	bodyLimit      = 64 << 10  // every call that takes a body, but the two below
+	bodyLimitSmall = 4 << 10   // sign-in, the first run, and starting or polling a pairing
+	bodyLimitUndo  = 512 << 10 // putting back up to 2000 states
+)
+
+// decode reads a JSON body of at most bodyLimit bytes into v, or answers
+// 400, or 413 for a body that is larger, and reports false.
 func (s *Server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
-	return s.decodeUpTo(w, r, v, 64<<10)
+	return s.decodeUpTo(w, r, v, bodyLimit)
 }
 
 // decodeUpTo reads a JSON body of at most limit bytes into v, or answers
-// 400 and reports false.
+// 400, or 413 with the code too_large for a body that is larger, and
+// reports false. A body that says it is too large when it is announced is
+// refused without being read.
 func (s *Server) decodeUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	if r.ContentLength > limit {
+		s.tooLarge(w, r, limit)
+		return false
+	}
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	if err := json.NewDecoder(r.Body).Decode(v); err != nil {
+		var big *http.MaxBytesError
+		if errors.As(err, &big) {
+			s.tooLarge(w, r, limit)
+			return false
+		}
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "the body is not the JSON this call takes")
 		return false
 	}
 	return true
+}
+
+// tooLarge answers 413 for a body over limit bytes.
+func (s *Server) tooLarge(w http.ResponseWriter, r *http.Request, limit int64) {
+	s.fail(w, r, http.StatusRequestEntityTooLarge, "too_large", "the body is larger than "+strconv.FormatInt(limit, 10)+" bytes")
 }
 
 // tooMany answers 429 with the seconds to wait (docs/04-api.md, section 1).
@@ -324,7 +348,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req loginRequest
-	if !s.decode(w, r, &req) {
+	if !s.decodeUpTo(w, r, &req, bodyLimitSmall) {
 		return
 	}
 	if req.Name == "" || req.Password == "" || req.Device.ID == "" {

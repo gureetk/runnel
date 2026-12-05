@@ -45,10 +45,10 @@ func TestAnAddressTakesAMediaTokenOnly(t *testing.T) {
 	// The device asks for a media token, with its own token in the header.
 	var answer struct {
 		MediaToken string `json:"media_token"`
-		ExpiresIn  int    `json:"expires_in"`
+		ExpiresIn  int    `json:"expires_in_ms"`
 	}
 	if rec := b.call(t, "POST", "/api/v1/auth/media-token", b.token, "", nil, &answer); rec.Code != 200 ||
-		!strings.HasPrefix(answer.MediaToken, "rm_") || answer.ExpiresIn != 12*60*60 || rec.Header().Get("Cache-Control") != "no-store" {
+		!strings.HasPrefix(answer.MediaToken, "rm_") || answer.ExpiresIn != 12*60*60*1000 || rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("POST /auth/media-token: %d %+v %v", rec.Code, answer, rec.Header())
 	}
 	media := answer.MediaToken

@@ -428,7 +428,7 @@ func TestAWarmUpCarriesNoFonts(t *testing.T) {
 	if f.AttachmentsBytes != 30<<20 {
 		t.Fatalf("attachments_bytes %d", f.AttachmentsBytes)
 	}
-	a := b.prepareTranscode(t, b.token, f.ID, map[string]any{"mode": "transcode", "v": "h264", "fonts": 1})
+	a := b.prepareTranscode(t, b.token, f.ID, map[string]any{"mode": "transcode", "v": "h264", "fonts": true})
 	if a.status != 200 {
 		t.Fatalf("prepare: %+v", a)
 	}
@@ -450,14 +450,14 @@ func TestAWarmUpCarriesNoFonts(t *testing.T) {
 		t.Fatalf("running %d", tr.Running())
 	}
 
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(f.ID) + "/transcode.mkv?v=h264&fonts=0&ticket=" + a.ticket + "&t=" + b.mediaToken(t, b.token))
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(f.ID) + "/transcode.mkv?v=h264&fonts=false&ticket=" + a.ticket + "&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}
 	head := make([]byte, 1<<20)
 	_, err = io.ReadFull(resp.Body, head)
 	resp.Body.Close()
-	if resp.StatusCode != 200 || err != nil || resp.Header.Get("X-Runnel-Warmed") != "1" {
+	if resp.StatusCode != 200 || err != nil || resp.Header.Get("X-Runnel-Warmed") != "true" {
 		t.Fatalf("the claim: %d %v, warmed %q", resp.StatusCode, err, resp.Header.Get("X-Runnel-Warmed"))
 	}
 	_, ffprobe := tm.Tools(t)

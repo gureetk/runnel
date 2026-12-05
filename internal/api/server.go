@@ -52,6 +52,10 @@ var features = []string{
 	"card_play",       // play on a card that can be played: the file it starts with, its video's facts, and its versions
 	"sync_total",      // total on a page of GET /changes from 0: how many items the copy will hold
 	"library_formats", // formats in GET /libraries: the kinds of video each library holds
+	"card_season",     // season_id on an episode's card
+	"body_limit",      // a request's body has a limit, and a larger one is 413 too_large
+	"if_seq",          // seq in the answer of a mark, and if_seq in PUT /items/state: Undo leaves what changed since
+	"idempotency",     // the marking calls take an Idempotency-Key, and answer a retry with the first answer
 }
 
 // revision is api.revision: it rises by one with each name in features, so

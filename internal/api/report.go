@@ -54,7 +54,7 @@ func intOrNil(n int, ok bool) *int {
 // handleParseReport is GET /admin/parse-report: how every file's name
 // parsed, counted by class, with the files that need a look, and the files
 // ffprobe could not read. Parameters: library; class, a class or all; and
-// noted=1 for the noted files only: those outside none that have a note.
+// noted=true for the noted files only: those outside none that have a note.
 // Left out, the files listed are those in guess and none, and the noted.
 func (s *Server) handleParseReport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -91,17 +91,13 @@ func (s *Server) handleParseReport(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "class is explicit, anchored, dash, guess, none or all")
 		return
 	}
-	notedOnly := false
-	switch q.Get("noted") {
-	case "", "0":
-	case "1":
-		notedOnly = true
-		if q.Get("class") == "" {
-			listed = parse.Classes
-		}
-	default:
-		s.fail(w, r, http.StatusBadRequest, "bad_request", "noted is 1, for the files with a note only")
+	notedOnly, _, ok := flag(q, "noted")
+	switch {
+	case !ok:
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "noted is true or false")
 		return
+	case notedOnly && q.Get("class") == "":
+		listed = parse.Classes
 	}
 
 	rows, err := library.Report(r.Context(), s.db, libs)

@@ -48,7 +48,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		Password string     `json:"password"`
 		Device   deviceBody `json:"device"`
 	}
-	if !s.decode(w, r, &req) {
+	if !s.decodeUpTo(w, r, &req, bodyLimitSmall) {
 		return
 	}
 	done, err := s.db.SetupDone(r.Context())

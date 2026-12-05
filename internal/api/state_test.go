@@ -202,7 +202,7 @@ func TestPlayedAndUndo(t *testing.T) {
 	if s := b.state(t, b.token, eps[0].ID); s != (stateBody{}) {
 		t.Fatalf("after Undo %+v", s)
 	}
-	if code := b.call(t, "DELETE", "/api/v1/items/played", b.token, "", map[string]any{"ids": []int64{eps[2].ID}}, nil).Code; code != 204 {
+	if code := b.call(t, "PUT", "/api/v1/items/played", b.token, "", map[string]any{"ids": []int64{eps[2].ID}, "played": false}, nil).Code; code != 204 {
 		t.Fatalf("unmark many: %d", code)
 	}
 	if s := b.state(t, b.token, eps[2].ID); s.Played || s.PlayCount != 1 {
@@ -279,7 +279,7 @@ func TestTrackPrefs(t *testing.T) {
 	if p := prefsOf(film.ID); !same(p, ptr("jpn"), ptr("eng"), "on") {
 		t.Fatalf("a film follows the defaults: %+v", p)
 	}
-	if code := b.call(t, "PUT", "/api/v1/series/"+idStr(series.ID)+"/prefs", b.token, "", map[string]any{"audio_lang": "eng", "sub_lang": nil, "sub_mode": "off"}, nil).Code; code != 204 {
+	if code := b.call(t, "PUT", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", map[string]any{"audio_lang": "eng", "sub_lang": nil, "sub_mode": "off"}, nil).Code; code != 204 {
 		t.Fatalf("a series' choice: %d", code)
 	}
 	if p := prefsOf(ep.ID); !same(p, ptr("eng"), nil, "off") {
@@ -302,7 +302,7 @@ func TestTrackPrefs(t *testing.T) {
 	}
 
 	// A reset: the series follows the defaults again.
-	if code := b.call(t, "DELETE", "/api/v1/series/"+idStr(series.ID)+"/prefs", b.token, "", nil, nil).Code; code != 204 {
+	if code := b.call(t, "DELETE", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", nil, nil).Code; code != 204 {
 		t.Fatalf("reset: %d", code)
 	}
 	if p := prefsOf(ep.ID); !same(p, ptr("jpn"), ptr("eng"), "on") {
@@ -319,12 +319,12 @@ func TestTrackPrefs(t *testing.T) {
 		body           any
 		want           int
 	}{
-		{"PUT", "/api/v1/series/" + idStr(film.ID) + "/prefs", good, 404},
-		{"PUT", "/api/v1/series/99999/prefs", good, 404},
-		{"DELETE", "/api/v1/series/abc/prefs", nil, 404},
-		{"PUT", "/api/v1/series/" + idStr(series.ID) + "/prefs", map[string]any{"audio_lang": "eng"}, 400},
-		{"PUT", "/api/v1/series/" + idStr(series.ID) + "/prefs", map[string]any{"sub_mode": "sometimes"}, 400},
-		{"PUT", "/api/v1/series/" + idStr(series.ID) + "/prefs", map[string]any{"audio_lang": "e n", "sub_mode": "on"}, 400},
+		{"PUT", "/api/v1/items/" + idStr(film.ID) + "/prefs", good, 404},
+		{"PUT", "/api/v1/items/99999/prefs", good, 404},
+		{"DELETE", "/api/v1/items/abc/prefs", nil, 404},
+		{"PUT", "/api/v1/items/" + idStr(series.ID) + "/prefs", map[string]any{"audio_lang": "eng"}, 400},
+		{"PUT", "/api/v1/items/" + idStr(series.ID) + "/prefs", map[string]any{"sub_mode": "sometimes"}, 400},
+		{"PUT", "/api/v1/items/" + idStr(series.ID) + "/prefs", map[string]any{"audio_lang": "e n", "sub_mode": "on"}, 400},
 		{"PUT", "/api/v1/auth/me/prefs", map[string]any{"sub_lang": strings.Repeat("x", 17), "sub_mode": "on"}, 400},
 		{"PUT", "/api/v1/auth/me/prefs", map[string]any{"sub_mode": nil}, 400},
 	} {

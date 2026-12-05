@@ -375,9 +375,9 @@ func TestFirstSyncOfTwentyThousandItems(t *testing.T) {
 		}
 		b.call(t, "PUT", "/api/v1/items/played", b.token, "", map[string]any{"ids": []int64{c.ID}}, nil)
 	}
-	b.call(t, "PUT", "/api/v1/series/"+idStr(series.ID)+"/prefs", b.token, "", map[string]any{"audio_lang": "eng", "sub_mode": "on"}, nil)
-	b.call(t, "DELETE", "/api/v1/series/"+idStr(series.ID)+"/prefs", b.token, "", nil, nil)
-	b.call(t, "PUT", "/api/v1/series/"+idStr(other.ID)+"/prefs", b.token, "", map[string]any{"sub_mode": "off"}, nil)
+	b.call(t, "PUT", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", map[string]any{"audio_lang": "eng", "sub_mode": "on"}, nil)
+	b.call(t, "DELETE", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", nil, nil)
+	b.call(t, "PUT", "/api/v1/items/"+idStr(other.ID)+"/prefs", b.token, "", map[string]any{"sub_mode": "off"}, nil)
 
 	b.sync(t, b.token, 500, first)
 	fresh := newCopy()

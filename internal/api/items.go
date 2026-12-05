@@ -101,6 +101,7 @@ type cardBody struct {
 	CollectionID  *int64                  `json:"collection_id,omitempty"`
 	Credit        *creditBody             `json:"credit,omitempty"`
 	SeriesID      *int64                  `json:"series_id,omitempty"`
+	SeasonID      *int64                  `json:"season_id,omitempty"`
 	SeriesTitle   string                  `json:"series_title,omitempty"`
 	Season        *int                    `json:"season,omitempty"`
 	Episode       *episodeNumber          `json:"episode,omitempty"`
@@ -167,6 +168,9 @@ func cardJSON(c db.Card, p personal) cardBody {
 	switch c.Type {
 	case "episode":
 		b.SeriesID, b.SeriesTitle = &c.SeriesID, c.SeriesTitle
+		if c.ParentID != 0 {
+			b.SeasonID = &c.ParentID
+		}
 		b.Season, b.Episode = &c.Season, &episodeNumber{N: c.Episode, None: c.Unnumbered}
 		if order, ok := c.EpisodeOrder(); ok {
 			b.EpisodeOrder = &order

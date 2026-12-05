@@ -47,7 +47,7 @@ const (
 	// warmLife is how long a transcode's warm-up waits for the request
 	// that brings its ticket: as long as the ticket lasts
 	// (docs/04-api.md, section 7.5). A direct play's lasts prepareHold.
-	warmLife = ticketTTL * time.Second
+	warmLife = ticketTTL
 	// prepareEvery is how often one token may start a transcode's
 	// warm-up. A prepare that comes sooner is answered 429, and starts
 	// nothing (docs/04-api.md, section 7.5).
@@ -250,7 +250,7 @@ type prepareRequest struct {
 	Seek  string          `json:"seek"`
 	Audio json.RawMessage `json:"audio"`
 	Subs  string          `json:"subs"`
-	Fonts *int            `json:"fonts"`
+	Fonts *bool           `json:"fonts"`
 }
 
 // query is a transcode prepare's parameters as a transcode request has
@@ -266,7 +266,9 @@ func (p prepareRequest) query() (url.Values, string) {
 	q.Set("v", p.V)
 	set("depth", p.Depth)
 	set("max_h", p.MaxH)
-	set("fonts", p.Fonts)
+	if p.Fonts != nil {
+		q.Set("fonts", strconv.FormatBool(*p.Fonts))
+	}
 	if p.StartMS != nil {
 		q.Set("start_ms", strconv.FormatInt(*p.StartMS, 10))
 	}
@@ -290,9 +292,9 @@ func (p prepareRequest) query() (url.Values, string) {
 	return q, ""
 }
 
-// ticketTTL is how long a transcode's warm-up waits for its request, in
-// the answer's expires_in (docs/04-api.md, section 7.5).
-const ticketTTL = 30
+// ticketTTL is how long a transcode's warm-up waits for its request, as
+// the answer's expires_in_ms says it (docs/04-api.md, section 7.5).
+const ticketTTL = 30 * time.Second
 
 // newTicket is a warm-up's ticket: p_ and 48 random bits in hex.
 func newTicket() string {
@@ -360,7 +362,8 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	}
 	// A warm-up never carries the file's fonts, whatever the request says:
 	// a warmed start is for a client that has them (D67). So its ticket is
-	// claimed by a request with fonts=0, and one with fonts=1 starts fresh.
+	// claimed by a request with fonts=false, and one with fonts=true starts
+	// fresh.
 	t.Fonts = false
 	token := callerOf(r.Context()).tokenID
 	now := s.now().UnixMilli()
@@ -426,7 +429,7 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 		s.busy(w, r)
 	default:
 		go s.expire(token, wu, ctx, s.warmLife)
-		writeJSON(w, http.StatusOK, map[string]any{"ticket": wu.ticket, "expires_in": ticketTTL, "sidecar": map[string]bool{"ready": false}})
+		writeJSON(w, http.StatusOK, map[string]any{"ticket": wu.ticket, "expires_in_ms": ticketTTL.Milliseconds(), "sidecar": map[string]bool{"ready": false}})
 	}
 }
 

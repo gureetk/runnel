@@ -89,7 +89,7 @@ func TestParseReport(t *testing.T) {
 
 // TestParseReportNotes checks the net for a wrong number in a trusted class:
 // files that make one item and whose names do not tell them apart get a
-// note, are counted, and are listed by default and with noted=1.
+// note, are counted, and are listed by default and with noted=true.
 func TestParseReportNotes(t *testing.T) {
 	ts := newTestServer(t)
 	ctx := context.Background()
@@ -162,13 +162,13 @@ func TestParseReportNotes(t *testing.T) {
 		t.Errorf("%d files listed, want the 5 noted and the one in none: %+v", len(r.Files), r.Files)
 	}
 
-	// noted=1 lists the noted files of every class, and nothing else.
-	if rec := ts.call(t, "GET", "/api/v1/admin/parse-report?noted=1", ts.adminToken, local, nil, &r); rec.Code != 200 || len(r.Files) != 5 {
-		t.Fatalf("noted=1: %d %+v", rec.Code, r.Files)
+	// noted=true lists the noted files of every class, and nothing else.
+	if rec := ts.call(t, "GET", "/api/v1/admin/parse-report?noted=true", ts.adminToken, local, nil, &r); rec.Code != 200 || len(r.Files) != 5 {
+		t.Fatalf("noted=true: %d %+v", rec.Code, r.Files)
 	}
 	for _, f := range r.Files {
 		if f.Note == "" || f.Class == "none" {
-			t.Errorf("noted=1 lists %+v", f)
+			t.Errorf("noted=true lists %+v", f)
 		}
 	}
 	// A class alone lists that class only, notes or not.

@@ -194,7 +194,7 @@ func importJellyfin(ctx context.Context, c *adminClient, body map[string]any, st
 			fmt.Fprintf(stdout, "  %s\t%s\t%s\n", m.Type, m.Path, m.Reason)
 		}
 		if rep.MissingMore > 0 {
-			fmt.Fprintf(stdout, "  and %d more: GET /api/v1/admin/import/jellyfin?full=1 lists every one.\n", rep.MissingMore)
+			fmt.Fprintf(stdout, "  and %d more: GET /api/v1/admin/import/jellyfin?full=true lists every one.\n", rep.MissingMore)
 		}
 	}
 	return nil

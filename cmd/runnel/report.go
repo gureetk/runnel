@@ -79,7 +79,7 @@ func report(ctx context.Context, c *adminClient, library int64, class string, no
 		q.Set("class", class)
 	}
 	if noted {
-		q.Set("noted", "1")
+		q.Set("noted", "true")
 	}
 	var b reportBody
 	if err := c.do(ctx, "GET", "/admin/parse-report?"+q.Encode(), nil, &b); err != nil {

@@ -423,10 +423,11 @@ func TestNoWriterReachesAGoneItem(t *testing.T) {
 	before := count(t, d, `SELECT count(*) FROM user_state WHERE item_id > 77700`)
 
 	// Marking a series, a season and gone items themselves.
-	states, err := d.MarkPlayed(ctx, 3, append([]int64{10, 31}, goneIDs...), true, 90)
+	done, err := d.MarkPlayed(ctx, 3, append([]int64{10, 31}, goneIDs...), true, 90)
 	if err != nil {
 		t.Fatal(err)
 	}
+	states := done.Previous
 	noGone(t, "MarkPlayed", states)
 	var marked []int64
 	for _, s := range states {
@@ -436,7 +437,7 @@ func TestNoWriterReachesAGoneItem(t *testing.T) {
 	if !slices.Equal(marked, []int64{101, 103, 302}) {
 		t.Errorf("marking a series and a season wrote %v, want their episodes that are there", marked)
 	}
-	if err := d.RestoreStates(ctx, 3, []State{{ItemID: 777102, Played: true, PlayCount: 1}, {ItemID: 77760, PositionMS: 5000}}); err != nil {
+	if _, err := d.RestoreStates(ctx, 3, []State{{ItemID: 777102, Played: true, PlayCount: 1}, {ItemID: 77760, PositionMS: 5000}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, d, `SELECT count(*) FROM user_state WHERE item_id > 77700`); n != before {

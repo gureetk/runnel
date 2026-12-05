@@ -156,23 +156,25 @@ func TestUnplayedLeavesOutEpisodesWithoutANumber(t *testing.T) {
 	playedSeries := func(played string) []int64 {
 		t.Helper()
 		var page itemsPage
-		b.call(t, "GET", "/api/v1/items?library=2&played="+played, b.token, "", nil, &page)
+		if rec := b.call(t, "GET", "/api/v1/items?library=2&played="+played, b.token, "", nil, &page); rec.Code != 200 {
+			t.Fatalf("played=%s: %d %s", played, rec.Code, rec.Body.String())
+		}
 		return idsOf(page.Items)
 	}
 
 	if su, se, ssu, lib := counts(); su != 7 || se != 8 || ssu != 8 || lib != 1 {
 		t.Fatalf("nothing played: series %d unplayed, season 1 %d episodes and %d unplayed, library %d", su, se, ssu, lib)
 	}
-	if got := playedSeries("0"); !slices.Equal(got, []int64{series.ID}) || len(playedSeries("1")) != 0 {
-		t.Fatalf("nothing played: played=0 %v", got)
+	if got := playedSeries("false"); !slices.Equal(got, []int64{series.ID}) || len(playedSeries("true")) != 0 {
+		t.Fatalf("nothing played: played=false %v", got)
 	}
 	b.play(t, e[101], e[102], e[103], e[104], e[105], e[106], e[107])
 	if su, se, ssu, lib := counts(); su != 0 || se != 8 || ssu != 1 || lib != 0 {
 		t.Fatalf("every numbered episode played: series %d unplayed, season 1 %d episodes and %d unplayed, library %d; want the series and the library at 0, the season with its one",
 			su, se, ssu, lib)
 	}
-	if got := playedSeries("1"); !slices.Equal(got, []int64{series.ID}) || len(playedSeries("0")) != 0 {
-		t.Fatalf("every numbered episode played: played=1 %v", got)
+	if got := playedSeries("true"); !slices.Equal(got, []int64{series.ID}) || len(playedSeries("false")) != 0 {
+		t.Fatalf("every numbered episode played: played=true %v", got)
 	}
 	if h := b.homeRows(t); len(h.NextUp) != 0 || len(h.Continue) != 0 {
 		t.Fatalf("Home with nothing left to play: %v %v", idsOf(h.Continue), idsOf(h.NextUp))

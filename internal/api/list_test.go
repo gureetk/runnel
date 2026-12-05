@@ -15,7 +15,7 @@ func TestMyList(t *testing.T) {
 	list := func(query string) itemsPage {
 		t.Helper()
 		var page itemsPage
-		if rec := b.call(t, "GET", "/api/v1/items?list=1"+query, b.token, "", nil, &page); rec.Code != 200 {
+		if rec := b.call(t, "GET", "/api/v1/items?list=true"+query, b.token, "", nil, &page); rec.Code != 200 {
 			t.Fatalf("list%s: %d", query, rec.Code)
 		}
 		return page
@@ -85,7 +85,7 @@ func TestMyList(t *testing.T) {
 	var bo loginAnswer
 	b.call(t, "POST", "/api/v1/auth/login", "", "", login("bo", "battery staple", "d2"), &bo)
 	var theirs itemsPage
-	b.call(t, "GET", "/api/v1/items?list=1", bo.Token, "", nil, &theirs)
+	b.call(t, "GET", "/api/v1/items?list=true", bo.Token, "", nil, &theirs)
 	if len(theirs.Items) != 0 {
 		t.Fatalf("another user's list %+v", theirs)
 	}
@@ -99,10 +99,10 @@ func TestMyList(t *testing.T) {
 		{"PUT", "/api/v1/items/99999/list", 404},
 		{"DELETE", "/api/v1/items/abc/list", 404},
 		{"GET", "/api/v1/items?list=2", 400},
-		{"GET", "/api/v1/items?list=1&library=1", 400},
-		{"GET", "/api/v1/items?list=1&type=episode", 400},
-		{"GET", "/api/v1/items?list=1&sort=views", 400},
-		{"GET", "/api/v1/items?list=1&cursor=junk", 400},
+		{"GET", "/api/v1/items?list=true&library=1", 400},
+		{"GET", "/api/v1/items?list=true&type=episode", 400},
+		{"GET", "/api/v1/items?list=true&sort=views", 400},
+		{"GET", "/api/v1/items?list=true&cursor=junk", 400},
 		{"GET", "/api/v1/items?library=1&sort=listed", 400},
 	} {
 		var e apiError

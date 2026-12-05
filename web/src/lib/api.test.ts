@@ -70,3 +70,43 @@ test('the calls that carry a scope or the switch send them, with the token in th
     { url: '/api/v1/auth/me/password', auth: 'Bearer rn_x', body: { current: 'old horse', new: 'a new long horse', sign_out_others: false } },
   ])
 })
+
+test('the calls go to the names of the API: prefs under the item, many marked by a PUT, a boolean written as JSON writes it', async () => {
+  const seen: { method: string; url: string; body: unknown }[] = []
+  const real = globalThis.fetch
+  globalThis.fetch = (async (url: string, init: { method: string; body?: string }) => {
+    seen.push({ method: init.method, url, body: init.body === undefined ? undefined : JSON.parse(init.body) })
+    return new Response(JSON.stringify({ previous: [], seq: 12 }), { status: 200 })
+  }) as unknown as typeof fetch
+  const prefs = { audio_lang: 'jpn', audio_title: null, audio_channels: null, sub_lang: null, sub_title: null, sub_forced: null, sub_mode: 'off' as const }
+  try {
+    await api.setSeriesPrefs('rn_x', 377, prefs)
+    await api.resetSeriesPrefs('rn_x', 377)
+    await api.playedMany('rn_x', [4811, 4812], true)
+    await api.playedMany('rn_x', [4811], false)
+    await api.played('rn_x', 4812, false)
+    await api.restore('rn_x', [], 12)
+    await api.previewMatch('rn_x', 377, { provider: 'tmdb', value: '1' })
+    await api.importReport('rn_x', true)
+    await api.importReport('rn_x', false)
+    await api.parseReport('rn_x', 1, { noted: true })
+    await api.items('rn_x', { list: true, type: 'movie' })
+    await api.items('rn_x', { library: 1, played: false })
+  } finally {
+    globalThis.fetch = real
+  }
+  assert.deepEqual(seen, [
+    { method: 'PUT', url: '/api/v1/items/377/prefs', body: prefs },
+    { method: 'DELETE', url: '/api/v1/items/377/prefs', body: undefined },
+    { method: 'PUT', url: '/api/v1/items/played?return=previous', body: { ids: [4811, 4812], played: true } },
+    { method: 'PUT', url: '/api/v1/items/played?return=previous', body: { ids: [4811], played: false } },
+    { method: 'DELETE', url: '/api/v1/items/4812/played?return=previous', body: undefined },
+    { method: 'PUT', url: '/api/v1/items/state', body: { if_seq: 12, states: [] } },
+    { method: 'PUT', url: '/api/v1/admin/items/377/match?dry_run=true', body: { provider: 'tmdb', value: '1' } },
+    { method: 'GET', url: '/api/v1/admin/import/jellyfin?full=true', body: undefined },
+    { method: 'GET', url: '/api/v1/admin/import/jellyfin', body: undefined },
+    { method: 'GET', url: '/api/v1/admin/parse-report?library=1&noted=true', body: undefined },
+    { method: 'GET', url: '/api/v1/items?list=true&type=movie', body: undefined },
+    { method: 'GET', url: '/api/v1/items?library=1&played=false', body: undefined },
+  ])
+})

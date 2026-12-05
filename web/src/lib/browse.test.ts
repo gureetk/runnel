@@ -18,7 +18,7 @@ test('a type is only for a mixed library, and an unknown sort is the default', (
 
 test('what GET /items is asked', () => {
   const q = query(3, read(new URLSearchParams('unwatched=1&sort=date'), 'shows'))
-  assert.deepEqual(q, { library: 3, type: undefined, played: 0, genre: undefined, sort: 'date', order: 'desc' })
+  assert.deepEqual(q, { library: 3, type: undefined, played: false, genre: undefined, sort: 'date', order: 'desc' })
 })
 
 test('the sort chip names the sort', () => {
@@ -33,7 +33,7 @@ test('My list in the address', () => {
   assert.deepEqual(readList(new URLSearchParams('type=season&sort=x')), { type: '', sort: 'listed' })
   assert.equal(writeList({ type: '', sort: 'listed' }), '')
   assert.equal(writeList({ type: 'video', sort: 'title' }), '?type=video&sort=title')
-  assert.deepEqual(listQuery({ type: '', sort: 'listed' }), { list: 1, type: undefined, sort: 'listed', order: 'desc' })
+  assert.deepEqual(listQuery({ type: '', sort: 'listed' }), { list: true, type: undefined, sort: 'listed', order: 'desc' })
 })
 
 test('a home-videos library by folder', () => {
@@ -41,7 +41,7 @@ test('a home-videos library by folder', () => {
   assert.deepEqual(readVideos(new URLSearchParams('')), { folder: '', unwatched: false, sort: 'date' })
   assert.equal(writeVideos({ folder: '2019/Summer', unwatched: false, sort: 'date' }), '?folder=2019/Summer')
   assert.equal(writeVideos({ folder: '', unwatched: true, sort: 'title' }), '?unwatched=1&sort=title')
-  assert.deepEqual(videosQuery(4, { folder: '', unwatched: true, sort: 'date' }), { library: 4, folder: '/', played: 0, sort: 'date', order: 'desc' })
+  assert.deepEqual(videosQuery(4, { folder: '', unwatched: true, sort: 'date' }), { library: 4, folder: '/', played: false, sort: 'date', order: 'desc' })
   assert.deepEqual(videosQuery(4, { folder: '2019/Summer', unwatched: false, sort: 'title' }), { library: 4, folder: '2019/Summer', played: undefined, sort: 'title', order: 'asc' })
   assert.deepEqual(crumbs('2019/Summer'), [
     { name: '2019', path: '2019' },

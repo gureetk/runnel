@@ -13,8 +13,8 @@ import (
 type pairStart struct {
 	Code      string `json:"code"`
 	Secret    string `json:"secret"`
-	ExpiresIn int    `json:"expires_in"`
-	PollEvery int    `json:"poll_every"`
+	ExpiresIn int    `json:"expires_in_ms"`
+	PollEvery int    `json:"poll_every_ms"`
 }
 
 // signIn adds a user with a password and signs them in on a device.
@@ -42,7 +42,7 @@ func TestPairing(t *testing.T) {
 	bo := ts.signIn(t, "bo", false, "laptop")
 
 	p, code := ts.startPairing(t, "192.0.2.7:4000", "tv-1")
-	if code != 200 || len(p.Code) != 6 || !strings.HasPrefix(p.Secret, "s_") || p.ExpiresIn != 600 || p.PollEvery != 2 {
+	if code != 200 || len(p.Code) != 6 || !strings.HasPrefix(p.Secret, "s_") || p.ExpiresIn != 600_000 || p.PollEvery != 2000 {
 		t.Fatalf("start: %d %+v", code, p)
 	}
 	poll := func(secret string) int {
@@ -57,11 +57,11 @@ func TestPairing(t *testing.T) {
 	var look struct {
 		Code   string            `json:"code"`
 		Device map[string]string `json:"device"`
-		Expire int               `json:"expires_in"`
+		Expire int               `json:"expires_in_ms"`
 	}
 	typed := strings.ToLower(p.Code[:3] + "-" + p.Code[3:])
 	if rec := ts.call(t, "GET", "/api/v1/auth/pair/"+typed, bo, "", nil, &look); rec.Code != 200 || look.Code != p.Code ||
-		look.Device["name"] != "Bedroom TV" || look.Device["client"] != "runnel-androidtv/1.0.0" || look.Expire != 600 {
+		look.Device["name"] != "Bedroom TV" || look.Device["client"] != "runnel-androidtv/1.0.0" || look.Expire != 600_000 {
 		t.Fatalf("lookup: %d %+v", rec.Code, look)
 	}
 	// Only an admin signs a device in as someone else.
@@ -113,12 +113,16 @@ func TestPairing(t *testing.T) {
 	r, _ := ts.startPairing(t, "192.0.2.9:4000", "tv-3")
 	var list struct {
 		Pairings []struct {
-			Code   string            `json:"code"`
-			Device map[string]string `json:"device"`
+			Code        string            `json:"code"`
+			Device      map[string]string `json:"device"`
+			ExpiresInMS int64             `json:"expires_in_ms"`
 		} `json:"pairings"`
 	}
 	if rec := ts.call(t, "GET", "/api/v1/admin/pairings", ada, "", nil, &list); rec.Code != 200 || len(list.Pairings) != 1 || list.Pairings[0].Code != r.Code {
 		t.Fatalf("waiting: %d %+v", rec.Code, list)
+	}
+	if ms := list.Pairings[0].ExpiresInMS; ms <= 0 || ms > 600_000 {
+		t.Fatalf("a waiting pairing runs out in %d ms, want milliseconds up to ten minutes", ms)
 	}
 	if rec := ts.call(t, "GET", "/api/v1/admin/pairings", bo, "", nil, nil); rec.Code != 403 {
 		t.Fatalf("not an admin: %d", rec.Code)

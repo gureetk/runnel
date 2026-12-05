@@ -203,10 +203,11 @@ func TestMarkPlayedAndRestore(t *testing.T) {
 	exec(t, d, `UPDATE user_state SET play_count = 3 WHERE item_id = 102`)
 
 	// A series reaches every episode, the specials too, in order.
-	prev, err := d.MarkPlayed(ctx, 1, []int64{10}, true, 100)
+	marked, err := d.MarkPlayed(ctx, 1, []int64{10}, true, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
+	prev := marked.Previous
 	var ids []int64
 	for _, p := range prev {
 		ids = append(ids, p.ItemID)
@@ -226,12 +227,12 @@ func TestMarkPlayedAndRestore(t *testing.T) {
 
 	// Marking again changes nothing and takes no sequence value.
 	before := seqNow(t, d)
-	if again, err := d.MarkPlayed(ctx, 1, []int64{11, 101, 999}, true, 200); err != nil || len(again) != 0 || seqNow(t, d) != before {
+	if again, err := d.MarkPlayed(ctx, 1, []int64{11, 101, 999}, true, 200); err != nil || len(again.Previous) != 0 || seqNow(t, d) != before {
 		t.Fatalf("again: %v %v, seq %d after %d", again, err, seqNow(t, d), before)
 	}
 
 	// Undo puts back what was there, a never-started item as one.
-	if err := d.RestoreStates(ctx, 1, prev); err != nil {
+	if _, err := d.RestoreStates(ctx, 1, prev, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range prev {
@@ -241,13 +242,13 @@ func TestMarkPlayedAndRestore(t *testing.T) {
 	}
 	// Nothing differs now, so writing it again writes nothing.
 	before = seqNow(t, d)
-	if err := d.RestoreStates(ctx, 1, prev); err != nil || seqNow(t, d) != before {
+	if _, err := d.RestoreStates(ctx, 1, prev, nil); err != nil || seqNow(t, d) != before {
 		t.Fatalf("restoring the same: %v, seq %d after %d", err, seqNow(t, d), before)
 	}
-	if err := d.RestoreStates(ctx, 1, []State{{ItemID: 11}}); !errors.Is(err, ErrNoState) {
+	if _, err := d.RestoreStates(ctx, 1, []State{{ItemID: 11}}, nil); !errors.Is(err, ErrNoState) {
 		t.Fatalf("restoring a season: %v", err)
 	}
-	if err := d.RestoreStates(ctx, 1, []State{{ItemID: 999, Played: true}, {ItemID: 50, PlayCount: 1}, {ItemID: 50, PlayCount: 2}}); err != nil {
+	if _, err := d.RestoreStates(ctx, 1, []State{{ItemID: 999, Played: true}, {ItemID: 50, PlayCount: 1}, {ItemID: 50, PlayCount: 2}}, nil); err != nil {
 		t.Fatal(err)
 	}
 	if s := stateOf(t, d, 1, 50); s.PlayCount != 2 {
@@ -259,10 +260,11 @@ func TestMarkPlayedAndRestore(t *testing.T) {
 	if _, err := d.MarkPlayed(ctx, 1, []int64{12}, true, 300); err != nil {
 		t.Fatal(err)
 	}
-	prev, err = d.MarkPlayed(ctx, 1, []int64{12, 11}, false, 400)
+	marked, err = d.MarkPlayed(ctx, 1, []int64{12, 11}, false, 400)
 	if err != nil {
 		t.Fatal(err)
 	}
+	prev = marked.Previous
 	ids = nil
 	for _, p := range prev {
 		ids = append(ids, p.ItemID)
@@ -287,12 +289,12 @@ func TestMarkingManyStampsInBatches(t *testing.T) {
 	exec(t, d, `WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 1203)
 		INSERT INTO items (id, library_id, type, parent_id, series_id, season_number, episode_number, title, sort_title, added_at, updated_seq)
 		SELECT 10000 + i, 1, 'episode', 12, 10, 2, i + 1, 'Episode', 'episode', 1, 0 FROM k`)
-	prev, err := d.MarkPlayed(ctx, 1, []int64{12}, true, 100)
+	marked, err := d.MarkPlayed(ctx, 1, []int64{12}, true, 100)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(prev) != 1204 {
-		t.Fatalf("marked %d", len(prev))
+	if len(marked.Previous) != 1204 {
+		t.Fatalf("marked %d", len(marked.Previous))
 	}
 	perSeq := map[int64]int{}
 	rows, err := d.r.QueryContext(ctx, `SELECT updated_seq, count(*) FROM user_state GROUP BY updated_seq`)
@@ -313,6 +315,75 @@ func TestMarkingManyStampsInBatches(t *testing.T) {
 	slices.Sort(counts)
 	if !slices.Equal(counts, []int{204, StampBatch, StampBatch}) {
 		t.Fatalf("rows per sequence value: %v", perSeq)
+	}
+	// The value a mark gives back is the highest it stamped, whatever the
+	// number of values it took.
+	var highest int64
+	for seq := range perSeq {
+		highest = max(highest, seq)
+	}
+	if marked.Seq != highest || marked.Seq != seqNow(t, d) {
+		t.Fatalf("a mark of %d states answered seq %d, the highest stamped is %d, the sequence is at %d", len(marked.Previous), marked.Seq, highest, seqNow(t, d))
+	}
+}
+
+// TestRestoreStatesLeavesWhatChangedSince: with ifSeq, Undo skips an item
+// whose state was written after the mark, whoever wrote it, and returns its
+// id; without it every state is written (docs/04-api.md, section 7.7).
+func TestRestoreStatesLeavesWhatChangedSince(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	marked, err := d.MarkPlayed(ctx, 1, []int64{11}, true, 100)
+	if err != nil || len(marked.Previous) != 3 || marked.Seq == 0 {
+		t.Fatalf("mark: %+v %v", marked, err)
+	}
+	// Another device reports on the second episode, and a second person
+	// marks the third: that one is another person's state, not in the way.
+	if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: 102, FileID: 1102, PositionMS: 600_000, At: 150}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := d.MarkPlayed(ctx, 2, []int64{103}, true, 160); err != nil {
+		t.Fatal(err)
+	}
+	theirs := stateOf(t, d, 1, 102)
+
+	ifSeq := marked.Seq
+	skipped, err := d.RestoreStates(ctx, 1, marked.Previous, &ifSeq)
+	if err != nil || !slices.Equal(skipped, []int64{102}) {
+		t.Fatalf("skipped %v, %v", skipped, err)
+	}
+	if s := stateOf(t, d, 1, 102); s != theirs {
+		t.Errorf("the report's state: %+v, want %+v", s, theirs)
+	}
+	for _, id := range []int64{101, 103} {
+		if s := stateOf(t, d, 1, id); s != (State{ItemID: id}) {
+			t.Errorf("episode %d put back: %+v", id, s)
+		}
+	}
+
+	// A value below the mark skips all it wrote, and one at the sequence
+	// skips nothing.
+	if _, err := d.MarkPlayed(ctx, 1, []int64{101}, true, 200); err != nil {
+		t.Fatal(err)
+	}
+	zero := int64(0)
+	if skipped, err = d.RestoreStates(ctx, 1, []State{{ItemID: 101}}, &zero); err != nil || !slices.Equal(skipped, []int64{101}) || !stateOf(t, d, 1, 101).Played {
+		t.Errorf("if_seq 0: skipped %v %v", skipped, err)
+	}
+	now := seqNow(t, d)
+	if skipped, err = d.RestoreStates(ctx, 1, []State{{ItemID: 101}}, &now); err != nil || skipped != nil || stateOf(t, d, 1, 101).Played {
+		t.Errorf("if_seq at the sequence: skipped %v %v", skipped, err)
+	}
+
+	// Without ifSeq the report is overwritten, and a mark that changed
+	// nothing says where the sequence stands.
+	if skipped, err = d.RestoreStates(ctx, 1, marked.Previous, nil); err != nil || skipped != nil || stateOf(t, d, 1, 102).PositionMS != 0 {
+		t.Errorf("a blind restore: skipped %v %v, %+v", skipped, err, stateOf(t, d, 1, 102))
+	}
+	before := seqNow(t, d)
+	none, err := d.MarkPlayed(ctx, 1, []int64{101}, false, 300)
+	if err != nil || len(none.Previous) != 0 || none.Seq != before || seqNow(t, d) != before {
+		t.Errorf("a mark that changed nothing: %+v %v, the sequence was at %d", none, err, before)
 	}
 }
 

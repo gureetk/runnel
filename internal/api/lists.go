@@ -33,15 +33,14 @@ type listCursor struct {
 func (s *Server) listQuery(w http.ResponseWriter, r *http.Request) (db.ListQuery, bool) {
 	q := r.URL.Query()
 	lq := db.ListQuery{UserID: callerOf(r.Context()).user.ID, Genre: q.Get("genre"), Played: -1}
-	if q.Has("list") {
-		if q.Get("list") != "1" {
-			s.fail(w, r, http.StatusBadRequest, "bad_request", `list is "1"`)
-			return lq, false
-		}
-		if q.Has("library") {
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "library does not go with list")
-			return lq, false
-		}
+	switch on, _, ok := flag(q, "list"); {
+	case !ok:
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "list is true or false")
+		return lq, false
+	case on && q.Has("library"):
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "library does not go with list")
+		return lq, false
+	case on:
 		lq.Listed = true
 	}
 	if v := q.Get("collection"); v != "" || q.Has("collection") {
@@ -108,13 +107,14 @@ func (s *Server) listQuery(w http.ResponseWriter, r *http.Request) (db.ListQuery
 		f := strings.Trim(q.Get("folder"), "/")
 		lq.Folder = &f
 	}
-	switch v := q.Get("played"); v {
-	case "":
-	case "0", "1":
-		lq.Played = int(v[0] - '0')
-	default:
-		s.fail(w, r, http.StatusBadRequest, "bad_request", `played is "0" or "1"`)
+	switch played, present, ok := flag(q, "played"); {
+	case !ok:
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "played is true or false")
 		return lq, false
+	case present && played:
+		lq.Played = 1
+	case present:
+		lq.Played = 0
 	}
 	lq.Sort = q.Get("sort")
 	switch {

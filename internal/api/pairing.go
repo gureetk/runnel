@@ -17,7 +17,7 @@ import (
 // The limits of pairing (docs/04-api.md, section 3.3; P7).
 const (
 	pairFor          = 10 * time.Minute // how long a code waits
-	pollEvery        = 2                // seconds between polls, as the device is told
+	pollEvery        = 2 * time.Second  // between polls, as the device is told
 	maxOpenPairings  = 20               // pairings that wait at once
 	pairStartsMinute = 10               // pairings one address may start a minute
 	pairLookupMinute = 10               // codes one token may look up or approve a minute
@@ -40,7 +40,7 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) {
 	var req struct {
 		Device deviceBody `json:"device"`
 	}
-	if !s.decode(w, r, &req) {
+	if !s.decodeUpTo(w, r, &req, bodyLimitSmall) {
 		return
 	}
 	if req.Device.ID == "" || len(req.Device.ID) > 200 || len(req.Device.Name) > 100 || len(req.Device.Client) > 100 {
@@ -57,7 +57,7 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case err == nil:
 			writeJSON(w, http.StatusOK, map[string]any{"code": code, "secret": secret,
-				"expires_in": int(pairFor.Seconds()), "poll_every": pollEvery})
+				"expires_in_ms": pairFor.Milliseconds(), "poll_every_ms": pollEvery.Milliseconds()})
 			return
 		case errors.Is(err, db.ErrTooMany):
 			w.Header().Set("Retry-After", "60")
@@ -111,8 +111,8 @@ func (s *Server) handlePairLookup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"code": p.Code,
-		"device":     map[string]string{"name": p.Device.Name, "client": p.Device.Client},
-		"expires_in": max(0, (p.ExpiresAt-s.now().UnixMilli())/1000)})
+		"device":        map[string]string{"name": p.Device.Name, "client": p.Device.Client},
+		"expires_in_ms": max(0, p.ExpiresAt-s.now().UnixMilli())})
 }
 
 // handlePairApprove is POST /auth/pair/approve: signs the waiting device
@@ -191,7 +191,7 @@ func (s *Server) handlePairPoll(w http.ResponseWriter, r *http.Request) {
 		Code   string `json:"code"`
 		Secret string `json:"secret"`
 	}
-	if !s.decode(w, r, &req) {
+	if !s.decodeUpTo(w, r, &req, bodyLimitSmall) {
 		return
 	}
 	code, ok := auth.CleanPairingCode(req.Code)
@@ -226,7 +226,7 @@ func (s *Server) handleAdminPairings(w http.ResponseWriter, r *http.Request) {
 	out := []map[string]any{}
 	for _, p := range list {
 		out = append(out, map[string]any{"code": p.Code, "device": map[string]string{"name": p.Device.Name, "client": p.Device.Client},
-			"created_at": p.CreatedAt, "expires_in": max(0, (p.ExpiresAt-now)/1000)})
+			"created_at": p.CreatedAt, "expires_in_ms": max(0, p.ExpiresAt-now)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"pairings": out})
 }
