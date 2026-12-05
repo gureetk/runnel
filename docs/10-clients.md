@@ -58,7 +58,7 @@ These come from how the server is built. A design that fights them cannot be mad
    - says who is watching and where, as "Noor is watching on Bedroom TV", from `holders`; with none listed, that the server is busy converting another video;
    - offers to play the file as it is, without converting it, where the device can decode it in software, which a TV does not do by default (D37; `00-start-here.md`, section 6), and says that it may not play smoothly;
    - offers to try again, and never asks again by itself, in silence or in a loop: the slot is freed when the other stream ends, or once that player has been paused a minute and someone asks. A holder whose `stalled_ms` is near 60,000 is a paused player that the next try will take the slot from, and the app may say that it is paused;
-   - treats a `503 busy` to a `prepare` as nothing to show: a warm-up is a guess, and the person has not pressed Play.
+   - treats a `503 busy` to a `prepare` as nothing to show: a warm-up is a guess, and the person has not pressed Play. So is a `429` to a `prepare`, which a device gets when it asked for a transcode's warm-up less than 3 seconds before (`04-api.md`, section 7.5): the app does not ask again for that item, and Play works without a warm-up.
 
 ## 4. What the server gives a client
 

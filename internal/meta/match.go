@@ -44,9 +44,11 @@ func NewMatcher(d *db.DB, p Provider, key tmdb.KeySource, log *slog.Logger) *Mat
 }
 
 // Kind is the matcher's kind of background work: two at once, which share
-// the provider's two requests at once with the fetches.
+// the provider's two requests at once with the fetches. It waits on the
+// provider, so it goes on while a playback starts
+// (docs/06-library-and-metadata.md, section 9).
 func (m *Matcher) Kind() tasks.Kind {
-	return tasks.Kind{Name: "match", Limit: tmdb.Slots, Run: m.run}
+	return tasks.Kind{Name: "match", Limit: tmdb.Slots, Network: true, Run: m.run}
 }
 
 // Queue queues a search for every film and series of a library, or of

@@ -557,7 +557,7 @@ One queue in the `tasks` table, so work survives a restart.
 
 - A failed task is retried five times, after 1, 2, 4, 8 and 16 minutes, then left as failed for `GET /admin/tasks`. A probe of a file that ffprobe cannot read has not failed: it is done, and the file keeps the reason (section 3).
 - A run that the server's stop cut short is queued again at the next start, and is not counted. Neither is a run that could not work for a reason that is not the task's own, such as an ffprobe that cannot be run: its whole kind waits, and then tries again.
-- Everything here pauses while a playback session is starting (the playback gate, `02-architecture.md`, section 5).
+- Everything here but `match` and `fetch` takes no new task while a playback session is starting, and while someone browses a client that prepares the items it shows (the playback gate, `02-architecture.md`, section 5). `match` and `fetch` wait on the provider over the network, and go on (D72, with what they cost a playback's start). `GET /admin/tasks` says `paused_by` `playback` for the kinds that wait.
 - A provider that answers 429 pauses its queue for the time it asks.
 - A task carries the library it works for. Finished tasks stay until their kind and library have nothing queued or running, and are then deleted together. `GET /admin/tasks` counts progress from that: done out of all (`03-data-model.md`, section 4).
 - An admin can cancel what is queued or failed, and retry what failed. Cancelled work is found again by the next scan or refresh.
