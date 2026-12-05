@@ -45,6 +45,14 @@ type Probes struct {
 	unreadable atomic.Int64
 	noFFprobe  atomic.Bool // logged; cleared by the next probe that runs
 
+	// inflight holds the files being probed, each with a channel closed
+	// when its probe ends. A scan queues again the probe of a file that
+	// is being probed, as the scan at start does after the probe's
+	// version is raised; the second run waits for the first, and then
+	// finds nothing to do unless the file changed.
+	inflightMu sync.Mutex
+	inflight   map[int64]chan struct{}
+
 	// Probed, when set, is told of each file whose probe was saved: a home
 	// video's frame waits for its file's duration.
 	Probed func(ctx context.Context, fileID int64)
@@ -105,7 +113,12 @@ func (p *Probes) end() {
 // probed since the task was queued leaves nothing to do: the next scan
 // sees a change and queues it again.
 func (p *Probes) run(ctx context.Context, t db.Task) error {
-	target, err := p.db.ProbeTargetOf(ctx, db.FileOfKey(t.Key), probe.Version)
+	fileID := db.FileOfKey(t.Key)
+	if err := p.claim(ctx, fileID); err != nil {
+		return err
+	}
+	defer p.release(fileID)
+	target, err := p.db.ProbeTargetOf(ctx, fileID, probe.Version)
 	if errors.Is(err, db.ErrNotFound) {
 		return nil
 	}
@@ -154,4 +167,35 @@ func (p *Probes) run(ctx context.Context, t db.Task) error {
 	p.logStart(ctx)
 	p.probed.Add(1)
 	return nil
+}
+
+// claim marks a file as being probed, after any other run of its probe
+// has ended. It returns the context's error if that ends first.
+func (p *Probes) claim(ctx context.Context, fileID int64) error {
+	for {
+		p.inflightMu.Lock()
+		ch, busy := p.inflight[fileID]
+		if !busy {
+			if p.inflight == nil {
+				p.inflight = map[int64]chan struct{}{}
+			}
+			p.inflight[fileID] = make(chan struct{})
+			p.inflightMu.Unlock()
+			return nil
+		}
+		p.inflightMu.Unlock()
+		select {
+		case <-ch:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// release ends a file's probe, and lets a run that waits for it go on.
+func (p *Probes) release(fileID int64) {
+	p.inflightMu.Lock()
+	close(p.inflight[fileID])
+	delete(p.inflight, fileID)
+	p.inflightMu.Unlock()
 }

@@ -131,6 +131,7 @@ var frozen = map[string]string{
 	"0009_new_on_home.sql":   "4ac1625b94eb38aedfd54cad2d3530b84e2a32d158d122f3ecae6b1e0073c32e",
 	"0006_season_counts.sql": "a62fe5bad1fb22e48b156d2ba3253434afd037cd5a55627b56254e4c70b0c0bd",
 	"0010_gone.sql":          "8f03c1995b03dc2248283f75de7199b5bf18706e4159356e3030293dd35c48d8",
+	"0011_probe_facts.sql":   "14818bcaba1fe4c6aa5d266bdd60fb1c8fb57a0f6f4ca2e62fb3b86079192655",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {
@@ -157,7 +158,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 10 || SchemaVersion() != 10 {
+	if err != nil || v != 11 || SchemaVersion() != 11 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -177,7 +178,7 @@ func TestSchema(t *testing.T) {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "10", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "11", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)
@@ -550,6 +551,14 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 		// What 0010 makes outside items and libraries goes too.
 		if _, err := tx.tx.ExecContext(ctx, `DROP TABLE gone_files; DROP INDEX tombstones_item`); err != nil {
 			return err
+		}
+		// The columns the second version of the probe added go too.
+		for _, c := range []string{"files DROP COLUMN start_ms", "streams DROP COLUMN is_comment", "streams DROP COLUMN is_original",
+			"streams DROP COLUMN is_dub", "streams DROP COLUMN rotation", "streams DROP COLUMN field_order", "streams DROP COLUMN transfer",
+			"streams DROP COLUMN dv_profile", "streams DROP COLUMN dv_compat", "streams DROP COLUMN hdr10plus"} {
+			if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE `+c); err != nil {
+				return err
+			}
 		}
 		_, err := tx.tx.ExecContext(ctx, `UPDATE meta SET value = '1' WHERE key = 'schema_version'`)
 		return err
