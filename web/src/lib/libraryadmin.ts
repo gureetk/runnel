@@ -96,6 +96,21 @@ export function letThrough(l: Pick<AdminLibrary, 'name'>): string {
 export const heldChanged = 'What the scan would change is not what was shown any more. Look at it again.'
 
 
+// removingFolder says what taking a folder out of a library does, where
+// it is taken out: at once, and not as what a scan finds missing, which
+// is kept for 30 days; and what to do when the folder only moved.
+export const removingFolder =
+  "Removing a folder removes what was built from it at once, with everyone's progress in it. It is not kept for 30 days, as what a scan finds missing is. The files stay on disk. A folder that is only at another path now is moved, not removed: nothing is lost then."
+
+// movingFolder says what giving a folder another path does.
+export const movingFolder =
+  "A folder at a new path keeps what was built from it, with everyone's progress. Move the folder itself first; saving scans the library there."
+
+// movedLine is a folder's line once it was given another path.
+export function movedLine(r: { path: string; to: string }): string {
+  return `${r.to} · was ${r.path}`
+}
+
 // removing says what removing a library takes with it.
 export function removing(l: Pick<AdminLibrary, 'kind' | 'items'>): string {
   if (!l.items) return 'It holds nothing yet. The files stay on disk.'

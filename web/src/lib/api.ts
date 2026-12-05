@@ -242,6 +242,8 @@ export interface LibraryChange {
   new_on_home?: boolean
   add_roots?: string[]
   remove_roots?: number[]
+  // A folder of the library, by its id, and the path it is at now.
+  move_roots?: { id: number; path: string }[]
 }
 
 // ParseReport is how a library's files' names were read (section 8.2).
