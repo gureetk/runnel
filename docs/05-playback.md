@@ -199,8 +199,8 @@ How it works:
 
 Rules:
 
-- **Buffer size is `attachments_bytes` plus 4 MiB.** A buffer smaller than the attachments blocks ffmpeg before it has written any video. With a 742 KiB font and a 512 KiB buffer the gain shrank from about 350 ms to about 120 ms.
-- **The buffer is the server's own memory.** It is kept as the pieces ffmpeg wrote, so that nothing is copied as it grows, and handed back when the warm-up ends, claimed or not. A file with tens of megabytes of fonts makes a warm-up hold that much (`02-architecture.md`, section 8): with 30 MB of fonts the server reached 50 MiB in the sandbox, a known exception to stage 3's memory criterion.
+- **4 MiB at most, and no fonts.** A warm-up is made with `fonts=0`, whatever its `prepare` asked, and its buffer holds 4 MiB at most, whatever the file (D67). ffmpeg then writes video from its first packet, and what the server holds does not grow with a file's attachments: a warm-up of a file with 30 MB of fonts holds 4 MiB (`internal/api/extracts_test.go`). A warmed start is for a client that has the file's fonts (section 10): its ticket is claimed by a request with `fonts=0`, and one with `fonts=1` starts fresh. Before, the buffer was `attachments_bytes` plus 4 MiB, since one smaller than the attachments blocks ffmpeg before it has written any video (with a 742 KiB font and a 512 KiB buffer the gain shrank from about 350 ms to about 120 ms), and with 30 MB of fonts the server reached 50 MiB in the sandbox, the one known exception to stage 3's memory criterion. That exception is gone (`02-architecture.md`, section 8).
+- **The buffer is the server's own memory.** It is kept as the pieces ffmpeg wrote, so that nothing is copied as it grows, and handed back when the warm-up ends, claimed or not.
 - **A waiting ffmpeg keeps its memory.** 372–376 MB in the software 1080p test. That is why one warm-up is held at a time and for 30 seconds at most.
 - **A warm-up is listed before its ffmpeg starts.** A start takes the slot first and then waits for ffmpeg's first output, half a second or more. A playback that needs the slot in that time finds the warm-up, ends its start, and is served; the `prepare` answers `503 busy`. Listed only once it had started, a warm-up that was starting could not be found, and the playback was refused `503 busy`, as when someone moves from one poster to the next and presses Play (`internal/api/warmup_test.go`).
 - **Only its own token's next `prepare` replaces a warm-up.** Another device's is answered `503 busy` while one is held. With a newer `prepare` from anyone replacing it, two people who browse at once would cancel each other's warm-ups and neither would gain.
@@ -257,11 +257,42 @@ Confirmed on desktop: one sidecar with audio, subtitles and a font worked, the f
 
 - Subtitles are never burned in.
 - In direct play the player reads subtitles and fonts from the file.
-- In a piped transcode they are copied in, with rule 6. Attachments are written before the first video packet, so the player downloads every font before the first frame. Harmless for one small font, costly for a release with tens of megabytes of them. The sidecar moves them out of the stream. `fonts=0` is there for a client that already has them.
-- A font cache on the client, keyed by hash, is a later step.
-- Image-based subtitles (PGS, VobSub) are copied the same way. A generated PGS track was copied into a transcode in a development sandbox, and started within the limits of section 14 (stage 3's check, 27 November 2026). VobSub is untested, and so is how a TV's player draws either.
-- Measured in the same check, on the same machine as the player, so that no network carried the fonts: a file with 30 MB of fonts gave its first byte after 0.27 to 0.38 s and mpv its first frame after 0.45 to 0.63 s, against 0.11 to 0.21 s and 0.20 to 0.35 s without them. Over a network the fonts come first: at 100 Mbit/s, 30 MB takes about 2.4 s. A warm-up of such a file holds the fonts in the server's memory (section 6).
-- In a browser the page draws text subtitles itself, from files the server extracts. Image-based subtitles are not shown there in version 1 (section 13).
+- In a piped transcode they are copied in, with rule 6, and the fonts only with `fonts=1`, the default. Attachments are written before the first video packet, so the player downloads every font before the first frame. Harmless for one small font, costly for a release with tens of megabytes of them. Measured in stage 3's check, on the same machine as the player, so that no network carried the fonts: a file with 30 MB of fonts gave its first byte after 0.27 to 0.38 s and mpv its first frame after 0.45 to 0.63 s, against 0.11 to 0.21 s and 0.20 to 0.35 s without them. Over a network the fonts come first: at 100 Mbit/s, 30 MB takes about 2.4 s, and a seek outside the buffer or a change of audio track is a new request that carries them again (section 7).
+- **So a client fetches a file's fonts once, as files, and asks for `fonts=0`** (D67). `GET /files/{id}/attachments/{idx}` gives one attachment byte for byte, under an address that carries the file's fingerprint, so that a client keeps it for as long as the file is the same (`04-api.md`, section 7.9). An app fetches a file's fonts when its page opens, keeps them for that file, gives them to its player, and asks for every transcode of it with `fonts=0` (`10-clients.md`, section 3). `fonts=1` stays the default, for a player that is given an address and nothing else. A warm-up never carries fonts (section 6). The sidecar (section 9), and a font cache shared between files and keyed by a font's hash, come later.
+- A file's text subtitle tracks are given as files the same way, as ASS: `GET /files/{id}/subs/{idx}.ass`. A page draws them (section 13). A track in ASS is copied as it is. SSA, SubRip, WebVTT, MP4's `mov_text` and plain text are converted by ffmpeg.
+- Image-based subtitles (PGS, VobSub) are copied into a transcode the same way. A generated PGS track was copied into a transcode in a development sandbox, and started within the limits of section 14 (stage 3's check, 27 November 2026). VobSub is untested, and so is how a TV's player draws either. They are not given as files in version 1, and a page does not show them (section 13).
+
+### 10.1 Extracting them
+
+The server copies them out of the file with ffmpeg, in two passes over a file, each run once, into a cache in its data directory, `subs/<file id>-<fingerprint>/` (`02-architecture.md`, section 7). The first request for one of a file's attachments makes the first pass, which writes all of them:
+
+```
+ffmpeg -hide_banner -loglevel error -nostdin \
+  -dump_attachment:4 DIR/a4 -dump_attachment:5 DIR/a5 \
+  -i INPUT.mkv -map 0:0 -c copy -frames 1 -f null -
+```
+
+`-dump_attachment` writes an attachment as ffmpeg opens the file. The output, one packet of the video copied to nowhere, is there because ffmpeg wants one: without an output it writes the attachments and then exits with an error. With `-map 0:t` in place of the video, ffmpeg 8.0.1 read the whole file to its end, and 6.1.1 did not; with one packet both read the header and the attachments and stop. An attachment that is not the size its probe found is an error, and nothing of that pass is kept.
+
+The first request for one of its text tracks makes the second pass, which reads the whole file once and writes every text track:
+
+```
+ffmpeg -hide_banner -loglevel error -nostdin -copyts -i INPUT.mkv \
+  -map 0:2 -c copy -f ass DIR/2.ass \
+  -map 0:3 -c ass -f ass DIR/3.ass
+```
+
+`-copyts` keeps the file's own times, as a transcode's stream has them (section 4.1). Without it, the events of a file that starts before zero, as one with AAC often does, came out later by that much: 23 ms in the test. A track with no events gives a file with its header and no events.
+
+Each was run in a development sandbox on 5 December 2026, with ffmpeg 6.1.1 and 8.0.1, on generated files held in memory: a 238 MB Matroska file of two minutes of 720p H.264 with AAC, an ASS track, a SubRip track and three attachments of 10 MB each; and smaller ones with WebVTT, SSA (which Matroska holds as ASS), an MP4 with `mov_text`, and plain text in NUT, whose file held no durations, so that its events came out ending where they start. On the large file the fonts took 0.17 to 0.27 s and the tracks 0.21 to 0.29 s. Through the server, the first request for a font was answered after 0.22 to 0.29 s, and the first for a track after 0.25 to 0.29 s, in three runs; the next ones after 2 to 11 ms. ffmpeg held 184 to 211 MiB at its peak for either pass, since it holds a file's attachments as it opens it, and 55 to 57 MiB over the same file without them. From a disk, the tracks take as long as reading the whole file, and the fonts as long as reading the header and the fonts: untested.
+
+Rules:
+
+- **A pass is background work.** It waits while a playback starts, at the playback gate (`02-architecture.md`, section 5; D72), and two run at once on the server. A request whose pass has waited 15 seconds for those is answered `503 busy`. So a client asks for a file's fonts when its page opens, and has them before Play is pressed. A pass is not a row in the queue: it runs because a client asked, and the request waits for it.
+- **Requests that come together wait for one pass.** A request that goes leaves its pass to finish, so that the next finds its files.
+- **A file that changed is not extracted.** The pass reads the file's fingerprint first. One that is not the scan's is answered `404`, and the next scan reads the file again.
+- **The cache has a cap**, `RUNNEL_SIDECAR_CACHE_MB`, shared with the sidecars of section 9. The folder used longest ago goes first. A pass cut short leaves a folder that the server removes when it starts.
+- Every number here is a constant, not a setting: two at once, 15 seconds' wait, 2 minutes for the fonts pass and 30 for the tracks pass, after which ffmpeg is killed.
 
 ## 11. Player settings
 

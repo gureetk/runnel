@@ -65,6 +65,11 @@ These come from how the server is built. A design that fights them cannot be mad
    - sends `stats` again with its `stopped` report, with the frames dropped over the whole playback. The playback log keeps them, and they are the figure from real use that D37's switch needs;
    - reports a seek at once, and the server writes it at once;
    - keeps reporting every 10 seconds while it plays. A session that sends nothing for five minutes is closed by the server as if it had stopped at its last report, so a stop the app could not send, as when the system killed it, is not lost; and its next report opens the session again.
+13. **A file's fonts are fetched once.** Styled subtitles come with their fonts attached to the file, sometimes tens of megabytes of them, and a transcode with fonts sends every one ahead of its first frame, again at each seek outside the buffer and each change of audio track (`05-playback.md`, section 10). So an app that transcodes (D67):
+   - fetches the fonts of a file when its detail page opens, each attachment of `files[].attachments` from `GET /files/{id}/attachments/{idx}`, before Play is pressed. The address carries the file's `fingerprint`, so what was fetched is kept for that file for as long as the fingerprint is the same, and a replaced file has new addresses (`04-api.md`, section 7.9);
+   - gives them to its player, and asks for every transcode of the file with `fonts=0`, a warm-up's `prepare` among them, since a warm-up never carries fonts (`04-api.md`, section 7.5);
+   - asks with `fonts=1` until the fonts have arrived, and when a `503 busy` to them says that the server is starting a playback, it asks again later, as `Retry-After` says, and never in a loop;
+   - keeps them by file, not by font: a font cache shared between files, keyed by a font's hash, is for later (stage 10). How a player is given a folder of fonts (in mpv, by its options for a fonts folder) is to be checked when the app is built: untested.
 
 ## 4. What the server gives a client
 

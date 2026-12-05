@@ -38,6 +38,7 @@ var features = []string{
 	"busy_holders",    // 503 busy says who holds each transcode slot; a stalled stream gives its slot up (evicted)
 	"prepare_limit",   // a token starts one transcode warm-up every 3 s (429 too_many); only its own next prepare replaces it
 	"progress_seq",    // seq orders a session's progress reports; a stop's stats replace the start's in play_log (D64)
+	"extracts",        // GET /files/{id}/attachments/{idx} and /subs/{idx}.ass with files[].fingerprint; a warm-up never carries fonts
 }
 
 // revision is api.revision: it rises by one with each name in features, so
