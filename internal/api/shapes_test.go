@@ -69,7 +69,7 @@ func newShapes(t *testing.T) *browse {
 // transcodeAll reads a transcode to its end into a file.
 func (b *browse) transcodeAll(t *testing.T, base string, fileID int64, query string) string {
 	t.Helper()
-	resp, err := http.Get(base + "/api/v1/files/" + idStr(fileID) + "/transcode.mkv?" + query + "&t=" + b.token)
+	resp, err := http.Get(base + "/api/v1/files/" + idStr(fileID) + "/transcode.mkv?" + query + "&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}

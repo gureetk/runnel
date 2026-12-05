@@ -21,17 +21,17 @@ Added the same day, after the research on browsers (D39, D40): playing in a brow
 |---|---|
 | Base | `http://<host>:8610/api/v1`. The port is a setting. TLS, if wanted, is a reverse proxy's job: a client is then given an `https://` address and appends `/api/v1` to it. Tokens travel in requests, so plain HTTP is for a trusted network (D32). |
 | Format | JSON, UTF-8. Field names are `snake_case`. Unknown fields must be ignored by clients. |
-| Identifiers | Integers, as stored. Stable for the life of one server database. |
+| Identifiers | Integers, as stored. Stable for the life of one server database, which a client knows by `instance_id` and by the epoch of its change sequence (3.1). What a client keeps by id, it keeps with both, and drops when the `instance_id` is another, or when the change feed tells its copy to start again (section 5). |
 | Time | Unix milliseconds. Durations and positions are milliseconds. Dates are `YYYY-MM-DD`. |
-| Authentication | `Authorization: Bearer <token>`. Media and image URLs also take `?t=<token>`, for players that cannot send headers; other calls do not. The server never logs a query string. A token is one person on one device. The subcommands use the server's local admin token instead (section 8). |
+| Authentication | `Authorization: Bearer <token>`. A token is one person on one device, and it has a scope, `full` or `playback` (3.2). It travels in the header, never in an address. The media calls, which are the `GET` calls under `/files/{id}/` (7.2 to 7.4 and 7.9), also take `?t=<media token>`, for players that cannot send headers: a media token reads media and nothing else, lasts twelve hours, and is asked for by a signed-in device (3.5; D62). A `t` there is read alone, whatever the header says, and a device's token in it is `401`. An address takes one `t`: given twice it is `401`, so that no token is served as the second beside a media token. No other call reads a `t`, and images take no token (6). The server never logs a query string. The subcommands use the server's local admin token instead (section 8). |
 | Errors | An HTTP status and a body `{"error":{"code":"…","message":"…"}}`. Codes are in section 9. A client that does not know a code reads the answer by its status (Values, below). |
 | Wrong tries | A call that takes a secret (a password, a setup code, a pairing code) answers `429` with code `too_many` and a `Retry-After` header after too many wrong tries. The limit is given with each call. |
 | Paging | `limit` and `cursor`. A response carries `next`, a cursor for the following page, or `null`. Cursors are opaque. |
-| Caching | `GET /home`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. Other JSON is sent with `Cache-Control: no-store`. Images are immutable and cache forever, and so are a file's fonts and subtitle tracks, under addresses that carry its fingerprint (7.9). |
+| Caching | `GET /home`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the epoch of its change sequence (3.1), the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. The epoch is in it because the sequence can come to the same value again for other content, after a copy of the database was put back or a stop that was not clean: a tag from before is then never answered `304` (D60). Every start of the server makes an epoch (D73), so no tag from before a start is answered `304`: a page kept across one is sent once in full. A tag is opaque: a client sends back what it was given and reads nothing from it. Other JSON is sent with `Cache-Control: no-store`. Images are immutable and cache forever, and so are a file's fonts and subtitle tracks, under addresses that carry its fingerprint (7.9). |
 | Compression | JSON is gzip-compressed when the request allows it. Media is never compressed. |
 | Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields, new values in a list that may grow (Values, below). Anything else is `/api/v2`. Every addition has one name in `api.features`, added in the change that builds it, and `api.revision` rises by one with each name, so a client can ask before it uses something newer, and can tell a server that is too old for it (3.1). A call described here that this server has not built answers `404` with the code `no_route`; `not_found` is for a thing that is not there (section 9). |
 | Client | Every official client names itself and its version in `X-Runnel-Client`, on every request it can put a header on: `<app>/<version> (<platform>)`, such as `runnel-androidtv/1.0.0 (android-tv)`. `<app>/<version>` is what the client sends as `device.client` when it signs in (3.2). The version is `MAJOR.MINOR.PATCH`, with a `v` before it allowed, as a release's tag has one, and what follows a `-` or a `+` is left out when versions are compared. `<platform>` is one lower-case word for what the app runs on, such as `web`, `android-tv`, `android`, `ios`, `linux`, `windows` or `macos`. It is for a log and a bug report, and nothing is decided by it. A call from an app below its `api.min_client` (3.1) is refused with `400`, the code `client_too_old`, and in the body the version it needs: `{"error": {…}, "min_client": {"runnel-androidtv": "1.2.0"}}`. The app tells the person that it must be updated. `GET /server` is never refused, since it is where a client reads what it needs. A request without the header, one whose header does not read this way, and a client that is not one of Runnel's are served as before: the API is private to nobody. A raised minimum stops every copy of that app until someone updates it, so it is not a way around "only grows". It is for what growing cannot do, such as a fix to what a token may do. |
-| Values | A list of values in an answer grows as a list of fields does. A client that meets a value it does not know takes it as `other`: it shows the item or the row plainly, or leaves it out, and goes on. It never fails a page, or a sync of section 5, on one. That holds for every list this document gives for a field of an answer: the `type` of a card, a library's `kind`, a video's `hdr`, the names of codecs and containers, a playback's `mode`, the `kind` and `state` of a task, the reasons of the review list, and the `code` of an error, for which the answer is read by its HTTP status. The lists that are closed are those of values a client sends and the server checks, answering `400` for any other, such as `sort`, `seek`, `sub_mode` and the `state` of a progress report: a new value of one would be a new parameter. |
+| Values | A list of values in an answer grows as a list of fields does. A client that meets a value it does not know takes it as `other`: it shows the item or the row plainly, or leaves it out, and goes on. It never fails a page, or a sync of section 5, on one. That holds for every list this document gives for a field of an answer: the `type` of a card, a library's `kind`, a video's `hdr`, the names of codecs and containers, a playback's `mode`, the `kind` and `state` of a task, the reasons of the review list, a token's `scope` (3.2), and the `code` of an error, for which the answer is read by its HTTP status. The lists that are closed are those of values a client sends and the server checks, answering `400` for any other, such as `sort`, `seek`, `sub_mode` and the `state` of a progress report: a new value of one would be a new parameter. |
 | Upgrades | An upgrade of the server stamps no row, so what it adds to a card reaches an app's copy (section 5) only as rows change. An app that needs a new field on every row builds its copy again once `api.revision` has passed the number it was built from. |
 
 The client decides how to play a file. The server states facts about files and does what it is asked. There is no playback negotiation call and no device profile on the server.
@@ -314,11 +314,12 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "name": "Upstairs",
   "version": "v0.4.0",
   "instance_id": "b6c1f0a2-5d3e-4c8a-9a51-2e7f6d1c0b34",
+  "epoch": "9f2c41d07b3a6e55",
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 18,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "move_roots"],
+    "revision": 22,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -328,6 +329,10 @@ No authentication. What a client reads first, to check an address it found (3.6)
 - `product` is always `runnel`. It is how a client knows that what answered is a Runnel server.
 - `version` is a release's tag, such as `v0.4.0` or `v0.4.0-rc.1`, and `dev` for a build from source (`02-architecture.md`, section 12).
 - `name` is the server's name, which an admin sets (8.1). Until one is set it is the machine's host name. Clients show it where a server is chosen and on the server chip.
+- `instance_id` is the server's own: made at its first start and kept in its database, so a database made anew at the same address has another, and a copy of the database put back has the same.
+- `epoch` is the epoch of the server's change sequence (section 5; D60, D73): a short text, made at random, which a client compares and reads nothing from. It is 16 hexadecimal digits in this release; a client takes any text of up to 64 characters that needs no escaping in an address. Every start of the server makes a new one. An app's copy is of one epoch, and the server says whether a copy of an epoch before its own carries on: it does after a clean stop, and it does not after a stop that was not clean, or when the database is not where the last clean stop left it, as a copy put back is (`03-data-model.md`, sections 4 and 7). The sequence, and the ids, may then have gone back, and an id may name another thing than it did.
+- **A client's copy belongs to one `instance_id` and one person, and is of one `epoch`: the one that the last page of `/changes` it applied carried.** What it keeps by id (the copy of section 5, the details it fetched, and anything it has still to send that names an id) it keeps with the three. It drops all of it when the `instance_id` here is another, when another person signs in, and when a page of `/changes` says `reset` (section 5). Images stay: their key is made from where an image came from, never from an id (section 6).
+- **Another `epoch` here than the copy's is not a reason to drop the copy.** It says that the server has started since the copy last synced, and no more. Whether the copy carries on is the answer of `GET /changes` to the copy's own `epoch` and `since`. So a client that reads another `epoch` here syncs before it draws on what it keeps by id for anything it sends: it sends nothing that names an id of its copy until a page has carried the copy on, and drops what it had still to send if the page says `reset`. With the same `epoch` here, the server has not started since, and every id of the copy names what it named, but for a machine set back with its memory, which the epoch does not catch (section 5). When an app reads this call for that, and what is still open in it, is in `10-clients.md`, section 3 (#204).
 - `setup_done` is false while no person exists. The web interface then opens the first run (3.4).
 - `transcode` is what the server found it can encode when it last checked (see `05-playback.md`, section 8). A client asks only for what is listed. A server that can encode nothing answers `{"hw": "none", "video": [], "depth10": [], "slots": 0}`.
 - `api.features` lists only what this server has built, so a client can tell an older server from a newer one. Each addition to the API has one name, added in the change that builds it. The names so far:
@@ -348,6 +353,10 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `progress_seq`: `seq` in a progress report, its place in its session, by which a report older than one the server took changes nothing; and the `stats` of the report that ends a playback, which replace the first ones in the start-time log (7.6; D64).
   - `extracts`: a file's fonts and text subtitle tracks as files, `GET /files/{id}/attachments/{idx}` and `GET /files/{id}/subs/{idx}.ass`, under addresses that carry `files[].fingerprint`, and the code `extract_failed` (7.9, 2.2); a transcode's warm-up never carries fonts, and is claimed with `fonts=0` (7.5; D67).
   - `in_transcode`: `files[].subtitles[].in_transcode`, whether a transcode's stream carries a subtitle track (2.2). With it a transcode maps subtitles by codec, converting MP4's timed text and leaving out what Matroska cannot hold, is upright and progressive, and counts its times from the file's start (7.3).
+  - `epoch`: `epoch` here, the `epoch` parameter of `GET /changes` with `epoch` and `instance_id` in its answer, a copy carried on from an epoch before the server's, and the epoch in every `ETag` (1, 5). A server without this name never tells a copy to start again for a sequence that went back: a client that keeps a copy needs it.
+  - `media_token`: `POST /auth/media-token`, and a `t` in a media call's address that takes a media token only: a device's token there is `401` (1, 3.5; D62).
+  - `token_scope`: a token's `scope`, `full` or `playback`: in the answer of every sign-in and in every list of devices, as `scope` in `POST /auth/pair/approve`, where a pairing gives `playback` unless more is asked, and with the code `playback_only` (3.2, 3.3, 9; D62).
+  - `sign_out_others`: `sign_out_others` in `PUT /auth/me/password`, which signs the person's other devices out with the change (3.5).
   - `move_roots`: `move_roots` in `PATCH /admin/libraries/{id}`, a folder of a library at another path, with nothing deleted (8.2).
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -363,13 +372,15 @@ No authentication. What a client reads first, to check an address it found (3.6)
 Returns `200`:
 
 ```json
-{"token": "rn_Jp3mK0c5Xq8sTn2vYw7zBf4hLr9dGa6eUi1oCx0", "user": {"id": 1, "name": "ada", "is_admin": true}}
+{"token": "rn_Jp3mK0c5Xq8sTn2vYw7zBf4hLr9dGa6eUi1oCx0", "scope": "full", "user": {"id": 1, "name": "ada", "is_admin": true}}
 ```
 
 - `name`, `password` and `device.id` are needed. `device.id` has at most 200 bytes, `device.name` and `device.client` at most 100.
 - A device id is made once by the client and kept. Signing in again from the same device and user replaces that device's earlier token.
 - `client` is the app and its version: `runnel-web`, `runnel-androidtv`, `runnel-android`, `runnel-ios` or `runnel-desktop`, then a slash and the version. A client from somewhere else sends its own name.
 - A device can hold several people's tokens, one each, and offer a picker between them (`design/00-design-system.md`, DS1). The server has no picker of its own: a token is one person on one device.
+- `scope` is what the token may do (D62). A `full` token does everything its person may. A `playback` token does what a person does to browse and to watch: the library, playing, progress, lists, and their own settings and account (3.5). It takes no call of administration (section 8), whoever the person is, and it gives out no more than it holds (3.3). Nor does it end a sign-in that holds more: it signs out itself and its person's other `playback` devices, and no `full` one (3.5). What it is refused is `403` with code `playback_only`. A password sign-in gives `full`, and so does the first run (3.4). Pairing gives `playback` unless more is asked (3.3). A token made before tokens had a scope is `full`.
+- A client that reads a `scope` it does not know takes its token for a `playback` one, and offers no administration. The server reads a scope it does not know the same way.
 - Wrong name or password is `401` with code `wrong_login`, and so is a person who signs in by pairing only. Five failures a minute from one address is `429`, with `Retry-After`. A sixth try within the minute is refused before its password is checked.
 - A password has at least ten characters. Setting a shorter one, anywhere, is `400` with code `weak_password`.
 
@@ -391,12 +402,12 @@ For a TV, where typing a password with a D-pad is slow.
    ```
 
    Their screen shows the device's name and client, so they see what is being let in before they approve.
-4. They approve it: `POST /auth/pair/approve` with `{"code": "K7Q2M9"}`, which answers `204`. That signs the TV in as the approving user. An admin may add `"user_id"` to sign it in as someone else; anyone else doing so gets `403`, and an id that no user has `400`. A code approved already is `409` with code `conflict`. On the server's own shell, `runnel pair approve K7Q2M9 --user ada` does the same, with the local admin token, which takes the lookup and needs `user_id` on the approval.
+4. They approve it: `POST /auth/pair/approve` with `{"code": "K7Q2M9"}`, which answers `204`. That signs the TV in as the approving user, with a `playback` token (3.2): a paired device is often the most shared one in a house, and it browses and plays with that. `"scope": "full"` asks for a `full` token instead, on purpose, and any other value but `playback` is `400`. An admin may add `"user_id"` to sign it in as someone else; anyone else doing so gets `403`, and an id that no user has `400`. No token gives out more than it holds: a `playback` token approves a device as its own person and as `playback`, and one that asks for `full`, or for someone else, gets `403` with code `playback_only`. A code approved already is `409` with code `conflict`. On the server's own shell, `runnel pair approve K7Q2M9 --user ada` does the same, with the local admin token, which takes the lookup and needs `user_id` on the approval. It gives `playback` too, and `--full` asks for `full`.
 5. The TV polls `POST /auth/pair/poll` with `{"code": "K7Q2M9", "secret": "s_4f8a1c2e9b7d60358c1e2a9f7b3d6e04"}`.
    - `202` with `{"waiting": true}` while it waits.
-   - `200` with the same body as a password sign-in, once. The pairing is then spent.
+   - `200` with the same body as a password sign-in, once, with the `scope` the approval gave. The pairing is then spent.
    - `410` with code `expired` after ten minutes or once spent.
-   - `404` for a code that no device waits with, or a secret that is not the code's.
+   - `404` for a code that no device waits with, or a secret that is not the code's. An approval that went with a change of password (3.5) leaves no code: the device starts again.
 
 Codes are six characters from an alphabet without look-alikes (no 0, O, 1, I, L). A code is taken as typed in small or capital letters, with spaces or dashes. The secret is `s_` and 32 hexadecimal characters, and only its SHA-256 is stored. Only the device that holds the secret can collect the token.
 
@@ -415,7 +426,7 @@ The server makes the code when it starts without people and prints it in its log
 {"code": "K7Q2M9XD", "name": "ada", "password": "correct horse", "device": {"id": "5e1c9a70-3b2d-4f6a-8c11-9d0e7f2a4b63", "name": "Firefox on Linux", "client": "runnel-web/0.1.0"}}
 ```
 
-Returns `200` with the same body as a password sign-in. The rest of the first run uses the ordinary calls of section 8 with that token: a library, the metadata key, the encoder check.
+Returns `200` with the same body as a password sign-in, and a `full` token. The rest of the first run uses the ordinary calls of section 8 with that token: a library, the metadata key, the encoder check.
 
 - The code is accepted in either case, with or without the hyphen.
 - A wrong code is `403` with code `wrong_code`. Five wrong codes a minute from one address is `429` (P7).
@@ -427,20 +438,35 @@ Returns `200` with the same body as a password sign-in. The rest of the first ru
 | Call | What it does |
 |---|---|
 | `GET /auth/me` | The user and the device of the token: `{"user": {"id": 1, "name": "ada", "is_admin": true, "has_password": true}, "device": {…}}`, the device shaped as in the list below. |
-| `POST /auth/logout` | Revokes the token it is called with. `204`. |
-| `PUT /auth/me/password` | `{"current": "…", "new": "…"}`. `204`. A wrong `current` is `401` with code `wrong_login`, counted with failed sign-ins, and limited with them. Tokens stay valid: a device is signed out from the list below. Someone who has no password yet, because they sign in by pairing only, gets `403` and asks an admin to set one. |
+| `POST /auth/logout` | Revokes the token it is called with, and its media tokens with it. `204`. |
+| `POST /auth/media-token` | A media token for the device that asks, to put in a media call's address: `{"media_token": "rm_…", "expires_in": 43200}`. Below. |
+| `PUT /auth/me/password` | `{"current": "…", "new": "…", "sign_out_others": true}`. `204`. A wrong `current` is `401` with code `wrong_login`, counted with failed sign-ins, and limited with them. With `"sign_out_others": true` the change signs the person's other devices out: every token of theirs but the one that asks, in the same step as the password. The same step takes back every pairing approved as them that no device has collected (3.3), whoever approved it, so that no device comes in afterwards on an approval given before the change: its poll answers `404`. Without it tokens and approvals stay valid, and a device is signed out from the list below. Either scope may make the change, since it needs the current password. The web interface asks for it unless the person turns it off (D62). Someone who has no password yet, because they sign in by pairing only, gets `403` and asks an admin to set one. |
 | `GET /auth/me/devices` | The person's signed-in devices, the one used last first. |
-| `DELETE /auth/me/devices/{id}` | Signs one of them out. `204`, and `404` for a device that is not the person's. |
+| `DELETE /auth/me/devices/{id}` | Signs one of them out. `204`, and `404` for a device that is not the person's. A `playback` token signs out itself and the person's other `playback` devices. For a `full` device it gets `403` with code `playback_only`, and the device stays signed in: that takes a `full` token, or the change of password above (3.2). |
 | `GET /auth/me/prefs`, `PUT /auth/me/prefs` | Track defaults, and the series with a choice of their own (7.8). |
 
 ```json
 {"devices": [
-  {"id": 12, "name": "Living room TV", "client": "runnel-androidtv/1.0.0", "signed_in_at": 1794000000000, "last_used_at": 1795200000000, "current": false},
-  {"id": 15, "name": "Firefox on Linux", "client": "runnel-web/0.1.0", "signed_in_at": 1795100000000, "last_used_at": 1795203000000, "current": true}
+  {"id": 12, "name": "Living room TV", "client": "runnel-androidtv/1.0.0", "scope": "playback", "signed_in_at": 1794000000000, "last_used_at": 1795200000000, "current": false},
+  {"id": 15, "name": "Firefox on Linux", "client": "runnel-web/0.1.0", "scope": "full", "signed_in_at": 1795100000000, "last_used_at": 1795203000000, "current": true}
 ]}
 ```
 
-`last_used_at` is written at most every ten minutes (P7). It is a rough time, not a log.
+`last_used_at` is written at most every ten minutes (P7). It is a rough time, not a log. `scope` is the token's (3.2).
+
+**A media token** is for an address that a player opens without a header, as `mpv` does with `…/files/9901/raw?t=rm_…` (D62). `POST /auth/media-token` takes no body and answers `200`:
+
+```json
+{"media_token": "rm_AAAAAAAAAA8AAAGh_QMUwOSgds1qR-Rcac6k7SprNj-uBdLkxynbz0DbkEcoJtV5", "expires_in": 43200}
+```
+
+- It is good in the `t` of a media call (1), for what its person may play, and for nothing else. No other call reads a `t`, and a media token sent as a bearer token is `401`, as any token that is not a device's.
+- It is its device's: the person and the device of the token that asked. A stream opened with it counts as that device's, for the transcode slot, a warm-up's ticket and the session list (7.3, 7.5, 8.7).
+- It ends `expires_in` seconds after the answer, which is twelve hours, a figure to confirm in use (D62). It ends at once when its device is signed out: by `POST /auth/logout`, from a list of devices, by an admin, by the device signing in again, by a change of password that signs the others out, or with its person. Then it is `401`.
+- A token is read when a request starts. A stream that is running when its media token ends goes on; the next request with it is `401`, and a seek in a file played as it is (7.2) is a next request. A client asks for a new one then, or before, and opens the address again.
+- Each call answers a new token, and the ones before it stay good until their own end. Either scope may ask. The call stores nothing and writes nothing: the server signs the token with a key that it keeps in its data directory, so a media token lasts through a restart (`02-architecture.md`, sections 7 and 10).
+- It is `rm_` and 64 characters that need no escaping in an address. A client keeps it as it comes and reads nothing from it.
+- A client that can send the header does, and needs no media token: an app's own player, and a page's requests (7.9).
 
 ### 3.6 Finding a server on the local network
 
@@ -569,10 +595,12 @@ The person object of section 2.4. `404` for an id that does not exist.
 
 A client keeps the library in its own database, draws its screens from that, and asks the server what changed.
 
-Parameters: `since` (a sequence number, 0 for everything), `limit` (default 500, 1 to 2000). Anything else is `400`.
+Parameters: `since` (a sequence number, 0 for everything), `epoch` (the epoch the copy is of, which is the `epoch` of the last page it applied, given with every `since` above 0), `limit` (default 500, 1 to 2000). Anything else is `400`.
 
 ```json
 {
+  "instance_id": "b6c1f0a2-5d3e-4c8a-9a51-2e7f6d1c0b34",
+  "epoch": "9f2c41d07b3a6e55",
   "since": 1200,
   "upto": 1259,
   "latest": 1259,
@@ -589,13 +617,22 @@ Parameters: `since` (a sequence number, 0 for everything), `limit` (default 500,
 
 How a client uses it:
 
-1. Start with `since=0`. Apply what comes back: upsert `items`, `state`, `prefs`, `list` and `libraries`, remove `deleted`, and drop any library that is not in `library_ids`, with its items.
-2. Call again with `since` set to the `upto` it was given, until `upto` equals `latest`.
-3. Keep `latest`. Later, ask again from there: when the app opens, when a screen that shows the library opens, and after its own playback.
-4. If `reset` is true, the server no longer has the delete markers that far back, or `since` is ahead of its sequence, which means the copy came from another database. Drop the local copy and start from 0. A `reset` page holds nothing else but `latest` and `library_ids`. `since=0` is never reset.
+1. Start with `since=0`. Apply what comes back: upsert `items`, `state`, `prefs`, `list` and `libraries`, remove `deleted`, and drop any library that is not in `library_ids`, with its items. Keep the `instance_id` and the `epoch` of the page with the copy, in the same write as its rows: the copy belongs to that instance and to the person signed in, and is of that epoch.
+2. Call again with `since` set to the `upto` it was given and `epoch` to the one it was given, until `upto` equals `latest`.
+3. Keep `latest`. Later, ask again from there, with the copy's `epoch`: when the app opens, when a screen that shows the library opens, and after its own playback.
+4. If `reset` is true, the copy cannot carry on from its `since`. Drop the local copy, and with it everything else kept by id, and start from 0. **`reset` is the one thing in the feed that tells a client to do so.** There are three reasons, and a client does the same for each:
+   - the server does not vouch for the `epoch` it sent, or it sent none. A copy of the database was put back, the server's directory or its disks were set back, or the server was not stopped cleanly (3.1; `03-data-model.md`, section 4). The sequence may have gone back and passed `since` again, with other rows at the same values and some ids given to other items, so nothing but the epoch tells;
+   - `since` is ahead of the server's sequence;
+   - the server no longer has the delete markers that far back.
+
+   A `reset` page holds nothing else but `instance_id`, `epoch`, `latest` and `library_ids`. Its `epoch` is the server's, which the pages from 0 carry too. `since=0` is never reset, with any `epoch` or none.
+5. **A page that is not a `reset` may carry another `epoch` than the one sent.** The server has started since, every start makes a new epoch, and this one carries on from the copy's: the sequence went on unbroken, and every id names what it named. Apply the page as any other, and keep its `epoch` with the copy in place of the old one. That is all a clean restart of the server costs a copy. A client never drops its copy because an epoch is another: it sends the epoch it has, and the server answers.
+6. Drop the copy too, and start from 0, when a page's `instance_id` is not the copy's, when `GET /server` gives another `instance_id` than the copy's (3.1), and when another person signs in.
 
 Rules on the server side:
 
+- **The epoch is checked before the sequence.** A request with `since` above 0 is answered as the sequence says when its `epoch` is this server's, or is one that this server's carries on from and `since` is at or below the value that epoch's clean stop left (`03-data-model.md`, section 4). The server carries on from the epoch before its own, and from those that one carried on from, the newest 256, when the stop before this start was clean and the database is where that stop left it; otherwise from none. A request whose `epoch` is missing, is given twice, or is any other is answered with a `reset` page, wherever `since` stands. It is compared as text, and is never a `400`. Every page carries this server's epoch.
+- **What the epoch does not catch.** A machine set back to a snapshot that holds its memory runs the server that ran when the snapshot was taken, in the epoch it had, and no start is made. A copy that synced after the snapshot names the server's own epoch, and once the sequence has passed its `since` again it is answered as the sequence says, with no `reset`, and an `ETag` from after the snapshot can be answered `304`. No client can tell either. What an admin does after such a snapshot, which is to kill that server and not to stop it, is in `03-data-model.md`, sections 4 and 7. A snapshot of the disks alone, or of a machine that was shut down, is caught: the server starts on it.
 - Everything returned has a `seq` above `since` and at or below `upto`, but for the parents below. A page ends at a sequence boundary, so the rows of one sequence value are never split across two pages. One value is on at most 500 rows (`03-data-model.md`, section 5), so a page holds at most `limit` rows, or 500 when `limit` is lower, besides those parents. Rows that only another user sees do not count. A transaction that changes more than 500 rows, such as the first build of a large library, takes several values, and its changes can arrive over several pages.
 - A parent comes before its children, so a page applied on its own never leaves an episode without its season. In `items`, films, series and collections come first, then seasons, then episodes. A season or a series whose own `seq` is above `upto`, because a later change counted a new episode, comes with its episodes and seasons on the page, and again at its own value.
 - The page is read in one read transaction and written as it is read.
@@ -638,10 +675,11 @@ The file as it is on disk.
 - `Range` requests are supported and expected. Responses carry `Accept-Ranges: bytes`, the container's media type and an `ETag` made from the file's fingerprint: the fingerprint in quotes. A file not probed yet is served with the media type of its extension and no `ETag`.
 - `404` if the file is unknown. `503` with code `unavailable` while the file is missing or its disk is away.
 - The server copies from disk to socket in the kernel. It holds no buffer of its own.
+- A player that cannot send the header opens `/files/{id}/raw?t=<media token>` (1, 3.5). Every range it asks for is a request of its own, and each is checked.
 
-`GET /files/{id}/external/{external_id}` returns a subtitle or audio file that sits next to the video, the same way: by range, without an `ETag`, as `application/x-subrip`, `text/x-ssa`, `text/vtt`, `audio/x-matroska`, `audio/ac3`, `audio/flac`, `audio/ogg` for Opus, `audio/vnd.dts`, `audio/mpeg` or `audio/aac` by its extension, and `application/octet-stream` for `.sub` and `.sup`. `404` for a track that is not that file's. `503` with code `unavailable` while the video is missing, its disk is away, or the track's file is gone.
+`GET /files/{id}/external/{external_id}` returns a subtitle or audio file that sits next to the video, the same way: by range, without an `ETag`, as `application/x-subrip`, `text/x-ssa`, `text/vtt`, `audio/x-matroska`, `audio/ac3`, `audio/flac`, `audio/ogg` for Opus, `audio/vnd.dts`, `audio/mpeg` or `audio/aac` by its extension, and `application/octet-stream` for `.sub` and `.sup`. `404` for a track that is not that file's. `503` with code `unavailable` while the video is missing, its disk is away, or the track's file is gone. It takes `?t=<media token>` as `raw` does.
 
-`GET /files/{id}` returns the one `files[]` object, for a client that wants to see whether a sidecar has finished. A file that is not offered for playback is `404`: an extra, a file not probed yet, or one that ffprobe could not read.
+`GET /files/{id}` returns the one `files[]` object, for a client that wants to see whether a sidecar has finished. A file that is not offered for playback is `404`: an extra, a file not probed yet, or one that ffprobe could not read. It is JSON and not media: it takes the header, and reads no `t`.
 
 ### 7.3 `GET /files/{id}/transcode.mkv`
 
@@ -659,6 +697,7 @@ A Matroska stream produced as it is requested. The video is re-encoded. Everythi
 | `fonts` | `1`, `0` | `1` | Whether to copy attachments in. They come ahead of the first frame, at every request, so a client that has the file's fonts (7.9) asks `0`. The default is for a player that is given an address and nothing else (D67). |
 | `ticket` | from `prepare` | none | Claims a warm-up (7.5). |
 | `session` | client's playback id, at most 64 characters | none | Ties the stream to its progress reports: the session's first report with timings logs the stream's first byte and encoder (7.6). |
+| `t` | a media token | none | For a player that cannot send the header (1, 3.5). |
 
 Behaviour:
 
@@ -708,6 +747,7 @@ Built in stage 10. Until then this call answers `404` with the code `no_route` (
 The original file minus its video: every audio stream, every subtitle stream, every attachment, copied into a small Matroska file with its own index. The player adds it as a second source and switches audio and subtitles locally while the video comes from a transcode.
 
 - Supports `Range`. It is an ordinary file once built.
+- Takes `?t=<media token>` as `raw` does (7.2).
 - `404` with code `not_ready` when it does not exist yet. That request also queues the build.
 - `files[].sidecar.ready` says whether it exists. A `prepare` call for a transcode queues it too.
 
@@ -863,6 +903,7 @@ Behaviour:
 - **An audio switch**: stop the audio request, empty the audio buffer, ask for the other `track` from the current position. The video request is untouched.
 - A copy does not take a transcode slot. A token has at most one video and one audio stream for a session: a new request ends the one before it.
 - Errors as in 7.3, and `409` with code `unsupported` for a stream whose `mp4_codecs` is null when a copy is asked for.
+- A page asks for both streams with `fetch` and sends the header, so it needs no media token and puts no token in an address. The calls take `?t=<media token>` all the same, as every `GET` call under `/files/{id}/` does, the subtitle and font calls below too.
 
 **Subtitles and fonts** are separate requests, and the page draws them over the video (D40), with the calls below.
 
@@ -882,7 +923,7 @@ Behaviour:
 
 ## 8. Administration
 
-All of these need a token whose user is an admin. Anyone else gets `403`. The local admin token that the server writes into its data directory works for them too, from the server's own host only (`02-architecture.md`, section 6): it is how the subcommands reach the server. They serve the web interface's administration pages and the command-line tool. The apps use them only to approve a pairing code as someone else: `GET /admin/users` for the list to choose from.
+All of these need a `full` token whose user is an admin (3.2). Anyone else gets `403` with code `forbidden`, and an admin's `playback` token `403` with code `playback_only`. The local admin token that the server writes into its data directory works for them too, from the server's own host only (`02-architecture.md`, section 6): it is how the subcommands reach the server. They serve the web interface's administration pages and the command-line tool. The apps use them only to approve a pairing code as someone else, which takes an admin's `full` token: `GET /admin/users` for the list to choose from.
 
 ### 8.1 Settings
 
@@ -1102,11 +1143,11 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | `POST /admin/users` | `{"name": "noor", "password": "…", "is_admin": false}`. Without a password the person signs in by pairing only. Returns `201` with `{"id": 2, "name": "noor", "is_admin": false}`. |
 | `PATCH /admin/users/{id}` | Rename, set a new password, make admin or not: `{"name": "Noor", "password": "…", "is_admin": true}`, any of them. Returns the person as `GET /admin/users` lists them. |
 | `DELETE /admin/users/{id}` | Removes the person, with their progress, their list and their sign-ins. Returns `204`. |
-| `GET /admin/tokens`, `DELETE /admin/tokens/{id}` | Signed-in devices, one entry for each person on a device, shaped as in 3.5 with the `user` added: `{"devices": [{"id": 12, "name": "Living room TV", …, "current": false, "user": {"id": 1, "name": "ada"}}]}`, the one used last first. Deleting one signs it out, and returns `204`. |
+| `GET /admin/tokens`, `DELETE /admin/tokens/{id}` | Signed-in devices, one entry for each person on a device, shaped as in 3.5, its `scope` too, with the `user` added: `{"devices": [{"id": 12, "name": "Living room TV", …, "scope": "playback", …, "current": false, "user": {"id": 1, "name": "ada"}}]}`, the one used last first. Deleting one signs it out, its media tokens with it, and returns `204`. |
 | `GET /admin/pairings` | Devices waiting with a pairing code: `{"pairings": [{"code": "K7Q2M9", "device": {"name": "Bedroom TV", "client": "runnel-androidtv/1.0.0"}, "created_at": 1795203000000, "expires_in": 412}]}`. |
 
 - The last admin cannot be removed or made a non-admin: `409` with code `last_admin`.
-- `PATCH` changes everything it is given or nothing, and any other field is `400`. A new password leaves the person's devices signed in. `"password": null` takes the password away: the person signs in by pairing only.
+- `PATCH` changes everything it is given or nothing, and any other field is `400`. A new password leaves the person's devices signed in: an admin signs them out with `DELETE /admin/tokens/{id}`, and the person's own change of password can sign the others out (3.5). `"password": null` takes the password away: the person signs in by pairing only.
 - A removed person's rows of the start-time log keep their name, and their `user.id` is null (8.7). Their id is never given to another (`03-data-model.md`, section 4).
 - A name has 1 to 40 characters, no control characters and no space at either end. Names are compared without case. A name that is taken is `409` with code `conflict`.
 - The first person is always an admin, whatever `is_admin` says, so that a server always has one.
@@ -1235,9 +1276,10 @@ From D65. The server copies its whole database file into `backup/` in its data d
 | 400 | `weak_password` | A password under ten characters. |
 | 400 | `client_too_old` | `X-Runnel-Client` names an official client below `api.min_client` (1). The body says the version it needs. |
 | 400 | `bad_key` | TMDB or Jellyfin refused the key it was given. |
-| 401 | `unauthorized` | No token, or one that is unknown or revoked. |
+| 401 | `unauthorized` | No token, or one that is unknown or revoked. In an address: a `t` that is not a media token, as a device's token is not, or a media token that has ended or whose device is signed out (1, 3.5). |
 | 401 | `wrong_login` | Name or password is wrong. |
 | 403 | `forbidden` | The user may not do this. |
+| 403 | `playback_only` | The person may do this, and the token may not: it is a `playback` token, and the call takes a `full` one (3.2). Signing in with a password gives one. |
 | 403 | `wrong_code` | The setup code is wrong. |
 | 404 | `not_found` | No such item, file, image, person or pairing code. |
 | 404 | `no_route` | A call this document describes, and that this server has not built yet, such as `GET /files/{id}/sidecar.mkv` before stage 10 (1). |
@@ -1264,13 +1306,18 @@ From D65. The server copies its whole database file into `backup/` in its data d
 
 **First start on a TV.** `GET /server` → `POST /auth/pair/start` → show the code → poll → token. Then `GET /changes?since=0` until `upto` equals `latest`, and draw Home from the local copy. `GET /home` gives Home's rows without waiting for the copy.
 
+**After the server was restarted.** The TV holds a copy at sequence 1259 of epoch `9f2c41d07b3a6e55`. The server is updated overnight: it stops cleanly at 1259 and starts in epoch `c07d19e4a2b85f31`, which carries on from the TV's. The TV opens and calls `GET /changes?since=1259&epoch=9f2c41d07b3a6e55`. The answer is an ordinary page, `"reset": false`, with what changed since and `"epoch": "c07d19e4a2b85f31"`. The TV applies it and keeps that epoch with its copy.
+
+**After a copy of the database was put back.** The TV holds a copy at sequence 1259 of epoch `9f2c41d07b3a6e55`. An admin stops the server, puts last night's copy of the database in place, and starts it: the sequence is at 1100 again, and by the evening at 1300, with other changes. The server's epoch is `41d07b3a6e559f2c`, and it carries on from none, since last night's copy was made while the server ran. The TV opens and calls `GET /changes?since=1259&epoch=9f2c41d07b3a6e55`. The answer is `"reset": true` with the server's epoch. The TV drops its copy, and what it had still to send, and calls `GET /changes?since=0`. Without the epoch it would have been sent the changes from 1260 to 1300 and kept the rest of a library that the server no longer has.
+
 **Letting a TV in from a phone.** The TV calls `pair/start`, shows the code and polls. On the phone, `GET /auth/pair/K7Q2M9` returns the TV's name and client. The person compares the code with the TV's screen and presses Approve: `POST /auth/pair/approve`. The TV's next poll returns its token.
+**Letting a TV in from a phone.** The TV calls `pair/start`, shows the code and polls. On the phone, `GET /auth/pair/K7Q2M9` returns the TV's name and client. The person compares the code with the TV's screen and presses Approve: `POST /auth/pair/approve`. The TV's next poll returns its token, a `playback` one: it browses and plays, and reaches nothing of administration.
 
 **Opening a film's page.** With a local copy, the title, artwork, overview, genres, rating and progress draw from the card at once. `GET /items/5031` adds the files, the credits and the collection, and the client keeps them. With the server away the page shows what it has: the card, and the rest if the page was opened before.
 
-**Playing an episode the TV can decode.** Focus rests on the episode: `POST /files/9901/prepare` with `mode: direct`. Play is pressed: the player opens `/files/9901/raw?t=…` with a keyframe seek to the saved position and the tracks from `prefs`. Progress is reported every 10 seconds. At the end: `stopped`, then the client asks `/changes` and moves to `next`.
+**Playing an episode the TV can decode.** Focus rests on the episode: `POST /files/9901/prepare` with `mode: direct`. Play is pressed: the player opens `/files/9901/raw` with a keyframe seek to the saved position and the tracks from `prefs`, and sends the token in its header. A player that cannot send one opens `/files/9901/raw?t=…` with a media token from `POST /auth/media-token`. Progress is reported every 10 seconds. At the end: `stopped`, then the client asks `/changes` and moves to `next`.
 
-**Playing an episode the TV cannot decode.** The episode's page opens: the app has no fonts kept for file 9901 with its `fingerprint`, so it fetches `/files/9901/attachments/4?fp=…` and keeps it. Focus rests: `prepare` with `mode: transcode` returns a ticket. Play is pressed: the player opens `/files/9901/transcode.mkv?v=hevc&depth=10&start_ms=512000&fonts=0&ticket=…&t=…`, with the kept fonts given to it. Had the fonts not arrived, the request would say `fonts=1`, without the ticket, and the fonts would come in the stream. If `sidecar.ready` was true, the request says `audio=none&subs=none&fonts=0` and the player adds `/files/9901/sidecar.mkv` as its audio and subtitle source.
+**Playing an episode the TV cannot decode.** The episode's page opens: the app has no fonts kept for file 9901 with its `fingerprint`, so it fetches `/files/9901/attachments/4?fp=…` and keeps it. Focus rests: `prepare` with `mode: transcode` returns a ticket. Play is pressed: the player opens `/files/9901/transcode.mkv?v=hevc&depth=10&start_ms=512000&fonts=0&ticket=…`, with its header, or with `&t=…` and a media token, and with the kept fonts given to it. Had the fonts not arrived, the request would say `fonts=1`, without the ticket, and the fonts would come in the stream. If `sidecar.ready` was true, the request says `audio=none&subs=none&fonts=0` and the player adds `/files/9901/sidecar.mkv` as its audio and subtitle source.
 
 **Switching audio during a transcode.** With the sidecar: the player selects another track. Nothing is asked of the server. Without it: the player stops, and opens the transcode URL again with `start_ms` at the current position, `seek=exact`, and the new track chosen when the stream loads. Either way it then sends `PUT /series/377/prefs`.
 

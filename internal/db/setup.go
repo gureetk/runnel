@@ -81,7 +81,8 @@ func (d *DB) Setup(ctx context.Context, code, name string, pw model.Password, de
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM meta WHERE key = 'setup_code'`); err != nil {
 			return err
 		}
-		return tx.putToken(ctx, u.ID, dev, tokenHash, now)
+		// The first person signs in with the password they just set.
+		return tx.putToken(ctx, u.ID, dev, tokenHash, model.ScopeFull, now)
 	})
 	if err != nil {
 		if errors.Is(err, ErrSetupDone) || errors.Is(err, ErrWrongCode) {

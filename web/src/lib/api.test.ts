@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ApiError, call, clientHeader, setPageVersion } from './api.ts'
+import { api, ApiError, approval, call, clientHeader, setPageVersion } from './api.ts'
 
 test('the client header names the app, its version and its platform', () => {
   assert.equal(clientHeader('v0.4.0'), 'runnel-web/v0.4.0 (web)')
@@ -39,4 +39,34 @@ test('a client too old is an error with its code, as any other', async () => {
   } finally {
     globalThis.fetch = real
   }
+})
+
+test('an approval always says what the device may do, and playback unless asked', () => {
+  assert.deepEqual(approval('K7Q2M9', undefined, false), { code: 'K7Q2M9', scope: 'playback' })
+  assert.deepEqual(approval('K7Q2M9', 2, false), { code: 'K7Q2M9', user_id: 2, scope: 'playback' })
+  assert.deepEqual(approval('K7Q2M9', undefined, true), { code: 'K7Q2M9', scope: 'full' })
+  assert.deepEqual(approval('K7Q2M9', 2, true), { code: 'K7Q2M9', user_id: 2, scope: 'full' })
+})
+
+test('the calls that carry a scope or the switch send them, with the token in the header alone', async () => {
+  const seen: { url: string; auth: string | undefined; body: unknown }[] = []
+  const real = globalThis.fetch
+  globalThis.fetch = (async (url: string, init: { headers: Record<string, string>; body?: string }) => {
+    seen.push({ url, auth: init.headers.Authorization, body: init.body === undefined ? undefined : JSON.parse(init.body) })
+    return new Response(null, { status: 204 })
+  }) as unknown as typeof fetch
+  try {
+    await api.approve('rn_x', 'K7Q2M9')
+    await api.approve('rn_x', 'K7Q2M9', 3, true)
+    await api.changePassword('rn_x', 'old horse', 'a new long horse', true)
+    await api.changePassword('rn_x', 'old horse', 'a new long horse', false)
+  } finally {
+    globalThis.fetch = real
+  }
+  assert.deepEqual(seen, [
+    { url: '/api/v1/auth/pair/approve', auth: 'Bearer rn_x', body: { code: 'K7Q2M9', scope: 'playback' } },
+    { url: '/api/v1/auth/pair/approve', auth: 'Bearer rn_x', body: { code: 'K7Q2M9', user_id: 3, scope: 'full' } },
+    { url: '/api/v1/auth/me/password', auth: 'Bearer rn_x', body: { current: 'old horse', new: 'a new long horse', sign_out_others: true } },
+    { url: '/api/v1/auth/me/password', auth: 'Bearer rn_x', body: { current: 'old horse', new: 'a new long horse', sign_out_others: false } },
+  ])
 })

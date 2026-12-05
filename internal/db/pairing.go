@@ -115,9 +115,10 @@ func (d *DB) PairingOf(ctx context.Context, code string, now int64) (Pairing, er
 	return p, nil
 }
 
-// ApprovePairing lets a waiting device in as a user. It returns
-// ErrNotFound, ErrExpired, or ErrApproved for a code approved before.
-func (d *DB) ApprovePairing(ctx context.Context, code string, userID, now int64) error {
+// ApprovePairing lets a waiting device in as a user, with what its token
+// may do. It returns ErrNotFound, ErrExpired, or ErrApproved for a code
+// approved before.
+func (d *DB) ApprovePairing(ctx context.Context, code string, userID int64, scope model.Scope, now int64) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		p, err := scanPairing(tx.tx.QueryRowContext(ctx, `SELECT `+pairingColumns+` FROM pairings WHERE code = ?`, code))
 		switch {
@@ -130,7 +131,8 @@ func (d *DB) ApprovePairing(ctx context.Context, code string, userID, now int64)
 		case p.ApprovedUserID != 0:
 			return ErrApproved
 		}
-		_, err = tx.tx.ExecContext(ctx, `UPDATE pairings SET approved_user_id = ? WHERE code = ?`, userID, code)
+		_, err = tx.tx.ExecContext(ctx, `UPDATE pairings SET approved_user_id = ?, approved_scope = ? WHERE code = ?`,
+			userID, string(model.ScopeOf(string(scope))), code)
 		return err
 	})
 	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrExpired) && !errors.Is(err, ErrApproved) {
@@ -141,19 +143,22 @@ func (d *DB) ApprovePairing(ctx context.Context, code string, userID, now int64)
 
 // ClaimPairing is a waiting device asking for its token. Until the code
 // is approved it reports false. Once it is, it stores the token's hash for
-// the approving user on the device, spends the pairing, and returns the
-// user. A wrong secret is ErrNotFound, as is an unknown code; a code that
-// ran out or was spent is ErrExpired.
-func (d *DB) ClaimPairing(ctx context.Context, code string, secretHash, tokenHash []byte, now int64) (model.User, bool, error) {
+// the approving user on the device, with the scope the approver gave,
+// spends the pairing, and returns the user and the scope. A pairing
+// approved without a scope, as one approved before migration 0012 is,
+// gives the smaller one. A wrong secret is ErrNotFound, as is an unknown
+// code; a code that ran out or was spent is ErrExpired.
+func (d *DB) ClaimPairing(ctx context.Context, code string, secretHash, tokenHash []byte, now int64) (model.User, model.Scope, bool, error) {
 	var u model.User
+	scope := model.ScopePlayback
 	approved := false
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var stored []byte
-		row := tx.tx.QueryRowContext(ctx, `SELECT `+pairingColumns+`, secret_hash FROM pairings WHERE code = ?`, code)
+		row := tx.tx.QueryRowContext(ctx, `SELECT `+pairingColumns+`, secret_hash, approved_scope FROM pairings WHERE code = ?`, code)
 		var p Pairing
-		var name, client sql.NullString
+		var name, client, given sql.NullString
 		var by, claimed sql.NullInt64
-		err := row.Scan(&p.Code, &p.Device.ID, &name, &client, &p.CreatedAt, &p.ExpiresAt, &by, &claimed, &stored)
+		err := row.Scan(&p.Code, &p.Device.ID, &name, &client, &p.CreatedAt, &p.ExpiresAt, &by, &claimed, &stored, &given)
 		p.Device.Name, p.Device.Client, p.ApprovedUserID, p.ClaimedAt = name.String, client.String, by.Int64, claimed.Int64
 		switch {
 		case errors.Is(err, sql.ErrNoRows) || (err == nil && p.forgotten(now)):
@@ -172,7 +177,8 @@ func (d *DB) ClaimPairing(ctx context.Context, code string, secretHash, tokenHas
 			Scan(&u.ID, &u.Name, &u.IsAdmin); err != nil {
 			return err
 		}
-		if err := tx.putToken(ctx, u.ID, p.Device, tokenHash, now); err != nil {
+		scope = model.ScopeOf(given.String)
+		if err := tx.putToken(ctx, u.ID, p.Device, tokenHash, scope, now); err != nil {
 			return err
 		}
 		_, err = tx.tx.ExecContext(ctx, `UPDATE pairings SET claimed_at = ? WHERE code = ?`, now, code)
@@ -180,11 +186,11 @@ func (d *DB) ClaimPairing(ctx context.Context, code string, secretHash, tokenHas
 	})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrExpired) {
-			return model.User{}, false, err
+			return model.User{}, "", false, err
 		}
-		return model.User{}, false, fmt.Errorf("db: collect a pairing's token: %w", err)
+		return model.User{}, "", false, fmt.Errorf("db: collect a pairing's token: %w", err)
 	}
-	return u, approved, nil
+	return u, scope, approved, nil
 }
 
 // OpenPairings lists the pairings that wait to be approved, oldest first.

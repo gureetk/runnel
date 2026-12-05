@@ -59,7 +59,7 @@ func TestExternalTracks(t *testing.T) {
 		return rec
 	}
 	url := "/api/v1/files/" + idStr(f.ID) + "/external/" + idStr(*sub.ExternalID)
-	if rec := get(url + "?t=" + b.token); rec.Code != 200 || rec.Body.String() != string(srt) || rec.Header().Get("Content-Type") != "application/x-subrip" {
+	if rec := get(url + "?t=" + b.mediaToken(t, b.token)); rec.Code != 200 || rec.Body.String() != string(srt) || rec.Header().Get("Content-Type") != "application/x-subrip" {
 		t.Fatalf("the subtitle: %d %q %v", rec.Code, rec.Body.String(), rec.Header())
 	}
 	if rec := get(url, "Authorization", "Bearer "+b.token, "Range", "bytes=2-11"); rec.Code != 206 || rec.Body.String() != string(srt[2:12]) {
@@ -68,9 +68,9 @@ func TestExternalTracks(t *testing.T) {
 	other := b.fileOf(t, "The Salt Road")
 	for target, want := range map[string]int{
 		url: 401,
-		"/api/v1/files/" + idStr(other.ID) + "/external/" + idStr(*sub.ExternalID) + "?t=" + b.token: 404, // not that file's
-		"/api/v1/files/" + idStr(f.ID) + "/external/99999?t=" + b.token:                              404,
-		"/api/v1/files/" + idStr(f.ID) + "/external/abc?t=" + b.token:                                404,
+		"/api/v1/files/" + idStr(other.ID) + "/external/" + idStr(*sub.ExternalID) + "?t=" + b.mediaToken(t, b.token): 404, // not that file's
+		"/api/v1/files/" + idStr(f.ID) + "/external/99999?t=" + b.mediaToken(t, b.token):                              404,
+		"/api/v1/files/" + idStr(f.ID) + "/external/abc?t=" + b.mediaToken(t, b.token):                                404,
 	} {
 		if rec := get(target); rec.Code != want {
 			t.Errorf("%s: %d, want %d", target, rec.Code, want)
@@ -78,7 +78,7 @@ func TestExternalTracks(t *testing.T) {
 	}
 	// The track's file gone from the disk: 503.
 	os.Remove(filepath.Join(dir, "Paper Comets (2019).eng.forced.srt"))
-	if rec := get(url + "?t=" + b.token); rec.Code != 503 {
+	if rec := get(url + "?t=" + b.mediaToken(t, b.token)); rec.Code != 503 {
 		t.Fatalf("a track gone from the disk: %d", rec.Code)
 	}
 }

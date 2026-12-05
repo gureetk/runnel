@@ -185,10 +185,14 @@ func TestAFontIsFetchedOnce(t *testing.T) {
 	if x.Ran() != 1 {
 		t.Errorf("ffmpeg ran %d times for six requests of three attachments", x.Ran())
 	}
-	// A media address takes the token in the query, and a range.
-	rec := b.call(t, "GET", attachmentURL(f, f.Attachments[0].Idx)+"&t="+b.token, "", "", nil, nil)
+	// A media address takes a media token in the query, and no device's
+	// token (D62), and a range.
+	rec := b.call(t, "GET", attachmentURL(f, f.Attachments[0].Idx)+"&t="+b.mediaToken(t, b.token), "", "", nil, nil)
 	if rec.Code != 200 || rec.Body.Len() != len(atts[0]) {
-		t.Errorf("with ?t=: %d", rec.Code)
+		t.Errorf("with a media token as ?t=: %d", rec.Code)
+	}
+	if rec := b.call(t, "GET", attachmentURL(f, f.Attachments[0].Idx)+"&t="+b.token, "", "", nil, nil); rec.Code != 401 {
+		t.Errorf("with the device's token as ?t=: %d, want 401", rec.Code)
 	}
 	req := map[string]string{"Range": "bytes=100-199"}
 	rec = b.callWith(t, attachmentURL(f, f.Attachments[1].Idx), req)
@@ -261,6 +265,15 @@ func TestATextTrackIsFetchedAsASS(t *testing.T) {
 	}
 	if x.Ran() != 1 {
 		t.Errorf("ffmpeg ran %d times for the two tracks of one file", x.Ran())
+	}
+	// The address takes a media token, as every media call does, and no
+	// device's token (D62).
+	address := subsURL(f, *f.Subtitles[1].Idx)
+	if got := b.call(t, "GET", address+"&t="+b.mediaToken(t, b.token), "", "", nil, nil); got.Code != 200 || got.Body.String() != rec.Body.String() {
+		t.Errorf("the track with a media token as ?t=: %d", got.Code)
+	}
+	if got := b.call(t, "GET", address+"&t="+b.token, "", "", nil, nil); got.Code != 401 {
+		t.Errorf("the track with the device's token as ?t=: %d, want 401", got.Code)
 	}
 
 	mp4 := b.fileOf(t, "Quiet Captions")
@@ -437,7 +450,7 @@ func TestAWarmUpCarriesNoFonts(t *testing.T) {
 		t.Fatalf("running %d", tr.Running())
 	}
 
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(f.ID) + "/transcode.mkv?v=h264&fonts=0&ticket=" + a.ticket + "&t=" + b.token)
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(f.ID) + "/transcode.mkv?v=h264&fonts=0&ticket=" + a.ticket + "&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -23,7 +23,7 @@ Commands:
   user passwd <name>           Give a user a new password.
   user list                    Print the users and their devices.
   setup-code                   Print the setup code the first run asks for.
-  pair approve <code> --user <name>
+  pair approve <code> --user <name> [--full]
                                Sign in the device that shows the code.
   library add --name <name> --kind movies|shows|mixed|videos [--profile anime] --root <folder>...
                                Add a library to the running server.

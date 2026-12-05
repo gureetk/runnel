@@ -21,8 +21,9 @@ type Changes struct {
 	Upto   int64 // the page holds every change above Since and at or below Upto
 	Latest int64
 	// Reset is set when the page cannot continue from Since: the delete
-	// markers that far back are gone, or Since is ahead of this database.
-	// The page then holds nothing.
+	// markers that far back are gone, Since is ahead of this database, or
+	// the copy that asks is of an epoch that the server does not vouch for
+	// (StartAgain). The page then holds nothing.
 	Reset bool
 }
 
@@ -32,11 +33,23 @@ type Changes struct {
 // on at most StampBatch rows, a page holds at most limit rows, or
 // StampBatch when limit is lower (docs/03-data-model.md, section 5).
 func (d *DB) Changes(ctx context.Context, userID, since int64, limit int) (*Changes, error) {
+	return d.changes(ctx, &Changes{user: userID, Since: since}, limit)
+}
+
+// StartAgain opens the page that answers a copy which cannot carry on from
+// its since whatever the sequence says, because it is of an epoch that the
+// server does not vouch for (D60, D73): a page that is Reset, and holds
+// nothing.
+func (d *DB) StartAgain(ctx context.Context, userID, since int64) (*Changes, error) {
+	return d.changes(ctx, &Changes{user: userID, Since: since, Reset: true}, 0)
+}
+
+func (d *DB) changes(ctx context.Context, c *Changes, limit int) (*Changes, error) {
 	tx, err := d.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("db: begin a read: %w", err)
 	}
-	c := &Changes{tx: tx, user: userID, Since: since}
+	c.tx = tx
 	if err := c.open(ctx, limit); err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("db: read changes: %w", err)
@@ -56,7 +69,7 @@ func (c *Changes) open(ctx context.Context, limit int) error {
 		  (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'tombstone_floor')`).Scan(&c.Latest, &floor); err != nil {
 		return err
 	}
-	if c.Since > c.Latest || (c.Since > 0 && c.Since < floor) {
+	if c.Reset || c.Since > c.Latest || (c.Since > 0 && c.Since < floor) {
 		c.Reset, c.Upto = true, c.Since
 		return nil
 	}

@@ -83,11 +83,11 @@ func (d *DB) UserForLogin(ctx context.Context, name string) (model.User, *model.
 	return u, &p, nil
 }
 
-// ReplaceToken stores the hash of a new token for a user on a device. An
-// earlier token of the same user on the same device is deleted in the same
-// transaction (docs/04-api.md, section 3.2).
-func (d *DB) ReplaceToken(ctx context.Context, userID int64, dev model.Device, hash []byte, now int64) error {
-	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error { return tx.putToken(ctx, userID, dev, hash, now) })
+// ReplaceToken stores the hash of a new token for a user on a device, with
+// what the token may do. An earlier token of the same user on the same
+// device is deleted in the same transaction (docs/04-api.md, section 3.2).
+func (d *DB) ReplaceToken(ctx context.Context, userID int64, dev model.Device, hash []byte, scope model.Scope, now int64) error {
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error { return tx.putToken(ctx, userID, dev, hash, scope, now) })
 	if err != nil {
 		return fmt.Errorf("db: store token: %w", err)
 	}
@@ -95,8 +95,10 @@ func (d *DB) ReplaceToken(ctx context.Context, userID int64, dev model.Device, h
 }
 
 // putToken stores a token's hash for a user on a device, in place of an
-// earlier token of the same user on the same device.
-func (t *Tx) putToken(ctx context.Context, userID int64, dev model.Device, hash []byte, now int64) error {
+// earlier token of the same user on the same device. Every token is made
+// here, and its scope is always named: the column's own default is the
+// smaller scope (docs/03-data-model.md, section 4).
+func (t *Tx) putToken(ctx context.Context, userID int64, dev model.Device, hash []byte, scope model.Scope, now int64) error {
 	if _, err := t.tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = ? AND device_id = ?`, userID, dev.ID); err != nil {
 		return err
 	}
@@ -105,9 +107,9 @@ func (t *Tx) putToken(ctx context.Context, userID int64, dev model.Device, hash 
 		return err
 	}
 	_, err = t.tx.ExecContext(ctx,
-		`INSERT INTO tokens (id, hash, user_id, device_id, device_name, client, created_at, last_used_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		id, hash, userID, dev.ID, nullString(dev.Name), nullString(dev.Client), now, now)
+		`INSERT INTO tokens (id, hash, user_id, device_id, device_name, client, created_at, last_used_at, scope)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		id, hash, userID, dev.ID, nullString(dev.Name), nullString(dev.Client), now, now, string(model.ScopeOf(string(scope))))
 	return err
 }
 
@@ -116,26 +118,49 @@ type TokenUser struct {
 	TokenID    int64
 	LastUsedAt int64 // 0 if never written
 	User       model.User
+	Scope      model.Scope // what the token may do (D62)
 }
 
-// UserByToken finds the user of a token from its hash. A revoked or unknown
-// token is ErrNotFound.
-func (d *DB) UserByToken(ctx context.Context, hash []byte) (TokenUser, error) {
+// tokenUserColumns are read by scanTokenUser, from tokens t and users u.
+const tokenUserColumns = `t.id, t.last_used_at, t.scope, u.id, u.name, u.is_admin`
+
+// scanTokenUser reads tokenUserColumns, and then what more follows them.
+func scanTokenUser(row *sql.Row, more ...any) (TokenUser, error) {
 	var t TokenUser
 	var last sql.NullInt64
-	err := d.r.QueryRowContext(ctx,
-		`SELECT t.id, t.last_used_at, u.id, u.name, u.is_admin
-		 FROM tokens t JOIN users u ON u.id = t.user_id
-		 WHERE t.hash = ? AND t.revoked_at IS NULL`, hash,
-	).Scan(&t.TokenID, &last, &t.User.ID, &t.User.Name, &t.User.IsAdmin)
+	var scope string
+	err := row.Scan(append([]any{&t.TokenID, &last, &scope, &t.User.ID, &t.User.Name, &t.User.IsAdmin}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenUser{}, ErrNotFound
 	}
 	if err != nil {
 		return TokenUser{}, fmt.Errorf("db: read token: %w", err)
 	}
-	t.LastUsedAt = last.Int64
+	t.LastUsedAt, t.Scope = last.Int64, model.ScopeOf(scope)
 	return t, nil
+}
+
+// UserByToken finds the user of a token from its hash. A revoked or unknown
+// token is ErrNotFound.
+func (d *DB) UserByToken(ctx context.Context, hash []byte) (TokenUser, error) {
+	return scanTokenUser(d.r.QueryRowContext(ctx, `SELECT `+tokenUserColumns+`
+		FROM tokens t JOIN users u ON u.id = t.user_id
+		WHERE t.hash = ? AND t.revoked_at IS NULL`, hash))
+}
+
+// UserByTokenID finds a token that is in use by its id, with its user and
+// the hash it is stored as, which a media token of that device is signed
+// over (docs/04-api.md, section 3.5). A token that was signed out, and one
+// that never was, is ErrNotFound.
+func (d *DB) UserByTokenID(ctx context.Context, id int64) (TokenUser, []byte, error) {
+	var hash []byte
+	t, err := scanTokenUser(d.r.QueryRowContext(ctx, `SELECT `+tokenUserColumns+`, t.hash
+		FROM tokens t JOIN users u ON u.id = t.user_id
+		WHERE t.id = ? AND t.revoked_at IS NULL`, id), &hash)
+	if err != nil {
+		return TokenUser{}, nil, err
+	}
+	return t, hash, nil
 }
 
 // TouchToken records that a token was used. The caller writes it at most

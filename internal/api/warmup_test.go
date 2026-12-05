@@ -94,7 +94,7 @@ func TestAPlayIsServedWhileAWarmUpStarts(t *testing.T) {
 			t.Fatalf("%s: a starting warm-up holds %d slots", who.name, tr.Running())
 		}
 
-		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + who.token)
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, who.token))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -182,7 +182,7 @@ func TestPrepareLimits(t *testing.T) {
 	if tr.Running() != 1 || counted.warms.Load() != 1 {
 		t.Fatalf("after the gate opened: %d slots held, %d warm-ups started", tr.Running(), counted.warms.Load())
 	}
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&fonts=0&ticket=" + ticket + "&t=" + b.token)
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&fonts=0&ticket=" + ticket + "&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -168,7 +168,7 @@ func TestAStalledStreamGivesWayToSomeoneWhoWaits(t *testing.T) {
 	ada := b.signInOn(t, "ada", "Living room TV", false)
 	noor := b.signInOn(t, "noor", "Bedroom TV", true)
 	target := func(token, query string) string {
-		return "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + token + query
+		return "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, token) + query
 	}
 
 	// Ada's TV plays, and pauses: its player reads no more.
@@ -241,7 +241,7 @@ func TestAPausedStreamKeepsItsSlotWhileNobodyWaits(t *testing.T) {
 	noor := b.signInOn(t, "noor", "Bedroom TV", true)
 
 	status, rest := readStream(t, srv.Listener.Addr().String(),
-		"/api/v1/files/"+idStr(long.ID)+"/transcode.mkv?v=h264&start_ms=20000&t="+b.token, false, 64<<10)
+		"/api/v1/files/"+idStr(long.ID)+"/transcode.mkv?v=h264&start_ms=20000&t="+b.mediaToken(t, b.token), false, 64<<10)
 	if status != 200 {
 		t.Fatalf("the stream: %d", status)
 	}

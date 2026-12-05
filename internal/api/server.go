@@ -10,6 +10,7 @@ type serverBody struct {
 	Name       string        `json:"name"`
 	Version    string        `json:"version"`
 	InstanceID string        `json:"instance_id"`
+	Epoch      string        `json:"epoch"`
 	SetupDone  bool          `json:"setup_done"`
 	API        apiBody       `json:"api"`
 	Transcode  transcodeBody `json:"transcode"`
@@ -40,6 +41,10 @@ var features = []string{
 	"progress_seq",    // seq orders a session's progress reports; a stop's stats replace the start's in play_log (D64)
 	"extracts",        // GET /files/{id}/attachments/{idx} and /subs/{idx}.ass with files[].fingerprint; a warm-up never carries fonts
 	"in_transcode",    // files[].subtitles[].in_transcode; a transcode maps subtitles by codec, is upright and progressive, and counts from the file's start
+	"epoch",           // the feed takes and returns an epoch, with the instance id, and carries a copy on over a clean restart; GET /server and the ETags carry it
+	"media_token",     // POST /auth/media-token; ?t= takes a media token and no device's token (D62)
+	"token_scope",     // a token is full or playback: scope in sign-ins, device lists and POST /auth/pair/approve, and 403 playback_only
+	"sign_out_others", // PUT /auth/me/password takes sign_out_others
 	"move_roots",      // PATCH /admin/libraries/{id} takes move_roots: a folder at another path, with nothing deleted
 }
 
@@ -72,6 +77,7 @@ func (s *Server) handleServer(w http.ResponseWriter, r *http.Request) {
 		Name:       name,
 		Version:    s.info.Version,
 		InstanceID: s.info.InstanceID,
+		Epoch:      s.info.Epoch,
 		SetupDone:  done,
 		API: apiBody{
 			Version:   1,
