@@ -94,10 +94,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 	default:
 		s.log.Info("the first person was made with the setup code", "user", u.ID)
-		writeJSON(w, http.StatusOK, struct {
-			Token string   `json:"token"`
-			User  userBody `json:"user"`
-		}{token, userJSON(u)})
+		writeJSON(w, http.StatusOK, signedInBody{token, model.ScopeFull, userJSON(u)})
 	}
 }
 

@@ -59,6 +59,11 @@ These come from how the server is built. A design that fights them cannot be mad
    - offers to play the file as it is, without converting it, where the device can decode it in software, which a TV does not do by default (D37; `00-start-here.md`, section 6), and says that it may not play smoothly;
    - offers to try again, and never asks again by itself, in silence or in a loop: the slot is freed when the other stream ends, or once that player has been paused a minute and someone asks. A holder whose `stalled_ms` is near 60,000 is a paused player that the next try will take the slot from, and the app may say that it is paused;
    - treats a `503 busy` to a `prepare` as nothing to show: a warm-up is a guess, and the person has not pressed Play. So is a `429` to a `prepare`, which a device gets when it asked for a transcode's warm-up less than 3 seconds before (`04-api.md`, section 7.5): the app does not ask again for that item, and Play works without a warm-up.
+12. **A token stays out of addresses, and a paired device browses and plays.** An address is written down where a header is not, as in a proxy's log, so the server takes a device's token in the header only, and a token has a scope (D62; `04-api.md`, sections 1, 3.2 and 3.5). So the app:
+   - gives its player the token as a header where the player takes one, and puts nothing in the address. Which of the apps' players take a header is found out when each app is built: untested;
+   - where a player cannot send a header, asks for a media token (`POST /auth/media-token`) and puts that in the address as `t`. It keeps it in memory only, and asks for another before its twelve hours end, or when a media call answers `401`, and opens the address again;
+   - reads its own token's `scope` at sign-in. A paired device holds a `playback` token: it offers nothing of administration, and takes `403` with the code `playback_only` as "sign in with a password to do this", not as an error of the server;
+   - when it approves another device's code, asks for a `full` token only where the person turned that on, and offers the choice only from a `full` token of its own.
 
 ## 4. What the server gives a client
 

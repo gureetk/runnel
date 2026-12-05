@@ -71,7 +71,7 @@ func TestPrepareAndTheGate(t *testing.T) {
 		return b.call(t, "POST", "/api/v1/files/"+idStr(id)+"/prepare", token, "", body, nil).Code
 	}
 	raw := func(id int64) int {
-		req := httptest.NewRequest("GET", "/api/v1/files/"+idStr(id)+"/raw?t="+b.token, nil)
+		req := httptest.NewRequest("GET", "/api/v1/files/"+idStr(id)+"/raw?t="+b.mediaToken(t, b.token), nil)
 		req.Header.Set("Range", "bytes=0-99")
 		rec := httptest.NewRecorder()
 		b.Handler().ServeHTTP(rec, req)

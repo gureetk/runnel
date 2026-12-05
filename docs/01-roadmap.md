@@ -84,7 +84,7 @@ Build:
 1. A first index and probe of the whole library completes without a failed file that Jellyfin can play.
 2. A rescan with nothing changed takes under 2 s with a warm cache.
 3. The server's resident memory is under 30 MB after the scan, idle.
-4. A desktop plays a file with `mpv "http://<server>:8610/api/v1/files/<id>/raw?t=<token>"`, and seeking works.
+4. A desktop plays a file with `mpv "http://<server>:8610/api/v1/files/<id>/raw?t=<media token>"`, and seeking works. The address takes a media token, from `POST /auth/media-token`, and no device's token (D62; `04-api.md`, section 3.5).
 5. A renamed file keeps its id. Unmounting a root marks nothing missing.
 6. The parse report has no file in the `none` class, and every file in the `guess` and `unnumbered` classes has been looked at (D51).
 

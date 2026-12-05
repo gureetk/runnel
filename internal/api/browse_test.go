@@ -242,7 +242,7 @@ func TestRaw(t *testing.T) {
 		b.Handler().ServeHTTP(rec, req)
 		return rec
 	}
-	rec := get(nil, url+"?t="+b.token)
+	rec := get(nil, url+"?t="+b.mediaToken(t, b.token))
 	if rec.Code != 200 || !bytes.Equal(rec.Body.Bytes(), want) || rec.Header().Get("Content-Type") != "video/x-matroska" ||
 		rec.Header().Get("Accept-Ranges") != "bytes" || rec.Header().Get("ETag") != `"`+fp+`"` {
 		t.Fatalf("whole file: %d, %d bytes, headers %v", rec.Code, rec.Body.Len(), rec.Header())
@@ -258,13 +258,13 @@ func TestRaw(t *testing.T) {
 	if rec := get(nil, url); rec.Code != 401 {
 		t.Fatalf("without a token: %d", rec.Code)
 	}
-	if rec := get(nil, "/api/v1/files/99999/raw?t="+b.token); rec.Code != 404 {
+	if rec := get(nil, "/api/v1/files/99999/raw?t="+b.mediaToken(t, b.token)); rec.Code != 404 {
 		t.Fatalf("an unknown file: %d", rec.Code)
 	}
 
 	// Missing: 503, without touching the disk.
 	os.Rename(path, path+".away")
-	if rec := get(nil, url+"?t="+b.token); rec.Code != 503 {
+	if rec := get(nil, url+"?t="+b.mediaToken(t, b.token)); rec.Code != 503 {
 		t.Fatalf("a file gone but not yet marked missing: %d", rec.Code)
 	}
 	ctx := context.Background()
@@ -273,7 +273,7 @@ func TestRaw(t *testing.T) {
 	s.ScanLibrary(ctx, lib)
 	os.Rename(path+".away", path) // back on disk, but still marked missing until the next scan
 	var e apiError
-	rec = get(nil, url+"?t="+b.token)
+	rec = get(nil, url+"?t="+b.mediaToken(t, b.token))
 	json.Unmarshal(rec.Body.Bytes(), &e)
 	if rec.Code != 503 || e.Error.Code != "unavailable" {
 		t.Fatalf("a file marked missing: %d %+v", rec.Code, e)
@@ -300,7 +300,7 @@ func TestGzip(t *testing.T) {
 	}
 	// Media is never compressed.
 	f := b.fileOf(t, "Paper Comets")
-	req = httptest.NewRequest("GET", "/api/v1/files/"+strconv.FormatInt(f.ID, 10)+"/raw?t="+b.token, nil)
+	req = httptest.NewRequest("GET", "/api/v1/files/"+strconv.FormatInt(f.ID, 10)+"/raw?t="+b.mediaToken(t, b.token), nil)
 	req.Header.Set("Accept-Encoding", "gzip")
 	rec = httptest.NewRecorder()
 	b.Handler().ServeHTTP(rec, req)
@@ -335,7 +335,7 @@ func TestStreamOutlivesTheJSONDeadline(t *testing.T) {
 
 	// The file changed on disk after its scan, which the server does not
 	// know yet; it serves what is there.
-	resp, err = client.Get(srv.URL + "/api/v1/files/" + strconv.FormatInt(f.ID, 10) + "/raw?t=" + b.token)
+	resp, err = client.Get(srv.URL + "/api/v1/files/" + strconv.FormatInt(f.ID, 10) + "/raw?t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}

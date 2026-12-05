@@ -10,20 +10,22 @@ import (
 
 	"github.com/gureetk/runnel/internal/auth"
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/model"
 )
 
 type myDeviceBody struct {
-	ID         int64  `json:"id"`
-	Name       string `json:"name"`
-	Client     string `json:"client"`
-	SignedInAt int64  `json:"signed_in_at"`
-	LastUsedAt *int64 `json:"last_used_at"`
-	Current    bool   `json:"current"`
+	ID         int64       `json:"id"`
+	Name       string      `json:"name"`
+	Client     string      `json:"client"`
+	Scope      model.Scope `json:"scope"`
+	SignedInAt int64       `json:"signed_in_at"`
+	LastUsedAt *int64      `json:"last_used_at"`
+	Current    bool        `json:"current"`
 }
 
 func myDeviceJSON(d db.Device, current int64) myDeviceBody {
-	return myDeviceBody{ID: d.ID, Name: d.Name, Client: d.Client, SignedInAt: d.SignedInAt, LastUsedAt: int64OrNil(d.LastUsedAt),
-		Current: d.ID == current}
+	return myDeviceBody{ID: d.ID, Name: d.Name, Client: d.Client, Scope: d.Scope, SignedInAt: d.SignedInAt,
+		LastUsedAt: int64OrNil(d.LastUsedAt), Current: d.ID == current}
 }
 
 // handleMe is GET /auth/me: the user and the device of the token
@@ -60,8 +62,24 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// handleMediaToken is POST /auth/media-token: a media token for the device
+// that asks, which an address carries as ?t= (docs/04-api.md, section 3.5;
+// D62). Nothing is stored: the token is signed over the device's own
+// token, as it is stored, and ends with it.
+func (s *Server) handleMediaToken(w http.ResponseWriter, r *http.Request) {
+	c := callerOf(r.Context())
+	// signedIn found the caller's row by this hash.
+	stored := auth.HashToken(bearer(r))
+	token := auth.NewMediaToken(s.mediaKey, c.tokenID, stored, s.now().Add(auth.MediaTokenLife))
+	writeJSON(w, http.StatusOK, struct {
+		MediaToken string `json:"media_token"`
+		ExpiresIn  int    `json:"expires_in"`
+	}{token, int(auth.MediaTokenLife.Seconds())})
+}
+
 // handleSetMyPassword is PUT /auth/me/password. A wrong current password
-// counts with failed sign-ins. Tokens stay valid.
+// counts with failed sign-ins. Tokens stay valid, unless sign_out_others
+// asks that the person's other devices be signed out (D62).
 func (s *Server) handleSetMyPassword(w http.ResponseWriter, r *http.Request) {
 	addr := remoteIP(r).String()
 	if blocked, wait := s.logins.Blocked(addr); blocked {
@@ -69,8 +87,9 @@ func (s *Server) handleSetMyPassword(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var req struct {
-		Current string `json:"current"`
-		New     string `json:"new"`
+		Current       string `json:"current"`
+		New           string `json:"new"`
+		SignOutOthers bool   `json:"sign_out_others"`
 	}
 	if !s.decode(w, r, &req) {
 		return
@@ -98,9 +117,18 @@ func (s *Server) handleSetMyPassword(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	if err := s.db.SetPassword(r.Context(), c.user.ID, hashed); err != nil {
+	// The device that changes the password stays signed in.
+	var keepOnly int64
+	if req.SignOutOthers {
+		keepOnly = c.tokenID
+	}
+	out, err := s.db.SetPassword(r.Context(), c.user.ID, hashed, keepOnly)
+	if err != nil {
 		s.internal(w, r, err)
 		return
+	}
+	if req.SignOutOthers {
+		s.log.Info("a change of password signed the person's other devices out", "user", c.user.ID, "devices", out)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }

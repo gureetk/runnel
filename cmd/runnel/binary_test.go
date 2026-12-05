@@ -258,7 +258,32 @@ func TestTheBuiltBinary(t *testing.T) {
 			film = id
 		}
 	}
-	stream, err := http.Get("http://" + addr + "/api/v1/files/" + strconv.FormatInt(film, 10) + "/transcode.mkv?v=h264&t=" + signedIn.Token)
+	// An address takes a media token, which the device asks for, and never
+	// the device's own token (D62).
+	transcode := "http://" + addr + "/api/v1/files/" + strconv.FormatInt(film, 10) + "/transcode.mkv?v=h264&t="
+	refused, err := http.Get(transcode + signedIn.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	refused.Body.Close()
+	if refused.StatusCode != 401 {
+		t.Fatalf("the device's token in an address: %d, want 401", refused.StatusCode)
+	}
+	req, _ := http.NewRequest("POST", "http://"+addr+"/api/v1/auth/media-token", nil)
+	req.Header.Set("Authorization", "Bearer "+signedIn.Token)
+	resp, err = http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var minted struct {
+		MediaToken string `json:"media_token"`
+	}
+	json.NewDecoder(resp.Body).Decode(&minted)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || !strings.HasPrefix(minted.MediaToken, "rm_") {
+		t.Fatalf("POST /auth/media-token: %d %+v", resp.StatusCode, minted)
+	}
+	stream, err := http.Get(transcode + minted.MediaToken)
 	if err != nil {
 		t.Fatal(err)
 	}

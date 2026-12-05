@@ -37,6 +37,9 @@ var features = []string{
 	"held_builds",     // an id in deleted can come back; held in GET /admin/libraries, allow_removes in POST /admin/scan, stray on the review list
 	"busy_holders",    // 503 busy says who holds each transcode slot; a stalled stream gives its slot up (evicted)
 	"prepare_limit",   // a token starts one transcode warm-up every 3 s (429 too_many); only its own next prepare replaces it
+	"media_token",     // POST /auth/media-token; ?t= takes a media token and no device's token (D62)
+	"token_scope",     // a token is full or playback: scope in sign-ins, device lists and POST /auth/pair/approve, and 403 playback_only
+	"sign_out_others", // PUT /auth/me/password takes sign_out_others
 }
 
 // revision is api.revision: it rises by one with each name in features, so

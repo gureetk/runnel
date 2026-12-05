@@ -91,6 +91,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
+	// The key that signs media tokens is kept from start to start, so that
+	// a media token outlives a restart (D62).
+	mediaKey, err := auth.LoadMediaKey(cfg.DataDir)
+	if err != nil {
+		return err
+	}
 	// Without a person, the first run needs the setup code (D35): the one
 	// an earlier start made, or a new one.
 	setupCode, err := database.SetupCode(ctx, auth.NewSetupCode)
@@ -373,6 +379,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	server := api.New(database, log, api.Config{
 		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID},
 		AdminTokenHash: adminHash,
+		MediaKey:       mediaKey,
 		Scans:          scanner,
 		Gate:           gate,
 		Images:         artwork,

@@ -170,7 +170,7 @@ func TestATranscodeStreams(t *testing.T) {
 	b.gate = g
 	b.firstByteHold = 200 * time.Millisecond
 
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&start_ms=50000&audio=2&session=one&t=" + b.token)
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&start_ms=50000&audio=2&session=one&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestTranscodeSlotsAndDisconnects(t *testing.T) {
 	defer srv.Close()
 	long := b.fileOf(t, "Long Water")
 	path := filepath.Join(b.films, longFilm)
-	url := srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.token
+	url := srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token)
 	for i := 0; i < 20; i++ {
 		ctx, cancel := context.WithCancel(context.Background())
 		req, _ := http.NewRequestWithContext(ctx, "GET", url+"&start_ms="+idStr(int64(i)*2000), nil)
@@ -312,7 +312,7 @@ func TestTheLadderForgets(t *testing.T) {
 
 	srv := streamServer(b.Handler())
 	defer srv.Close()
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(paper.ID) + "/transcode.mkv?v=h264&t=" + b.token)
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(paper.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -380,7 +380,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	// and returns its X-Runnel-Warmed.
 	play := func(token, query string, short bool) string {
 		t.Helper()
-		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?" + query + "&t=" + token)
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?" + query + "&t=" + b.mediaToken(t, token))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -512,7 +512,7 @@ func TestADeviceTakesOverItsOwnStream(t *testing.T) {
 	long := b.fileOf(t, "Long Water")
 	get := func(start string) *http.Response {
 		t.Helper()
-		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&start_ms=" + start + "&t=" + b.token)
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&start_ms=" + start + "&t=" + b.mediaToken(t, b.token))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -641,7 +641,7 @@ func TestAStreamEndsCleanlyOnlyAtTheFilesEnd(t *testing.T) {
 	film := b.film(t, "Long Water").ID
 	path := filepath.Join(b.films, longFilm)
 	stream := func(query string) string {
-		return "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.token + query
+		return "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token) + query
 	}
 	sessionEnd := func(session string) *transcodeEndBody {
 		t.Helper()
@@ -755,7 +755,7 @@ func TestAnMP4WithMovTextAnswersAnError(t *testing.T) {
 	srv := streamServer(b.Handler())
 	defer srv.Close()
 	captions := b.fileOf(t, "Quiet Captions")
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&t=" + b.token)
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -769,7 +769,7 @@ func TestAnMP4WithMovTextAnswersAnError(t *testing.T) {
 	if tr.Running() != 0 || len(tr.Failures()) != 0 {
 		t.Errorf("running %d, remembered %+v", tr.Running(), tr.Failures())
 	}
-	resp, err = http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&subs=none&t=" + b.token)
+	resp, err = http.Get(srv.URL + "/api/v1/files/" + idStr(captions.ID) + "/transcode.mkv?v=h264&subs=none&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}
