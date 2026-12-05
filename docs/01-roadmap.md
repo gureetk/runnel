@@ -235,7 +235,7 @@ Build, each line an issue of the milestone "Hardening pass" (number 6), with a p
 17. The parser: the words between a title and a number that mean "not an episode", and dates (D71; #187).
 18. Next up and the unplayed counts: no Next up for a series whose next episode is in progress, a special is not "last played", and an episode without a number is not counted unplayed (#188).
 19. Track choices remembered by more than language: the chosen track's title, channels and forced flag (#189).
-20. The small changes to the API that are renames, made while no app depends on them: milliseconds in names, no body on `DELETE`, `/items/{id}/prefs`, one way to write a boolean, the season on an episode's card, a limit on a request's body, and an Undo that skips what has changed since (#190).
+20. The small changes to the API that are renames, made while no app depends on them: milliseconds in names, no body on `DELETE`, `/items/{id}/prefs`, one way to write a boolean, the season on an episode's card, a limit on a request's body, an Undo that skips what has changed since, and an `Idempotency-Key` on the marking calls (D75; #190).
 
 How it is built:
 
