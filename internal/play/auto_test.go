@@ -260,8 +260,10 @@ func busy(t *testing.T, tr *Transcoder, inPlace bool) (string, time.Duration) {
 // TestTheMachineDecides: with no number set, one transcode is always let
 // in. Beyond it, one is let in only once every other that streams has
 // streamed for the time judged; while none is behind; while the processors
-// were idle for as long as one running transcode took; while the machine
-// has the memory a child may take; and while fewer than 16 hold a place.
+// have room for one and a half of what a stream takes at real time,
+// counting what a faster one would give up and what a paused one or a
+// warm-up keeps; while the machine has the memory a child may take; and
+// while fewer than 16 hold a place.
 // A request that ended another to free its place takes it whatever the
 // machine says, but never a seventeenth. A number set is a number of slots,
 // and nothing is measured (D76).
