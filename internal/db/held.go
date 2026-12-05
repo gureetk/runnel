@@ -152,7 +152,8 @@ type topFolder struct {
 // the admin read, is not counted and not held. It returns the folders it
 // holds, nil when it holds none, and writes what the build would do
 // there on the library's row, only when that differs from what the row
-// says, so that a second build changes nothing.
+// says, so that a second build changes nothing. What an earlier build
+// held of folders that this one did not read stays on the row as it is.
 func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []DesiredSeries) (Scope, error) {
 	going := map[topFolder][]*existing{}
 	for _, e := range leaving {
@@ -253,13 +254,18 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 			x.Removes++
 		}
 	}
+	// The titles of each folder, the lowest ids first.
 	slices.Sort(order)
-	for _, id := range order[:min(len(order), heldExamples)] {
-		held.Examples = append(held.Examples, *examples[id])
+	named := map[topFolder][]HeldExample{}
+	for _, id := range order {
+		x := examples[id]
+		k := topFolder{x.Root, Top(x.Key)}
+		named[k] = append(named[k], *x)
 	}
 
 	// The folders of an earlier held build that this one did not read
-	// stay held, and when the library was first held stays too.
+	// stay held, with the titles named for them, and when the library
+	// was first held stays too.
 	old, err := b.readHeld()
 	if err != nil {
 		return nil, err
@@ -271,9 +277,36 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 				held.Folders = append(held.Folders, f)
 			}
 		}
+		for _, x := range old.Examples {
+			if k := (topFolder{x.Root, Top(x.Key)}); !b.reads(k.root, k.name) {
+				named[k] = append(named[k], x)
+			}
+		}
 	}
 	sortHeld(&held)
+	held.Examples = someOf(held.Folders, named)
 	return scope, b.writeHeld(old, &held)
+}
+
+// someOf picks the titles a held build names, heldExamples at most: one
+// of each folder in turn, in the folders' order, so that every folder
+// that is held has a title named while there is room, whichever build
+// held it.
+func someOf(folders []HeldFolder, named map[topFolder][]HeldExample) []HeldExample {
+	var out []HeldExample
+	for i := 0; len(out) < heldExamples; i++ {
+		took := false
+		for _, f := range folders {
+			if l := named[topFolder{f.Root, f.Top}]; i < len(l) && len(out) < heldExamples {
+				out = append(out, l[i])
+				took = true
+			}
+		}
+		if !took {
+			break
+		}
+	}
+	return out
 }
 
 // entangled widens the top folders a build holds by those that share a

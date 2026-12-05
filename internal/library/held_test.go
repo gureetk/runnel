@@ -5,6 +5,8 @@ package library
 import (
 	"context"
 	"fmt"
+	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/gureetk/runnel/internal/db"
@@ -425,5 +427,71 @@ func TestLetThroughIsForWhatWasRead(t *testing.T) {
 	sameFilms(t, e, user, ids, played, "after the scan")
 	if n := len(titled(e.items(), "movie")); n != 50 {
 		t.Errorf("%d films, want 50", n)
+	}
+}
+
+// TestAFolderHeldEarlierKeepsItsTitlesNamed: a build of some folders that
+// holds one of them leaves on the record what an earlier build held of a
+// folder it did not read: how many would go there, and the titles named
+// for it. The five titles a record names are shared between its folders,
+// and a build of everything names the same. Before, the record kept the
+// earlier folder's count and named only the titles of the last build's
+// folders.
+func TestAFolderHeldEarlierKeepsItsTitlesNamed(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "movies")
+	e.films("films", 5)
+	for i := 1; i <= 5; i++ {
+		e.put(fmt.Sprintf("more/Other %02d (%d)/Other %02d (%d).mkv", i, 1950+i, i, 1950+i))
+	}
+	e.scan()
+	// The builds of the folders alone, without the build of everything
+	// that the env runs after each.
+	checked := e.s.Built
+	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, _ db.Allowed) error {
+		res, err := BuildIn(ctx, e.db, id, scope, 1)
+		e.built = res
+		return err
+	}
+	e.put("films/Stray.mkv")
+	e.scanFolders("films")
+	if h := e.held(); e.built.Held != 4 || h == nil || len(h.Folders) != 1 || len(h.Examples) != 4 {
+		t.Fatalf("the build of films: %+v, held %+v; want four held and named", e.built, h)
+	}
+	e.put("more/Stray.mkv")
+	e.scanFolders("more")
+	h := e.held()
+	if e.built.Held != 4 || h == nil || len(h.Folders) != 2 || h.Removes() != 8 {
+		t.Fatalf("the build of more: %+v, held %+v; want four held there, and the four of films kept", e.built, h)
+	}
+	var named []string
+	for _, x := range h.Examples {
+		named = append(named, x.Key)
+	}
+	want := []string{"films/Film 02 (1982)", "more/Other 02 (1952)", "films/Film 03 (1983)", "more/Other 03 (1953)", "films/Film 04 (1984)"}
+	if !slices.Equal(named, want) {
+		t.Errorf("the titles named: %q, want those of both folders in turn, %q", named, want)
+	}
+	// A build of everything holds both folders, and writes the same.
+	if _, err := Build(ctx, e.db, e.lib.ID, 1); err != nil {
+		t.Fatal(err)
+	}
+	if again := e.held(); !reflect.DeepEqual(again, h) {
+		t.Errorf("held after a build of everything: %+v, want it as the builds of the folders left it, %+v", again, h)
+	}
+
+	// The first folder put right, the second keeps its titles, and has
+	// room for all four.
+	e.s.Built = checked
+	e.remove("films/Stray.mkv")
+	e.scanFolders("films")
+	h = e.held()
+	if h == nil || len(h.Folders) != 1 || h.Folders[0].Top != "more" || len(h.Examples) < 2 {
+		t.Fatalf("held after films was put right: %+v, want more, with its titles", h)
+	}
+	for _, x := range h.Examples {
+		if db.Top(x.Key) != "more" {
+			t.Errorf("a title named for a folder that is held no more: %+v", x)
+		}
 	}
 }
