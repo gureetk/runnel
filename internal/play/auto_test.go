@@ -311,6 +311,59 @@ func TestTheMachineDecides(t *testing.T) {
 	}
 	expect("idle for more than one transcode took", "")
 
+	// A stream that fills its player's buffer at three times real time,
+	// on three processors, needs one at real time: the two it would give
+	// up and a fifth of one idle make room for another.
+	again := func(speed, held float64) {
+		a.meter = meter{}
+		a.meter.relayed(clk.Now().Add(-15*time.Second), streamHead(), keep)
+		moves(&a.meter, clk.Now().Add(-15*time.Second), 0, 15*time.Second, speed, held)
+	}
+	again(3, 0)
+	a.cpu, tr.idle = ticks{}, ticks{}
+	for i := 0; i <= 6; i++ {
+		at := clk.Now().Add(time.Duration(i-6) * 2 * time.Second)
+		a.cpu.add(at, int64(i*600), 0, keep)
+		tr.idle.add(at, int64(i*40), 0, keep)
+	}
+	expect("a stream three times real time on three processors", "")
+	again(1.2, 0)
+	expect("the same at 1.2 times real time", FullCPU)
+	again(1, 0.9)
+	idle := func(perSecond int64) {
+		tr.idle = ticks{}
+		for i := int64(0); i <= 6; i++ {
+			tr.idle.add(clk.Now().Add(time.Duration(i-6)*2*time.Second), i*2*perSecond, 0, keep)
+		}
+	}
+	a.cpu = ticks{}
+	for i := 0; i <= 6; i++ {
+		a.cpu.add(clk.Now().Add(time.Duration(i-6)*2*time.Second), int64(i*100), 0, keep)
+	}
+	idle(100)
+	expect("idle for one and a half of what one took", "")
+	idle(70)
+	expect("idle for less than one and a half", FullCPU)
+
+	// A paused stream keeps what it took for when its player plays on.
+	idle(200)
+	paused := tr.stand(clk.Now().Add(-time.Minute))
+	moves(&paused.meter, clk.Now().Add(-time.Minute), 0, 20*time.Second, 1, 0.9)
+	paused.meter.waits(clk.Now().Add(-40 * time.Second))
+	setNeed := func(n float64) {
+		tr.mu.Lock()
+		paused.need = n
+		tr.mu.Unlock()
+	}
+	setNeed(100)
+	expect("a paused stream that keeps a processor", FullCPU)
+	setNeed(20)
+	expect("a paused stream that keeps a fifth of one", "")
+	tr.mu.Lock()
+	delete(tr.places, paused.place)
+	tr.mu.Unlock()
+	idle(400)
+
 	m.memory = DefaultMaxRSS - 1
 	expect("less memory than a child may take", FullMemory)
 	m.memory = 1 << 40
@@ -332,6 +385,9 @@ func TestTheMachineDecides(t *testing.T) {
 		t.Fatal(err)
 	}
 	expect("a warm-up held", "")
+	idle(100)
+	expect("a warm-up held, which keeps what a stream takes", FullCPU)
+	idle(400)
 	w := &Child{t: tr, place: warm}
 	w.streaming()
 	expect("a warm-up just claimed", FullStarting)

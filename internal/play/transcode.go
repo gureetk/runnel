@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -330,23 +331,39 @@ func (t *Transcoder) Running() int {
 func (t *Transcoder) Full() string {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if why, _ := t.full(t.now()); why != "" {
-		return why
-	}
-	return ""
+	return t.full(t.now()).why
 }
 
-// full is why no transcode is let in now, and for FullStarting when one
-// may be. t.mu is held.
-func (t *Transcoder) full(now time.Time) (string, time.Duration) {
+// headroom is how many average streams the processors must have room for
+// to let one more in. What a stream would give up is an estimate: in a
+// development sandbox it let in one stream too many, on four processors
+// that held eleven software encodes, where the half kept back refused it
+// (D76). Proposed, to confirm on real hardware.
+const headroom = 1.5
+
+// verdict is what the machine was judged to have room for, and why it had
+// none. The processors' figures are in processors, over the time judged:
+// idle is what was idle, need what the streams that were judged take at
+// real time, spare what the faster of them would give up, and kept what
+// paused streams and warm-ups keep for when they stream; judged is how
+// many streams were judged.
+type verdict struct {
+	why                     string
+	after                   time.Duration
+	idle, need, spare, kept float64
+	judged                  int
+}
+
+// full judges whether a transcode can be let in now. t.mu is held.
+func (t *Transcoder) full(now time.Time) verdict {
 	if len(t.places) >= t.limit {
-		return FullSlots, 0
+		return verdict{why: FullSlots}
 	}
 	if !t.auto || len(t.places) == 0 {
-		return "", 0
+		return verdict{}
 	}
 	if avail, ok := t.readMemory(); ok && avail < t.maxRSS.Load() {
-		return FullMemory, 0
+		return verdict{why: FullMemory}
 	}
 	// A stream that began less than the time judged ago is still filling
 	// its player's buffer as fast as it can, and what the others did
@@ -358,33 +375,58 @@ func (t *Transcoder) full(now time.Time) (string, time.Duration) {
 		}
 	}
 	if !youngest.IsZero() {
-		return FullStarting, t.judging - now.Sub(youngest)
+		return verdict{why: FullStarting, after: t.judging - now.Sub(youngest)}
 	}
-	var cost float64
-	n := 0
+	// The processors. What a stream takes at real time is what it took,
+	// divided by its speed: one that fills its player's buffer faster
+	// would give the rest up to a newcomer, as the scheduler shares the
+	// processors out. A paused stream takes nothing now, and keeps what
+	// it took for when its player plays on; so does a warm-up, which
+	// streams once it is claimed, at what the others take on average.
+	var v verdict
+	var kept float64
+	paused, unknown := 0, 0
 	for p := range t.places {
 		c := p.child
-		if c == nil || p.since.IsZero() {
+		if p.since.IsZero() {
+			unknown++
+			continue
+		}
+		if c == nil {
 			continue
 		}
 		pace := c.meter.pace(now, t.judging)
 		if pace.Behind {
-			return FullBehind, 0
+			return verdict{why: FullBehind}
 		}
-		// What it takes, while it streams: a paused stream takes nothing.
-		if pace.Judged && now.Sub(pace.Last) < t.judging {
-			if r, ok := c.cpu.rate(now, t.judging); ok {
-				cost += r
-				n++
+		r, ok := c.cpu.rate(now, t.judging)
+		switch {
+		case pace.Judged && now.Sub(pace.Last) < t.judging && ok:
+			at := r
+			if pace.Speed > 0 {
+				at = r / pace.Speed
 			}
+			c.need = at
+			v.need += at / ticksPerSecond
+			v.spare += (r - at) / ticksPerSecond
+			v.judged++
+		case c.need > 0:
+			kept += c.need / ticksPerSecond
+			paused++
+		default:
+			unknown++
 		}
 	}
-	if n > 0 {
-		if idle, ok := t.idle.rate(now, t.judging); ok && idle < cost/float64(n) {
-			return FullCPU, 0
+	if n := v.judged + paused; n > 0 {
+		idle, ok := t.idle.rate(now, t.judging)
+		v.idle = idle / ticksPerSecond
+		each := (v.need + kept) / float64(n)
+		v.kept = kept + float64(unknown)*each
+		if ok && v.idle+v.spare-v.kept < headroom*each {
+			v.why = FullCPU
 		}
 	}
-	return "", 0
+	return v
 }
 
 // admit takes a place for a transcode, or answers a *BusyError. A place
@@ -399,8 +441,17 @@ func (t *Transcoder) admit(inPlace, warm bool) (*place, error) {
 		if len(t.places) >= t.limit {
 			return nil, &BusyError{Reason: FullSlots}
 		}
-	} else if why, after := t.full(now); why != "" {
-		return nil, &BusyError{Reason: why, RetryAfter: after}
+	} else if v := t.full(now); v.why != "" {
+		if v.why == FullCPU {
+			t.log.Info("a transcode was refused: the processors have no room for another", "running", len(t.places),
+				"idle_cpus", round2(v.idle), "spare_cpus", round2(v.spare), "kept_cpus", round2(v.kept),
+				"need_cpus", round2(v.need), "judged", v.judged)
+		}
+		return nil, &BusyError{Reason: v.why, RetryAfter: v.after}
+	} else if t.auto && (v.judged > 0 || v.kept > 0) {
+		t.log.Info("a transcode was let in", "running", len(t.places),
+			"idle_cpus", round2(v.idle), "spare_cpus", round2(v.spare), "kept_cpus", round2(v.kept),
+			"need_cpus", round2(v.need), "judged", v.judged)
 	}
 	p := &place{}
 	if !warm {
@@ -409,6 +460,8 @@ func (t *Transcoder) admit(inPlace, warm bool) (*place, error) {
 	t.places[p] = true
 	return p, nil
 }
+
+func round2(f float64) float64 { return math.Round(f*100) / 100 }
 
 // leave frees a place.
 func (t *Transcoder) leave(p *place) {
@@ -691,9 +744,12 @@ type Child struct {
 	place   *place
 
 	// meter is how its stream moves, and cpu the time it has run, read
-	// with its memory (D76).
+	// with its memory. need is what it took at real time when it last
+	// streamed, in ticks a second, kept for while it is paused; t.mu
+	// guards it (D76).
 	meter meter
 	cpu   ticks
+	need  float64
 
 	exited  chan struct{}
 	waitErr error

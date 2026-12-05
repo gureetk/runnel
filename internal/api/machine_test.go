@@ -341,3 +341,21 @@ func TestAStreamBehindFillsTheMachine(t *testing.T) {
 		waitUntil(t, "every place is free", func() bool { return tr.Running() == 0 })
 	}
 }
+
+// TestWhatEndingAStreamFrees: a warm-up or a stalled stream is ended for a
+// request only when it holds what was lacking, a place, memory or the
+// share of the processors it keeps; never for a stream behind or one
+// starting, which ending it would not help (D76).
+func TestWhatEndingAStreamFrees(t *testing.T) {
+	for reason, frees := range map[string]bool{
+		play.FullSlots: true, play.FullMemory: true, play.FullCPU: true,
+		play.FullBehind: false, play.FullStarting: false, warmupHeld: false,
+	} {
+		if got := freedByEnding(&play.BusyError{Reason: reason}); got != frees {
+			t.Errorf("%s: %v, want %v", reason, got, frees)
+		}
+	}
+	if freedByEnding(errors.New("ffmpeg failed")) || freedByEnding(nil) {
+		t.Error("an error that is no refusal frees nothing")
+	}
+}

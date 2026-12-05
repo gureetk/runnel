@@ -337,15 +337,17 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		// waits comes before a stream whose client has taken nothing for a
 		// minute (D63). A stream that is being read is never ended for
 		// another's sake. What is ended, the request takes the place of,
-		// whatever made the machine full: it does what the one ended would
-		// have done (D76).
+		// unjudged: it does what the one ended would have done. A warm-up
+		// or a stalled stream is ended only when it holds what was lacking,
+		// a place, memory or its share of the processors, and never for a
+		// stream that is behind or one that is starting (D76).
 		if errors.Is(err, play.ErrNoSlot) && s.stopStreamsOf(c.tokenID) {
 			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
 		}
-		if errors.Is(err, play.ErrNoSlot) && s.dropTranscodeWarmups() {
+		if freedByEnding(err) && s.dropTranscodeWarmups() {
 			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
 		}
-		if errors.Is(err, play.ErrNoSlot) && s.evictStalled() {
+		if freedByEnding(err) && s.evictStalled() {
 			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
 		}
 	}
@@ -472,6 +474,21 @@ func (s *Server) EndStreams() {
 	for _, st := range s.streams.list() {
 		st.stop(play.EndShutdown)
 	}
+}
+
+// freedByEnding reports whether err is a refusal for something that a
+// warm-up or a stalled stream holds, and that ending it gives back: a
+// place, memory, or the share of the processors it keeps (D76).
+func freedByEnding(err error) bool {
+	var b *play.BusyError
+	if !errors.As(err, &b) {
+		return false
+	}
+	switch b.Reason {
+	case play.FullSlots, play.FullMemory, play.FullCPU:
+		return true
+	}
+	return false
 }
 
 // stopStreamsOf ends a token's transcodes, and reports whether there were

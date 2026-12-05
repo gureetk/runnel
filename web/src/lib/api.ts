@@ -48,8 +48,11 @@ export interface Stats {
   memory: { rss: number }
   database: { size: number; seq: number }
   counts: { libraries: number; movies: number; series: number; episodes: number; videos: number; files: number; users: number }
-  limits: { slots: number; warmups: number; child_memory: number }
-  in_use: { slots: number; warmups: number }
+  // slots is the most transcodes at once: the number set, or with
+  // slots_auto the most the machine may run, which decides (D76).
+  limits: { slots: number; slots_auto: boolean; warmups: number; child_memory: number }
+  // full is why a transcode asked for now would be refused, or null.
+  in_use: { slots: number; warmups: number; full: string | null }
 }
 
 // Waiting is a device waiting with a pairing code, as the code's lookup

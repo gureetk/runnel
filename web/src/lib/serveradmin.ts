@@ -21,11 +21,17 @@ export const encoderHow = (r: Encoder): string =>
 // MB of 2^20 bytes, as RUNNEL_FFMPEG_MAX_RSS_MB counts it.
 export function limits(l: Stats['limits']): { label: string; value: string; line: string }[] {
   return [
-    {
-      label: 'Streams re-encoded at once',
-      value: n(l.slots),
-      line: 'Another is refused as busy, unless the device asking has a stream running, which it then replaces. Set by RUNNEL_TRANSCODE_SLOTS.',
-    },
+    l.slots_auto
+      ? {
+          label: 'Streams re-encoded at once',
+          value: `Up to ${n(l.slots)}`,
+          line: 'As many as the machine keeps up with. Another is refused as busy while a stream falls behind, or memory or the processors have no room, unless the device asking has a stream running, which it then replaces. A number set by RUNNEL_TRANSCODE_SLOTS fixes it.',
+        }
+      : {
+          label: 'Streams re-encoded at once',
+          value: n(l.slots),
+          line: 'Another is refused as busy, unless the device asking has a stream running, which it then replaces. Set by RUNNEL_TRANSCODE_SLOTS.',
+        },
     {
       label: 'Warm-ups held',
       value: n(l.warmups),

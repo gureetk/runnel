@@ -16,7 +16,7 @@
   import { heldLine } from '../../lib/libraryadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
   import HowToUpdate from './HowToUpdate.svelte'
-  import { how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
+  import { full, how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
   import { session as signedIn } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
   import { refresh } from '../../lib/icons.ts'
@@ -162,10 +162,16 @@
   />
   <StatTile
     label="Encoding"
-    value={stats ? (stats.limits.slots ? `${stats.in_use.slots} of ${stats.limits.slots}` : 'None') : '–'}
-    unit={stats?.limits.slots ? (stats.limits.slots === 1 ? 'slot' : 'slots') : undefined}
-    meter={stats?.limits.slots ? { value: stats.in_use.slots, max: stats.limits.slots, warn: stats.in_use.slots >= stats.limits.slots } : undefined}
-    line={!stats ? '' : !stats.limits.slots ? 'This server cannot re-encode' : transcoding.length ? `${transcoding.map((s) => s.transcode?.encoder).join(', ')} · ${mb(childMemory)} MB` : 'Nothing is being re-encoded'}
+    value={stats ? (!stats.limits.slots ? 'None' : stats.limits.slots_auto ? n(stats.in_use.slots) : `${stats.in_use.slots} of ${stats.limits.slots}`) : '–'}
+    unit={!stats?.limits.slots ? undefined : stats.limits.slots_auto ? 'running' : stats.limits.slots === 1 ? 'slot' : 'slots'}
+    meter={stats?.limits.slots && !stats.limits.slots_auto ? { value: stats.in_use.slots, max: stats.limits.slots, warn: stats.in_use.slots >= stats.limits.slots } : undefined}
+    line={!stats
+      ? ''
+      : !stats.limits.slots
+        ? 'This server cannot re-encode'
+        : [transcoding.length ? `${transcoding.map((s) => s.transcode?.encoder).join(', ')} · ${mb(childMemory)} MB` : 'Nothing is being re-encoded', full(stats.in_use.full)]
+            .filter(Boolean)
+            .join(' · ')}
   />
   <StatTile
     label="Library"

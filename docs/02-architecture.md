@@ -138,7 +138,7 @@ Three settings can also be changed while the server runs, by an admin in the web
 | `RUNNEL_FFMPEG`, `RUNNEL_FFPROBE` | found on `PATH` | Paths to the binaries. Jellyfin's ffmpeg build is a good choice where it is installed, since it is known to work with the GPU there. Without ffprobe the server still scans, says so in its log, and probes nothing. |
 | `RUNNEL_HWACCEL` | `auto` | `auto`, `vaapi` or `none` (D50). |
 | `RUNNEL_VAAPI_DEVICE` | `/dev/dri/renderD128` | The render device, an absolute path. |
-| `RUNNEL_TRANSCODE_SLOTS` | `1` | Transcodes at once, 1 to 16. |
+| `RUNNEL_TRANSCODE_SLOTS` | `auto` | Transcodes at once. `auto`: as many as the machine keeps up with, at most 16 (D76; `05-playback.md`, section 4.4). A number from 1 to 16 is a fixed count, and the machine is not judged. |
 | `RUNNEL_FFMPEG_MAX_RSS_MB` | `1024` | A child above this is killed, 64 to 65536. |
 | `RUNNEL_SIDECAR_CACHE_MB` | `4096` | Size cap of the files the server makes out of a library's files and keeps: the fonts and subtitle tracks it extracts (`subs/`, D67), and from stage 10 the sidecars. 64 to 1048576. The folder used longest ago goes first (`05-playback.md`, section 10.1). |
 | `RUNNEL_TMDB_KEY` | none | The metadata key: TMDB's API read access token or its API key (`06-library-and-metadata.md`, section 6.4). It can be set in the web interface instead. Of the wrong form, the server does not start; the error does not repeat it. Without a key nothing is fetched and items keep the titles from their names. |

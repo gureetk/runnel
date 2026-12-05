@@ -212,7 +212,7 @@ State on 4 December 2026: built (D48). Everything on the list is merged, and the
 
 Between stages 5 and 6. Fixes to the server as built, and nothing new. Five stages were built one after another, each checked against its own criteria, and before the first app was written against the server it was read again as a whole, documents and code. This is what that reading found that would lose a household's data, leave a hole open, or be baked into every app. It is numbered 7a so that the sections after it keep their numbers.
 
-Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71, D72 and D73 were written with the fixes they are for, lines 17, 10 and 6, and D74 with the change that keeps line 8 inside the memory budget.
+Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71, D72 and D73 were written with the fixes they are for, lines 17, 10 and 6, D74 with the change that keeps line 8 inside the memory budget, and D76 with line 21.
 
 Build, each line an issue of the milestone "Hardening pass" (number 6), with a pull request that closes it:
 
@@ -236,6 +236,7 @@ Build, each line an issue of the milestone "Hardening pass" (number 6), with a p
 18. Next up and the unplayed counts: no Next up for a series whose next episode is in progress, a special is not "last played", and an episode without a number is not counted unplayed (#188).
 19. Track choices remembered by more than language: the chosen track's title, channels and forced flag (#189).
 20. The small changes to the API that are renames, made while no app depends on them: milliseconds in names, no body on `DELETE`, `/items/{id}/prefs`, one way to write a boolean, the season on an episode's card, a limit on a request's body, an Undo that skips what has changed since, and an `Idempotency-Key` on the marking calls (D75; #190).
+21. As many transcodes at once as the machine keeps up with, when no number is set: a new one let in while every stream keeps up with real time and the memory and the processors have room, `503 busy` that says why, and a rung not blamed for a start that failed while another transcode ran (D76; #220).
 
 How it is built:
 
@@ -268,13 +269,14 @@ How it is built:
 18. With episode 6 half watched, its series is under Continue watching only. A special watched last does not move Next up back.
 19. With two English subtitle tracks, the next episode starts on the one chosen.
 20. The test of the endpoints and the web interface's tests pass on the new names. An Undo after another device's report skips that item.
+21. With no number set, several transcodes of generated films play at once, each let in once the one before it has streamed for 10 seconds. While a stream falls behind, or the memory has no room for another child, the next request is `503 busy` with that reason, and a paused stream gives way to it only where it holds what is lacking. With a number set, the machine is not judged and line 9's proof holds as it is. A rung that fails while another transcode runs is not remembered.
 
-The pass is built when the twenty are merged with their tests. What it changes is then checked on real hardware, in one run with what stages 1 to 5 still owe (D48), and stage 6 starts after that run (D70). The run needs the first five merged, and is best made once all twenty are, so that it checks the server stage 6 is written against. It gains:
+The pass is built when the twenty-one are merged with their tests. What it changes is then checked on real hardware, in one run with what stages 1 to 5 still owe (D48), and stage 6 starts after that run (D70). The run needs the first five merged, and is best made once all twenty-one are, so that it checks the server stage 6 is written against. It gains:
 
 - a folder that fits no rule, added to a copy of a real library;
 - a transcode on the GPU through the server, which stage 3's criteria have not had yet;
 - a phone's portrait video and an interlaced recording, each transcoded on the GPU's first rung, upright and progressive (`05-playback.md`, section 12, item 11);
-- two transcodes at once, to see whether a second slot fits (P2, D63);
+- transcodes started one after another, with no number set, until the server refuses one: the reason it gave, whether every stream it let in kept up, what `GET /admin/sessions` said of their speed, and the server's log of what the processors had, on the GPU's rungs and on the software rung (D76);
 - one run with the collector set tighter (D68);
 - the time a request takes from a TV to the server, and the decoding test on that TV (`00-start-here.md`, section 6), both before stage 6's sync layer is written;
 - the upgrade of a database made by the stage 2 pre-release, with its copy in `backup/`: stage 4's criterion 13, on a real database;
