@@ -29,7 +29,7 @@ func peopleFixture(t *testing.T) (*DB, []model.User) {
 		}
 		users = append(users, u)
 	}
-	if err := d.LogPlay(ctx, PlayStart{At: 3, UserID: users[0].ID, Mode: "direct"}); err != nil {
+	if _, err := d.LogPlay(ctx, PlayStart{At: 3, UserID: users[0].ID, Mode: "direct"}); err != nil {
 		t.Fatal(err)
 	}
 	return d, users

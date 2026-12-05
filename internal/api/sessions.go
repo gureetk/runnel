@@ -70,10 +70,8 @@ type sessionBody struct {
 func (s *Server) sessionRows() []*sessionBody {
 	var rows []*sessionBody
 	byKey := map[sessionKey]*sessionBody{}
-	for key, se := range s.sessions.snapshot() {
-		if se.last.state == "stopped" {
-			continue
-		}
+	for _, se := range s.sessions.live() {
+		key := se.key
 		st, pos, at := se.last.state, se.last.positionMS, se.seen
 		row := &sessionBody{Session: key.id, FileID: se.last.fileID, State: &st, PositionMS: &pos, Mode: se.last.mode,
 			ReportedAt: &at, StartedInMS: se.last.playingMS, since: se.since, tokenID: se.last.tokenID, itemID: se.last.itemID}
@@ -181,8 +179,8 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	for key, se := range s.sessions.snapshot() {
-		if key.id == id && se.last.state != "stopped" {
+	for _, se := range s.sessions.live() {
+		if se.key.id == id {
 			s.fail(w, r, http.StatusConflict, "conflict", "this session plays the file as it is, which the server cannot stop")
 			return
 		}

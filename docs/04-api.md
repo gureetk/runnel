@@ -316,8 +316,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 15,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "extracts"],
+    "revision": 16,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -344,6 +344,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `held_builds`: a build never deletes an item (D59). An id in `deleted` of `/changes` can come back, with the rows that hang on it (5); `held` in `GET /admin/libraries` and `allow_removes` in `POST /admin/scan`, for a scan whose changes wait for an admin (8.2); `stray` in the review list (8.4).
   - `busy_holders`: `holders` in a transcode's `503 busy`, who holds each slot, and a stream stalled for a minute that gives its slot up, `evicted` in `transcode_ended` (7.3, 8.7).
   - `prepare_limit`: a token starts one transcode's warm-up every 3 seconds, and a `prepare` sooner is `429 too_many`; another device's transcode `prepare` is `503 busy` while a warm-up is held, and does not replace it (7.5).
+  - `progress_seq`: `seq` in a progress report, its place in its session, by which a report older than one the server took changes nothing; and the `stats` of the report that ends a playback, which replace the first ones in the start-time log (7.6; D64).
   - `extracts`: a file's fonts and text subtitle tracks as files, `GET /files/{id}/attachments/{idx}` and `GET /files/{id}/subs/{idx}.ass`, under addresses that carry `files[].fingerprint`, and the code `extract_failed` (7.9, 2.2); a transcode's warm-up never carries fonts, and is claimed with `fonts=0` (7.5; D67).
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -742,11 +743,12 @@ The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `star
 
 ### 7.6 `POST /progress`
 
-Sent every 10 seconds while playing, and at once on pause, resume, seek and stop.
+Sent every 10 seconds while playing, and at once on pause, resume, seek and stop. Nothing is sent before the player has made its first seek to the place it resumes from: a player just opened is at 0, and a report there would clear the position it is about to resume from (D64).
 
 ```json
 {
   "session": "f2b6f7c0-0d0a-4d39-9b76-0a2f5f3f6f10",
+  "seq": 42,
   "item_id": 4812,
   "file_id": 9901,
   "position_ms": 513200,
@@ -762,22 +764,26 @@ Sent every 10 seconds while playing, and at once on pause, resume, seek and stop
 | Field | Notes |
 |---|---|
 | `session` | Made by the client for each playback. At most 64 characters. |
+| `seq` | The report's place in its session: 1 for the first, and one more for each report after it, the stop included. A whole number from 1. Every official client sends it. A client built before it may leave it out (`progress_seq`, 3.1), and is served as below. |
 | `item_id`, `file_id` | The film, the episode or the home video, and the file playing: one of the item's `files`. |
 | `position_ms` | From the start of the item. For an item in parts, that is the durations of the parts before the one playing, plus the position in it. |
 | `state` | `playing`, `paused` or `stopped`. |
 | `mode` | `direct`, `transcode`, `sidecar` (a transcode with audio from the sidecar) or `remux` (a browser playing copied video, 7.9). |
 | `audio_idx`, `sub_idx` | Optional. The tracks playing. Not stored. |
-| `timings`, `stats` | Optional. Sent once, with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row. For a transcode the row also gets the server's side, from the session's last stream: its first byte, its encoder and whether it claimed a warm-up (7.3). |
+| `timings`, `stats` | Optional. Sent with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row. For a transcode the row also gets the server's side, from the session's last stream: its first byte, its encoder and whether it claimed a warm-up (7.3). The `stopped` report sends `stats` again, for the whole playback: its `decoder`, `hardware` and `dropped_frames` replace the row's, each that it gives, so that the row keeps the frames dropped by the end and not the count at the start. `timings` and `warmed` stay as the start gave them. |
 
-Returns `204`. `400` when a field is missing or malformed, the item is not a film, an episode or a home video, or the file is not one of its files. `404` when there is no such item. An item that a scan took out of the library while it was being played (section 5) still takes the reports of that playback, with `204`: those that name a file it played when it went. Its position is kept on the server with the item, which is not in `/changes` meanwhile, and is there if the item comes back. A stop marks such an item played only when it played one file; with versions or parts, which the server no longer tells apart for it, a stop keeps the position. A report for it with any other file is `404`, as every other call that names it is. What the server does with a report:
+Returns `204`, also for a report that changes nothing (below). `400` when a field is missing or malformed, `seq` is below 1, the item is not a film, an episode or a home video, or the file is not one of its files. `404` when there is no such item. An item that a scan took out of the library while it was being played (section 5) still takes the reports of that playback, with `204`: those that name a file it played when it went. Its position is kept on the server with the item, which is not in `/changes` meanwhile, and is there if the item comes back. A stop marks such an item played only when it played one file; with versions or parts, which the server no longer tells apart for it, a stop keeps the position. A report for it with any other file is `404`, as every other call that names it is. What the server does with a report (D64):
 
-- Saves the position. While `playing` it writes at most once every 10 seconds per session. `paused` and `stopped` always write.
-- A position below 30 seconds is not kept, whatever the state: the item counts as not started. A report there clears a position kept before, and changes nothing else.
-- A position from 30 seconds on is kept, with the file and the report's time as `last_played_at`. On a played item that makes it unplayed again, so that a second viewing in progress shows under Continue watching. Its play count stays.
-- On `stopped`:
-  - below 30 seconds: the position is cleared, as if the item was never started.
-  - at or beyond 90% of the runtime: the item is marked played, its position is cleared, its play count goes up and `last_played_at` is the report's time.
+- **Order.** The reports of one session are applied one at a time. A report whose `seq` is not above the highest the server took from its session changes nothing: one that crossed a newer report on its way, as a `playing` report sent just before the stop and arriving after it, or the same report sent again. Without `seq` reports are taken in the order they arrive, and a session takes nothing after its `stopped`. The reports of two sessions, as of two devices, are taken in the order they arrive.
+- **Ids first.** A report's ids are checked before its session is recorded: a report that is refused records no session, and changes nothing of the session it names.
+- **The position is written** at most once every 10 seconds per session while the reports are of steady playing. Any other report is written at once: a session's first, `paused`, `stopped`, one that names another item or file than the report before it, and a seek. A `playing` report is a seek when its position is more than 3 seconds from where steady playing since the session's report before it puts it: that report's position, and the time since it if that report was `playing`.
+- **While it plays**, a position below 30 seconds is not kept: the item counts as not started. A report there clears a position kept before, and changes nothing else. A position from 30 seconds on is kept, with the file and the report's time as `last_played_at`. On a played item that makes it unplayed again, so that a second viewing in progress shows under Continue watching. Its play count stays.
+- **When it ends**, with its `stopped` report or its close (below), the 90% rule is checked first and the 30-second rule after it:
+  - at or beyond 90% of the runtime: the item is marked played, its position is cleared, its play count goes up and `last_played_at` is the report's time. A clip watched to its end is played, however short.
+  - otherwise below 30 seconds: the position is cleared, as if the item was never started.
   - otherwise the position is kept, and the item shows under Continue watching.
+- **A session that goes silent.** A session that sends no report for 5 minutes is closed by the server as if it had stopped at its last report: that report's item, file and position, with its time as `last_played_at`. An app that the system kills, a device that loses its power and a network that drops send no stop. The server looks every 30 seconds, so a session is closed within 5½ minutes of its last report. A paused player is closed the same way, which leaves its position as the pause kept it, unless the pause was at or beyond 90%, and its next report opens the session again. The sessions are kept in the server's memory, so one that went silent less than 5 minutes before the server stopped is not closed.
+- **One play a playback.** A session counts one play at most. One that its close marked played and that reports again, as a paused player that plays on to its end, is marked played again at its end without a second count.
 - The runtime is the played version's: its file's duration, or the sum of its parts' (`files[].duration_ms`). It is not the provider's `runtime_ms`, since a version can be longer or shorter than that. Where a duration is not known, a stop keeps the position.
 - It does not learn track preferences from this. Those are set on purpose (7.8).
 
@@ -1124,7 +1130,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 ]}
 ```
 
-- A row is a session that reports progress (7.6), a transcode that runs, or a transcode's warm-up that waits for its ticket. A transcode and the reports of its session are one row. A session whose last report said `stopped` is not listed, nor one that has not reported for 30 minutes.
+- A row is a session that reports progress (7.6), a transcode that runs, or a transcode's warm-up that waits for its ticket. A transcode and the reports of its session are one row. A session that has ended is not listed: one whose report said `stopped`, and one that the server closed after 5 minutes without a report (7.6), until its next report opens it again.
 - `session` is the client's id. A transcode asked for without one has an id of the server's, `s_` and a number, and a warm-up has its ticket.
 - `state`, `position_ms`, `reported_at` and `started_in_ms` come from the session's reports, and are null for a transcode or a warm-up that has none. `started_in_ms` is the report's time from Play to the first frame.
 - `transcode` is null for a direct play. Its `state` is `warming`, `held` or `streaming` (`05-playback.md`, section 5), `memory` is the ffmpeg child's resident memory, read every 2 seconds, and `first_byte_ms` is the time from the request to its first byte sent, null until then.
@@ -1181,7 +1187,7 @@ A row of `GET /admin/playlog`:
 ], "next": null}
 ```
 
-A row is a snapshot: it keeps the person's and the device's names and the title as they were, also after the device signs out or the item goes. Once the person is removed, `user.id` is null. A field the report did not carry is null, and `server_first_byte_ms` and `encoder` are null for a direct playback. Medians are the page's own arithmetic over the rows it has.
+A row is a snapshot: it keeps the person's and the device's names and the title as they were, also after the device signs out or the item goes. Once the person is removed, `user.id` is null. `decoder`, `hardware` and `dropped_frames` are the stop's, where the session's `stopped` report gave them, and the first report's otherwise (7.6). A field the report did not carry is null, and `server_first_byte_ms` and `encoder` are null for a direct playback. Medians are the page's own arithmetic over the rows it has.
 
 `GET /healthz`, outside `/api/v1`, answers `200` with no authentication, with `ok` as plain text. It reads nothing: it says that the server is up and answering, for a supervisor or a container's health check. A check that passes is logged at debug level only (`02-architecture.md`, section 9).
 

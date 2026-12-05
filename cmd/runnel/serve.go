@@ -402,6 +402,13 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Updates:        updates,
 		Install:        cfg.Install,
 	})
+	// A playback that sends no report for five minutes is closed as if it
+	// had stopped (D64).
+	closing := make(chan struct{})
+	go func() {
+		defer close(closing)
+		server.CloseSilent(background)
+	}()
 	srv := &http.Server{
 		Handler: server.Handler(),
 		// A transcode that ends before the file's end resets its
@@ -450,6 +457,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	<-scanning
 	<-queueing
 	<-watching
+	<-closing
 	log.Debug("background work stopped", "ms", time.Since(start).Milliseconds())
 	if err := database.Close(); err != nil {
 		return err
