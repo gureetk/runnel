@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -18,12 +19,63 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
 
 	tm "github.com/gureetk/runnel/internal/testmedia"
 )
+
+// built is the binary that the tests of this file run, built once for all
+// of them.
+var built struct {
+	once sync.Once
+	dir  string
+	skip string
+	err  error
+}
+
+// builtBinary builds runnel as it ships, with the test's version, and
+// returns the binary. The tests that run it share the one build.
+func builtBinary(t *testing.T) string {
+	t.Helper()
+	built.once.Do(func() {
+		goTool, err := exec.LookPath("go")
+		if err != nil {
+			goTool = filepath.Join(runtime.GOROOT(), "bin", "go")
+			if _, err := os.Stat(goTool); err != nil {
+				built.skip = "the go command is not on PATH"
+				return
+			}
+		}
+		if built.dir, built.err = os.MkdirTemp("", "runnel-built-"); built.err != nil {
+			return
+		}
+		build := exec.Command(goTool, "build", "-tags", "sqlite_fts5", "-ldflags", "-X main.version=v0.0.0-test",
+			"-o", filepath.Join(built.dir, "runnel"), ".")
+		build.Env = append(os.Environ(), "CGO_ENABLED=1")
+		if out, err := build.CombinedOutput(); err != nil {
+			built.err = fmt.Errorf("go build: %v\n%s", err, out)
+		}
+	})
+	if built.skip != "" {
+		t.Skip(built.skip)
+	}
+	if built.err != nil {
+		t.Fatal(built.err)
+	}
+	return filepath.Join(built.dir, "runnel")
+}
+
+// TestMain removes the binary the tests built.
+func TestMain(m *testing.M) {
+	code := m.Run()
+	if built.dir != "" {
+		os.RemoveAll(built.dir)
+	}
+	os.Exit(code)
+}
 
 // TestTheBuiltBinary builds runnel and drives it the way a person does:
 // serve, then user add, library add, scan and report, each a process of
@@ -35,19 +87,7 @@ func TestTheBuiltBinary(t *testing.T) {
 		t.Skip("builds the binary")
 	}
 	tm.Tools(t)
-	goTool, err := exec.LookPath("go")
-	if err != nil {
-		goTool = filepath.Join(runtime.GOROOT(), "bin", "go")
-		if _, err := os.Stat(goTool); err != nil {
-			t.Skip("the go command is not on PATH")
-		}
-	}
-	bin := filepath.Join(t.TempDir(), "runnel")
-	build := exec.Command(goTool, "build", "-tags", "sqlite_fts5", "-ldflags", "-X main.version=v0.0.0-test", "-o", bin, ".")
-	build.Env = append(os.Environ(), "CGO_ENABLED=1")
-	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("go build: %v\n%s", err, out)
-	}
+	bin := builtBinary(t)
 
 	// The subcommands find the server from RUNNEL_LISTEN, so the server gets
 	// a free port of its own rather than :0.

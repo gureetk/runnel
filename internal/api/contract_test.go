@@ -188,6 +188,8 @@ type cvDetail struct {
 }
 
 type cvChanges struct {
+	InstanceID string      `json:"instance_id"`
+	Epoch      string      `json:"epoch"`
 	Since      int64       `json:"since"`
 	Upto       int64       `json:"upto"`
 	Latest     int64       `json:"latest"`
@@ -484,6 +486,10 @@ func TestAClientTakesWhatItDoesNotKnow(t *testing.T) {
 	var feed cvChanges
 	if err := json.Unmarshal(feedBody, &feed); err != nil || len(feed.Items) < 5 {
 		t.Fatalf("the feed: %v %+v", err, feed)
+	}
+	// What a copy is kept under comes with its pages (D60).
+	if feed.InstanceID != b.info.InstanceID || feed.Epoch != b.info.Epoch || feed.Epoch == "" {
+		t.Errorf("the feed is of instance %q and epoch %q, the server of %q and %q", feed.InstanceID, feed.Epoch, b.info.InstanceID, b.info.Epoch)
 	}
 	var tree map[string]any
 	_ = json.Unmarshal(feedBody, &tree)

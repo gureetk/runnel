@@ -84,11 +84,17 @@ type running struct {
 	stop func() error // stops the server and returns what runServer returned
 }
 
-// startServer starts a server, with the changes given made to its
-// configuration.
+// startServer starts a server on a new data directory, with the changes
+// given made to its configuration.
 func startServer(t *testing.T, change ...func(*config.Config)) *running {
 	t.Helper()
-	data := filepath.Join(t.TempDir(), "data")
+	return startServerIn(t, filepath.Join(t.TempDir(), "data"), change...)
+}
+
+// startServerIn starts a server on a data directory, which an earlier
+// server of the test may have used and stopped.
+func startServerIn(t *testing.T, data string, change ...func(*config.Config)) *running {
+	t.Helper()
 	cfg := config.Config{Listen: "127.0.0.1:0", DataDir: data, Name: "Test", LogLevel: slog.LevelInfo}
 	for _, c := range change {
 		c(&cfg)

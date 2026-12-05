@@ -14,7 +14,9 @@ Asks the running server to copy its whole database into backup/ in its data
 directory, now, and prints the copy's path and size. The copy is one file,
 an ordinary database: to go back to it, stop the server, copy it over
 runnel.db, delete runnel.db-wal and runnel.db-shm, and start a release that
-knows its schema version, which is in its name.
+knows its schema version, which is in its name. The server sees by itself
+that its database went back, and has every app fetch its copy of the
+library again.
 
 The server also copies its database before every migration, and each night
 before the walk (RUNNEL_NIGHTLY_BACKUP=off stops that). Run this before a

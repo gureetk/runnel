@@ -520,7 +520,7 @@ func TestGoneItemsInChanges(t *testing.T) {
 		}
 	}
 	var page changesPage
-	g.call(t, "GET", "/api/v1/changes?since="+idStr(before.latest), g.token, "", nil, &page)
+	g.call(t, "GET", "/api/v1/changes?since="+idStr(before.latest)+"&epoch="+testEpoch, g.token, "", nil, &page)
 	deleted := map[int64]bool{}
 	for _, id := range page.Deleted {
 		deleted[id] = true
@@ -575,7 +575,7 @@ func TestGoneItemsInChanges(t *testing.T) {
 		}
 	}
 	// The copy that slept was never told that they went.
-	g.call(t, "GET", "/api/v1/changes?since="+idStr(before.latest), g.token, "", nil, &page)
+	g.call(t, "GET", "/api/v1/changes?since="+idStr(before.latest)+"&epoch="+testEpoch, g.token, "", nil, &page)
 	if len(page.Deleted) != 0 {
 		t.Errorf("deleted after the items came back: %v", page.Deleted)
 	}

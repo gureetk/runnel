@@ -66,6 +66,13 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("data directory: %w", err)
 	}
+	// One server to a data directory: a second one stops here, before it
+	// has opened the database or made a token.
+	unlock, err := lockDataDir(cfg.DataDir, log)
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	database, err := db.Open(ctx, filepath.Join(cfg.DataDir, "runnel.db"))
 	if err != nil {
 		return err
@@ -74,6 +81,17 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if database.Backup != "" {
 		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
 	}
+
+	// The change feed's epoch, before anything can take a sequence value:
+	// a new one at every start, which carries on from the epoch before
+	// when the database says that the run before closed it and it is
+	// where that left it, and from none otherwise (D60, D73).
+	// database.Close records this run's clean stop.
+	epoch, err := database.StartEpoch(ctx)
+	if err != nil {
+		return err
+	}
+	logEpoch(log, epoch)
 
 	started := time.Now()
 	instanceID, err := database.InstanceID(ctx)
@@ -185,14 +203,8 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		start := time.Now()
 		res, err := library.BuildIn(ctx, database, libraryID, scope, time.Now().UnixMilli())
-		switch {
-		case err != nil:
-		case res.Held > 0:
-			log.Warn("items not built: the build would remove many items at once, and is held for an admin",
-				"library", libraryID, "would_remove", res.Held, "folders", 1)
-		default:
-			log.Info("items built", "library", libraryID, "ms", time.Since(start).Milliseconds(),
-				"added", res.Added, "changed", res.Changed, "removed", res.Removed, "folders", 1)
+		if err == nil {
+			logBuild(log, libraryID, scope, nil, res, time.Since(start))
 		}
 		return err
 	}
@@ -238,21 +250,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		attrs := []any{"library", libraryID, "ms", time.Since(start).Milliseconds(),
-			"added", res.Added, "changed", res.Changed, "removed", res.Removed}
-		// A build of some folders says how many it was asked to read.
-		if folders, whole := scopeSize(scope); scope != nil && !whole {
-			attrs = append(attrs, "folders", folders)
-		}
-		if n := allow.Removes(); n > 0 {
-			attrs = append(attrs, "allowed", n)
-		}
-		if res.Held > 0 {
-			log.Warn("some folders were not built: the build would remove many items at once there, and is held for an admin",
-				append(attrs, "would_remove", res.Held)...)
-		} else {
-			log.Info("items built", attrs...)
-		}
+		logBuild(log, libraryID, scope, allow, res, time.Since(start))
 		if err := fetcher.Built(ctx, libraryID); err != nil && ctx.Err() == nil {
 			log.Error("cannot sync collections or queue fetches after a build", "library", libraryID, "err", err)
 		}
@@ -385,7 +383,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 
 	server := api.New(database, log, api.Config{
-		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID},
+		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID, Epoch: epoch.ID, CarriesOn: epoch.CarriesOn()},
 		AdminTokenHash: adminHash,
 		MediaKey:       mediaKey,
 		Scans:          scanner,
@@ -473,6 +471,26 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	return nil
 }
 
+// logEpoch says which epoch this start made for the change feed, and
+// whether it carries on from the one before. One that does not costs each
+// app one full copy of the library, so it is a warning: it is how an admin
+// learns of a stop that was not clean, or of a database that is not as the
+// server left it.
+func logEpoch(log *slog.Logger, e db.Epoch) {
+	const again = "the change feed starts again, and every app fetches its copy of the library again: "
+	switch e.Why {
+	case db.EpochCarriesOn:
+		log.Info("the change feed carries on", "epoch", e.ID, "from", e.Before[len(e.Before)-1].Epoch, "seq", e.Seq)
+	case db.EpochFirst:
+		log.Info("the change feed has its first epoch", "epoch", e.ID)
+	case db.EpochNotStopped:
+		log.Warn(again+"the database holds no record of a clean stop. The server was killed or lost power, and its last changes may be lost, "+
+			"or a copy of the database made while it ran was put back", "epoch", e.ID, "seq", e.Seq)
+	case db.EpochSequence:
+		log.Warn(again+"the database is not where the last clean stop left it: something else has written to it", "epoch", e.ID, "seq", e.Seq, "stopped_at", e.StoppedAt)
+	}
+}
+
 // nightlyCopy copies the database into backup/ as each night's work begins,
 // before the walk and before the cleanup deletes anything, unless the
 // setting says not to (RUNNEL_NIGHTLY_BACKUP; D65). It waits at the playback
@@ -533,6 +551,28 @@ func sweepGone(ctx context.Context, database *db.DB, now time.Time, log *slog.Lo
 	} else if n > 0 {
 		log.Info("removed the items gone for 30 days", "items", n)
 	}
+}
+
+// logBuild says what a build did: of a scan, or of one series whose
+// running count was mapped anew. A build that is held builds the rest of
+// what it read (docs/06-library-and-metadata.md, section 5), so the line
+// counts what it added, changed and removed there in either case.
+func logBuild(log *slog.Logger, libraryID int64, scope db.Scope, allow db.Allowed, res db.BuildResult, took time.Duration) {
+	attrs := []any{"library", libraryID, "ms", took.Milliseconds(),
+		"added", res.Added, "changed", res.Changed, "removed", res.Removed}
+	// A build of some folders says how many it was asked to read.
+	if folders, whole := scopeSize(scope); scope != nil && !whole {
+		attrs = append(attrs, "folders", folders)
+	}
+	if n := allow.Removes(); n > 0 {
+		attrs = append(attrs, "allowed", n)
+	}
+	if res.Held > 0 {
+		log.Warn("some folders were not built: the build would remove many items at once there, and is held for an admin",
+			append(attrs, "would_remove", res.Held)...)
+		return
+	}
+	log.Info("items built", attrs...)
 }
 
 // scopeSize counts the top folders a build's scope names, and reports

@@ -44,13 +44,28 @@ const HoldAbove = 10
 // HoldTitles is how many titles of one grouping folder a build may not
 // make go when they are more than half of the titles in it: films, home
 // videos and series, counted as for HoldAbove, whose folders or lone
-// files sit in the same folder below the top of a root. A category of a
-// few films read as one title stays below HoldAbove, and loses as much of
-// itself as a large one. A build of some folders and a build of
-// everything read the same whole top folders, so both hold the same
-// change. Three, so that two versions of a film put into one folder, or
-// two folders of a series made one, need no admin.
-const HoldTitles = 3
+// files sit in the same folder below the top of a root. The titles in it
+// are those that would go and those that the build leaves in it. A title
+// that follows its files out of the folder is neither, and nor is one
+// whose files' rows went. A category of a few films read as one title
+// stays below HoldAbove, and loses as much of itself as a large one. A
+// build of some folders and a build of everything read the same whole
+// top folders, so both hold the same change.
+//
+// Two, because one title that goes is what ordinary tidying makes: two
+// versions of a film put into one folder, two folders of a series made
+// one, a folder that changes kind. Those need no admin, at any size of
+// category. Two that go, and are most of their category, are a category
+// of three read as one title, or three titles made one by hand, which is
+// rare enough to ask about. At three, a category of three collapsed
+// with nothing held and nobody told.
+//
+// What it cannot hold is a category of two read as one title: one title
+// goes, as when two versions are put into one folder, and the folders
+// look the same (docs/06-library-and-metadata.md, section 4.9). The
+// title that went is kept for 30 days and comes back when the folder is
+// put right.
+const HoldTitles = 2
 
 // heldExamples is how many titles a held build names.
 const heldExamples = 5
@@ -139,8 +154,9 @@ type topFolder struct {
 // the admin read, is not counted and not held. It returns the folders it
 // holds, nil when it holds none, and writes what the build would do
 // there on the library's row, only when that differs from what the row
-// says, so that a second build changes nothing.
-func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []DesiredSeries) (Scope, error) {
+// says, so that a second build changes nothing. What an earlier build
+// held of folders that this one did not read stays on the row as it is.
+func (b *builder) hold(leaving []*existing, films []DesiredFilm, filmItems []*existing, series []DesiredSeries, seriesItems []*existing) (Scope, error) {
 	going := map[topFolder][]*existing{}
 	for _, e := range leaving {
 		if !counted(e) {
@@ -166,29 +182,48 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 	if total > HoldAbove {
 		// Every folder where something would go.
 	} else if total >= HoldTitles {
-		// The titles of each grouping folder, and those that would go:
-		// a title is in the folder that its own folder, or its lone file,
-		// sits in. One at the top of a root is in none.
-		in := func(e *existing) (topFolder, bool) {
-			dir := path.Dir(e.key)
-			return topFolder{e.rootID, dir}, dir != "." && (e.typ == "movie" || e.typ == "video" || e.typ == "series")
+		// The titles of each grouping folder that would go, and those
+		// that stay in it: a title is in the folder that its own folder,
+		// or its lone file, sits in. One at the top of a root is in none.
+		in := func(typ string, root int64, key string) (topFolder, bool) {
+			dir := path.Dir(key)
+			return topFolder{root, dir}, dir != "." && (typ == "movie" || typ == "video" || typ == "series")
 		}
-		titles, leave := map[topFolder]int{}, map[topFolder]int{}
-		for _, e := range b.items {
-			if g, ok := in(e); ok && !e.gone {
-				titles[g]++
+		// A title stays when the item that is there is the title of a
+		// folder, or a lone file, that sits in the same folder as before.
+		// One that follows its files out of the folder, to another
+		// category or into the one title the folder is read as, does not
+		// stay and does not go, so it is no title of the folder here:
+		// counted with those that stay, it let the rest of a category go
+		// unheld as soon as one title was moved out of it.
+		stay, leave := map[topFolder]int{}, map[topFolder]int{}
+		stays := func(e *existing, root int64, key string) {
+			if e == nil || e.gone {
+				return
 			}
+			if g, ok := in(e.typ, e.rootID, e.key); ok {
+				if to, ok := in(e.typ, root, key); ok && to == g {
+					stay[g]++
+				}
+			}
+		}
+		for i, f := range films {
+			stays(filmItems[i], f.RootID, f.Key)
+		}
+		for i, s := range series {
+			stays(seriesItems[i], s.RootID, s.Key)
 		}
 		for _, list := range going {
 			for _, e := range list {
-				if g, ok := in(e); ok {
+				if g, ok := in(e.typ, e.rootID, e.key); ok {
 					leave[g]++
 				}
 			}
 		}
 		most := map[topFolder]bool{}
 		for g, n := range leave {
-			if n >= HoldTitles && 2*n > titles[g] {
+			// More than half of those that stay and those that would go.
+			if n >= HoldTitles && n > stay[g] {
 				most[topFolder{g.root, Top(g.name)}] = true
 			}
 		}
@@ -240,13 +275,18 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 			x.Removes++
 		}
 	}
+	// The titles of each folder, the lowest ids first.
 	slices.Sort(order)
-	for _, id := range order[:min(len(order), heldExamples)] {
-		held.Examples = append(held.Examples, *examples[id])
+	named := map[topFolder][]HeldExample{}
+	for _, id := range order {
+		x := examples[id]
+		k := topFolder{x.Root, Top(x.Key)}
+		named[k] = append(named[k], *x)
 	}
 
 	// The folders of an earlier held build that this one did not read
-	// stay held, and when the library was first held stays too.
+	// stay held, with the titles named for them, and when the library
+	// was first held stays too.
 	old, err := b.readHeld()
 	if err != nil {
 		return nil, err
@@ -258,9 +298,36 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, series []Desire
 				held.Folders = append(held.Folders, f)
 			}
 		}
+		for _, x := range old.Examples {
+			if k := (topFolder{x.Root, Top(x.Key)}); !b.reads(k.root, k.name) {
+				named[k] = append(named[k], x)
+			}
+		}
 	}
 	sortHeld(&held)
+	held.Examples = someOf(held.Folders, named)
 	return scope, b.writeHeld(old, &held)
+}
+
+// someOf picks the titles a held build names, heldExamples at most: one
+// of each folder in turn, in the folders' order, so that every folder
+// that is held has a title named while there is room, whichever build
+// held it.
+func someOf(folders []HeldFolder, named map[topFolder][]HeldExample) []HeldExample {
+	var out []HeldExample
+	for i := 0; len(out) < heldExamples; i++ {
+		took := false
+		for _, f := range folders {
+			if l := named[topFolder{f.Root, f.Top}]; i < len(l) && len(out) < heldExamples {
+				out = append(out, l[i])
+				took = true
+			}
+		}
+		if !took {
+			break
+		}
+	}
+	return out
 }
 
 // entangled widens the top folders a build holds by those that share a
