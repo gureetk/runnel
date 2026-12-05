@@ -89,7 +89,7 @@ func (d *DB) RunsPast(ctx context.Context, seriesID int64, counts SeasonCounts) 
 		held[c[0]] = c[1]
 	}
 	rows, err := d.r.QueryContext(ctx, `SELECT season_number, MAX(COALESCE(episode_number_end, episode_number)) FROM items
-		WHERE series_id = ? AND type = 'episode' AND season_number >= 1 AND episode_number IS NOT NULL
+		WHERE series_id = ? AND type = 'episode' AND season_number >= 1 AND episode_number IS NOT NULL AND gone_since IS NULL
 		GROUP BY season_number`, seriesID)
 	if err != nil {
 		return false, fmt.Errorf("db: read a series' last episodes: %w", err)
@@ -130,7 +130,14 @@ func (b *builder) number(s *DesiredSeries) (int, error) {
 	}
 	var counts SeasonCounts
 	o, manual := b.overrides[keyOfOverride(s.RootID, s.Key)]
-	if e := b.byKey[keyOf("series", s.RootID, s.Key)]; e != nil {
+	// The series that has the folder, or else the one that had it and is
+	// gone, which this build takes back: its episodes are numbered as they
+	// were, and so are the items they were.
+	e := b.byKey[keyOf("series", s.RootID, s.Key)]
+	if e == nil {
+		e = b.goneByKey[keyOf("series", s.RootID, s.Key)]
+	}
+	if e != nil {
 		counts = parseCounts(e.counts)
 		if !manual && b.profile == "anime" {
 			var err error

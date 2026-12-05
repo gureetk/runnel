@@ -1,0 +1,385 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package library
+
+import (
+	"context"
+	"fmt"
+	"testing"
+
+	"github.com/gureetk/runnel/internal/db"
+)
+
+// What a build holds, and what it builds all the same (D59;
+// docs/06-library-and-metadata.md, sections 4.9 and 5).
+
+// TestAHeldFolderLeavesTheRestBuilt: a build that is held writes nothing
+// below the top folders where the items would go, and builds everything
+// else it read. A scan of the whole library, which is all that a root on
+// a network share ever gets, then still makes the items of a new folder
+// elsewhere. Before, one held folder stopped every build of the library
+// that read it.
+func TestAHeldFolderLeavesTheRestBuilt(t *testing.T) {
+	e := newEnv(t, "movies")
+	user := e.user()
+	ids, played := thirtyFilms(e, user)
+	e.fingerprint()
+	e.put("films/Stray.mkv")
+	e.scan()
+	if e.built.Held != 29 {
+		t.Fatalf("held %d, want 29", e.built.Held)
+	}
+	since := e.held().Since
+
+	// A new film beside the category, and a scan of everything.
+	e.put("Paper Comets (2019)/Paper Comets (2019).mkv")
+	e.scan()
+	if e.built != (db.BuildResult{Added: 1, Held: 29}) {
+		t.Fatalf("the build of everything: %+v, want one film added and 29 held", e.built)
+	}
+	if byTitle(e.items(), "movie", "Paper Comets") == nil {
+		t.Error("the film beside the held folder was not built")
+	}
+	sameFilms(t, e, user, ids, played, "under a held build")
+	if h := e.held(); h == nil || h.Removes() != 29 || h.Since != since || len(h.Folders) != 1 || h.Folders[0].Top != "films" {
+		t.Errorf("held after the rest was built: %+v, want films as before", h)
+	}
+	e.unchanged("with the rest built")
+
+	// A film deleted elsewhere goes, gone, though a folder is held.
+	e.put("Lone Lantern (1999)/Lone Lantern (1999).mkv")
+	e.scan()
+	e.remove("Paper Comets (2019)")
+	e.scan()
+	e.purge()
+	if g := e.gone(); len(g) != 1 || g[0].Title != "Paper Comets" {
+		t.Errorf("gone under a held build: %+v, want the film that was deleted", g)
+	}
+
+	// A film moved out of the held folder: its item is to follow its
+	// file, so its new folder waits with the folder that is held, and the
+	// film stays as it was. Another new folder of the same scan is built.
+	e.move("films/Film 20 (2000)", "Film 20 (2000)")
+	e.put("Slow Tide (2011)/Slow Tide (2011).mkv")
+	e.scan()
+	if e.built.Held == 0 || e.built.Added != 1 || e.built.Changed+e.built.Removed != 0 {
+		t.Fatalf("the build with a film moved out of the held folder: %+v, want one film added and the rest held", e.built)
+	}
+	if byTitle(e.items(), "movie", "Slow Tide") == nil {
+		t.Error("a new folder was not built beside the held folder and the folder that waits with it")
+	}
+	if f := byTitle(e.items(), "movie", "Film 20"); f == nil || f.ID != ids["Film 20"] || f.PathKey != "films/Film 20 (2000)" {
+		t.Errorf("the film moved out of the held folder: %+v, want it as it was, id %d", f, ids["Film 20"])
+	}
+	e.unchanged("with a folder that waits")
+
+	// Put right, everything is built, and the film has followed its file.
+	e.remove("films/Stray.mkv")
+	e.scan()
+	if e.built.Held != 0 || e.held() != nil {
+		t.Fatalf("after the stray file went: %+v, held %+v", e.built, e.held())
+	}
+	sameFilms(t, e, user, ids, played, "after the stray file went")
+	if f := byTitle(e.items(), "movie", "Film 20"); f == nil || f.PathKey != "Film 20 (2000)" {
+		t.Errorf("the film moved out: %+v, want it in its new folder", f)
+	}
+	e.unchanged("put right")
+}
+
+// TestAFolderThatWaitedIsBuiltWithTheHeldOne: a film moved out of a held
+// folder waits with it, and its item keeps the folder it had. When the
+// held folder is put right and scanned by itself, as a change on disk
+// asks for, the build reads the folder the film's file is in now as
+// well, and the film follows its file. Before, a build of the folder
+// that was held made the film go, until the next walk of everything
+// brought it back.
+func TestAFolderThatWaitedIsBuiltWithTheHeldOne(t *testing.T) {
+	e := newEnv(t, "movies")
+	user := e.user()
+	ids, played := thirtyFilms(e, user)
+	e.fingerprint()
+	e.put("films/Stray.mkv")
+	e.scan()
+	if e.built.Held != 29 {
+		t.Fatalf("held %d, want 29", e.built.Held)
+	}
+	e.move("films/Film 20 (2000)", "Film 20 (2000)")
+	e.scanFolders("films", "Film 20 (2000)")
+	if e.built.Held == 0 || e.built.Added+e.built.Changed+e.built.Removed != 0 {
+		t.Fatalf("the build with a film moved out of the held folder: %+v, want it held and nothing written", e.built)
+	}
+
+	e.remove("films/Stray.mkv")
+	e.scanFolders("films")
+	if e.built != (db.BuildResult{Changed: 1}) || e.held() != nil {
+		t.Fatalf("the build of the folder put right: %+v, held %+v; want the film that moved changed, and nothing held", e.built, e.held())
+	}
+	sameFilms(t, e, user, ids, played, "after the stray file went")
+	if f := byTitle(e.items(), "movie", "Film 20"); f == nil || f.PathKey != "Film 20 (2000)" {
+		t.Errorf("the film moved out: %+v, want it in its new folder", f)
+	}
+	if g := e.gone(); len(g) != 0 {
+		t.Errorf("gone: %+v, want none", g)
+	}
+	e.unchanged("put right")
+}
+
+// TestAHeldFolderLeavesTheRestOfAScopeBuilt: the same for a build of some
+// folders, as after changes in two of them at once.
+func TestAHeldFolderLeavesTheRestOfAScopeBuilt(t *testing.T) {
+	e := newEnv(t, "movies")
+	user := e.user()
+	ids, played := thirtyFilms(e, user)
+	e.put("films/Stray.mkv")
+	e.put("Paper Comets (2019)/Paper Comets (2019).mkv")
+	e.scanFolders("films", "Paper Comets (2019)")
+	if e.built != (db.BuildResult{Added: 1, Held: 29}) {
+		t.Fatalf("the build of two folders: %+v, want one film added and 29 held", e.built)
+	}
+	sameFilms(t, e, user, ids, played, "under a held build")
+}
+
+// TestASmallCategoryIsHeld: ten items is far more than a small category
+// holds, so a category is also held when most of its titles would go,
+// from three. Before, eleven films became one with nothing held.
+func TestASmallCategoryIsHeld(t *testing.T) {
+	for _, c := range []struct {
+		films, held int
+	}{{11, 10}, {8, 7}, {4, 3}} {
+		t.Run(fmt.Sprintf("%d films", c.films), func(t *testing.T) {
+			e := newEnv(t, "movies")
+			ids := e.films("films", c.films)
+			e.put("Lone Lantern (1999)/Lone Lantern (1999).mkv")
+			e.scan()
+			e.put("films/Stray.mkv")
+			e.scan()
+			if e.built != (db.BuildResult{Held: c.held}) {
+				t.Fatalf("the build with the stray file: %+v, want %d held and nothing written", e.built, c.held)
+			}
+			h := e.held()
+			if h == nil || h.Removes() != c.held || len(h.Folders) != 1 || h.Folders[0].Top != "films" {
+				t.Fatalf("held: %+v, want %d in films", h, c.held)
+			}
+			now := titled(e.items(), "movie")
+			for title, id := range ids {
+				if now[title] != id {
+					t.Errorf("%s has id %d under a held build, want %d", title, now[title], id)
+				}
+			}
+			if g := e.gone(); len(g) != 0 {
+				t.Errorf("gone under a held build: %+v", g)
+			}
+			e.unchanged("held")
+			e.remove("films/Stray.mkv")
+			e.scan()
+			if e.built.Held != 0 || e.held() != nil {
+				t.Errorf("after the stray file went: %+v, held %+v", e.built, e.held())
+			}
+		})
+	}
+
+	// A small category inside a large one: most of its own titles would
+	// go, though they are few of the top folder's.
+	t.Run("5 films in a category of a category", func(t *testing.T) {
+		e := newEnv(t, "movies")
+		for i := 1; i <= 5; i++ {
+			e.put(fmt.Sprintf("all/classics/Classic %02d (%d)/Classic %02d (%d).mkv", i, 1990+i, i, 1990+i))
+		}
+		for i := 1; i <= 20; i++ {
+			e.put(fmt.Sprintf("all/films/Film %02d (%d)/Film %02d (%d).mkv", i, 1980+i, i, 1980+i))
+		}
+		e.scan()
+		ids := titled(e.items(), "movie")
+		if len(ids) != 25 {
+			t.Fatalf("%d films, want 25", len(ids))
+		}
+		e.put("all/classics/Stray.mkv")
+		e.scan()
+		if e.built != (db.BuildResult{Held: 4}) {
+			t.Fatalf("the build with the stray file: %+v, want 4 held and nothing written", e.built)
+		}
+		if h := e.held(); h == nil || len(h.Folders) != 1 || h.Folders[0].Top != "all" || h.Examples[0].Into != "all/classics" {
+			t.Errorf("held: %+v, want the top folder, with titles going into all/classics", h)
+		}
+		// Three of the twenty made versions of one film: few of their
+		// category, and no build holds that.
+		e.remove("all/classics/Stray.mkv")
+		e.scan()
+		e.fingerprint()
+		for i := 2; i <= 4; i++ {
+			e.move(fmt.Sprintf("all/films/Film %02d (%d)/Film %02d (%d).mkv", i, 1980+i, i, 1980+i),
+				fmt.Sprintf("all/films/Film 01 (1981)/Film 01 (1981) - Cut %d.mkv", i))
+		}
+		e.scan()
+		if e.built.Held != 0 || e.built.Removed != 3 {
+			t.Fatalf("three films of twenty made versions of another: %+v, want three gone and nothing held", e.built)
+		}
+		if now := titled(e.items(), "movie"); now["Film 01"] != ids["Film 01"] || len(now) != 22 {
+			t.Errorf("%d films, the first with id %d; want 22, and %d", len(now), now["Film 01"], ids["Film 01"])
+		}
+	})
+
+	// Two of three go without an admin, and come back as they were.
+	t.Run("3 films", func(t *testing.T) {
+		e := newEnv(t, "movies")
+		ids := e.films("films", 3)
+		e.put("films/Stray.mkv")
+		e.scan()
+		if e.built.Held != 0 || e.built.Removed != 2 {
+			t.Fatalf("three films and a stray file: %+v, want two gone and nothing held", e.built)
+		}
+		e.remove("films/Stray.mkv")
+		e.scan()
+		now := titled(e.items(), "movie")
+		for title, id := range ids {
+			if now[title] != id {
+				t.Errorf("%s has id %d, want %d", title, now[title], id)
+			}
+		}
+	})
+
+	// A film replaced by another in a small category, or two versions put
+	// into one folder there, takes one title out and needs no admin.
+	t.Run("one of four", func(t *testing.T) {
+		e := newEnv(t, "movies")
+		e.films("films", 4)
+		e.fingerprint()
+		e.move("films/Film 02 (1982)/Film 02 (1982).mkv", "films/Film 01 (1981)/Film 01 (1981) - Extended.mkv")
+		e.scan()
+		if e.built.Held != 0 || e.built.Removed != 1 {
+			t.Fatalf("one film made a version of another: %+v, want one gone and nothing held", e.built)
+		}
+	})
+}
+
+// TestSeriesWhoseEpisodesFollowAreHeld: eight series whose seasons have
+// different numbers, read as one series, keep every episode, which
+// follows its file, so only the seven series would go. That is below ten
+// items, and most of the category.
+func TestSeriesWhoseEpisodesFollowAreHeld(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "shows")
+	user := e.user()
+	for s := 1; s <= 8; s++ {
+		for n := 1; n <= 3; n++ {
+			e.put(fmt.Sprintf("series/Show %02d (%d)/Season %02d/Show %02d - S%02dE%02d.mkv", s, 2000+s, s, s, s, n))
+		}
+	}
+	e.scan()
+	before := keyed(e.items())
+	played := e.playAll(user)
+	chosen := before["series series/Show 04 (2004)"].ID
+	e.list(user, chosen, 9)
+	same := func(when string) {
+		t.Helper()
+		now := keyed(e.items())
+		if len(now) != len(before) {
+			t.Errorf("%s: %d items, want %d", when, len(now), len(before))
+		}
+		for k, was := range before {
+			if now[k].ID != was.ID {
+				t.Errorf("%s: %s has id %d, want %d", when, k, now[k].ID, was.ID)
+			}
+		}
+		marks := e.marks(user)
+		for id := range played {
+			if !marks[id] {
+				t.Errorf("%s: episode %d lost its played mark", when, id)
+			}
+		}
+		if at := e.listed(user, chosen); at != 9 {
+			t.Errorf("%s: the series' place on My list: %d, want 9", when, at)
+		}
+	}
+
+	e.put("series/Stray - S20E01.mkv")
+	e.scan()
+	if e.built != (db.BuildResult{Held: 7}) {
+		t.Fatalf("the build with the stray file: %+v, want the seven series held", e.built)
+	}
+	same("held")
+
+	// Let through and put right, every series is the item it was.
+	e.letThrough()
+	if e.built.Held != 0 || len(titled(e.items(), "series")) != 1 {
+		t.Fatalf("let through: %+v, %d series", e.built, len(titled(e.items(), "series")))
+	}
+	e.remove("series/Stray - S20E01.mkv")
+	e.scan()
+	same("back")
+	if _, err := e.db.PrefsFor(ctx, user, chosen); err != nil {
+		t.Error(err)
+	}
+	e.unchanged("back")
+}
+
+// TestASeasonFolderInACategoryIsHeld: a season folder put straight into a
+// category of series makes the category one series, as a video put into
+// it does, and is held the same way.
+func TestASeasonFolderInACategoryIsHeld(t *testing.T) {
+	e := newEnv(t, "shows")
+	for s := 1; s <= 4; s++ {
+		for n := 1; n <= 3; n++ {
+			e.put(fmt.Sprintf("series/Show %02d (%d)/Season 01/Show %02d - S01E%02d.mkv", s, 2000+s, s, n))
+		}
+	}
+	e.scan()
+	before := keyed(e.items())
+	e.put("series/Season 01/Other - S01E01.mkv")
+	e.scan()
+	// Three series would go, each with its three episodes.
+	if e.built != (db.BuildResult{Held: 12}) {
+		t.Fatalf("the build with the season folder: %+v, want 12 held and nothing written", e.built)
+	}
+	if h := e.held(); h == nil || len(h.Folders) != 1 || h.Folders[0].Top != "series" || len(h.Examples) != 3 || h.Examples[0].Into != "series" {
+		t.Errorf("held: %+v, want three series going into series", h)
+	}
+	e.remove("series/Season 01")
+	e.scan()
+	if e.built.Held != 0 || e.held() != nil {
+		t.Fatalf("after the season folder went: %+v, held %+v", e.built, e.held())
+	}
+	now := keyed(e.items())
+	for k, was := range before {
+		if now[k].ID != was.ID {
+			t.Errorf("%s has id %d, want %d", k, now[k].ID, was.ID)
+		}
+	}
+}
+
+// TestLetThroughIsForWhatWasRead: what an admin lets through is the
+// record that was read, folder by folder. A change that came between the
+// answer and the scan, in another folder, is held as any other.
+func TestLetThroughIsForWhatWasRead(t *testing.T) {
+	e := newEnv(t, "movies")
+	user := e.user()
+	ids, played := thirtyFilms(e, user)
+	e.put("films/Stray.mkv")
+	e.scan()
+	read := e.held()
+	if read == nil || read.Removes() != 29 {
+		t.Fatalf("held: %+v", read)
+	}
+
+	// Before the scan that was let through runs, the first category is
+	// put right and another one goes wrong.
+	for i := 1; i <= 20; i++ {
+		e.put(fmt.Sprintf("more/Other %02d (%d)/Other %02d (%d).mkv", i, 1950+i, i, 1950+i))
+	}
+	e.scanFolders("more")
+	e.remove("films/Stray.mkv")
+	e.put("more/Stray.mkv")
+	e.allow = read.Folders
+	e.scan()
+	e.allow = nil
+	if e.built.Held != 19 || e.built.Removed != 0 {
+		t.Fatalf("a scan let through for 29 in films, with 19 to go in more: %+v, want the 19 held", e.built)
+	}
+	if h := e.held(); h == nil || len(h.Folders) != 1 || h.Folders[0].Top != "more" {
+		t.Errorf("held: %+v, want more, and films no longer", h)
+	}
+	sameFilms(t, e, user, ids, played, "after the scan")
+	if n := len(titled(e.items(), "movie")); n != 50 {
+		t.Errorf("%d films, want 50", n)
+	}
+}

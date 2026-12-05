@@ -519,6 +519,33 @@ Migration `0009_new_on_home.sql`, for an admin's setting that keeps a library's 
 ALTER TABLE libraries ADD COLUMN new_on_home INTEGER NOT NULL DEFAULT 1 CHECK (new_on_home IN (0, 1));
 ```
 
+Migration `0010_gone.sql`, for items that go without being deleted and for a build that is held (D59; section 4, and `06-library-and-metadata.md`, section 5). Every item there is has `gone_since` NULL and every library `held` NULL, as before. Columns without a constraint are added in place, an index is made again and a table is new, so the migration rebuilds nothing:
+
+```sql
+ALTER TABLE items ADD COLUMN gone_since INTEGER;  -- when a build found that no file makes the item; NULL while one does
+ALTER TABLE items ADD COLUMN stray INTEGER;       -- 1 = a film or a series whose folder, in a grouping folder, fits none of its rules: on the review list; NULL otherwise
+
+-- A gone item keeps its folder, so that a build that makes the folder
+-- again finds it. Only the items that are there hold a folder alone.
+DROP INDEX items_path;
+CREATE UNIQUE INDEX items_path ON items(root_id, path_key) WHERE path_key IS NOT NULL AND gone_since IS NULL;
+CREATE INDEX items_gone ON items(gone_since) WHERE gone_since IS NOT NULL;
+
+-- The files a gone item played when it went, so that a build in which
+-- they make an item again finds it. A gone item has no rows in item_files.
+CREATE TABLE gone_files (
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  file_id INTEGER NOT NULL REFERENCES files(id) ON DELETE CASCADE,
+  PRIMARY KEY (item_id, file_id)
+) WITHOUT ROWID;
+CREATE INDEX gone_files_file ON gone_files(file_id);
+
+-- An item that comes back takes its delete markers with it.
+CREATE INDEX tombstones_item ON tombstones(item_id);
+
+ALTER TABLE libraries ADD COLUMN held TEXT;  -- JSON: the build that is held for an admin; NULL when none is
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -529,7 +556,7 @@ ALTER TABLE libraries ADD COLUMN new_on_home INTEGER NOT NULL DEFAULT 1 CHECK (n
 - `probe_version` is a number in the code. Raising it re-probes every file once, after a change to how probe output is mapped.
 - A root that cannot be listed, or lists empty when it held files before, is marked `available = 0` and skipped. None of its files is marked missing. Nothing in a folder below a root that cannot be read is marked missing either.
 - A root going away or coming back bumps its library's `updated_seq`, and nothing else. That one record is how a client knows that everything under the folder is unavailable (`04-api.md`, sections 2.1 and 5).
-- A file that is gone from a healthy root gets `missing_since`. It stays, shown as unavailable, for 30 days. After that the file row goes, and any item left with no file goes with it.
+- A file that is gone from a healthy root gets `missing_since`. It stays, shown as unavailable, for 30 days. After that the file row goes, and an item left with no file is marked gone at the build that follows, and kept for 30 days more (below). The 30 days are one constant for both, `db.KeptFor`.
 
 **Images**
 
@@ -545,7 +572,7 @@ ALTER TABLE libraries ADD COLUMN new_on_home INTEGER NOT NULL DEFAULT 1 CHECK (n
 
 - Movies and series are keyed by `(root_id, path_key)`: the folder they were built from, or the lone file for a film that has no folder. The folder is its path below the root, with any grouping folders above it: `films/Amber Atlas (1969)` (`06-library-and-metadata.md`, section 4.9).
 - A home video (`type = 'video'`) is keyed by `(root_id, path_key)` too: its file's path below the root, `2019/Summer/Lake Day.mp4`. It plays that one file. Its `release_date`, `year` and `runtime_ms` come from the file, not from a provider: the day of `files.created_at`, or else of `mtime_ns`, in UTC, and `duration_ms`. Every build writes them, and so does the probe when it saves the file's row, in its transaction, so they never wait for the next build. It has no `external_ids`, `match_state` stays `unmatched`, and it is never on the review list.
-- In a mixed library (`kind = 'mixed'`) a folder is a film's or a series', never both. When a folder changes kind, the item it made gives up its `path_key` before the new item is written, in the same transaction, and is then deleted with its tombstone, so the unique index on `(root_id, path_key)` never holds two.
+- In a mixed library (`kind = 'mixed'`) a folder is a film's or a series', never both. When a folder changes kind, the item it made is marked gone, with its tombstone, before the new item is written, in the same transaction. A gone item keeps its `path_key`, and the unique index on `(root_id, path_key)` covers only the items that are there, so it never holds two.
 - Seasons belong to a series by `parent_id`. Episodes belong to a season by `parent_id` and carry `series_id` as well, so episode queries need no join through seasons.
 - Season 0 holds specials. Sorting by `(season_number, episode_number)` with season 0 last is the display order.
 - `numbering = 'absolute'` on a series means its files carry one running count. `absolute_number` is that count, and the episode's key. `season_number` and `episode_number` then hold the provider's numbers once they are mapped, and until then the season the file is in, or 1, and the running number (`06-library-and-metadata.md`, section 5).
@@ -554,7 +581,13 @@ ALTER TABLE libraries ADD COLUMN new_on_home INTEGER NOT NULL DEFAULT 1 CHECK (n
 - An episode without a number (D51) has `episode_number` NULL, and its key is its one file. Its `episode_order` is the decimal its name gives, such as 8.5, or NULL. An episode's place in its season, which lists, cursors and `prev` and `next` order by, is `COALESCE(episode_number, episode_order, 1e9)`, then `sort_title`: after the number its decimal follows, or after every number by title. Next up and a series' resume (section 6) take only episodes with a number.
 - Two files that resolve to the same item are versions: two rows in `item_files` with different labels, the main version's NULL. The parts of one version are rows with the same label and `part` 1 to n.
 - Rebuilding items from files must be idempotent. Running it twice changes nothing and bumps no `updated_seq`.
-- An item that no file makes any more is deleted when items are built, with a tombstone at a sequence value of the transaction. One transaction can delete several items, so `tombstones` is keyed by the sequence value and the item together. Taking a folder out of a library deletes the items built from it in the same way.
+- **A build never deletes an item** (D59; `06-library-and-metadata.md`, section 5). An item that no file makes any more is marked gone when items are built: `gone_since` is set, a tombstone is written at a sequence value of the transaction, its rows in `item_files` go, and the files it played are written to `gone_files`. Everything else stays: the row with its `path_key`, its metadata, ids, images, credits and genres, its row in `items_fts`, and every row of `user_state`, `user_list` and `series_prefs` that names it. One transaction can mark several items, so `tombstones` is keyed by the sequence value and the item together.
+- **A gone item is read by nothing but the build and the sweep.** Every query that reads `items` for a list, a count, a search, a detail, the feed, the review list or a provider's work carries `gone_since IS NULL` for each item it reads, and a call for a gone item by id answers as for one that does not exist. A write by id that is already on its way, a provider's answer or an image, still lands on the row, and so does a progress report of a playback that began before the item went, for a file that `gone_files` holds for it (`04-api.md`, section 7.6): its `user_state` row is written and stamped, and is in no page of the feed until the item is back. A test reads the package's source and fails for a query that reads `items` without the predicate, unless it is listed there with its reason.
+- **A build takes a gone item back** when a title is built that no item that is there has the key of. First the gone item that has the title's `(root_id, path_key)` and that `gone_files` says played one of its files: it is the title's own, and comes before an item that is there and would follow the files. Then, when no item that is there follows them, the gone item with the title's key, or else the one that played one of its files (`06-library-and-metadata.md`, section 5, has the order and why). `gone_since` is cleared, the row is stamped, its rows in `gone_files` and its tombstones are deleted, and every row of `user_state`, `user_list` and `series_prefs` that names it is stamped again, so that `/changes` sends them (section 5). A gone series' seasons and episodes come back under it by their numbers.
+- **The sweep deletes a gone item for good** once `gone_since` is 30 days old (`db.KeptFor`), with everything that references it, after the walk of every library at start and each night has built their items, so that what a walk takes back is back before it runs. A gone series' or season's seasons and episodes are deleted with it, whenever they went. A gone item with a season or an episode that is there is left alone: no build makes one, and the delete would take the child with it. It writes no tombstone and takes no sequence value: the item's tombstone was written when it went.
+- **A held build** (D59) is kept on its library as `libraries.held`, JSON: when it was first held, how many items would go below each top folder of the library's roots that it held, and up to 5 titles with where their files would go. A held build writes nothing else below those top folders, and writes this only when it differs, without a sequence value; what it read outside them it builds (`06-library-and-metadata.md`, section 5). A later build that reads a held top folder and holds it no more takes the folder out of the record, and the record is NULL when none is left. A record that cannot be read counts as none. `GET /admin/libraries` reads it (`04-api.md`, section 8.2).
+- `items.stray` is 1 on a film or a series whose folder, in a grouping folder, fits none of its rules (`06-library-and-metadata.md`, section 4.9). The build sets and clears it, without a sequence value: only the review list reads it.
+- Taking a folder out of a library, and removing a library, delete the items built from it, gone or not, as before: a tombstone for each item of a folder that was there, none for a library (section 5). A held build of a folder that is taken out goes with it.
 - An item's id is never given again once the item is gone, and neither is the id of a library, a library folder, a user, a token or a person. SQLite gives a new row the highest id plus one, so the id of a row that had the highest would come back. A client that missed the removal, work queued for the old row, or a call made from a page loaded before would take the new one for it. `meta.last_item_id`, `last_library_id`, `last_root_id`, `last_user_id`, `last_token_id` and `last_person_id` hold the highest ids given.
 - A collection is an item of type `collection`. It has a library and no folder: its `root_id` and `path_key` are NULL.
 
@@ -569,7 +602,7 @@ ALTER TABLE libraries ADD COLUMN new_on_home INTEGER NOT NULL DEFAULT 1 CHECK (n
 
 - A film whose metadata names a collection gets an `external_ids` row with provider `tmdb_collection`. The row is there whether or not a collection is shown.
 - A library shows a collection when it holds two or more films with the same `tmdb_collection` value (D33). The collection item is made in that library then, with the same `external_ids` row and `match_state` `matched`, and those films point at it with `collection_id`. Films of other libraries are not counted.
-- When fewer than two of its films are left, the collection item is deleted, with a tombstone, and `collection_id` is cleared on the film that remains. A film whose file is only missing is still an item, and still counts.
+- When fewer than two of its films are left, the collection item is deleted, with a tombstone, and `collection_id` is cleared on the film that remains. A film whose file is only missing is still an item, and still counts. A film that is gone does not count, and keeps the `collection_id` it had: a collection is itself never marked gone. A film that goes or comes back stamps its collection, whose count changed.
 - The count runs after every build and after each film's fetch (`06-library-and-metadata.md`, section 6.6). Running it again changes nothing and stamps nothing.
 - Setting or clearing `collection_id` bumps the film's `updated_seq`.
 - A collection's films are ordered by `release_date`, then `sort_title`.
@@ -677,7 +710,8 @@ ALTER TABLE libraries ADD COLUMN new_on_home INTEGER NOT NULL DEFAULT 1 CHECK (n
 Clients keep a local copy of the library and ask "what changed since I last looked". One counter answers that.
 
 - `meta.seq` is a counter. Every transaction that changes something a client can see takes the next value and stamps it on the rows it touched: `items.updated_seq`, `user_state.updated_seq`, `user_list.updated_seq`, `series_prefs.updated_seq`, `libraries.updated_seq`.
-- Deleting an item writes a row to `tombstones` with the transaction's value.
+- An item that goes, marked gone by a build (section 4) or deleted with its folder, writes a row to `tombstones` with the transaction's value. To a client the two are the same: the id is in `deleted`. A gone item is on no page of `/changes`, and neither is a row of `user_state`, `user_list` or `series_prefs` that names one, nor is any of them counted into a page.
+- An item that comes back is stamped, its tombstones are deleted, and the rows of `user_state`, `user_list` and `series_prefs` that name it are stamped with it. A client that had applied the delete receives the item again with those rows; one that had not yet read the delete never sees it leave.
 - **One value is on at most 500 rows.** A transaction that stamps more, such as the first build of a large library, takes the next value for every 500 rows it stamps, counting tombstones and the rows of every table together. A page of `/changes` never splits a value, so this is what keeps a page bounded: at most its limit, or 500 rows when the limit is lower (`04-api.md`, section 5). The 500 is `db.StampBatch`.
 - Within a transaction, a parent is written before its children and children are deleted before their parent. A client that applies a page before the rest of a large transaction has arrived then never holds an episode without its season.
 - A client that last saw sequence S asks for items, state and tombstones above S.
@@ -699,12 +733,33 @@ There is no separate change log table. The earlier sketch had one; stamping rows
 
 Named parameters are as the server binds them.
 
+**Gone items are left out of every one of them.** Each query below that reads `items` carries `gone_since IS NULL` for every item it reads: the item listed, the episodes counted into a series, the films counted into a collection, the episode played last and the one that follows it. It is written out in the first query and left out of the others, to keep them readable. The exceptions are the build, which reads the gone items of what it builds to take them back, and the sweep:
+
+```sql
+-- the gone items a build can take back, with the files each played
+SELECT i.id, i.type, i.root_id, i.path_key, g.file_id
+FROM items i LEFT JOIN gone_files g ON g.item_id = i.id
+WHERE i.library_id = :library AND i.gone_since IS NOT NULL;
+
+-- the sweep, 30 days after: the gone items that no item that is there
+-- hangs on, and with each its seasons and episodes
+WITH due(id) AS (
+  SELECT g.id FROM items g
+  WHERE g.gone_since IS NOT NULL AND g.gone_since < :before
+    AND NOT EXISTS (SELECT 1 FROM items c
+                    WHERE (c.parent_id = g.id OR c.series_id = g.id) AND c.gone_since IS NULL))
+DELETE FROM items
+WHERE id IN (SELECT id FROM due) OR parent_id IN (SELECT id FROM due) OR series_id IN (SELECT id FROM due);
+```
+
+The server reads those ids first and deletes their rows of `items_fts` with them, since the search table has no foreign key.
+
 **A page of a library**, sorted by title, continuing after the last row of the page before:
 
 ```sql
 SELECT id, type, title, sort_title, year, runtime_ms, updated_seq
 FROM items
-WHERE library_id = :library AND type = :type
+WHERE library_id = :library AND type = :type AND gone_since IS NULL
   AND (sort_title, id) > (:after_title, :after_id)
 ORDER BY sort_title, id
 LIMIT :limit;
@@ -920,17 +975,21 @@ A query of one or two characters does not use the index: it matches the start of
 **What changed since a sequence**: one read for each kind of row. `series_prefs` and `libraries` are read the same way.
 
 ```sql
-SELECT id, type, title, updated_seq FROM items WHERE updated_seq > :since ORDER BY updated_seq LIMIT :limit;
+SELECT id, type, title, updated_seq FROM items WHERE updated_seq > :since AND gone_since IS NULL ORDER BY updated_seq LIMIT :limit;
 ```
 
 ```sql
 SELECT item_id, position_ms, played, play_count, last_played_at, updated_seq
-FROM user_state WHERE user_id = :user AND updated_seq > :since ORDER BY updated_seq LIMIT :limit;
+FROM user_state WHERE user_id = :user AND updated_seq > :since
+  AND item_id NOT IN (SELECT id FROM items WHERE gone_since IS NOT NULL)  -- an item that is gone takes its rows out of the feed
+ORDER BY updated_seq LIMIT :limit;
 ```
 
 ```sql
 SELECT item_id, listed_at, updated_seq
-FROM user_list WHERE user_id = :user AND updated_seq > :since ORDER BY updated_seq LIMIT :limit;
+FROM user_list WHERE user_id = :user AND updated_seq > :since
+  AND item_id NOT IN (SELECT id FROM items WHERE gone_since IS NOT NULL)  -- an item that is gone takes its rows out of the feed
+ORDER BY updated_seq LIMIT :limit;
 ```
 
 ```sql

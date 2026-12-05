@@ -26,8 +26,9 @@ type MatchTarget struct {
 // searchable is true for an item that matching may search for
 // (docs/06-library-and-metadata.md, section 6.1): a film or a series that
 // is unmatched or on the review list, whose names gave no id, that the
-// import gave none, and whose folder has no row in overrides.
-const searchable = `i.type IN ('movie', 'series') AND i.match_state IN ('unmatched', 'review')
+// import gave none, and whose folder has no row in overrides. An item that
+// is gone is not searched for (D59).
+const searchable = `i.gone_since IS NULL AND i.type IN ('movie', 'series') AND i.match_state IN ('unmatched', 'review')
 	AND NOT EXISTS (SELECT 1 FROM external_ids e WHERE e.item_id = i.id AND e.provider IN ('tmdb', 'imdb', 'tvdb'))
 	AND NOT EXISTS (SELECT 1 FROM overrides o WHERE o.root_id = i.root_id AND o.path_key = i.path_key)`
 
@@ -37,7 +38,7 @@ func (d *DB) MatchTargetOf(ctx context.Context, id int64) (MatchTarget, error) {
 	var year sql.NullInt64
 	err := d.r.QueryRowContext(ctx, `SELECT i.library_id, i.type, i.title, i.year, i.match_state, l.profile,
 		CASE WHEN `+searchable+` THEN 1 ELSE 0 END
-		FROM items i JOIN libraries l ON l.id = i.library_id WHERE i.id = ?`, id).
+		FROM items i JOIN libraries l ON l.id = i.library_id WHERE i.id = ? AND i.gone_since IS NULL`, id).
 		Scan(&t.LibraryID, &t.Type, &t.Title, &year, &t.State, &t.Profile, &t.Searchable)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MatchTarget{}, ErrNotFound

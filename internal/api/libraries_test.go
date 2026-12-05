@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+
+	"github.com/gureetk/runnel/internal/db"
 )
 
 // scansAsked records the scans the API asks for, and says that a scan
@@ -15,7 +17,8 @@ type scansAsked struct {
 	mu      sync.Mutex
 	ids     []int64
 	walking int64
-	forgot  []int64 // roots
+	forgot  []int64      // roots
+	applied []letThrough // a library, and what its build may make go
 }
 
 func (s *scansAsked) Forget(ids []int64) {
@@ -33,6 +36,18 @@ func (s *scansAsked) Walking(id int64) bool {
 func (s *scansAsked) Request(id int64) {
 	s.mu.Lock()
 	s.ids = append(s.ids, id)
+	s.mu.Unlock()
+}
+
+// letThrough is a scan asked for with what an admin lets its build do.
+type letThrough struct {
+	library int64
+	allow   db.Allowed
+}
+
+func (s *scansAsked) RequestApply(id int64, allow db.Allowed) {
+	s.mu.Lock()
+	s.applied = append(s.applied, letThrough{id, allow})
 	s.mu.Unlock()
 }
 

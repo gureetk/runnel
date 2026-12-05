@@ -258,8 +258,8 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		out = SeasonWritten{Stills: map[int64]string{}}
 		var seasonID int64
-		err := tx.tx.QueryRowContext(ctx, `SELECT id FROM items WHERE parent_id = ? AND type = 'season' AND season_number = ?`,
-			seriesID, m.Number).Scan(&seasonID)
+		err := tx.tx.QueryRowContext(ctx, `SELECT id FROM items WHERE parent_id = ? AND type = 'season' AND season_number = ?
+			AND gone_since IS NULL`, seriesID, m.Number).Scan(&seasonID)
 		if err == sql.ErrNoRows {
 			return nil
 		}
@@ -292,7 +292,8 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 		}
 		var eps []ep
 		rows, err := tx.tx.QueryContext(ctx, `SELECT id, episode_number, episode_number_end, COALESCE(absolute_number, 0) FROM items
-			WHERE parent_id = ? AND type = 'episode' AND episode_number IS NOT NULL ORDER BY episode_number, id`, seasonID)
+			WHERE parent_id = ? AND type = 'episode' AND episode_number IS NOT NULL AND gone_since IS NULL
+			ORDER BY episode_number, id`, seasonID)
 		if err != nil {
 			return err
 		}
@@ -397,6 +398,8 @@ func writeShown(ctx context.Context, tx *Tx, id int64, title string, sortTitle f
 // walk after it runs; a collection, which has no name, is titled
 // "Collection" until it is fetched again. The providers' ids stay, since
 // they are the match. It returns how many items it dropped, each stamped.
+// An item that is gone is dropped as any other: what a provider gave is
+// kept no longer for it.
 func (d *DB) DropStale(ctx context.Context, before int64) (int, error) {
 	var n int
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {

@@ -101,7 +101,7 @@ func children2(items []db.ItemSummary, seriesID int64) []db.ItemSummary {
 	return eps
 }
 
-// TestASomeFoldersBuildReadsTheWholeTopFolder: a new folder can change how
+// TestASomeFoldersBuildReadsTheWholeTopFolder: a new file can change how
 // everything under its top folder reads, here a grouping folder that is
 // one no longer, so a build of it reads all of its top folder.
 func TestASomeFoldersBuildReadsTheWholeTopFolder(t *testing.T) {
@@ -115,16 +115,37 @@ func TestASomeFoldersBuildReadsTheWholeTopFolder(t *testing.T) {
 		"series series/Glass Harbor (2020)", "series series/Quiet Station (2012)"}) {
 		t.Fatalf("items %q", got)
 	}
+	before := titled(e.items(), "series")
+	// A folder that fits no rule is a series of its own, and changes
+	// nothing above it (D59).
 	e.put("series/Odd Show/Odd Show - 01.mkv")
 	e.scanFolders("series/Odd Show")
-	if got := kindsOf(e.items()); !slices.Equal(got, []string{"series Copper Tower (2007)", "series series"}) {
-		t.Fatalf("items %q, want the folder read as one series again", got)
-	}
-	os.RemoveAll(filepath.Join(e.root, "series", "Odd Show"))
-	e.scanFolders("series")
-	e.purge()
 	if got := kindsOf(e.items()); !slices.Equal(got, []string{"series Copper Tower (2007)",
-		"series series/Glass Harbor (2020)", "series series/Quiet Station (2012)"}) {
+		"series series/Glass Harbor (2020)", "series series/Odd Show", "series series/Quiet Station (2012)"}) {
+		t.Fatalf("items %q", got)
+	}
+	// A video of its own makes "series" a series' folder.
+	e.put("series/Loose - S01E02.mkv")
+	e.scanFolders("series")
+	if got := kindsOf(e.items()); !slices.Equal(got, []string{"series Copper Tower (2007)", "series series"}) {
+		t.Fatalf("items %q, want the folder read as one series", got)
+	}
+	// Taken away, it is a grouping folder at the next scan, before the
+	// missing file's row goes, and every series is the one it was.
+	os.Remove(filepath.Join(e.root, "series", "Loose - S01E02.mkv"))
+	e.scanFolders("series")
+	want := []string{"series Copper Tower (2007)", "series series/Glass Harbor (2020)", "series series/Odd Show",
+		"series series/Quiet Station (2012)"}
+	if got := kindsOf(e.items()); !slices.Equal(got, want) {
+		t.Fatalf("items %q", got)
+	}
+	for title, id := range titled(e.items(), "series") {
+		if was, ok := before[title]; ok && was != id {
+			t.Errorf("%q has id %d, want %d as before", title, id, was)
+		}
+	}
+	e.purge()
+	if got := kindsOf(e.items()); !slices.Equal(got, want) {
 		t.Fatalf("items %q", got)
 	}
 }

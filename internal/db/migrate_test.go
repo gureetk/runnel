@@ -96,7 +96,7 @@ var keptTables = []string{"chapters", "credits", "external_ids", "external_track
 // with the value a row that was there before has in them: a row compares
 // the same without them.
 var addedColumns = map[string]any{"episode_order": nil, "airing": nil, "season_counts": nil, "created_at": nil,
-	"new_on_home": int64(1)}
+	"new_on_home": int64(1), "gone_since": nil, "stray": nil, "held": nil}
 
 // dump reads every row of the kept tables, as text, in order.
 func dump(t *testing.T, db *sql.DB, skipMeta ...string) map[string][]string {

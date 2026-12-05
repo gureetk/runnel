@@ -248,7 +248,7 @@ func (d *DB) QueueTask(ctx context.Context, kind, key string, libraryID int64, p
 // are such thumbs.
 func (d *DB) HurryThumbs(ctx context.Context, seasonID int64) error {
 	const which = `kind = 'image' AND state = 'queued' AND run_after = 1 AND key IN
-		(SELECT 'tmdb:' || id || ':thumb' FROM items WHERE parent_id = ? AND type = 'episode')`
+		(SELECT 'tmdb:' || id || ':thumb' FROM items WHERE parent_id = ? AND type = 'episode' AND gone_since IS NULL)`
 	var any bool
 	if err := d.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM tasks WHERE `+which+`)`, seasonID).Scan(&any); err != nil || !any {
 		return err

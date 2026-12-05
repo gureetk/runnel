@@ -62,7 +62,7 @@ func (d *DB) LogPlay(ctx context.Context, p PlayStart) error {
 		var series sql.NullString
 		var season, episode, end sql.NullInt64
 		err := tx.tx.QueryRowContext(ctx, `SELECT i.type, i.title, s.title, i.season_number, i.episode_number, i.episode_number_end
-			FROM items i LEFT JOIN items s ON s.id = i.series_id WHERE i.id = ?`, p.ItemID).
+			FROM items i LEFT JOIN items s ON s.id = i.series_id WHERE i.id = ? AND i.gone_since IS NULL`, p.ItemID).
 			Scan(&typ, &title, &series, &season, &episode, &end)
 		switch {
 		case errors.Is(err, sql.ErrNoRows):
@@ -173,17 +173,18 @@ type Stats struct {
 	Libraries, Movies, Series, Episodes, Videos, Files, Users int
 }
 
-// StatsOf counts what the database holds.
+// StatsOf counts what the database holds. Items that are gone are not
+// counted (D59).
 func (d *DB) StatsOf(ctx context.Context) (Stats, error) {
 	var s Stats
 	err := d.r.QueryRowContext(ctx, `SELECT
 		  (SELECT page_count FROM pragma_page_count()) * (SELECT page_size FROM pragma_page_size()),
 		  (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'),
 		  (SELECT count(*) FROM libraries),
-		  (SELECT count(*) FROM items WHERE type = 'movie'),
-		  (SELECT count(*) FROM items WHERE type = 'series'),
-		  (SELECT count(*) FROM items WHERE type = 'episode'),
-		  (SELECT count(*) FROM items WHERE type = 'video'),
+		  (SELECT count(*) FROM items WHERE type = 'movie' AND gone_since IS NULL),
+		  (SELECT count(*) FROM items WHERE type = 'series' AND gone_since IS NULL),
+		  (SELECT count(*) FROM items WHERE type = 'episode' AND gone_since IS NULL),
+		  (SELECT count(*) FROM items WHERE type = 'video' AND gone_since IS NULL),
 		  (SELECT count(*) FROM files),
 		  (SELECT count(*) FROM users)`).Scan(&s.Size, &s.Seq, &s.Libraries, &s.Movies, &s.Series, &s.Episodes, &s.Videos, &s.Files, &s.Users)
 	if err != nil {
@@ -226,7 +227,7 @@ func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Play
 	var series sql.NullString
 	var season, episode, end sql.NullInt64
 	err = d.r.QueryRowContext(ctx, `SELECT i.type, i.title, s.title, i.season_number, i.episode_number, i.episode_number_end
-		FROM items i LEFT JOIN items s ON s.id = i.series_id WHERE i.id = ?`, itemID).
+		FROM items i LEFT JOIN items s ON s.id = i.series_id WHERE i.id = ? AND i.gone_since IS NULL`, itemID).
 		Scan(&typ, &title, &series, &season, &episode, &end)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):

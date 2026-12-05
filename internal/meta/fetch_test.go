@@ -67,7 +67,7 @@ func newFetchEnv(t *testing.T, kind string) *fetchEnv {
 	e.f.Resume = func() { e.q.Resume("fetch") }
 	e.q.Register(e.f.Kind())
 	e.s = scan.New(d, log)
-	e.s.Built = func(ctx context.Context, id int64, scope db.Scope) error {
+	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, _ db.Allowed) error {
 		if _, err := library.BuildIn(ctx, d, id, scope, 1); err != nil {
 			return err
 		}
