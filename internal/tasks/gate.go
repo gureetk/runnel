@@ -9,7 +9,8 @@ import (
 
 // Gate is the playback gate: a count of the playbacks that are starting.
 // While it is above zero, the queue's workers finish what they hold and
-// take nothing new (docs/02-architecture.md, section 5).
+// take no new work that uses the CPU or the disks; network work goes on
+// (Kind.Network; docs/02-architecture.md, section 5).
 type Gate struct {
 	mu   sync.Mutex
 	n    int
@@ -50,6 +51,13 @@ func (g *Gate) Open() bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	return g.n == 0
+}
+
+// opened is closed once the gate is open: at once while it is.
+func (g *Gate) opened() <-chan struct{} {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.open
 }
 
 // Wait returns once the gate is open, or with ctx's error when ctx ends

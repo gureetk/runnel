@@ -17,7 +17,11 @@ import (
 // more of the library's films name in external_ids, the films pointed at
 // it, and none for one that fewer name. A new collection is titled by
 // names, the provider's name for it, until its own details are fetched.
-// What changes is stamped; a collection that goes leaves a tombstone. It
+// What changes is stamped; a collection that goes leaves a tombstone: a
+// collection is made from what the films' metadata says, not from files,
+// holds nothing of a person's, and is deleted, never marked gone. A film
+// that is gone (D59) is not counted and not moved: the build that brings
+// it back is followed by this. It
 // returns the collections it made. With refs, only the provider's
 // collections it names are counted, as after one film's fetch; nil counts
 // them all.
@@ -38,7 +42,8 @@ func (d *DB) SyncCollections(ctx context.Context, libraryID int64, refs []string
 		made = nil
 		films := map[string][]int64{}
 		rows, err := tx.tx.QueryContext(ctx, `SELECT x.value, i.id FROM external_ids x JOIN items i ON i.id = x.item_id
-			WHERE x.provider = 'tmdb_collection' AND i.type = 'movie' AND i.library_id = ?`+only+` ORDER BY i.id`, args...)
+			WHERE x.provider = 'tmdb_collection' AND i.type = 'movie' AND i.gone_since IS NULL AND i.library_id = ?`+only+`
+			ORDER BY i.id`, args...)
 		if err != nil {
 			return err
 		}
@@ -96,7 +101,7 @@ func (d *DB) SyncCollections(ctx context.Context, libraryID int64, refs []string
 		// Films that point elsewhere, or at nothing they should.
 		var stamp []int64
 		rows, err = tx.tx.QueryContext(ctx, `SELECT i.id, i.collection_id FROM items i WHERE i.library_id = ? AND i.type = 'movie'
-			AND (i.collection_id IN (SELECT x.item_id FROM external_ids x WHERE x.provider = 'tmdb_collection'`+only+`)
+			AND i.gone_since IS NULL AND (i.collection_id IN (SELECT x.item_id FROM external_ids x WHERE x.provider = 'tmdb_collection'`+only+`)
 			  OR i.id IN (SELECT x.item_id FROM external_ids x WHERE x.provider = 'tmdb_collection'`+only+`))`, append(args, args[1:]...)...)
 		if err != nil {
 			return err

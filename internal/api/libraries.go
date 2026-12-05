@@ -5,6 +5,7 @@ package api
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -21,6 +22,11 @@ type Scans interface {
 	// Request asks for a scan of a library, or of all with 0. It does
 	// not wait.
 	Request(libraryID int64)
+	// RequestApply asks for a scan of a library whose build may make go,
+	// without being held, what an admin read on its held build: below
+	// each folder of allow, as many items as it says (D59). It does not
+	// wait.
+	RequestApply(libraryID int64, allow db.Allowed)
 	// Walking reports whether a scan is going through a library's
 	// folders now, or building its items from them.
 	Walking(libraryID int64) bool
@@ -111,26 +117,57 @@ func (s *Server) handleCreateLibrary(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleScan is POST /admin/scan: {"library_id": 2}, or {} for every
-// library (docs/04-api.md, section 8.2).
+// library; and {"library_id": 2, "allow_removes": 30} to let through
+// the build of the library that is held, when 30 is what it says would
+// go: the number stands for the record the admin read, and the build is
+// let through as far as that record, folder by folder (docs/04-api.md,
+// section 8.2).
 func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		LibraryID *int64 `json:"library_id"`
+		LibraryID    *int64 `json:"library_id"`
+		AllowRemoves *int   `json:"allow_removes"`
 	}
 	if r.ContentLength != 0 && !s.decode(w, r, &req) {
 		return
 	}
+	if req.AllowRemoves != nil && (req.LibraryID == nil || *req.AllowRemoves < 1) {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "allow_removes is a number above 0, and goes with library_id")
+		return
+	}
 	id := int64(0)
+	var allow db.Allowed
 	if req.LibraryID != nil {
 		id = *req.LibraryID
-		if _, err := s.db.Library(r.Context(), id); errors.Is(err, db.ErrNotFound) {
+		held, err := s.db.HeldOf(r.Context(), id)
+		if errors.Is(err, db.ErrNotFound) {
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
 			return
 		} else if err != nil {
 			s.internal(w, r, err)
 			return
 		}
+		// Only what is held now is let through, and only by its own
+		// number: an answer to a record that has changed since it was
+		// read, or to none, lets nothing through.
+		switch {
+		case req.AllowRemoves == nil:
+		case held == nil:
+			s.fail(w, r, http.StatusConflict, "conflict", "nothing is held for this library")
+			return
+		case held.Removes() != *req.AllowRemoves:
+			s.fail(w, r, http.StatusConflict, "conflict",
+				fmt.Sprintf("what is held has changed: %d items would go now. Read it again", held.Removes()))
+			return
+		default:
+			allow = held.Folders
+		}
 	}
-	if s.scans != nil {
+	switch {
+	case s.scans == nil:
+	case allow != nil:
+		s.log.Info("an admin lets a held build through", "library", id, "allow_removes", *req.AllowRemoves)
+		s.scans.RequestApply(id, allow)
+	default:
 		s.scans.Request(id)
 	}
 	writeJSON(w, http.StatusAccepted, struct{}{})
@@ -182,7 +219,60 @@ type libraryStateBody struct {
 	NewOnHome bool            `json:"new_on_home"`
 	Items     int             `json:"items"`
 	Scan      scanStateBody   `json:"scan"`
+	Held      *heldBody       `json:"held"`
 	Roots     []adminRootBody `json:"roots"`
+}
+
+// heldBody is a build that is held for an admin (D59): it would make
+// removes items go at once, and wrote nothing.
+type heldBody struct {
+	Since    int64             `json:"since"`
+	Removes  int               `json:"removes"`
+	Folders  []heldFolderBody  `json:"folders"`
+	Examples []heldExampleBody `json:"examples"`
+}
+
+type heldFolderBody struct {
+	RootID  int64  `json:"root_id"`
+	Path    string `json:"path"`
+	Removes int    `json:"removes"`
+}
+
+type heldExampleBody struct {
+	Type    string  `json:"type"`
+	Title   string  `json:"title"`
+	Path    string  `json:"path"`
+	Removes int     `json:"removes"`
+	Into    *string `json:"into"`
+}
+
+// heldJSON is a library's held build as GET /admin/libraries gives it,
+// with paths on the server for the folders below the library's own.
+func heldJSON(h *db.Held, roots []db.AdminRoot) *heldBody {
+	if h == nil {
+		return nil
+	}
+	under := func(root int64, rel string) string {
+		for _, r := range roots {
+			if r.ID == root {
+				return filepath.Join(r.Path, filepath.FromSlash(rel))
+			}
+		}
+		return rel
+	}
+	b := &heldBody{Since: h.Since, Removes: h.Removes(), Folders: []heldFolderBody{}, Examples: []heldExampleBody{}}
+	for _, f := range h.Folders {
+		b.Folders = append(b.Folders, heldFolderBody{RootID: f.Root, Path: under(f.Root, f.Top), Removes: f.Removes})
+	}
+	for _, x := range h.Examples {
+		e := heldExampleBody{Type: x.Type, Title: x.Title, Path: under(x.Root, x.Key), Removes: x.Removes}
+		if x.Into != "" {
+			into := under(x.Root, x.Into)
+			e.Into = &into
+		}
+		b.Examples = append(b.Examples, e)
+	}
+	return b
 }
 
 // handleAdminLibraries is GET /admin/libraries: the libraries with their
@@ -210,7 +300,7 @@ func (s *Server) handleAdminLibraries(w http.ResponseWriter, r *http.Request) {
 	}{Libraries: []libraryStateBody{}}
 	for _, l := range libs {
 		b := libraryStateBody{ID: l.ID, Name: l.Name, Kind: l.Kind, Profile: l.Profile, NewOnHome: l.NewOnHome, Items: l.Items,
-			Scan: scanStateBody{State: "idle"}, Roots: []adminRootBody{}}
+			Scan: scanStateBody{State: "idle"}, Held: heldJSON(l.Held, l.Roots), Roots: []adminRootBody{}}
 		failed := false
 		for _, root := range l.Roots {
 			rb := adminRootBody{ID: root.ID, Path: root.Path, Available: root.Available}

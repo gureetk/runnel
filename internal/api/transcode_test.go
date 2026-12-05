@@ -77,7 +77,7 @@ func newTranscodes(t *testing.T, slots int) (*browse, *play.Transcoder) {
 	s := scan.New(b.db, logger)
 	q := tasks.New(b.db, tasks.NewGate(), logger)
 	q.Register(scan.NewProbes(b.db, probe.New(ffprobe, 2), logger).Kind())
-	s.Built = func(ctx context.Context, id int64, scope db.Scope) error {
+	s.Built = func(ctx context.Context, id int64, scope db.Scope, _ db.Allowed) error {
 		_, err := library.BuildIn(ctx, b.db, id, scope, 1)
 		return err
 	}
@@ -369,6 +369,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	body := map[string]any{"mode": "transcode", "v": "h264", "start_ms": 10000, "audio": "all", "subs": "all", "fonts": 1}
 	prepare := func(token string, body map[string]any) prepareAnswer {
 		t.Helper()
+		b.advance(prepareEvery) // a token starts one every prepareEvery
 		var a prepareAnswer
 		if rec := b.call(t, "POST", "/api/v1/files/"+idStr(long.ID)+"/prepare", token, "", body, &a); rec.Code != 200 {
 			t.Fatalf("prepare: %d %s", rec.Code, rec.Body.String())
@@ -447,20 +448,32 @@ func TestTranscodeWarmUps(t *testing.T) {
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
 
-	// One warm-up is held at a time: a newer prepare, of anyone, replaces it.
+	// One warm-up is held at a time, and only its own token's next prepare
+	// replaces it: another device's is told that the server is busy.
 	first := prepare(b.token, body)
-	second := prepare(noor, body)
+	var e apiError
+	if rec := b.call(t, "POST", "/api/v1/files/"+idStr(long.ID)+"/prepare", noor, "", body, &e); rec.Code != 503 || e.Error.Code != "busy" {
+		t.Fatalf("another device's prepare: %d %+v", rec.Code, e)
+	}
 	if held() != 1 {
 		t.Fatalf("two prepares hold %d slots", held())
+	}
+	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+first.Ticket, true); warmed != "1" {
+		t.Errorf("a warm-up after another device's prepare: warmed %q", warmed)
+	}
+	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
+	first = prepare(b.token, body)
+	prepare(b.token, map[string]any{"mode": "transcode", "v": "h264", "start_ms": 20000})
+	if held() != 1 {
+		t.Fatalf("a token's two prepares hold %d slots", held())
 	}
 	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+first.Ticket, true); warmed != "0" {
 		t.Errorf("a replaced warm-up: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
-	_ = second
 
 	// Unclaimed, a warm-up goes after its time.
-	b.prepareHold = 300 * time.Millisecond
+	b.warmLife = 300 * time.Millisecond
 	a = prepare(b.token, body)
 	waitUntil(t, "the warm-up ends", func() bool { return held() == 0 && g.held() == 0 })
 	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+a.Ticket, true); warmed != "0" {
@@ -468,7 +481,6 @@ func TestTranscodeWarmUps(t *testing.T) {
 	}
 	waitUntil(t, "the slot is free and the gate open", func() bool { return held() == 0 && g.held() == 0 })
 
-	var e apiError
 	for _, c := range []struct {
 		body   map[string]any
 		status int

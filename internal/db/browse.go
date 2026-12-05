@@ -74,26 +74,28 @@ type CardImage struct {
 // cardColumns reads a card. available is whether any of the item's own
 // files is there, or for a series or a season any of its episodes'. A
 // folder that is away does not change it: that is said once, for the
-// folder (docs/04-api.md, section 2.1).
+// folder (docs/04-api.md, section 2.1). An item that is gone (D59) is in
+// no count; every query that reads cards leaves the gone items out
+// itself, with "i.gone_since IS NULL".
 const cardColumns = `i.id, i.type, i.library_id, i.root_id, i.title, i.sort_title, i.year, i.parent_id, i.series_id,
   (SELECT s.title FROM items s WHERE s.id = i.series_id), i.season_number, i.episode_number,
   i.episode_number_end, i.absolute_number, COALESCE(i.episode_number, i.episode_order, 1e9),
   CASE i.type
     WHEN 'series' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id
-                               WHERE e.series_id = i.id AND e.type = 'episode' AND f.missing_since IS NULL)
+                               WHERE e.series_id = i.id AND e.type = 'episode' AND e.gone_since IS NULL AND f.missing_since IS NULL)
     WHEN 'season' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id
-                               WHERE e.parent_id = i.id AND f.missing_since IS NULL)
+                               WHERE e.parent_id = i.id AND e.gone_since IS NULL AND f.missing_since IS NULL)
     WHEN 'collection' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id
-                               WHERE e.collection_id = i.id AND f.missing_since IS NULL)
+                               WHERE e.collection_id = i.id AND e.gone_since IS NULL AND f.missing_since IS NULL)
     ELSE EXISTS (SELECT 1 FROM item_files l JOIN files f ON f.id = l.file_id WHERE l.item_id = i.id AND f.missing_since IS NULL)
   END,
   CASE i.type
-    WHEN 'series' THEN (SELECT count(*) FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0)
-    WHEN 'season' THEN (SELECT count(*) FROM items e WHERE e.parent_id = i.id AND e.type = 'episode')
-    WHEN 'collection' THEN (SELECT count(*) FROM items e WHERE e.collection_id = i.id)
+    WHEN 'series' THEN (SELECT count(*) FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0 AND e.gone_since IS NULL)
+    WHEN 'season' THEN (SELECT count(*) FROM items e WHERE e.parent_id = i.id AND e.type = 'episode' AND e.gone_since IS NULL)
+    WHEN 'collection' THEN (SELECT count(*) FROM items e WHERE e.collection_id = i.id AND e.gone_since IS NULL)
     ELSE 0 END,
   CASE i.type
-    WHEN 'series' THEN (SELECT count(*) FROM items e WHERE e.series_id = i.id AND e.type = 'season' AND e.season_number > 0)
+    WHEN 'series' THEN (SELECT count(*) FROM items e WHERE e.series_id = i.id AND e.type = 'season' AND e.season_number > 0 AND e.gone_since IS NULL)
     ELSE 0 END,
   (SELECT json_group_object(im.kind, json_object('key', im.key, 'w', json(im.widths), 'ar', im.aspect, 'color', im.color))
      FROM images im WHERE im.item_id = i.id AND im.rank = 0),
@@ -182,7 +184,7 @@ func episodePlace(a string) string {
 // ItemCounts counts the films, series and home videos of each library.
 func (d *DB) ItemCounts(ctx context.Context) (map[int64]int, error) {
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT library_id, count(*) FROM items WHERE type IN ('movie', 'series', 'video') GROUP BY library_id`)
+		`SELECT library_id, count(*) FROM items WHERE type IN ('movie', 'series', 'video') AND gone_since IS NULL GROUP BY library_id`)
 	if err != nil {
 		return nil, fmt.Errorf("db: count items: %w", err)
 	}
@@ -204,7 +206,7 @@ func (d *DB) ItemCounts(ctx context.Context) (map[int64]int, error) {
 // section 6, has it.
 func (d *DB) ItemsByTitle(ctx context.Context, libraryID int64, typ, afterTitle string, afterID int64, limit int) ([]Card, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-		WHERE i.library_id = ? AND i.type = ? AND (i.sort_title, i.id) > (?, ?)
+		WHERE i.library_id = ? AND i.type = ? AND i.gone_since IS NULL AND (i.sort_title, i.id) > (?, ?)
 		ORDER BY i.sort_title, i.id LIMIT ?`, libraryID, typ, afterTitle, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("db: read items: %w", err)
@@ -215,7 +217,7 @@ func (d *DB) ItemsByTitle(ctx context.Context, libraryID int64, typ, afterTitle 
 // CountByType counts a library's items of one type.
 func (d *DB) CountByType(ctx context.Context, libraryID int64, typ string) (int, error) {
 	var n int
-	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE library_id = ? AND type = ?`, libraryID, typ).Scan(&n)
+	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE library_id = ? AND type = ? AND gone_since IS NULL`, libraryID, typ).Scan(&n)
 	return n, err
 }
 
@@ -232,7 +234,7 @@ type EpisodeKey struct {
 // EpisodesOfSeries is a page of a series' episodes after key.
 func (d *DB) EpisodesOfSeries(ctx context.Context, seriesID int64, after EpisodeKey, limit int) ([]Card, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-		WHERE i.series_id = ? AND i.type = 'episode'
+		WHERE i.series_id = ? AND i.type = 'episode' AND i.gone_since IS NULL
 		  AND (i.season_number = 0, i.season_number, `+episodePlace("i")+`, i.sort_title, i.id) > (?, ?, ?, ?, ?)
 		ORDER BY i.season_number = 0, i.season_number, `+episodePlace("i")+`, i.sort_title, i.id LIMIT ?`,
 		seriesID, after.Specials, after.Season, after.Place, after.Sort, after.ID, limit)
@@ -245,7 +247,7 @@ func (d *DB) EpisodesOfSeries(ctx context.Context, seriesID int64, after Episode
 // CountEpisodes counts a series' episodes.
 func (d *DB) CountEpisodes(ctx context.Context, seriesID int64) (int, error) {
 	var n int
-	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE series_id = ? AND type = 'episode'`, seriesID).Scan(&n)
+	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE series_id = ? AND type = 'episode' AND gone_since IS NULL`, seriesID).Scan(&n)
 	return n, err
 }
 
@@ -260,7 +262,7 @@ type SeasonKey struct {
 // SeasonsOf is a page of a series' seasons after key.
 func (d *DB) SeasonsOf(ctx context.Context, seriesID int64, after SeasonKey, limit int) ([]Card, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-		WHERE i.parent_id = ? AND i.type = 'season' AND (i.season_number = 0, i.season_number, i.id) > (?, ?, ?)
+		WHERE i.parent_id = ? AND i.type = 'season' AND i.gone_since IS NULL AND (i.season_number = 0, i.season_number, i.id) > (?, ?, ?)
 		ORDER BY i.season_number = 0, i.season_number, i.id LIMIT ?`, seriesID, after.Specials, after.Season, after.ID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("db: read seasons: %w", err)
@@ -279,7 +281,7 @@ type NumberKey struct {
 // EpisodesOfSeason is a page of a season's episodes after key, in order.
 func (d *DB) EpisodesOfSeason(ctx context.Context, seasonID int64, after NumberKey, limit int) ([]Card, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-		WHERE i.parent_id = ? AND i.type = 'episode'
+		WHERE i.parent_id = ? AND i.type = 'episode' AND i.gone_since IS NULL
 		  AND (`+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id) > (?, ?, ?, ?)
 		ORDER BY `+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id LIMIT ?`,
 		seasonID, after.Place, after.Absolute, after.Sort, after.ID, limit)
@@ -292,7 +294,7 @@ func (d *DB) EpisodesOfSeason(ctx context.Context, seasonID int64, after NumberK
 // CountChildren counts an item's children of one type.
 func (d *DB) CountChildren(ctx context.Context, parentID int64, typ string) (int, error) {
 	var n int
-	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE parent_id = ? AND type = ?`, parentID, typ).Scan(&n)
+	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE parent_id = ? AND type = ? AND gone_since IS NULL`, parentID, typ).Scan(&n)
 	return n, err
 }
 
@@ -306,7 +308,7 @@ func (d *DB) Neighbours(ctx context.Context, c Card) (prev, next Card, err error
 		out      *Card
 	}{{"<", " DESC", &prev}, {">", "", &next}} {
 		rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-			WHERE i.series_id = ? AND i.type = 'episode'
+			WHERE i.series_id = ? AND i.type = 'episode' AND i.gone_since IS NULL
 			  AND (i.season_number = 0, i.season_number, `+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id) `+q.cmp+` (?, ?, ?, ?, ?, ?)
 			ORDER BY i.season_number = 0`+q.dir+`, i.season_number`+q.dir+`, `+episodePlace("i")+q.dir+`,
 			  COALESCE(i.absolute_number, 0)`+q.dir+`, i.sort_title`+q.dir+`, i.id`+q.dir+` LIMIT 1`, here...)
@@ -337,7 +339,7 @@ func (d *DB) MatchOf(ctx context.Context, id int64) (Match, error) {
 	m := Match{ExternalIDs: map[string]string{}}
 	var conf sql.NullFloat64
 	var numbering sql.NullString
-	err := d.r.QueryRowContext(ctx, `SELECT match_state, match_confidence, numbering FROM items WHERE id = ?`, id).Scan(&m.State, &conf, &numbering)
+	err := d.r.QueryRowContext(ctx, `SELECT match_state, match_confidence, numbering FROM items WHERE id = ? AND gone_since IS NULL`, id).Scan(&m.State, &conf, &numbering)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Match{}, ErrNotFound
 	}
@@ -360,9 +362,10 @@ func (d *DB) MatchOf(ctx context.Context, id int64) (Match, error) {
 	return m, rows.Err()
 }
 
-// Item is one item's card, or ErrNotFound.
+// Item is one item's card, or ErrNotFound: an item that is gone is not
+// found (D59).
 func (d *DB) Item(ctx context.Context, id int64) (Card, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i WHERE i.id = ?`, id)
+	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i WHERE i.id = ? AND i.gone_since IS NULL`, id)
 	if err != nil {
 		return Card{}, fmt.Errorf("db: read item: %w", err)
 	}
@@ -387,6 +390,7 @@ type FileDetail struct {
 	DurationMS       int64
 	BitRate          int64
 	AttachmentsBytes int64
+	StartMS          int64 // the container's start time; 0 when 0 or not known
 	Streams          []model.Stream
 	Chapters         []model.Chapter
 	Tracks           []ExternalTrack // files beside it
@@ -435,7 +439,7 @@ func (d *DB) FileDetailOf(ctx context.Context, fileID int64) (FileDetail, error)
 
 // fileColumns reads a FileDetail, from files f, roots r and item_files l.
 const fileColumns = `f.id, l.label, COALESCE(l.part, 0), f.missing_since IS NULL AND r.available = 1, f.container, f.size,
-  f.duration_ms, f.bit_rate, f.attachments_bytes`
+  f.duration_ms, f.bit_rate, f.attachments_bytes, COALESCE(f.start_ms, 0)`
 
 // fileDetails runs a query of fileColumns and reads each file's streams
 // and chapters.
@@ -449,7 +453,7 @@ func (d *DB) fileDetails(ctx context.Context, query string, args ...any) ([]File
 		var f FileDetail
 		var label, container sql.NullString
 		var duration, bitRate sql.NullInt64
-		if err := rows.Scan(&f.ID, &label, &f.Part, &f.Available, &container, &f.Size, &duration, &bitRate, &f.AttachmentsBytes); err != nil {
+		if err := rows.Scan(&f.ID, &label, &f.Part, &f.Available, &container, &f.Size, &duration, &bitRate, &f.AttachmentsBytes, &f.StartMS); err != nil {
 			rows.Close()
 			return nil, err
 		}
@@ -502,8 +506,9 @@ func compareLabels(a, b string) int {
 
 func (d *DB) streams(ctx context.Context, fileID int64) ([]model.Stream, error) {
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT idx, kind, codec, profile, lang, title, is_default, is_forced, is_hearing_impaired,
+		`SELECT idx, kind, codec, profile, lang, title, is_default, is_forced, is_hearing_impaired, is_comment, is_original, is_dub,
 		   width, height, pix_fmt, bit_depth, level, fps_num, fps_den, hdr,
+		   COALESCE(rotation, 0), COALESCE(field_order, ''), COALESCE(transfer, ''), dv_profile, dv_compat, hdr10plus,
 		   channels, channel_layout, sample_rate, bit_rate, filename, mime, size
 		 FROM streams WHERE file_id = ? ORDER BY idx`, fileID)
 	if err != nil {
@@ -514,11 +519,16 @@ func (d *DB) streams(ctx context.Context, fileID int64) ([]model.Stream, error) 
 	for rows.Next() {
 		var s model.Stream
 		var codec, profile, lang, title, pix, hdr, layout, filename, mime sql.NullString
-		var width, height, depth, level, fpsNum, fpsDen, channels, rate, bitRate, size sql.NullInt64
+		var width, height, depth, level, fpsNum, fpsDen, dvProfile, dvCompat, channels, rate, bitRate, size sql.NullInt64
 		if err := rows.Scan(&s.Index, &s.Kind, &codec, &profile, &lang, &title, &s.Default, &s.Forced, &s.HearingImpaired,
+			&s.Comment, &s.Original, &s.Dub,
 			&width, &height, &pix, &depth, &level, &fpsNum, &fpsDen, &hdr,
+			&s.Rotation, &s.FieldOrder, &s.Transfer, &dvProfile, &dvCompat, &s.HDR10Plus,
 			&channels, &layout, &rate, &bitRate, &filename, &mime, &size); err != nil {
 			return nil, err
+		}
+		if dvProfile.Valid {
+			s.DolbyVision = &model.DolbyVision{Profile: int(dvProfile.Int64), Compat: int(dvCompat.Int64)}
 		}
 		s.Codec, s.Profile, s.Lang, s.Title, s.PixFmt, s.HDR = codec.String, profile.String, lang.String, title.String, pix.String, hdr.String
 		s.ChannelLayout, s.Filename, s.MIME = layout.String, filename.String, mime.String

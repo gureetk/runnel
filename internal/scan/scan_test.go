@@ -5,10 +5,12 @@ package scan
 import (
 	"context"
 	"crypto/rand"
+	"errors"
 	"io"
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sync"
 	"testing"
 	"time"
@@ -462,7 +464,7 @@ func TestWalkingAndForget(t *testing.T) {
 	e.put("A Film (2001)/A Film (2001).mkv", 4000)
 	var mu sync.Mutex
 	var during, other []bool
-	e.s.Built = func(ctx context.Context, id int64, _ db.Scope) error {
+	e.s.Built = func(ctx context.Context, id int64, _ db.Scope, _ db.Allowed) error {
 		mu.Lock()
 		during, other = append(during, e.s.Walking(id)), append(other, e.s.Walking(id+1))
 		mu.Unlock()
@@ -490,5 +492,97 @@ func TestWalkingAndForget(t *testing.T) {
 	}
 	if e.s.Walking(e.lib.ID) {
 		t.Fatal("still walking after the scan")
+	}
+}
+
+// TestRequestApplyLetsOneBuildThrough: what an admin lets a held build
+// through with reaches the build of that library's next scan, and no
+// other: not another library's, and not the scan after.
+func TestRequestApplyLetsOneBuildThrough(t *testing.T) {
+	e := newEnv(t, "movies")
+	e.put("A Film (2001)/A Film (2001).mkv", 4000)
+	type built struct {
+		library int64
+		allow   int
+	}
+	var got []built
+	e.s.Built = func(ctx context.Context, id int64, _ db.Scope, allow db.Allowed) error {
+		got = append(got, built{id, allow.Removes()})
+		return nil
+	}
+	root := e.lib.Roots[0].ID
+	e.s.RequestApply(e.lib.ID, db.Allowed{{Root: root, Top: "films", Removes: 12}})
+	// Asked twice before the scan: the later answer, to the later record.
+	e.s.RequestApply(e.lib.ID, db.Allowed{{Root: root, Top: "films", Removes: 20}, {Root: root, Top: "series", Removes: 10}})
+	e.s.RequestApply(e.lib.ID+1, db.Allowed{{Root: root, Top: "films", Removes: 99}})
+	if !e.s.runAsked(context.Background()) {
+		t.Fatal("the scan asked for did not run")
+	}
+	e.s.Request(e.lib.ID)
+	if !e.s.runAsked(context.Background()) {
+		t.Fatal("the second scan did not run")
+	}
+	e.s.Request(0)
+	if !e.s.runAsked(context.Background()) {
+		t.Fatal("the scan of every library did not run")
+	}
+	want := []built{{e.lib.ID, 30}, {e.lib.ID, 0}, {e.lib.ID, 0}}
+	if !slices.Equal(got, want) {
+		t.Fatalf("builds: %+v, want %+v", got, want)
+	}
+}
+
+// TestWalkedFollowsAWalkOfEveryLibrary: Walked is called once every
+// library has been walked and its items built, as at start and each
+// night, so that what follows it, the sweep of the items gone for 30
+// days, finds what the walk took back already there. A scan of one
+// library or of some folders is no walk, and neither is a walk that
+// failed for a library.
+func TestWalkedFollowsAWalkOfEveryLibrary(t *testing.T) {
+	e := newEnv(t, "movies")
+	e.put("A Film (2001)/A Film (2001).mkv", 4000)
+	ctx := context.Background()
+	var order []string
+	fail := false
+	e.s.Built = func(context.Context, int64, db.Scope, db.Allowed) error {
+		order = append(order, "built")
+		if fail {
+			return errors.New("the build failed")
+		}
+		return nil
+	}
+	e.s.Walked = func(context.Context) { order = append(order, "walked") }
+	ran := func(want ...string) {
+		t.Helper()
+		if !e.s.runAsked(ctx) {
+			t.Fatal("the scan asked for did not run")
+		}
+		if !slices.Equal(order, want) {
+			t.Errorf("ran %q, want %q", order, want)
+		}
+		order = nil
+	}
+	e.s.Request(0)
+	ran("built", "walked")
+	e.s.Request(e.lib.ID)
+	ran("built")
+	e.s.RequestFolders(e.lib.Roots[0].ID, []string{"A Film (2001)"})
+	ran("built")
+	fail = true
+	e.s.Request(0)
+	ran("built")
+	fail = false
+
+	// At start: what is done each night, then the walk, then Walked.
+	run, stop := context.WithCancel(ctx)
+	defer stop()
+	e.s.Nightly = func(context.Context) { order = append(order, "nightly") }
+	e.s.Walked = func(context.Context) {
+		order = append(order, "walked")
+		stop()
+	}
+	e.s.Run(run)
+	if want := []string{"nightly", "built", "walked"}; !slices.Equal(order, want) {
+		t.Errorf("at start: ran %q, want %q", order, want)
 	}
 }

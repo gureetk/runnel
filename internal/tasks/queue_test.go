@@ -217,6 +217,51 @@ func TestGatePausesTheQueue(t *testing.T) {
 	<-stopped
 }
 
+// TestNetworkWorkGoesOnWhileAPlaybackStarts: while the gate is held, work
+// that waits on a provider takes new tasks, and the rest takes none until
+// the gate opens. Drain stops at what may run now.
+func TestNetworkWorkGoesOnWhileAPlaybackStarts(t *testing.T) {
+	e := newEnv(t)
+	var fetched, probed atomic.Int32
+	e.q.Register(Kind{Name: "fetch", Limit: 2, Network: true, Run: func(ctx context.Context, t db.Task) error {
+		fetched.Add(1)
+		return nil
+	}})
+	e.q.Register(Kind{Name: "probe", Limit: 2, Run: func(ctx context.Context, t db.Task) error {
+		probed.Add(1)
+		return nil
+	}})
+	if !e.q.Network("fetch") || e.q.Network("probe") || e.q.Network("image") {
+		t.Fatal("Network does not say which kinds go on")
+	}
+	release := e.gate.Hold()
+	for _, k := range []string{"a", "b", "c"} {
+		e.add("fetch", k, e.libs[0])
+		e.add("probe", k, e.libs[0])
+	}
+	e.drain()
+	if fetched.Load() != 3 || probed.Load() != 0 {
+		t.Fatalf("while a playback starts: %d fetches and %d probes ran", fetched.Load(), probed.Load())
+	}
+
+	// Running: a fetch queued while the gate is held runs, and the probes
+	// wait for the gate.
+	ctx, cancel := context.WithCancel(context.Background())
+	stopped := make(chan struct{})
+	go func() { e.q.Run(ctx); close(stopped) }()
+	e.add("fetch", "d", e.libs[0])
+	e.q.Wake()
+	waitFor(t, func() bool { return fetched.Load() == 4 })
+	time.Sleep(50 * time.Millisecond)
+	if probed.Load() != 0 {
+		t.Fatalf("%d probes ran while a playback started", probed.Load())
+	}
+	release()
+	waitFor(t, func() bool { return probed.Load() == 3 })
+	cancel()
+	<-stopped
+}
+
 func TestStopAndRestart(t *testing.T) {
 	e := newEnv(t)
 	started := make(chan struct{}, 1)

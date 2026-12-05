@@ -64,12 +64,23 @@ func why(it db.ReviewItem) json.RawMessage {
 		return json.RawMessage(`{"reason":"unnumbered"}`)
 	}
 	var n map[string]any
-	if it.Note == "" || json.Unmarshal([]byte(it.Note), &n) != nil {
-		return json.RawMessage(`{"reason":"not_searched"}`)
+	if it.Note == "" || json.Unmarshal([]byte(it.Note), &n) != nil || n == nil {
+		n = map[string]any{"reason": "not_searched"}
+		if it.Stray {
+			n["reason"] = "stray"
+		}
 	}
 	delete(n, "title")
 	delete(n, "year")
 	delete(n, "at")
+	// A title whose folder fits no rule of its grouping folder (D59) says
+	// so beside the matcher's reason, and as the reason when it has none.
+	if it.Stray {
+		n["stray"] = true
+		if _, ok := n["reason"]; !ok {
+			n["reason"] = "stray"
+		}
+	}
 	b, _ := json.Marshal(n)
 	return b
 }

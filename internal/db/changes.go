@@ -56,6 +56,12 @@ func (d *DB) changes(ctx context.Context, c *Changes, limit int) (*Changes, erro
 	return c, nil
 }
 
+// goneItems lists the items that are gone (D59). The feed says of one
+// what it would say had the item been deleted: its delete marker and
+// nothing else, so neither its card nor a person's rows on it are on a
+// page. They are all sent again when it comes back (builder.comesBack).
+const goneItems = `(SELECT id FROM items WHERE gone_since IS NOT NULL)`
+
 func (c *Changes) open(ctx context.Context, limit int) error {
 	var floor int64
 	if err := c.tx.QueryRowContext(ctx, `SELECT (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'),
@@ -67,12 +73,15 @@ func (c *Changes) open(ctx context.Context, limit int) error {
 		return nil
 	}
 	rows, err := c.tx.QueryContext(ctx, `SELECT seq, sum(n) FROM (
-		  SELECT updated_seq AS seq, count(*) AS n FROM items WHERE updated_seq > ?1 GROUP BY updated_seq
+		  SELECT updated_seq AS seq, count(*) AS n FROM items WHERE updated_seq > ?1 AND gone_since IS NULL GROUP BY updated_seq
 		  UNION ALL SELECT seq, count(*) FROM tombstones WHERE seq > ?1 GROUP BY seq
 		  UNION ALL SELECT updated_seq, count(*) FROM libraries WHERE updated_seq > ?1 GROUP BY updated_seq
-		  UNION ALL SELECT updated_seq, count(*) FROM user_state WHERE user_id = ?2 AND updated_seq > ?1 GROUP BY updated_seq
-		  UNION ALL SELECT updated_seq, count(*) FROM user_list WHERE user_id = ?2 AND updated_seq > ?1 GROUP BY updated_seq
-		  UNION ALL SELECT updated_seq, count(*) FROM series_prefs WHERE user_id = ?2 AND updated_seq > ?1 GROUP BY updated_seq)
+		  UNION ALL SELECT updated_seq, count(*) FROM user_state
+		    WHERE user_id = ?2 AND updated_seq > ?1 AND item_id NOT IN `+goneItems+` GROUP BY updated_seq
+		  UNION ALL SELECT updated_seq, count(*) FROM user_list
+		    WHERE user_id = ?2 AND updated_seq > ?1 AND item_id NOT IN `+goneItems+` GROUP BY updated_seq
+		  UNION ALL SELECT updated_seq, count(*) FROM series_prefs
+		    WHERE user_id = ?2 AND updated_seq > ?1 AND series_id NOT IN `+goneItems+` GROUP BY updated_seq)
 		GROUP BY seq ORDER BY seq`, c.Since, c.user)
 	if err != nil {
 		return err
@@ -108,7 +117,7 @@ const typeRank = `CASE i.type WHEN 'season' THEN 1 WHEN 'episode' THEN 2 ELSE 0 
 // The series and the season of an episode or a season on the page that
 // changed later come with it, so that a page applied on its own never
 // holds an episode without its season; they come again at their own
-// value.
+// value. An item that is gone is not on a page.
 func (c *Changes) Items(ctx context.Context, fn func(Card) error) error {
 	if c.Reset {
 		return nil
@@ -116,9 +125,9 @@ func (c *Changes) Items(ctx context.Context, fn func(Card) error) error {
 	rows, err := c.tx.QueryContext(ctx, `
 		WITH later(id) AS (
 		  SELECT a.id FROM items i JOIN items a ON a.id IN (i.parent_id, i.series_id)
-		  WHERE i.updated_seq > ?1 AND i.updated_seq <= ?2 AND a.updated_seq > ?2)
+		  WHERE i.updated_seq > ?1 AND i.updated_seq <= ?2 AND i.gone_since IS NULL AND a.updated_seq > ?2)
 		SELECT `+cardColumns+` FROM items i
-		WHERE (i.updated_seq > ?1 AND i.updated_seq <= ?2) OR i.id IN (SELECT id FROM later)
+		WHERE ((i.updated_seq > ?1 AND i.updated_seq <= ?2) OR i.id IN (SELECT id FROM later)) AND i.gone_since IS NULL
 		ORDER BY `+typeRank+`, i.updated_seq, i.id`, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changed items: %w", err)
@@ -154,7 +163,8 @@ func (c *Changes) States(ctx context.Context, fn func(ChangedState) error) error
 		return nil
 	}
 	rows, err := c.tx.QueryContext(ctx, `SELECT item_id, position_ms, played, play_count, last_played_at, updated_seq
-		FROM user_state WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? ORDER BY updated_seq, item_id`, c.user, c.Since, c.Upto)
+		FROM user_state WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND item_id NOT IN `+goneItems+`
+		ORDER BY updated_seq, item_id`, c.user, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changed watch state: %w", err)
 	}
@@ -187,7 +197,8 @@ func (c *Changes) Prefs(ctx context.Context, fn func(ChangedPrefs) error) error 
 		return nil
 	}
 	rows, err := c.tx.QueryContext(ctx, `SELECT series_id, audio_lang, sub_lang, sub_mode, updated_seq
-		FROM series_prefs WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? ORDER BY updated_seq, series_id`, c.user, c.Since, c.Upto)
+		FROM series_prefs WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND series_id NOT IN `+goneItems+`
+		ORDER BY updated_seq, series_id`, c.user, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changed track choices: %w", err)
 	}
@@ -217,7 +228,8 @@ func (c *Changes) List(ctx context.Context, fn func(ChangedListing) error) error
 		return nil
 	}
 	rows, err := c.tx.QueryContext(ctx, `SELECT item_id, listed_at, updated_seq
-		FROM user_list WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? ORDER BY updated_seq, item_id`, c.user, c.Since, c.Upto)
+		FROM user_list WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND item_id NOT IN `+goneItems+`
+		ORDER BY updated_seq, item_id`, c.user, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changes to My list: %w", err)
 	}
@@ -236,7 +248,8 @@ func (c *Changes) List(ctx context.Context, fn func(ChangedListing) error) error
 	return rows.Err()
 }
 
-// Deleted calls fn with every item deleted on the page.
+// Deleted calls fn with every item deleted on the page, or gone and not
+// back since.
 func (c *Changes) Deleted(ctx context.Context, fn func(itemID int64) error) error {
 	if c.Reset {
 		return nil

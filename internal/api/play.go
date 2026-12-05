@@ -39,10 +39,20 @@ const (
 	// firstByteHold is how long after a response's first byte its
 	// playback still counts as starting.
 	firstByteHold = 10 * time.Second
-	// prepareHold is how long a prepare holds the gate when no playback
-	// of its file follows: as long as a transcode's ticket lasts
-	// (docs/04-api.md, section 7.5).
-	prepareHold = 30 * time.Second
+	// prepareHold is how long a prepare holds the gate at most: its file's
+	// playback, or the token's next prepare, lets it go sooner. Someone
+	// who browses prepares each item that takes the focus, and holds the
+	// gate no longer than that after the last (docs/02-architecture.md,
+	// section 5).
+	prepareHold = 5 * time.Second
+	// warmLife is how long a transcode's warm-up waits for the request
+	// that brings its ticket: as long as the ticket lasts
+	// (docs/04-api.md, section 7.5). A direct play's lasts prepareHold.
+	warmLife = ticketTTL * time.Second
+	// prepareEvery is how often one token may start a transcode's
+	// warm-up. A prepare that comes sooner is answered 429, and starts
+	// nothing (docs/04-api.md, section 7.5).
+	prepareEvery = 3 * time.Second
 	// warmHead and warmTail are what a warm-up for direct play reads
 	// (docs/05-playback.md, section 3).
 	warmHead = 4 << 20
@@ -51,23 +61,34 @@ const (
 
 // warmup is the one warm-up of a token: a direct play's, which reads the
 // file's head and tail, or a transcode's, which holds ffmpeg's first
-// output for the request that brings its ticket.
+// output for the request that brings its ticket. A transcode's is listed
+// from before its ffmpeg starts, so that a playback that needs its slot
+// finds it while it starts, and can put it aside (dropTranscodeWarmups).
 type warmup struct {
 	file    int64
 	since   int64 // unix ms
 	cancel  context.CancelFunc
 	release func() // the gate's hold
 	// A transcode's.
-	ticket string
-	target play.Target
-	warm   *play.Warm
+	transcode bool
+	ticket    string
+	target    play.Target
+	// started is closed once the start has returned: warm is set then,
+	// or the start failed or was put aside and its slot is free.
+	started chan struct{}
+	warm    *play.Warm // set under warmups.mu, before started is closed
 }
 
-// stop ends a warm-up that nothing claimed: a transcode's ffmpeg is
-// killed.
+// stop ends a warm-up that nothing claimed, once it is out of the list: a
+// transcode's start is put aside, or its ffmpeg killed. Its slot is free
+// when it returns.
 func (w *warmup) stop() {
 	w.cancel()
 	w.release()
+	if !w.transcode {
+		return
+	}
+	<-w.started
 	if w.warm != nil {
 		w.warm.Stop()
 		// Its buffer was megabytes: give them back (docs/02-architecture.md,
@@ -79,15 +100,22 @@ func (w *warmup) stop() {
 type warmups struct {
 	mu sync.Mutex
 	by map[int64]*warmup // token id -> its warm-up
+	// last is when each token last started a transcode's warm-up (unix
+	// ms), kept for prepareEvery.
+	last map[int64]int64
 }
 
-// startWarmup holds the gate from now until the file's playback starts, a
-// newer prepare of the same token replaces this warm-up, or prepareHold
-// passes, when the warm-up ends. A direct play's reads the file's head and
-// tail in the background (path); a transcode's holds warm.
-func (s *Server) startWarmup(tokenID, fileID int64, path string, ticket string, target play.Target, warm *play.Warm) {
-	ctx, cancel := context.WithCancel(context.Background())
-	w := &warmup{file: fileID, since: s.now().UnixMilli(), cancel: cancel, release: s.gate.Hold(), ticket: ticket, target: target, warm: warm}
+// holdForPrepare holds the gate for a prepare: until release, or
+// prepareHold.
+func (s *Server) holdForPrepare() (release func()) {
+	release = s.gate.Hold()
+	time.AfterFunc(s.prepareHold, release)
+	return release
+}
+
+// listWarmup makes w the token's warm-up, and puts aside the one it had,
+// which is the only one a prepare replaces.
+func (s *Server) listWarmup(tokenID int64, w *warmup) {
 	s.warm.mu.Lock()
 	old := s.warm.by[tokenID]
 	s.warm.by[tokenID] = w
@@ -95,27 +123,39 @@ func (s *Server) startWarmup(tokenID, fileID int64, path string, ticket string, 
 	if old != nil {
 		old.stop()
 	}
-	go func() {
-		t := time.NewTimer(s.prepareHold)
-		defer t.Stop()
-		if warm == nil {
-			readHeadAndTail(ctx, path)
-		}
-		select {
-		case <-ctx.Done():
-			return // handed over or replaced, by whoever did that
-		case <-t.C:
-		}
-		s.warm.mu.Lock()
-		mine := s.warm.by[tokenID] == w
-		if mine {
-			delete(s.warm.by, tokenID)
-		}
-		s.warm.mu.Unlock()
-		if mine {
-			w.stop()
-		}
-	}()
+}
+
+// expire ends a token's warm-up after life, unless it was claimed, handed
+// over or put aside by then.
+func (s *Server) expire(tokenID int64, w *warmup, ctx context.Context, life time.Duration) {
+	t := time.NewTimer(life)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return // handed over or put aside, by whoever did that
+	case <-t.C:
+	}
+	s.warm.mu.Lock()
+	mine := s.warm.by[tokenID] == w
+	if mine {
+		delete(s.warm.by, tokenID)
+	}
+	s.warm.mu.Unlock()
+	if mine {
+		w.stop()
+	}
+}
+
+// startWarmup is a direct play's warm-up: it holds the gate from now until
+// the file's playback starts, the token's next prepare replaces it, or
+// prepareHold passes, and reads the file's head and tail in the
+// background.
+func (s *Server) startWarmup(tokenID, fileID int64, path string) {
+	ctx, cancel := context.WithCancel(context.Background())
+	w := &warmup{file: fileID, since: s.now().UnixMilli(), cancel: cancel, release: s.holdForPrepare()}
+	s.listWarmup(tokenID, w)
+	go readHeadAndTail(ctx, path)
+	go s.expire(tokenID, w, ctx, s.prepareHold)
 }
 
 // handOver ends a token's warm-up of a file whose playback has started,
@@ -140,6 +180,7 @@ func (s *Server) claim(tokenID int64, ticket string, fileID int64, target play.T
 	s.warm.mu.Lock()
 	w := s.warm.by[tokenID]
 	if w == nil || w.warm == nil || w.ticket != ticket || w.file != fileID || w.target != target {
+		// A warm-up that is still starting has given out no ticket.
 		s.warm.mu.Unlock()
 		return nil
 	}
@@ -150,14 +191,15 @@ func (s *Server) claim(tokenID int64, ticket string, fileID int64, target play.T
 	return w.warm
 }
 
-// dropTranscodeWarmups ends every transcode's warm-up: one is held at a
-// time (docs/05-playback.md, section 4.4), and a transcode that wants a
-// slot comes before it. It reports whether it ended any.
+// dropTranscodeWarmups ends every transcode's warm-up, those that are
+// still starting too: a transcode that wants a slot comes before them
+// (docs/05-playback.md, section 4.4). It reports whether it ended any.
+// Their slots are free when it returns.
 func (s *Server) dropTranscodeWarmups() bool {
 	s.warm.mu.Lock()
 	var drop []*warmup
 	for token, w := range s.warm.by {
-		if w.warm != nil {
+		if w.transcode {
 			drop = append(drop, w)
 			delete(s.warm.by, token)
 		}
@@ -297,13 +339,16 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file is missing or its disk is away")
 		return
 	}
-	s.startWarmup(callerOf(r.Context()).tokenID, id, f.Path, "", play.Target{}, nil)
+	s.startWarmup(callerOf(r.Context()).tokenID, id, f.Path)
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// prepareTranscode warms a transcode (docs/05-playback.md, section 6). The
-// token's warm-up before it goes, and so does any other transcode's
-// warm-up: one is held at a time.
+// prepareTranscode warms a transcode (docs/05-playback.md, section 6). A
+// token starts one every prepareEvery at most. The warm-up is listed
+// before its ffmpeg starts, in place of the token's warm-up before it,
+// which goes. One transcode's warm-up is held at a time, so while another
+// device's is listed the answer is busy: a warm-up is replaced only by
+// its own token's next one, and put aside only by a playback.
 func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int64, req prepareRequest) {
 	q, bad := req.query()
 	if bad != "" {
@@ -314,31 +359,70 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	if !ok {
 		return
 	}
-	// The prepare holds the gate from its arrival; its warm-up holds it
-	// from here as a direct play's does.
-	hold := s.gate.Hold()
-	defer hold()
 	token := callerOf(r.Context()).tokenID
-	s.dropWarmup(token)
-	s.dropTranscodeWarmups()
-	// What comes before the first video packet, and 4 MiB of video.
-	warm, err := s.transcodes.Warm(r.Context(), src, t, int(src.Attachments)+play.WarmExtra)
-	if s.startFailed(w, r, id, t, err) {
+	now := s.now().UnixMilli()
+	ctx, cancel := context.WithCancel(context.Background())
+	wu := &warmup{file: id, since: now, cancel: cancel, transcode: true, ticket: newTicket(), target: t,
+		started: make(chan struct{})}
+	s.warm.mu.Lock()
+	if wait := s.warm.last[token] + prepareEvery.Milliseconds() - now; wait > 0 {
+		s.warm.mu.Unlock()
+		cancel()
+		w.Header().Set("Retry-After", strconv.FormatInt((wait+999)/1000, 10))
+		s.fail(w, r, http.StatusTooManyRequests, "too_many", "a transcode's warm-up was asked for less than 3 seconds ago")
 		return
 	}
-	ticket := newTicket()
-	s.startWarmup(token, id, "", ticket, t, warm)
-	writeJSON(w, http.StatusOK, map[string]any{"ticket": ticket, "expires_in": ticketTTL, "sidecar": map[string]bool{"ready": false}})
-}
-
-// dropWarmup ends a token's warm-up, whatever its file.
-func (s *Server) dropWarmup(token int64) {
-	s.warm.mu.Lock()
-	w := s.warm.by[token]
-	delete(s.warm.by, token)
+	for other, o := range s.warm.by {
+		if other != token && o.transcode {
+			s.warm.mu.Unlock()
+			cancel()
+			s.busy(w, r)
+			return
+		}
+	}
+	for k, at := range s.warm.last {
+		if now-at >= prepareEvery.Milliseconds() {
+			delete(s.warm.last, k)
+		}
+	}
+	s.warm.last[token] = now
+	wu.release = s.holdForPrepare()
+	old := s.warm.by[token]
+	s.warm.by[token] = wu
 	s.warm.mu.Unlock()
-	if w != nil {
-		w.stop()
+	if old != nil {
+		old.stop()
+	}
+
+	// The start ends early when the warm-up is put aside, or its request
+	// goes. What comes before the first video packet, and 4 MiB of video.
+	start, stop := context.WithCancel(r.Context())
+	defer stop()
+	defer context.AfterFunc(ctx, stop)()
+	var warm *play.Warm
+	err := ctx.Err()
+	if err == nil {
+		warm, err = s.transcodes.Warm(start, src, t, int(src.Attachments)+play.WarmExtra)
+	}
+	s.warm.mu.Lock()
+	mine := s.warm.by[token] == wu
+	if mine && err != nil {
+		delete(s.warm.by, token)
+	}
+	wu.warm = warm
+	s.warm.mu.Unlock()
+	close(wu.started)
+	switch {
+	case mine && err != nil:
+		wu.stop()
+		s.startFailed(w, r, id, t, err)
+	case !mine:
+		// Put aside while it started, by a playback or by the token's next
+		// prepare, which stopped it or stops it now.
+		s.busy(w, r)
+	default:
+		go s.expire(token, wu, ctx, s.warmLife)
+		writeJSON(w, http.StatusOK, map[string]any{"ticket": wu.ticket, "expires_in": ticketTTL, "sidecar": map[string]bool{"ready": false}})
 	}
 }
 

@@ -35,6 +35,9 @@ var features = []string{
 	"encoder_trips",   // GET /admin/encoders lists the rungs that are skipped (tripped)
 	"transcode_ended", // GET /admin/sessions says why a session's transcode ended
 	"backup",          // POST /admin/backup and runnel backup
+	"held_builds",     // an id in deleted can come back; held in GET /admin/libraries, allow_removes in POST /admin/scan, stray on the review list
+	"busy_holders",    // 503 busy says who holds each transcode slot; a stalled stream gives its slot up (evicted)
+	"prepare_limit",   // a token starts one transcode warm-up every 3 s (429 too_many); only its own next prepare replaces it
 	"epoch",           // the feed takes and returns an epoch, with the instance id; GET /server and the ETags carry it
 }
 

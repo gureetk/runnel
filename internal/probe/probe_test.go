@@ -115,13 +115,13 @@ func TestHDR(t *testing.T) {
 		t.Skip("this ffmpeg has no libx265")
 	}
 	dir := t.TempDir()
-	for transfer, want := range map[string]string{"smpte2084": "hdr10", "arib-std-b67": "hlg", "bt709": ""} {
+	for transfer, want := range map[string][2]string{"smpte2084": {"hdr10", "pq"}, "arib-std-b67": {"hlg", "hlg"}, "bt709": {"", ""}} {
 		out := filepath.Join(dir, transfer+".mkv")
 		tm.Make(t, out, tm.Join(tm.Video("1"),
 			[]string{"-c:v", "libx265", "-pix_fmt", "yuv420p10le", "-x265-params", "log-level=error:transfer=" + transfer, "-color_trc", transfer})...)
 		v := byKind(probeFile(t, p, out), "video")
-		if len(v) != 1 || v[0].HDR != want || v[0].BitDepth != 10 || v[0].Codec != "hevc" {
-			t.Errorf("%s: %+v, want hdr %q", transfer, v, want)
+		if len(v) != 1 || v[0].HDR != want[0] || v[0].Transfer != want[1] || v[0].BitDepth != 10 || v[0].Codec != "hevc" || v[0].HDR10Plus {
+			t.Errorf("%s: %+v, want hdr %q and transfer %q", transfer, v, want[0], want[1])
 		}
 	}
 }
@@ -312,7 +312,7 @@ func TestMapping(t *testing.T) {
 		t.Fatalf("%d streams, want 4 (the data stream left out): %+v", len(got.Streams), got.Streams)
 	}
 	v := got.Streams[0]
-	if v.HDR != "dv" || v.BitDepth != 10 || v.Level == nil || *v.Level != 153 || v.FPSNum != 24000 || v.FPSDen != 1001 || v.Lang != "und" || !v.Default {
+	if v.HDR != "dv" || v.Transfer != "pq" || v.DolbyVision == nil || v.DolbyVision.Profile != 8 || v.BitDepth != 10 || v.Level == nil || *v.Level != 153 || v.FPSNum != 24000 || v.FPSDen != 1001 || v.Lang != "und" || !v.Default {
 		t.Errorf("video %+v", v)
 	}
 	a := got.Streams[1]

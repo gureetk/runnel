@@ -212,7 +212,7 @@ State on 4 December 2026: built (D48). Everything on the list is merged, and the
 
 Between stages 5 and 6. Fixes to the server as built, and nothing new. Five stages were built one after another, each checked against its own criteria, and before the first app was written against the server it was read again as a whole, documents and code. This is what that reading found that would lose a household's data, leave a hole open, or be baked into every app. It is numbered 7a so that the sections after it keep their numbers.
 
-Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites.
+Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71 and D72 were written with the fixes they are for, lines 17 and 10.
 
 Build, each line an issue of the milestone "Hardening pass" (number 6), with a pull request that closes it:
 
@@ -225,14 +225,14 @@ Build, each line an issue of the milestone "Hardening pass" (number 6), with a p
 7. Rules for clients older or newer than the server: the client's header, `min_client`, `api.revision`, `no_route`, a feature name for each addition, and a test that decodes as a client would (D61; #177).
 8. The fields the apps need: an episode's place and `sort_title` on cards and in the feed, the file on watch state, a `play` object on a card that can be played, a total on a first sync, and the formats a library holds (#178).
 9. Who loses the transcode slot: the stream stalled longest, and only when someone waits. `503 busy` says who holds it (D63; #179).
-10. Warm-ups that a real Play can always replace, at most one every three seconds from a token, and a gate that a `prepare` holds for seconds and that only CPU and disk work waits at (#180).
+10. Warm-ups that a real Play can always replace, at most one every three seconds from a token, and a gate that a `prepare` holds for seconds and that only CPU and disk work waits at (D72; #180).
 11. Fonts out of the stream: a file's attached fonts and its text subtitle tracks as files, and warm-ups that never carry fonts (D67; #181).
 12. One change to the probe, so that a library is probed again once and not three times: rotation, field order, start time, the streams' flags, and the Dolby Vision profile (#182).
 13. The transcode command on files that are not Matroska: the video stream the probe chose, subtitles mapped by codec, rotation, deinterlacing, and a start time that is not zero (#183).
 14. The progress contract: the order of its rules, a session that goes silent, the number that orders a session's reports, a seek written at once, and the figures taken again at the stop (D64; #184).
 15. Watch state through housekeeping: a file moved between a library's folders, or between libraries, keeps its item, and a library's folder can be moved to another path with nothing deleted (#185).
 16. A media token for addresses, and a scope on tokens (D62; #186).
-17. The parser: the words between a title and a number that mean "not an episode", and dates (#187).
+17. The parser: the words between a title and a number that mean "not an episode", and dates (D71; #187).
 18. Next up and the unplayed counts: no Next up for a series whose next episode is in progress, a special is not "last played", and an episode without a number is not counted unplayed (#188).
 19. Track choices remembered by more than language: the chosen track's title, channels and forced flag (#189).
 20. The small changes to the API that are renames, made while no app depends on them: milliseconds in names, no body on `DELETE`, `/items/{id}/prefs`, one way to write a boolean, the season on an episode's card, a limit on a request's body, and an Undo that skips what has changed since (#190).
@@ -277,9 +277,10 @@ The pass is built when the twenty are merged with their tests. What it changes i
 - one run with the collector set tighter (D68);
 - the time a request takes from a TV to the server, and the decoding test on that TV (`00-start-here.md`, section 6), both before stage 6's sync layer is written;
 - the upgrade of a database made by the stage 2 pre-release, with its copy in `backup/`: stage 4's criterion 13, on a real database;
-- an ffmpeg child killed for its memory, with a player attached.
+- an ffmpeg child killed for its memory, with a player attached;
+- a playback's start timed while a library's first fetch is under way, beside one with nothing in the background (D72).
 
-State on 4 December 2026: the decisions are written (D59 to D70), and the milestone holds an issue for each line.
+State on 4 December 2026: the decisions are written (D59 to D71), and the milestone holds an issue for each line.
 
 ## 8. Stage 6: the Android TV app
 

@@ -31,10 +31,10 @@ func (d *DB) SaveProbe(ctx context.Context, t ProbeTarget, p model.Probe, finger
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		res, err := tx.tx.ExecContext(ctx,
 			`UPDATE files SET fingerprint = ?, container = ?, duration_ms = ?, bit_rate = ?,
-			   attachments_bytes = ?, created_at = ?, probe_version = ?, probe_error = NULL, probed_at = ?
+			   attachments_bytes = ?, created_at = ?, start_ms = ?, probe_version = ?, probe_error = NULL, probed_at = ?
 			 WHERE id = ? AND size = ? AND mtime_ns = ?`,
 			nullString(fingerprint), nullString(p.Container), nullInt(p.DurationMS), nullInt(p.BitRate),
-			p.AttachmentsBytes, nullInt(p.CreatedAt), version, now, t.FileID, t.Size, t.MtimeNS)
+			p.AttachmentsBytes, nullInt(p.CreatedAt), nullInt(p.StartMS), version, now, t.FileID, t.Size, t.MtimeNS)
 		if err != nil {
 			return err
 		}
@@ -47,24 +47,29 @@ func (d *DB) SaveProbe(ctx context.Context, t ProbeTarget, p model.Probe, finger
 		}
 		stmt, err := tx.tx.PrepareContext(ctx,
 			`INSERT INTO streams (file_id, idx, kind, codec, profile, lang, title,
-			   is_default, is_forced, is_hearing_impaired,
+			   is_default, is_forced, is_hearing_impaired, is_comment, is_original, is_dub,
 			   width, height, pix_fmt, bit_depth, level, fps_num, fps_den, hdr,
+			   rotation, field_order, transfer, dv_profile, dv_compat, hdr10plus,
 			   channels, channel_layout, sample_rate, bit_rate, filename, mime, size)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
 		}
 		defer stmt.Close()
 		for _, s := range p.Streams {
-			var level any
+			var level, dvProfile, dvCompat any
 			if s.Level != nil {
 				level = *s.Level
 			}
+			if s.DolbyVision != nil {
+				dvProfile, dvCompat = s.DolbyVision.Profile, s.DolbyVision.Compat
+			}
 			if _, err := stmt.ExecContext(ctx, t.FileID, s.Index, s.Kind,
 				nullString(s.Codec), nullString(s.Profile), nullString(s.Lang), nullString(s.Title),
-				s.Default, s.Forced, s.HearingImpaired,
+				s.Default, s.Forced, s.HearingImpaired, s.Comment, s.Original, s.Dub,
 				nullInt(int64(s.Width)), nullInt(int64(s.Height)), nullString(s.PixFmt), nullInt(int64(s.BitDepth)),
 				level, nullInt(int64(s.FPSNum)), nullInt(int64(s.FPSDen)), nullString(s.HDR),
+				nullInt(int64(s.Rotation)), nullString(s.FieldOrder), nullString(s.Transfer), dvProfile, dvCompat, s.HDR10Plus,
 				nullInt(int64(s.Channels)), nullString(s.ChannelLayout), nullInt(int64(s.SampleRate)), nullInt(s.BitRate),
 				nullString(s.Filename), nullString(s.MIME), nullInt(s.Size)); err != nil {
 				return fmt.Errorf("stream %d: %w", s.Index, err)
@@ -101,7 +106,7 @@ func (d *DB) SaveProbeError(ctx context.Context, t ProbeTarget, msg, fingerprint
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		res, err := tx.tx.ExecContext(ctx,
 			`UPDATE files SET fingerprint = ?, container = NULL, duration_ms = NULL, bit_rate = NULL,
-			   attachments_bytes = 0, created_at = NULL, probe_version = ?, probe_error = ?, probed_at = ?
+			   attachments_bytes = 0, created_at = NULL, start_ms = NULL, probe_version = ?, probe_error = ?, probed_at = ?
 			 WHERE id = ? AND size = ? AND mtime_ns = ?`,
 			nullString(fingerprint), version, msg, now, t.FileID, t.Size, t.MtimeNS)
 		if err != nil {

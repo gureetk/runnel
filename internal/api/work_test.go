@@ -24,6 +24,9 @@ func (f *fakeWork) Paused(kind string) bool {
 	return f.paused[kind]
 }
 
+// Network: the provider's kinds go on while a playback starts.
+func (f *fakeWork) Network(kind string) bool { return kind == "fetch" || kind == "match" }
+
 func (f *fakeWork) Wake() {
 	f.mu.Lock()
 	f.woken++
@@ -114,6 +117,16 @@ func TestTasksAPI(t *testing.T) {
 	if f := get()["fetch"]; f.State != "paused" || f.Failed != 0 || f.Error != nil {
 		t.Fatalf("retried: %+v", f)
 	}
+	// A playback that starts pauses the work that uses the CPU or the
+	// disks, and not what waits on the provider.
+	work.mu.Lock()
+	work.paused["fetch"] = false
+	work.mu.Unlock()
+	release = gate.Hold()
+	if s := states(); s["fetch"] != "queued" || s["probe"] != "paused by playback" {
+		t.Fatalf("a fetch while a playback starts: %v", s)
+	}
+	release()
 	// Nothing to retry wakes nothing.
 	ts.call(t, "POST", "/api/v1/admin/tasks/retry", ts.adminToken, local, map[string]any{"kind": "probe", "library_id": lib.ID}, &n)
 	if n["count"] != 0 || work.woken != 1 {

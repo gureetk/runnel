@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/gureetk/runnel/internal/play"
+)
+
+// slowWarms is a transcoder whose warm-ups count, and can be made to start
+// slowly: with answer set, each warm-up that has its slot and its ffmpeg
+// says so on starting, then waits until answer is closed, or until its
+// start is put aside, as one waits on a slow first output.
+type slowWarms struct {
+	*play.Transcoder
+	warms    atomic.Int32  // warm-ups that started an ffmpeg
+	starting chan struct{} // one value for each warm-up that waits
+	answer   chan struct{} // nil: warm-ups answer at once
+}
+
+func (s *slowWarms) Warm(ctx context.Context, src play.Source, t play.Target, limit int) (*play.Warm, error) {
+	w, err := s.Transcoder.Warm(ctx, src, t, limit)
+	if err != nil {
+		return nil, err
+	}
+	s.warms.Add(1)
+	if s.answer == nil {
+		return w, nil
+	}
+	s.starting <- struct{}{}
+	select {
+	case <-s.answer:
+		return w, nil
+	case <-ctx.Done():
+		w.Stop()
+		return nil, ctx.Err()
+	}
+}
+
+// prepareCall is a prepare's answer: its status, its error's code, its
+// ticket and its Retry-After.
+type prepareCall struct {
+	status int
+	code   string
+	ticket string
+	retry  string
+}
+
+func (b *browse) prepareTranscode(t *testing.T, token string, fileID int64, body map[string]any) prepareCall {
+	t.Helper()
+	rec := b.call(t, "POST", "/api/v1/files/"+idStr(fileID)+"/prepare", token, "", body, nil)
+	var a struct {
+		Ticket string `json:"ticket"`
+		Error  struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &a)
+	return prepareCall{rec.Code, a.Error.Code, a.Ticket, rec.Header().Get("Retry-After")}
+}
+
+// TestAPlayIsServedWhileAWarmUpStarts: a transcode's warm-up is listed
+// before its ffmpeg starts. A playback that needs the slot while the
+// warm-up still waits for its first output puts it aside and is served,
+// not refused, whether it is the same device's, which moved on to another
+// file and pressed Play, or another person's. The prepare is answered
+// busy.
+func TestAPlayIsServedWhileAWarmUpStarts(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	slow := &slowWarms{Transcoder: tr, starting: make(chan struct{}, 1), answer: make(chan struct{})}
+	b.transcodes = slow
+	long := b.fileOf(t, "Long Water")
+	paper := b.fileOf(t, "Paper Comets")
+	noor := b.signIn(t, "noor", false, "tv")
+	h264 := map[string]any{"mode": "transcode", "v": "h264"}
+
+	for _, who := range []struct{ name, token string }{{"the same device", b.token}, {"another person", noor}} {
+		b.advance(prepareEvery)
+		prepared := make(chan prepareCall, 1)
+		go func() { prepared <- b.prepareTranscode(t, b.token, paper.ID, h264) }()
+		within(t, 10*time.Second, "the warm-up's start", func() struct{} { return <-slow.starting })
+		if tr.Running() != 1 {
+			t.Fatalf("%s: a starting warm-up holds %d slots", who.name, tr.Running())
+		}
+
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + who.token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if resp.StatusCode != 200 {
+			body, _ := io.ReadAll(resp.Body)
+			t.Fatalf("%s's Play while a warm-up starts: %d %s", who.name, resp.StatusCode, body)
+		}
+		if _, err := io.ReadFull(resp.Body, make([]byte, 64<<10)); err != nil {
+			t.Fatalf("%s's stream: %v", who.name, err)
+		}
+		if p := within(t, 10*time.Second, "the prepare's answer", func() prepareCall { return <-prepared }); p.status != 503 || p.code != "busy" {
+			t.Errorf("%s: the warm-up put aside while it started answered %+v", who.name, p)
+		}
+		if tr.Running() != 1 || ffmpegsOf(filepath.Join(b.films, "Paper Comets (2019)")) != 0 {
+			t.Errorf("%s: %d slots held, %d ffmpegs of the warm-up", who.name, tr.Running(),
+				ffmpegsOf(filepath.Join(b.films, "Paper Comets (2019)")))
+		}
+		resp.Body.Close()
+		waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+	}
+}
+
+// TestPrepareLimits: one token starts one transcode's warm-up every
+// prepareEvery, whatever the file, and the rest are answered 429 and start
+// nothing, so ten prepares in a second start one ffmpeg. A prepare holds
+// the gate for prepareHold, and the warm-up waits for its ticket after
+// that. Another device's prepare does not replace it.
+func TestPrepareLimits(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	counted := &slowWarms{Transcoder: tr}
+	b.transcodes = counted
+	g := &countGate{}
+	b.gate = g
+	b.prepareHold = 300 * time.Millisecond
+	b.firstByteHold = 100 * time.Millisecond
+	long := b.fileOf(t, "Long Water")
+	paper := b.fileOf(t, "Paper Comets")
+	noor := b.signIn(t, "noor", false, "tv")
+	h264 := map[string]any{"mode": "transcode", "v": "h264"}
+
+	// Ten at once, within a second.
+	var wg sync.WaitGroup
+	answers := make([]prepareCall, 10)
+	for i := range answers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			answers[i] = b.prepareTranscode(t, b.token, long.ID, h264)
+		}()
+	}
+	wg.Wait()
+	var ticket string
+	refused := 0
+	for _, a := range answers {
+		switch {
+		case a.status == 200:
+			ticket = a.ticket
+		case a.status == 429 && a.code == "too_many" && a.retry == "3":
+			refused++
+		default:
+			t.Errorf("a prepare answered %+v", a)
+		}
+	}
+	if ticket == "" || refused != 9 {
+		t.Fatalf("ten prepares: %d refused, ticket %q", refused, ticket)
+	}
+	if counted.warms.Load() != 1 || tr.Running() != 1 || ffmpegsOf(filepath.Join(b.films, longFilm)) != 1 {
+		t.Fatalf("ten prepares in a second started %d warm-ups; %d slots held, %d ffmpegs", counted.warms.Load(),
+			tr.Running(), ffmpegsOf(filepath.Join(b.films, longFilm)))
+	}
+	// Another file is no way around it; another device has its own count,
+	// and is told that the server is busy, since one warm-up is held at a
+	// time and this one is not its to replace.
+	b.advance(2 * time.Second)
+	if a := b.prepareTranscode(t, b.token, paper.ID, h264); a.status != 429 || a.retry != "1" {
+		t.Errorf("another file a second later: %+v", a)
+	}
+	if a := b.prepareTranscode(t, noor, paper.ID, h264); a.status != 503 || a.code != "busy" {
+		t.Errorf("another device's prepare: %+v", a)
+	}
+	// The prepare let the gate go after prepareHold; its warm-up stays.
+	waitUntil(t, "the prepare lets the gate go", func() bool { return g.held() == 0 })
+	if tr.Running() != 1 || counted.warms.Load() != 1 {
+		t.Fatalf("after the gate opened: %d slots held, %d warm-ups started", tr.Running(), counted.warms.Load())
+	}
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&ticket=" + ticket + "&t=" + b.token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); resp.StatusCode != 200 || err != nil || resp.Header.Get("X-Runnel-Warmed") != "1" {
+		t.Errorf("the ticket: %d %v, warmed %q", resp.StatusCode, err, resp.Header.Get("X-Runnel-Warmed"))
+	}
+	resp.Body.Close()
+	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+
+	// Three seconds after the last that started, the token starts another.
+	b.advance(time.Second)
+	if a := b.prepareTranscode(t, b.token, paper.ID, h264); a.status != 200 || g.held() != 1 {
+		t.Errorf("three seconds later: %+v, gate held %d times", a, g.held())
+	}
+	if counted.warms.Load() != 2 {
+		t.Errorf("%d warm-ups started", counted.warms.Load())
+	}
+}

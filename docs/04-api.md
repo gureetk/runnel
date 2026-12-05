@@ -315,8 +315,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 12,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "epoch"],
+    "revision": 15,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "epoch"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -343,6 +343,9 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `encoder_trips`: `tripped` in `GET /admin/encoders`, the rungs that transcodes skip now (8.7).
   - `transcode_ended`: `transcode_ended` in `GET /admin/sessions`, why a session's transcode ended (8.7).
   - `backup`: `POST /admin/backup`, a copy of the database on request (8.9).
+  - `held_builds`: a build never deletes an item (D59). An id in `deleted` of `/changes` can come back, with the rows that hang on it (5); `held` in `GET /admin/libraries` and `allow_removes` in `POST /admin/scan`, for a scan whose changes wait for an admin (8.2); `stray` in the review list (8.4).
+  - `busy_holders`: `holders` in a transcode's `503 busy`, who holds each slot, and a stream stalled for a minute that gives its slot up, `evicted` in `transcode_ended` (7.3, 8.7).
+  - `prepare_limit`: a token starts one transcode's warm-up every 3 seconds, and a `prepare` sooner is `429 too_many`; another device's transcode `prepare` is `503 busy` while a warm-up is held, and does not replace it (7.5).
   - `epoch`: `epoch` here, the `epoch` parameter of `GET /changes` with `epoch` and `instance_id` in its answer, and the epoch in every `ETag` (1, 5). A server without this name never tells a copy to start again for a sequence that went back: a client that keeps a copy needs it.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -607,6 +610,8 @@ Rules on the server side:
 - A new episode also returns its season and series, because their counts changed.
 - A `list` row with `listed_at` null was taken off the list. A `prefs` row with `sub_mode` null was reset (7.8).
 - Collections arrive in `items` like any item. One leaves through `deleted` when its library no longer holds two of its films.
+- **An id in `deleted` is an item that is no longer in the library**: its files are gone, or they are read as something else now. A client removes the item, and with it what it holds of the user's on it: its rows of `state`, `list` and `prefs`. The server keeps such an item for 30 days before it deletes it (D59; `06-library-and-metadata.md`, section 5), and while it is kept nothing of it is in the feed: not the item, and no `state`, `list` or `prefs` row that names it, from `since=0` or from later.
+- **An id that was in `deleted` can come back.** When a scan finds the item again in those 30 days, it is in `items` again with the id it had, and every `state`, `list` and `prefs` row of the user's that names it comes with it, each at a new `seq`: a client that removed them receives them again. Its delete marker goes when it returns, so a client that had not yet read the page with the delete never sees it leave, and receives the item as changed. A client applies pages in order, and takes an id in `items` as there, whatever an earlier page said.
 - `libraries` are the entries of `GET /libraries` without `items` and `unplayed`, which a client counts from its own copy. Each carries its folders in `roots`. A disk that goes away changes one library entry here, not the cards under it.
 - `library_ids` lists every library that exists now, in every response. That is how a client learns that a library was removed. It drops the library and every item in it: those items are not listed in `deleted`.
 
@@ -668,11 +673,24 @@ Behaviour:
 - Timestamps are the original file's. A stream that starts at 12:45 says 12:45. With mpv, set `rebase-start-time=no` so the position it reports is the real one.
 - The stream may carry a duration, and may not. ffmpeg writes one into the stream's header from the `DURATION` tags of the source's streams, the longest of them, so a Matroska file that has them gives the whole file's duration, whatever `start_ms` is, and an MP4, or a Matroska file without them, gives none [checked with ffmpeg 6.1.1 in a development sandbox on 4 December 2026, on generated files, by running the software command of `05-playback.md`, section 4.1 and probing what it wrote]. The client never relies on either: it takes the duration from `files[].duration_ms`.
 - A seek outside what the player has buffered is a new request with a new `start_ms`. So is an audio switch when the sidecar is not in use. A device's new request that finds every slot taken ends that device's own running transcode and takes its slot, so that it never waits for a stream its player is leaving to notice.
+- **Who gives way** (D63). A request that finds every slot taken frees one in this order: the device's own stream (above), then a transcode's warm-up (7.5), then the stream that has stalled longest. A stream is stalled when its client has taken no byte for 60 seconds, as a paused player's has once its buffers are full: a write to it has waited that long. That stream ends with its connection reset, as every early end does (below), and its session says `evicted`, so that its player asks again from its position when it is wanted. A stream whose client reads is never ended for another's sake, and with nobody waiting a stalled stream keeps its slot: a viewer who pauses for an hour plays on at once. A `prepare` never ends a stream (7.5).
+- **A client that is gone.** A client that leaves what it was sent unacknowledged for 30 seconds, as a TV that lost its power does, is taken for gone: the server gives its connection up (`TCP_USER_TIMEOUT`), the stream ends as `client`, and its slot is free. A paused client whose system still answers keeps its connection, however long the pause (`05-playback.md`, section 5). On a system without the option, a client that is gone is found by the system's own retries, which take many minutes [not measured].
 - The stream ends cleanly only at the file's end (below). On disconnect the server kills ffmpeg at once.
 - Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`1` when a warm-up was claimed, `0` otherwise).
 - The answer starts once ffmpeg's output holds the first of the media (a Matroska Cluster), or comes to 64 KiB, as a header with many fonts does, or once ffmpeg has ended well. Until then nothing is sent, so an error is still an ordinary answer. ffmpeg that writes the start of a header and then exits is a failed start, not a short stream: it does that for an MP4 with `mov_text` subtitles, a codec Matroska cannot hold, writing 282 bytes in a development sandbox.
 
-Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use. `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error. An MP4 with `mov_text` subtitles is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
+Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use and none gives way (above), with who holds each slot (below). `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error. An MP4 with `mov_text` subtitles is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
+
+**Who holds the slots.** The body of `503 busy` says who holds each slot, so that a client can say who is watching, and where:
+
+```json
+{"error": {"code": "busy", "message": "every transcode slot is in use"},
+ "holders": [{"user": "noor", "device": "Bedroom TV", "stalled_ms": 0}]}
+```
+
+- `holders` has one entry for each stream that holds a slot, the oldest first: the person by name, the device by the name it signed in with, null where either is not known, and `stalled_ms`, how long the stream's client has taken no byte, 0 while it reads. A request that finds a holder at 60,000 or more takes its slot, so a `503` to a transcode request lists only holders below that; one to a `prepare` (7.5) may list more.
+- It says who and where, and never what plays: the one who holds a slot is often another person of the household, and the one who asks is told who is watching, not what.
+- A slot whose ffmpeg is still starting is not listed, so `holders` can be shorter than the slots, or empty.
 
 **How the stream ends.** The body ends cleanly, with the last chunk of its chunked encoding, only when ffmpeg exited with status 0 and everything it wrote was sent: the file's end. Any other end resets the connection (a TCP reset) after what was sent:
 
@@ -680,6 +698,7 @@ Errors: `400` for a bad parameter. `404` for a file that is unknown or not offer
 - ffmpeg went past its memory limit (`05-playback.md`, section 4.4);
 - an admin stopped the session (8.7);
 - the device's own next request took its slot, a seek or a change of track;
+- its client had taken no byte for a minute, and another device's request took its slot (`evicted`, above);
 - the server is shutting down.
 
 Why it ended is kept with the session (`transcode_ended`, 8.7). A chunked body cut short, without its last chunk, would not do: ffmpeg's HTTP client, which players build on, reads it as the end of the stream, and only the reset as an error (`Connection reset by peer`). A reset also says it to a client on HTTP/1.0, whose body ends with its connection. Behind a reverse proxy, what the player sees is the proxy's doing: untested.
@@ -708,7 +727,7 @@ For a file that will be played as it is:
 {"mode": "direct", "start_ms": 512000}
 ```
 
-The server answers `204` at once, and reads the file's header and index in the background, which also wakes a sleeping disk (`05-playback.md`, section 3). Background work waits until the file's playback starts, or for 30 seconds when none does (`02-architecture.md`, section 5). `404` for a file that does not exist, and `503 unavailable` for one that is missing or whose disk is away.
+The server answers `204` at once, and reads the file's header and index in the background, which also wakes a sleeping disk (`05-playback.md`, section 3). Background work that uses the CPU or the disks waits until the file's playback starts, or for 5 seconds when none does; fetching from the metadata provider goes on (`02-architecture.md`, section 5). `404` for a file that does not exist, and `503 unavailable` for one that is missing or whose disk is away.
 
 For a file that will be transcoded, the body carries the transcode parameters:
 
@@ -716,7 +735,7 @@ For a file that will be transcoded, the body carries the transcode parameters:
 {"mode": "transcode", "v": "hevc", "depth": 10, "start_ms": 512000, "seek": "key", "audio": "all", "subs": "all", "fonts": 1}
 ```
 
-The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `start_ms` and `fonts` are numbers, `audio` is `"all"`, `"none"` or a stream index as a number, and `seek` and `subs` are strings. The server starts ffmpeg now, holds its first output in memory, and answers once that output has come. A server that cannot encode what is asked answers `409 unsupported`, as one that encodes nothing does to any transcode. The other errors are those of 7.3. `200`:
+The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `start_ms` and `fonts` are numbers, `audio` is `"all"`, `"none"` or a stream index as a number, and `seek` and `subs` are strings. The server starts ffmpeg now, holds its first output in memory, and answers once that output has come. A server that cannot encode what is asked answers `409 unsupported`, as one that encodes nothing does to any transcode. A token that started a transcode's warm-up less than 3 seconds before is answered `429` with the code `too_many` and `Retry-After` in whole seconds, whatever the file, and nothing starts. The other errors are those of 7.3. `200`:
 
 ```json
 {"ticket": "p_7c1e4a90b2d3", "expires_in": 30, "sidecar": {"ready": false}}
@@ -725,7 +744,10 @@ The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `star
 - The transcode request that carries the ticket gets the held output at once and then the live stream.
 - A ticket is good for one request and for 30 seconds. A transcode request with a ticket that is gone, or with different parameters, starts fresh. It never fails because of the ticket.
 - One warm-up per token. A new `prepare` replaces the one before it, of either mode.
-- One transcode's warm-up is held on the server at a time, and it takes a transcode slot while it waits. A newer transcode `prepare`, from anyone, replaces it. A transcode request that finds every slot taken puts it aside and takes its slot.
+- One transcode's warm-up a token every 3 seconds. Someone who moves through a row asks for a warm-up of each item that keeps the focus for half a second, and each would start an ffmpeg and kill the one before it. A `prepare` refused with `429` leaves the token's warm-up as it was.
+- One transcode's warm-up is held on the server at a time, and it takes a transcode slot from before its ffmpeg starts. Only its own token's next `prepare` replaces it: another device's transcode `prepare` is answered `503 busy`, since two people who browse at once would otherwise cancel each other's. A transcode request that finds every slot taken puts it aside, also while it is still starting, and takes its slot; its `prepare`, if it has not answered yet, answers `503 busy`.
+- A `prepare` never ends a stream, not even a stalled one: a warm-up is a guess, and a paused film is given up only for a real request (7.3). With every slot held by streams it answers `503 busy`, with who holds them. `holders` lists streams only, so a `503` for another device's warm-up has none.
+- A `prepare` holds the playback gate for 5 seconds at most: until its file's playback starts, the token's next `prepare` replaces it, or 5 seconds pass. The warm-up itself waits for its ticket for 30 (`02-architecture.md`, section 5).
 - `X-Runnel-Warmed: 1` on the transcode says that the ticket was claimed.
 - `prepare` is always optional. A client that never calls it still works.
 
@@ -758,7 +780,7 @@ Sent every 10 seconds while playing, and at once on pause, resume, seek and stop
 | `audio_idx`, `sub_idx` | Optional. The tracks playing. Not stored. |
 | `timings`, `stats` | Optional. Sent once, with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row. For a transcode the row also gets the server's side, from the session's last stream: its first byte, its encoder and whether it claimed a warm-up (7.3). |
 
-Returns `204`. `400` when a field is missing or malformed, the item is not a film, an episode or a home video, or the file is not one of its files. `404` when there is no such item. What the server does with it:
+Returns `204`. `400` when a field is missing or malformed, the item is not a film, an episode or a home video, or the file is not one of its files. `404` when there is no such item. An item that a scan took out of the library while it was being played (section 5) still takes the reports of that playback, with `204`: those that name a file it played when it went. Its position is kept on the server with the item, which is not in `/changes` meanwhile, and is there if the item comes back. A stop marks such an item played only when it played one file; with versions or parts, which the server no longer tells apart for it, a stop keeps the position. A report for it with any other file is `404`, as every other call that names it is. What the server does with a report:
 
 - Saves the position. While `playing` it writes at most once every 10 seconds per session. `paused` and `stopped` always write.
 - A position below 30 seconds is not kept, whatever the state: the item counts as not started. A report there clears a position kept before, and changes nothing else.
@@ -892,14 +914,14 @@ Three settings can be changed while the server runs, and are kept in the databas
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /admin/libraries` | Libraries with their folders, what a scan is doing now, and each folder's last scan. |
+| `GET /admin/libraries` | Libraries with their folders, what a scan is doing now, each folder's last scan, and a scan's changes that are held for an admin. |
 | `POST /admin/libraries` | Create: `{"name": "Anime", "kind": "shows", "profile": "anime", "roots": ["/media/anime"]}`, and `"new_on_home": false` to keep its new items off Home (D56). Returns `201` with `{"id": 2, "name": "Anime", "kind": "shows", "profile": "anime", "new_on_home": true, "roots": [{"id": 2, "path": "/media/anime", "available": true}]}`, and the library's first scan starts. |
 | `PATCH /admin/libraries/{id}` | Change: `{"name": "Anime", "profile": "anime", "kind": "mixed", "new_on_home": false, "add_roots": ["/media/anime-3"], "remove_roots": [3]}`, any of them. Returns the library as `POST` does. |
 | `DELETE /admin/libraries/{id}` | Remove the library, with its items and everyone's watch state for them. Returns `204`. |
 | `GET /admin/fs` | The folders inside a folder on the server, for choosing a library's folders. Parameter: `path`. |
-| `POST /admin/scan` | `{"library_id": 2}` or `{}` for all; an empty body is all too. Returns `202` with `{}`, and `404` for a library that does not exist. A scan asked for while one runs is gathered into the next. |
+| `POST /admin/scan` | `{"library_id": 2}` or `{}` for all; an empty body is all too. `{"library_id": 2, "allow_removes": 29}` scans the library and lets its held changes through (below). Returns `202` with `{}`, `404` for a library that does not exist, and `409` with code `conflict` for an `allow_removes` that is not what is held now. A scan asked for while one runs is gathered into the next. |
 | `POST /admin/libraries/{id}/refresh` | Fetch details again for every matched film and series of the library whose metadata is past its age, 30 days, or 7 for a series that airs, and for what failed (`06-library-and-metadata.md`, section 6.3). What is younger is read from the provider's cache, so a second refresh asks the provider for nothing. Returns `202` with `{}`, `404` for a library that does not exist, and `409` with code `no_key` when no metadata key is set. |
-| `GET /admin/parse-report` | How every file's name parsed (`06-library-and-metadata.md`, section 4), counted by class for each library, with the files asked for, and the files ffprobe could not read. Parameters: `library`; `class`, a class or `all`; and `noted=1` for the noted files only. A noted file makes an item and has a note: it is one of several files that make an item and whose names do not tell them apart, or it sits in a folder that is not a season folder (sections 4.2 to 4.4 there), or, in a mixed library, it is a film's whose files, read as episodes, give different numbers (section 4.10 there). A file read as an episode's has `season` and `episode`, a film's has neither. Left out, the files listed are those in `guess`, `unnumbered` and `none`, and the noted ones. `unnumbered` is an episode without a number (D51): it makes an item, and its `episode` is null; its reason is its note, which does not count it as noted. The names are parsed again for each request: nothing about it is stored. |
+| `GET /admin/parse-report` | How every file's name parsed (`06-library-and-metadata.md`, section 4), counted by class for each library, with the files asked for, and the files ffprobe could not read. Parameters: `library`; `class`, a class or `all`; and `noted=1` for the noted files only. A noted file makes an item and has a note: it is one of several files that make an item and whose names do not tell them apart, or it sits in a folder that is not a season folder (sections 4.2 to 4.4 there), or, in a mixed library, it is a film's whose files, read as episodes, give different numbers (section 4.10 there). A file read as an episode's has `season` and `episode`, a film's has neither. Left out, the files listed are those in `guess`, `unnumbered` and `none`, and the noted ones. `unnumbered` is an episode without a number (D51): it makes an item, and its `episode` is null; its reason is its note, which does not count it as noted. A file that a word in its name makes an extra, such as `NCOP`, is not among the files or the counts, as an extra the scanner tells is not (section 4.3 there). The names are parsed again for each request: nothing about it is stored. |
 
 `GET /admin/libraries`:
 
@@ -907,6 +929,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 {"libraries": [
   {"id": 2, "name": "Anime", "kind": "shows", "profile": "anime", "new_on_home": true, "items": 241,
    "scan": {"state": "probing", "done": 1108, "total": 1790},
+   "held": null,
    "roots": [
      {"id": 2, "path": "/media/anime", "available": true,
       "last_scan": {"at": 1795190000000, "ms": 96, "added": 2, "changed": 0, "removed": 0, "error": null}},
@@ -916,11 +939,23 @@ Three settings can be changed while the server runs, and are kept in the databas
 ```
 
 - Creating a library: `kind` is `movies`, `shows`, `mixed` or `videos`, `profile` is `default` (when left out) or `anime`, and `new_on_home` is `true` (when left out) or `false`. A home-videos library matches nothing, so it has the default profile only: `anime` is `400`, when it is created and when it is changed. A library has 1 to 32 folders, each an absolute path to a folder the server can open, stored without a trailing slash. A folder that is, contains or lies inside one that a library already scans is `409` with code `conflict`, and so is a name that is taken. Library names are compared with their case.
-- Changing a library: `PATCH` changes everything it is given or nothing. `add_roots` are folders as when creating, and `remove_roots` the ids of the library's own folders. The library keeps 1 to 32 folders. `kind` is `mixed`, for a films or a shows library, or the library's own kind, which changes nothing: no other change of kind is allowed (D49), and a mixed library stays mixed. Any other kind is `400` with code `bad_request`, and so is any other field. `new_on_home` is `true` or `false`; it changes no item, and reaches clients in the library's entry in `/changes` (section 5). Folders added are scanned at once, and so is a library made mixed: its folders are read again as a mixed library's, every folder that reads as it did keeps its items, their ids and everyone's watch state, and a folder that reads as the other kind now is a new item, its old one going to clients in `deleted` with the watch state on it (`06-library-and-metadata.md`, section 5). It cannot be undone. A folder removed takes what was built from it: its items go, with everyone's watch state for them, and reach clients in `deleted` (section 5).
+- Changing a library: `PATCH` changes everything it is given or nothing. `add_roots` are folders as when creating, and `remove_roots` the ids of the library's own folders. The library keeps 1 to 32 folders. `kind` is `mixed`, for a films or a shows library, or the library's own kind, which changes nothing: no other change of kind is allowed (D49), and a mixed library stays mixed. Any other kind is `400` with code `bad_request`, and so is any other field. `new_on_home` is `true` or `false`; it changes no item, and reaches clients in the library's entry in `/changes` (section 5). Folders added are scanned at once, and so is a library made mixed: its folders are read again as a mixed library's, every folder that reads as it did keeps its items, their ids and everyone's watch state, and a folder that reads as the other kind now is a new item, its old one going to clients in `deleted` with the watch state on it; the server keeps the old one for 30 days, as any item that goes (`06-library-and-metadata.md`, section 5). When many items would go that way, the scan's changes are held (below). The kind cannot be changed back. A folder removed takes what was built from it: its items go, with everyone's watch state for them, and reach clients in `deleted` (section 5).
 - Removing a library: clients learn of it from `library_ids` (section 5). A removed library's id is never given to another, nor a removed item's (`03-data-model.md`, section 4).
 - `items` counts the library's films, series and home videos.
 - `scan.state` is `idle`, `walking` (going through the folders and building items from them, with no numbers yet), `probing` (reading what was found: `done` of `total` files) or `failed`: nothing is running, and the last scan of one of the folders ended with an error, which that folder's `last_scan.error` holds. A folder that is away is such an error. `done` and `total` are there while probing only.
 - `last_scan` is the folder's last scan of any kind: asked for, nightly, or set off by a change on disk. `added`, `changed` and `removed` count files.
+- `held` is null, or a scan's changes that the server did not make (D59; `06-library-and-metadata.md`, section 5): building the library's items would have taken many of them out of it at once, though the server still knows a file of each. Many is more than 10 films, home videos, series and episodes, or 3 titles or more that are more than half of the titles in one folder of titles, such as a category of films. That is what a file or a folder in the wrong place does: a video, or a season folder, put straight into a folder of films or of series makes that folder one title of everything in it. Nothing was written below the folders that `held` names: the items there are as they were before the scan, and new files there have made no items yet. Everything else that the scan read is built as ever.
+
+  ```json
+  "held": {"since": 1795190000000, "removes": 29,
+           "folders": [{"root_id": 2, "path": "/media/anime/films", "removes": 29}],
+           "examples": [
+             {"type": "movie", "title": "Amber Atlas", "path": "/media/anime/films/Amber Atlas (1969)", "removes": 1, "into": "/media/anime/films"},
+             {"type": "series", "title": "Glass Harbor", "path": "/media/anime/Glass Harbor (2020)", "removes": 13, "into": null}]}
+  ```
+
+  `since` is when a scan of the library was first held. `removes` is how many items would go, seasons not counted, and `folders` says how many below each folder, or lone file, at the top of the library's folders. `examples` are up to 5 of the titles that would go or lose episodes, each `movie`, `series` or `video`, with its folder or file, how many items it stands for (a series with its episodes), and `into`: the folder or file of the title its files would be part of, or null when they would make no item. Paths are on the server.
+- **Ending a held scan.** Putting the file or the folder right ends it: the next scan of those folders that would take no more out than any scan may goes through, and `held` is null again. Or an admin lets it through: `POST /admin/scan` with `library_id` and `allow_removes`, the `removes` that `held` showed. `allow_removes` is a whole number above 0 and goes with `library_id`: `400` with code `bad_request` otherwise. It is a number and not a yes, and it stands for what was read: it is `409` with code `conflict` when the library has nothing held, or when `held.removes` is another number by now, as after the folders changed again. The message says so, and the admin reads `held` again. Accepted, the library is scanned, and that scan's build may take out, below each folder that `held` named, as many items as `held` said for it. A folder where more would go by then is held again, with the new number, and so is a change in any other folder: nothing is let through that was not read. The answer is kept in memory until the scan has run, so after a restart in between it is asked again. What is let through goes as any item goes: to clients in `deleted`, kept on the server for 30 days, and back with its id and everyone's watch state if a scan finds it again (section 5).
 
 `GET /admin/parse-report`:
 
@@ -955,7 +990,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 
 ```json
 {"work": [
-  {"kind": "probe", "library_id": 2, "state": "running", "paused_by": null, "done": 1108, "total": 1790, "failed": 0, "error": null, "since": 1795189000000},
+  {"kind": "probe", "library_id": 2, "state": "paused", "paused_by": "playback", "done": 1108, "total": 1790, "failed": 0, "error": null, "since": 1795189000000},
   {"kind": "image", "library_id": 1, "state": "paused", "paused_by": "playback", "done": 0, "total": 212, "failed": 0, "error": null, "since": 1795189500000},
   {"kind": "fetch", "library_id": 1, "state": "failed", "paused_by": null, "done": 40, "total": 43, "failed": 3, "error": "TMDB answered 401", "since": 1795180000000}
 ]}
@@ -963,7 +998,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 
 - One entry for each kind of work in each library, not one for each file. The kinds are in `06-library-and-metadata.md`, section 9.
 - `state` is `running`, `queued`, `paused`, or `failed` when nothing is left to run and some of it failed after its retries.
-- `paused_by` is `playback` while something is starting to play, or `provider` while a provider has asked the server to wait.
+- `paused_by` is `playback` while something is starting to play, for every kind but `match` and `fetch`, which wait on the provider and go on then (`02-architecture.md`, section 5); or `provider` while a provider has asked the server to wait.
 - `done` and `total` count the units since that entry's queue was last empty. `error` is the last failure's message: of a task that failed, or else of one that waits to be tried again.
 - `POST /admin/tasks/cancel` with `{"kind": "image", "library_id": 1}` drops what is queued and what failed. What is running finishes. The next scan or refresh finds cancelled work again.
 - `POST /admin/tasks/retry` with the same body queues what failed again.
@@ -994,7 +1029,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 ], "counts": {"unmatched": 4, "review": 8}, "next": null}
 ```
 
-  `path` is the item's folder, or its file, on the server. `why` is the matcher's note without what only it reads (`06-library-and-metadata.md`, section 6.2): `no_results`, `low_score`, `too_close` or `id_not_found`; `unmapped` with `files` for a matched series some of whose running count does not map; `not_searched` for an item never searched for, as without a key; `unnumbered` for an episode without a number.
+  `path` is the item's folder, or its file, on the server. `why` is the matcher's note without what only it reads (`06-library-and-metadata.md`, section 6.2): `no_results`, `low_score`, `too_close` or `id_not_found`; `unmapped` with `files` for a matched series some of whose running count does not map; `not_searched` for an item never searched for, as without a key; `unnumbered` for an episode without a number. A film or a series whose folder, in a grouping folder, has no year and holds no season folder is a title of its own (`06-library-and-metadata.md`, section 4.9), and is on the list with `"stray": true` beside its reason, in state `review` while it is matched, until an admin matches it or leaves it unmatched, or its folder fits; `stray` is also its `reason` when the matcher gave none: `{"reason": "stray", "stray": true}`.
 - **A candidate**: `{"provider": "tmdb", "id": "402", "title": "Glass Harbor", "original_title": "Glass Harbor", "year": 2016, "poster": "https://image.tmdb.org/t/p/w154/p402.jpg", "score": 1}`, in `{"query": "Glass Harbor", "year": null, "candidates": […]}`. `poster` is a link to TMDB's poster at `w154`, or null: the one place where the API gives an address of the provider's, which the client loads from TMDB itself.
 - **A match by hand.** `provider` is `tmdb` and `value` TMDB's id. The item's ids are replaced by it, its `match.state` is `manual`, and its details are fetched again in the background. It is stored by its folder in `overrides`: a build that makes an item of that folder again finds it first, before any id in its names, and a folder renamed takes it along. `season_offset`, `episode_offset` and `numbering` (`seasons` or `absolute`) are a series' only, and are stored with it: a build applies them to its files' numbers (`06-library-and-metadata.md`, section 6.5). The answer is the item's `match` and `external_ids`: `{"match": {"state": "manual", "confidence": null}, "external_ids": {"tmdb": "402"}}`. `400` for an item that takes no match: a season, a numbered episode, a collection, a video.
 - **Leaving an item unmatched.** `PUT /admin/items/{id}/match` with `{"provider": "none"}`. The item keeps the title from its file name, leaves the review list and is not matched again. Its ids go, and so does what was fetched for it, and the library is built again, so that it is titled from its names. Its `match.state` is `ignored`. It is stored by folder like a match, and the `DELETE` undoes it. An episode without a number takes only this, and keeps it on itself, not by folder: it leaves the review list.
@@ -1097,7 +1132,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 - `session` is the client's id. A transcode asked for without one has an id of the server's, `s_` and a number, and a warm-up has its ticket.
 - `state`, `position_ms`, `reported_at` and `started_in_ms` come from the session's reports, and are null for a transcode or a warm-up that has none. `started_in_ms` is the report's time from Play to the first frame.
 - `transcode` is null for a direct play. Its `state` is `warming`, `held` or `streaming` (`05-playback.md`, section 5), `memory` is the ffmpeg child's resident memory, read every 2 seconds, and `first_byte_ms` is the time from the request to its first byte sent, null until then.
-- `transcode_ended` is why the session's last transcode ended, and when, once it has ended and until the session's next one starts: `{"reason": "failed", "at": 1795200030000}`. `reason` is `eof` (the file's end), `client` (the client went), `failed` (ffmpeg exited with an error, or was killed by something other than the server), `memory` (ffmpeg went past its memory limit), `stopped` (an admin stopped it), `replaced` (the device's next request took its slot) or `shutdown` (`05-playback.md`, section 5). It is null while a transcode runs and for a session that had none. Only the row of a session that reports progress keeps it: a transcode without reports leaves the list when it ends.
+- `transcode_ended` is why the session's last transcode ended, and when, once it has ended and until the session's next one starts: `{"reason": "failed", "at": 1795200030000}`. `reason` is `eof` (the file's end), `client` (the client went), `failed` (ffmpeg exited with an error, or was killed by something other than the server), `memory` (ffmpeg went past its memory limit), `stopped` (an admin stopped it), `replaced` (the device's next request took its slot), `evicted` (its client had taken no byte for a minute, and another device's request took its slot, 7.3) or `shutdown` (`05-playback.md`, section 5). It is null while a transcode runs and for a session that had none. Only the row of a session that reports progress keeps it: a transcode without reports leaves the list when it ends.
 - Rows come oldest first, so that a page that refreshes keeps them in place.
 - `DELETE /admin/sessions/{session}` stops a transcode or a warm-up: its ffmpeg child is killed and the stream ends, at once, also for a client that reads slowly or not at all, whose write in progress is cut off. The client sees its connection reset (7.3). When it answers, the transcode has left the list: its row is gone, or, for a session that reports progress, has `transcode` null, and `transcode_ended` says `stopped` once its request has ended, a moment later. It answers `204`. A player may ask again. A session that only plays a file as it is is `409` with code `conflict`: the player reads the file by itself, and the server cannot stop it. An unknown id is `404`.
 
@@ -1206,12 +1241,12 @@ From D65. The server copies its whole database file into `backup/` in its data d
 | 409 | `locked` | The setting is fixed by the server's environment. |
 | 409 | `no_key` | No metadata key is set, so nothing can be fetched. |
 | 409 | `last_admin` | The change would leave the server without an admin. |
-| 409 | `conflict` | It is already running, as a second import while one runs, or it exists already, as a name that is taken. |
+| 409 | `conflict` | It is already running, as a second import while one runs, or it exists already, as a name that is taken, or it answers something that is no longer so, as an `allow_removes` for changes that are not held now (8.2). |
 | 410 | `expired` | A pairing code that ran out or was spent. |
-| 429 | `too_many` | Too many wrong sign-ins, setup codes or code lookups, or too many pairings started. |
+| 429 | `too_many` | Too many wrong sign-ins, setup codes or code lookups, too many pairings started, or a transcode's warm-up asked for within 3 seconds of the token's last (7.5). |
 | 502 | `upstream` | TMDB or Jellyfin could not be reached, or answered with something unexpected. |
 | 503 | `unavailable` | The file is missing or its disk is away. |
-| 503 | `busy` | Every transcode slot is in use, or the encoders' check is asked for while a transcode runs, or a person's photo cannot be fetched now (6). |
+| 503 | `busy` | Every transcode slot is in use, with who holds each (7.3), or the encoders' check is asked for while a transcode runs, or a person's photo cannot be fetched now (6). |
 | 507 | `no_room` | The data directory has no room for the copy of the database that was asked for (8.9). |
 | 500 | `internal` | A bug. The message carries an id that is also in the server's log. |
 

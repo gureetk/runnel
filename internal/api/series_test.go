@@ -114,7 +114,7 @@ func TestAvailableFollowsTheFiles(t *testing.T) {
 	os.Remove(filepath.Join(b.shows, "Harbor Lantern (2021)/Season 02/Harbor Lantern - S02E01.mkv"))
 	ctx := context.Background()
 	s := scan.New(b.db, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	s.Built = func(ctx context.Context, id int64, scope db.Scope) error {
+	s.Built = func(ctx context.Context, id int64, scope db.Scope, _ db.Allowed) error {
 		_, err := library.BuildIn(ctx, b.db, id, scope, 2)
 		return err
 	}

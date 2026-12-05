@@ -7,8 +7,18 @@ import { n } from './admin.ts'
 
 export const score = (x: number): string => x.toFixed(2)
 
-// why is the line under an item in the list (docs/04-api.md, section 8.4).
+// What the list says of a title whose folder, in a folder of titles, has
+// no year in its name and holds no season folder.
+const stray = 'Its folder has no year and no season folder, so it was read as a title of its own'
+
+// why is the line under an item in the list (docs/04-api.md, section 8.4):
+// the matcher's reason, and that its folder fits no rule when it does not.
 export function why(w: ReviewItem['why']): string {
+  if (w.reason === 'stray') return stray
+  return w.stray ? `${reason(w)}. ${stray}` : reason(w)
+}
+
+function reason(w: ReviewItem['why']): string {
   const c = w.candidates ?? 0
   const some = `${n(c)} ${c === 1 ? 'candidate' : 'candidates'}`
   switch (w.reason) {

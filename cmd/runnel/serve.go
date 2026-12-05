@@ -190,7 +190,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		start := time.Now()
 		res, err := library.BuildIn(ctx, database, libraryID, scope, time.Now().UnixMilli())
-		if err == nil {
+		switch {
+		case err != nil:
+		case res.Held > 0:
+			log.Warn("items not built: the build would remove many items at once, and is held for an admin",
+				"library", libraryID, "would_remove", res.Held, "folders", 1)
+		default:
 			log.Info("items built", "library", libraryID, "ms", time.Since(start).Milliseconds(),
 				"added", res.Added, "changed", res.Changed, "removed", res.Removed, "folders", 1)
 		}
@@ -226,9 +231,15 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	watcher := scan.NewWatcher(scanner, log)
 	scanner.Checked = watcher.Watch
 	scanner.Forgotten = watcher.Forget
-	scanner.Built = func(ctx context.Context, libraryID int64, scope db.Scope) error {
+	// A build never deletes an item: what no file makes any more is marked
+	// gone, and kept for 30 days. One that would make many items go at
+	// once writes nothing below the top folders where they would go, and
+	// is held there on its library, until an admin lets the build after a
+	// scan through. The rest of what it read is built (D59; section 5
+	// there).
+	scanner.Built = func(ctx context.Context, libraryID int64, scope db.Scope, allow db.Allowed) error {
 		start := time.Now()
-		res, err := library.BuildIn(ctx, database, libraryID, scope, time.Now().UnixMilli())
+		res, err := library.BuildWith(ctx, database, libraryID, db.BuildOptions{Scope: scope, Allow: allow}, time.Now().UnixMilli())
 		if err != nil {
 			return err
 		}
@@ -238,7 +249,15 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		if folders, whole := scopeSize(scope); scope != nil && !whole {
 			attrs = append(attrs, "folders", folders)
 		}
-		log.Info("items built", attrs...)
+		if n := allow.Removes(); n > 0 {
+			attrs = append(attrs, "allowed", n)
+		}
+		if res.Held > 0 {
+			log.Warn("some folders were not built: the build would remove many items at once there, and is held for an admin",
+				append(attrs, "would_remove", res.Held)...)
+		} else {
+			log.Info("items built", attrs...)
+		}
 		if err := fetcher.Built(ctx, libraryID); err != nil && ctx.Err() == nil {
 			log.Error("cannot sync collections or queue fetches after a build", "library", libraryID, "err", err)
 		}
@@ -293,6 +312,11 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			log.Info("fetches queued", "items", n)
 		}
 	}
+	// After that walk, the items that have been gone for 30 days are
+	// removed for good, with their watch state (D59). Not before it: a
+	// server that was stopped for a while first reads what was put right
+	// meanwhile, and takes those items back.
+	scanner.Walked = func(ctx context.Context) { sweepGone(ctx, database, time.Now(), log) }
 	background, stopBackground := context.WithCancel(context.Background())
 	defer stopBackground()
 	scanning := make(chan struct{})
@@ -508,6 +532,16 @@ func logEncoders(log *slog.Logger, cfg config.Config, res play.Result, took time
 		log.Warn("this server can transcode nothing: run runnel doctor to see why")
 	case cfg.HWAccel == play.HWVAAPI && res.HW() != "vaapi":
 		log.Warn("RUNNEL_HWACCEL is vaapi, and the GPU encodes nothing: transcodes are in software; run runnel doctor to see why")
+	}
+}
+
+// sweepGone removes for good the items that have been gone for 30 days
+// at now (db.KeptFor).
+func sweepGone(ctx context.Context, database *db.DB, now time.Time, log *slog.Logger) {
+	if n, err := database.SweepGone(ctx, now.Add(-db.KeptFor).UnixMilli()); err != nil && ctx.Err() == nil {
+		log.Error("cannot remove the items gone for 30 days", "err", err)
+	} else if n > 0 {
+		log.Info("removed the items gone for 30 days", "items", n)
 	}
 }
 

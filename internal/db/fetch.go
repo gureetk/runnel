@@ -34,12 +34,13 @@ type FetchTarget struct {
 	Seasons       []int // a series': the season numbers it holds, in order
 }
 
-// FetchTargetOf reads an item for its fetch, or ErrNotFound.
+// FetchTargetOf reads an item for its fetch, or ErrNotFound: an item that
+// is gone is not fetched (D59).
 func (d *DB) FetchTargetOf(ctx context.Context, id int64) (FetchTarget, error) {
 	t := FetchTarget{ID: id, IDs: map[string]string{}}
 	var numbering sql.NullString
 	var airing sql.NullInt64
-	err := d.r.QueryRowContext(ctx, `SELECT library_id, type, match_state, numbering, airing FROM items WHERE id = ?`, id).
+	err := d.r.QueryRowContext(ctx, `SELECT library_id, type, match_state, numbering, airing FROM items WHERE id = ? AND gone_since IS NULL`, id).
 		Scan(&t.LibraryID, &t.Type, &t.MatchState, &numbering, &airing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FetchTarget{}, ErrNotFound
@@ -67,7 +68,7 @@ func (d *DB) FetchTargetOf(ctx context.Context, id int64) (FetchTarget, error) {
 	if t.Type != "series" {
 		return t, nil
 	}
-	rows, err = d.r.QueryContext(ctx, `SELECT season_number FROM items WHERE parent_id = ? AND type = 'season' ORDER BY season_number`, id)
+	rows, err = d.r.QueryContext(ctx, `SELECT season_number FROM items WHERE parent_id = ? AND type = 'season' AND gone_since IS NULL ORDER BY season_number`, id)
 	if err != nil {
 		return FetchTarget{}, fmt.Errorf("db: read a series' seasons: %w", err)
 	}
@@ -85,12 +86,14 @@ func (d *DB) FetchTargetOf(ctx context.Context, id int64) (FetchTarget, error) {
 // needsFetch is true for a matched film or series, of a library or of
 // every library with ?2 = 0, that has never been fetched, was fetched
 // before ?3, or before ?4 while it airs, or is a series with a season or a
-// numbered episode not fetched yet. ?1 is now.
-const needsFetch = `i.type IN ('movie', 'series', 'collection') AND i.match_state IN ('matched', 'manual') AND (?2 = 0 OR i.library_id = ?2)
+// numbered episode not fetched yet. ?1 is now. An item that is gone needs
+// none.
+const needsFetch = `i.gone_since IS NULL AND i.type IN ('movie', 'series', 'collection') AND i.match_state IN ('matched', 'manual') AND (?2 = 0 OR i.library_id = ?2)
 	AND (i.refreshed_at IS NULL
 	  OR i.refreshed_at < CASE WHEN i.airing = 1 THEN ?4 ELSE ?3 END
 	  OR (i.type = 'series' AND EXISTS (SELECT 1 FROM items c
-	        WHERE c.series_id = i.id AND c.refreshed_at IS NULL AND (c.type = 'season' OR c.episode_number IS NOT NULL))))`
+	        WHERE c.series_id = i.id AND c.refreshed_at IS NULL AND c.gone_since IS NULL
+	          AND (c.type = 'season' OR c.episode_number IS NOT NULL))))`
 
 // QueueFetches queues a fetch for every film, series and collection of a
 // library, or of every library with 0, that needs one: matched, and never fetched,
@@ -163,11 +166,12 @@ func (d *DB) SetMatchID(ctx context.Context, id int64, provider, value string) e
 }
 
 // FetchOwner is the film or the series that an item is, or belongs to,
-// and its library: 0 for an item of another type.
+// and its library: 0 for an item of another type. ErrNotFound: no such
+// item, or the item is gone.
 func (d *DB) FetchOwner(ctx context.Context, id int64) (owner, libraryID int64, err error) {
 	var typ string
 	var series sql.NullInt64
-	err = d.r.QueryRowContext(ctx, `SELECT type, series_id, library_id FROM items WHERE id = ?`, id).Scan(&typ, &series, &libraryID)
+	err = d.r.QueryRowContext(ctx, `SELECT type, series_id, library_id FROM items WHERE id = ? AND gone_since IS NULL`, id).Scan(&typ, &series, &libraryID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}
@@ -186,7 +190,7 @@ func (d *DB) FetchOwner(ctx context.Context, id int64) (owner, libraryID int64, 
 // MatchNote reads why an item is on the review list, as JSON, or "".
 func (d *DB) MatchNote(ctx context.Context, id int64) (string, error) {
 	var n sql.NullString
-	err := d.r.QueryRowContext(ctx, `SELECT match_note FROM items WHERE id = ?`, id).Scan(&n)
+	err := d.r.QueryRowContext(ctx, `SELECT match_note FROM items WHERE id = ? AND gone_since IS NULL`, id).Scan(&n)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", ErrNotFound
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,7 @@ type fetchEnv struct {
 	lib    model.Library
 	s      *scan.Scanner
 	q      *tasks.Queue
+	gate   *tasks.Gate
 	f      *Fetcher
 	tmdb   *standin.Server
 	client *tmdb.Client
@@ -62,12 +64,13 @@ func newFetchEnv(t *testing.T, kind string) *fetchEnv {
 	client.SetBase(ts.URL + "/3")
 	e.client = client
 	e.f = NewFetcher(d, client, keys, log)
-	e.q = tasks.New(d, tasks.NewGate(), log)
+	e.gate = tasks.NewGate()
+	e.q = tasks.New(d, e.gate, log)
 	e.f.Queued = e.q.Wake
 	e.f.Resume = func() { e.q.Resume("fetch") }
 	e.q.Register(e.f.Kind())
 	e.s = scan.New(d, log)
-	e.s.Built = func(ctx context.Context, id int64, scope db.Scope) error {
+	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, _ db.Allowed) error {
 		if _, err := library.BuildIn(ctx, d, id, scope, 1); err != nil {
 			return err
 		}
@@ -231,6 +234,34 @@ func TestFetchFilms(t *testing.T) {
 	e.drain()
 	if n := e.requests(); n != asked+1 {
 		t.Errorf("an item's refresh made %d requests, want 1", n-asked)
+	}
+}
+
+// TestFetchesGoOnWhileAPlaybackStarts: a fetch waits on the provider, so
+// it runs while the playback gate is held, as it is while someone browses
+// and each item that takes the focus is prepared. The scan's probes, which
+// use the CPU and the disk, wait.
+func TestFetchesGoOnWhileAPlaybackStarts(t *testing.T) {
+	e := newFetchEnv(t, "movies")
+	var probed atomic.Int32
+	e.q.Register(tasks.Kind{Name: "probe", Limit: 2, Run: func(context.Context, db.Task) error {
+		probed.Add(1)
+		return nil
+	}})
+	e.put("Papr Comets (2019) [tmdbid-101]/Papr Comets (2019).mkv")
+	e.page("/movie/101", tmdb.MovieQuery(), movieJSON(101, "Paper Comets", "Two sisters chart a comet.", "2019-03-08"))
+	release := e.gate.Hold()
+	e.scan()
+	if paper := e.item("movie", "Paper Comets"); paper.Overview != "Two sisters chart a comet." || e.requests() != 1 {
+		t.Errorf("while a playback starts: %+v, %d requests", paper, e.requests())
+	}
+	if probed.Load() != 0 {
+		t.Errorf("%d probes ran while a playback started", probed.Load())
+	}
+	release()
+	e.drain()
+	if probed.Load() != 1 {
+		t.Errorf("%d probes ran once the gate opened, want 1", probed.Load())
 	}
 }
 

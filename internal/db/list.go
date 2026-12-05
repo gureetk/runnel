@@ -18,11 +18,12 @@ var ErrNotListable = errors.New("db: only films and series go on My list")
 // false takes it off. A row taken off stays, with listed_at null and a new
 // sequence value, so that /changes can say it went
 // (docs/03-data-model.md, section 4). Putting an item on that is on, or
-// taking off one that is not, writes nothing. ErrNotFound: no such item.
+// taking off one that is not, writes nothing. ErrNotFound: no such item,
+// or the item is gone.
 func (d *DB) SetListed(ctx context.Context, userID, itemID int64, listed bool, at int64) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var typ string
-		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ?`, itemID).Scan(&typ)
+		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`, itemID).Scan(&typ)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}

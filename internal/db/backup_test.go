@@ -158,7 +158,9 @@ func tableRows(t *testing.T, db *sql.DB) map[string][]string {
 // as the server's own database.
 func TestACopyIsTheWholeDatabase(t *testing.T) {
 	ctx := context.Background()
-	path := oldDatabase(t, 9)
+	// At this server's own schema, so that opening it migrates nothing and
+	// makes no copy of its own.
+	path := oldDatabase(t, SchemaVersion())
 	d, err := Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)

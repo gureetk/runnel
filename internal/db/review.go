@@ -28,14 +28,21 @@ type ReviewItem struct {
 	SeriesID      int64  // an episode's
 	SeriesTitle   string
 	Season        int
+	// Stray is a film or a series whose folder, in a grouping folder,
+	// fits none of its rules, and is read as a title of its own (D59).
+	Stray bool
 }
 
 // onReview is true for what is on the review list as unmatched (?1 set)
-// or as review (?2 set): a film or a series by its match_state, and an
-// episode without a number that is not left as it is, as review.
-const onReview = `((i.type IN ('movie', 'series') AND ((?1 AND i.match_state = 'unmatched') OR (?2 AND i.match_state = 'review')))
+// or as review (?2 set): a film or a series by its match_state, a matched
+// one whose folder fits no rule of its grouping folder (D59) until an
+// admin has matched it or left it unmatched, and an episode without a
+// number that is not left as it is, as review. An item that is gone is
+// not on the list (D59).
+const onReview = `(i.gone_since IS NULL AND ((i.type IN ('movie', 'series') AND ((?1 AND i.match_state = 'unmatched') OR (?2 AND i.match_state = 'review')))
+	OR (?2 AND i.type IN ('movie', 'series') AND i.match_state = 'matched' AND i.stray = 1)
 	OR (?2 AND i.type = 'series' AND i.match_state IN ('matched', 'manual') AND json_extract(i.match_note, '$.reason') = 'unmapped')
-	OR (?2 AND i.type = 'episode' AND i.episode_number IS NULL AND i.match_state <> 'ignored'))`
+	OR (?2 AND i.type = 'episode' AND i.episode_number IS NULL AND i.match_state <> 'ignored')))`
 
 // ReviewAfter is where a page of the review list starts: after the item
 // of this library, sort title and id.
@@ -61,7 +68,7 @@ func (d *DB) Review(ctx context.Context, unmatched, review bool, after *ReviewAf
 		COALESCE(r.path, ''), COALESCE(i.path_key, (SELECT f.rel_path FROM item_files x JOIN files f ON f.id = x.file_id
 		  WHERE x.item_id = i.id ORDER BY x.part, f.id LIMIT 1), ''),
 		i.match_state, COALESCE(i.match_confidence, 0), COALESCE(i.match_note, ''),
-		COALESCE(i.series_id, 0), COALESCE(s.title, ''), COALESCE(i.season_number, 0)
+		COALESCE(i.series_id, 0), COALESCE(s.title, ''), COALESCE(i.season_number, 0), COALESCE(i.stray, 0)
 		FROM items i JOIN libraries l ON l.id = i.library_id
 		LEFT JOIN roots r ON r.id = COALESCE(i.root_id, (SELECT f.root_id FROM item_files x JOIN files f ON f.id = x.file_id
 		  WHERE x.item_id = i.id LIMIT 1))
@@ -76,7 +83,7 @@ func (d *DB) Review(ctx context.Context, unmatched, review bool, after *ReviewAf
 		var it ReviewItem
 		var root, rel string
 		if err := rows.Scan(&it.ID, &it.LibraryID, &it.Library, &it.Type, &it.Title, &it.SortTitle, &it.Year, &root, &rel,
-			&it.State, &it.Confidence, &it.Note, &it.SeriesID, &it.SeriesTitle, &it.Season); err != nil {
+			&it.State, &it.Confidence, &it.Note, &it.SeriesID, &it.SeriesTitle, &it.Season, &it.Stray); err != nil {
 			return nil, err
 		}
 		if root != "" && rel != "" {
@@ -230,13 +237,14 @@ type matchTarget struct {
 }
 
 // matchable reads an item that takes a manual match: a film or a series
-// with a folder, or an episode without a number.
+// with a folder, or an episode without a number. An item that is gone is
+// not found.
 func matchable(ctx context.Context, tx *Tx, id int64) (matchTarget, error) {
 	var t matchTarget
 	var root sql.NullInt64
 	var key sql.NullString
 	var number sql.NullInt64
-	err := tx.tx.QueryRowContext(ctx, `SELECT type, root_id, path_key, episode_number FROM items WHERE id = ?`, id).
+	err := tx.tx.QueryRowContext(ctx, `SELECT type, root_id, path_key, episode_number FROM items WHERE id = ? AND gone_since IS NULL`, id).
 		Scan(&t.typ, &root, &key, &number)
 	if errors.Is(err, sql.ErrNoRows) {
 		return t, ErrNotFound
@@ -256,7 +264,9 @@ func matchable(ctx context.Context, tx *Tx, id int64) (matchTarget, error) {
 
 // dropProvided removes what was fetched from a provider for a film or a
 // series, and for a series' seasons and episodes, as D53's drop does: the
-// next build titles them from their names again.
+// next build titles them from their names again. A season or an episode
+// that is gone is dropped with the others, so that it does not come back
+// with what the match that was forgotten gave it.
 func dropProvided(ctx context.Context, tx *Tx, id int64) error {
 	rows, err := tx.tx.QueryContext(ctx, `SELECT id, type, title FROM items WHERE (id = ?1 OR series_id = ?1 OR parent_id = ?1)
 		AND refreshed_at IS NOT NULL ORDER BY id`, id)

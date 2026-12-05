@@ -29,11 +29,12 @@ type LocalImage struct {
 	Source LocalSource
 }
 
-// LocalImages lists the local images of a library's items.
+// LocalImages lists the local images of a library's items. Those of an
+// item that is gone are left as they are, and not listed (D59).
 func (d *DB) LocalImages(ctx context.Context, libraryID int64) ([]LocalImage, error) {
 	rows, err := d.r.QueryContext(ctx,
 		`SELECT im.id, im.item_id, im.kind, im.key, im.widths, COALESCE(im.source_ref, '')
-		 FROM images im JOIN items i ON i.id = im.item_id WHERE i.library_id = ? AND im.source = 'local'`, libraryID)
+		 FROM images im JOIN items i ON i.id = im.item_id WHERE i.library_id = ? AND im.source = 'local' AND i.gone_since IS NULL`, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("db: read images: %w", err)
 	}

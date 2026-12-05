@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package tasks is the background queue: one queue in the tasks table, run
-// by a few workers of each kind, with retries, paused while a playback
-// starts (docs/06-library-and-metadata.md, section 9;
-// docs/02-architecture.md, section 5).
+// by a few workers of each kind, with retries. Work that uses the CPU or
+// the disks pauses while a playback starts, and work that waits on a
+// provider over the network goes on (docs/06-library-and-metadata.md,
+// section 9; docs/02-architecture.md, section 5).
 package tasks
 
 import (
@@ -30,6 +31,14 @@ func RetryDelay(n int) time.Duration { return time.Minute << max(0, n-1) }
 type Kind struct {
 	Name  string
 	Limit int
+	// Network is work that asks a provider over the network and writes
+	// its answer into the database, such as fetching metadata: it starts
+	// no child and reads nothing from a library's disks. It goes on while
+	// a playback starts. Every other kind takes nothing new while the
+	// playback gate is held (docs/02-architecture.md, section 5). Marking
+	// another kind needs a decision with its own measurement
+	// (docs/08-decisions.md, D72).
+	Network bool
 	// Run does one task. An error is a failed run, retried as Retries
 	// says; a *Pause is not.
 	Run func(ctx context.Context, t db.Task) error
@@ -100,6 +109,19 @@ func (q *Queue) Paused(name string) bool {
 	return false
 }
 
+// Network reports whether a kind of work goes on while a playback starts
+// (Kind.Network).
+func (q *Queue) Network(name string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, k := range q.kinds {
+		if k.Name == name {
+			return k.Network
+		}
+	}
+	return false
+}
+
 // Resume ends a kind's pause before its time, as a new metadata key does
 // for work that the provider's refusal of the old one paused, and wakes
 // the queue.
@@ -133,13 +155,14 @@ func (q *Queue) Run(ctx context.Context) error {
 }
 
 // Drain runs tasks until none is left that may run now, and none runs.
+// While the playback gate is held, only network work may run.
 func (q *Queue) Drain(ctx context.Context) error { return q.loop(ctx, true) }
 
 func (q *Queue) loop(ctx context.Context, untilIdle bool) error {
 	var wg sync.WaitGroup
 	defer wg.Wait()
 	for {
-		if q.gate.Wait(ctx) != nil {
+		if ctx.Err() != nil {
 			return nil
 		}
 		claimed, idle, err := q.dispatch(ctx, &wg)
@@ -160,8 +183,12 @@ func (q *Queue) loop(ctx context.Context, untilIdle bool) error {
 }
 
 // sleep waits until something may have changed: a task was queued, a run
-// ended, or a waiting task's time came.
+// ended, a waiting task's time came, or the playback gate opened.
 func (q *Queue) sleep(ctx context.Context, failed bool) {
+	var opened <-chan struct{} // nil, which never fires, while the gate is open
+	if !q.gate.Open() {
+		opened = q.gate.opened()
+	}
 	wait := time.Hour
 	if failed {
 		wait = 10 * time.Second
@@ -176,6 +203,7 @@ func (q *Queue) sleep(ctx context.Context, failed bool) {
 	case <-ctx.Done():
 	case <-q.wake:
 	case <-q.ended:
+	case <-opened:
 	case <-t.C:
 	}
 }
@@ -190,8 +218,9 @@ func (q *Queue) names() []string {
 	return out
 }
 
-// dispatch takes as many tasks of each kind as may run, while the gate is
-// open. idle is true when nothing runs and nothing was taken.
+// dispatch takes as many tasks of each kind as may run: of network work
+// always, and of the rest while the gate is open. idle is true when
+// nothing runs and nothing was taken.
 func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle bool, err error) {
 	q.mu.Lock()
 	kinds := append([]*kind(nil), q.kinds...)
@@ -200,7 +229,7 @@ func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle
 	now := q.now().UnixMilli()
 	for _, k := range kinds {
 		took := false
-		for err == nil && q.gate.Open() {
+		for err == nil && (k.Network || q.gate.Open()) {
 			q.mu.Lock()
 			room := k.running < max(1, k.Limit) && k.until <= now
 			q.mu.Unlock()
@@ -225,7 +254,7 @@ func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle
 			go q.run(ctx, k, t, wg)
 		}
 		q.mu.Lock()
-		end := k.busy && k.running == 0 && !took && q.gate.Open()
+		end := k.busy && k.running == 0 && !took && (k.Network || q.gate.Open())
 		if end {
 			k.busy = false
 		}

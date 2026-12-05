@@ -143,6 +143,7 @@ type Server struct {
 	streams       transcodeStreams // transcodes
 	firstByteHold time.Duration    // firstByteHold, shorter in tests
 	prepareHold   time.Duration    // prepareHold, shorter in tests
+	warmLife      time.Duration    // warmLife, shorter in tests
 
 	logins      *auth.Limiter // wrong sign-ins by address
 	pairStarts  *auth.Limiter // pairings started, by address
@@ -197,10 +198,11 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		posters:       cmp.Or(c.ProviderImages, tmdb.ImageBase),
 		mux:           http.NewServeMux(),
 		deadline:      jsonDeadline,
-		warm:          warmups{by: map[int64]*warmup{}},
+		warm:          warmups{by: map[int64]*warmup{}, last: map[int64]int64{}},
 		sessions:      sessions{by: map[sessionKey]*session{}},
 		firstByteHold: firstByteHold,
 		prepareHold:   prepareHold,
+		warmLife:      warmLife,
 		logins:        auth.NewLimiter(loginTries, time.Minute, now),
 		pairStarts:    auth.NewLimiter(pairStartsMinute, time.Minute, now),
 		pairLookups:   auth.NewLimiter(pairLookupMinute, time.Minute, now),
