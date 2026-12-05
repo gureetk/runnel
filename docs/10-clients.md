@@ -59,6 +59,12 @@ These come from how the server is built. A design that fights them cannot be mad
    - offers to play the file as it is, without converting it, where the device can decode it in software, which a TV does not do by default (D37; `00-start-here.md`, section 6), and says that it may not play smoothly;
    - offers to try again, and never asks again by itself, in silence or in a loop: the slot is freed when the other stream ends, or once that player has been paused a minute and someone asks. A holder whose `stalled_ms` is near 60,000 is a paused player that the next try will take the slot from, and the app may say that it is paused;
    - treats a `503 busy` to a `prepare` as nothing to show: a warm-up is a guess, and the person has not pressed Play. So is a `429` to a `prepare`, which a device gets when it asked for a transcode's warm-up less than 3 seconds before (`04-api.md`, section 7.5): the app does not ask again for that item, and Play works without a warm-up.
+12. **Progress is reported in order** (D64; `04-api.md`, section 7.6). The server judges a playback by its reports, and a report that clears or overwrites a position cannot be taken back. So every client:
+   - reports nothing before its player has made its first seek to the place it resumes from. A player just opened is at 0, and a report there clears the position that was saved;
+   - gives every report of a playback its number, `seq`, from 1, the stop included, and a report sent again after a failure keeps its number. The server takes no report older than the newest it has, so a report that arrives late changes nothing;
+   - sends `stats` again with its `stopped` report, with the frames dropped over the whole playback. The playback log keeps them, and they are the figure from real use that D37's switch needs;
+   - reports a seek at once, and the server writes it at once;
+   - keeps reporting every 10 seconds while it plays. A session that sends nothing for five minutes is closed by the server as if it had stopped at its last report, so a stop the app could not send, as when the system killed it, is not lost; and its next report opens the session again.
 
 ## 4. What the server gives a client
 
