@@ -10,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"runtime/debug"
 	"slices"
 	"strconv"
 	"sync"
@@ -399,7 +398,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	if warmed {
 		// The warm-up's buffer was megabytes: give them back
 		// (docs/02-architecture.md, section 8).
-		defer debug.FreeOSMemory()
+		defer db.FreeMemory()
 	}
 	if why == play.EndEOF {
 		// net/http ends the body with its last chunk.

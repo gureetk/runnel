@@ -12,7 +12,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"runtime/debug"
 	"strconv"
 	"sync"
 	"time"
@@ -93,7 +92,7 @@ func (w *warmup) stop() {
 		w.warm.Stop()
 		// Its buffer was megabytes: give them back (docs/02-architecture.md,
 		// section 8).
-		go debug.FreeOSMemory()
+		go db.FreeMemory()
 	}
 }
 

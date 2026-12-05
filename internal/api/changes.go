@@ -6,7 +6,6 @@ import (
 	"bufio"
 	"encoding/json"
 	"net/http"
-	"runtime/debug"
 	"strconv"
 	"strings"
 
@@ -282,6 +281,6 @@ func (s *Server) synced(rows int, ended bool) {
 	}
 	s.changesMu.Unlock()
 	if free {
-		debug.FreeOSMemory()
+		db.FreeMemory()
 	}
 }
