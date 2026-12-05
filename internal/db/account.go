@@ -18,17 +18,19 @@ type Device struct {
 	Name       string
 	Client     string
 	SignedInAt int64
-	LastUsedAt int64 // 0 if never written
+	LastUsedAt int64       // 0 if never written
+	Scope      model.Scope // what its token may do (D62)
 }
 
-const deviceColumns = `id, device_name, client, created_at, last_used_at`
+const deviceColumns = `id, device_name, client, created_at, last_used_at, scope`
 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
 	var dev Device
 	var name, client sql.NullString
 	var last sql.NullInt64
-	err := row.Scan(&dev.ID, &name, &client, &dev.SignedInAt, &last)
-	dev.Name, dev.Client, dev.LastUsedAt = name.String, client.String, last.Int64
+	var scope string
+	err := row.Scan(&dev.ID, &name, &client, &dev.SignedInAt, &last, &scope)
+	dev.Name, dev.Client, dev.LastUsedAt, dev.Scope = name.String, client.String, last.Int64, model.ScopeOf(scope)
 	return dev, err
 }
 
@@ -101,16 +103,33 @@ func (d *DB) PasswordOf(ctx context.Context, userID int64) (*model.Password, err
 	return &p, nil
 }
 
-// SetPassword stores a user's new password. Their tokens stay valid.
-func (d *DB) SetPassword(ctx context.Context, userID int64, p model.Password) error {
+// SetPassword stores a user's new password. Their tokens stay valid,
+// unless keepOnly names one: then every other token of theirs is deleted
+// in the same transaction, so that the devices they signed in on before
+// are signed out, and it returns how many were (docs/04-api.md, section
+// 3.5; D62).
+func (d *DB) SetPassword(ctx context.Context, userID int64, p model.Password, keepOnly int64) (int, error) {
+	out := 0
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		_, err := tx.tx.ExecContext(ctx, `UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ?`, p.Hash, p.Salt, p.Iter, userID)
+		out = 0
+		if _, err := tx.tx.ExecContext(ctx, `UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ?`, p.Hash, p.Salt, p.Iter, userID); err != nil {
+			return err
+		}
+		if keepOnly == 0 {
+			return nil
+		}
+		res, err := tx.tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = ? AND id <> ?`, userID, keepOnly)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		out = int(n)
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("db: store a password: %w", err)
+		return 0, fmt.Errorf("db: store a password: %w", err)
 	}
-	return nil
+	return out, nil
 }
 
 // UserRow is a user as GET /admin/users lists them (docs/04-api.md,
@@ -263,7 +282,7 @@ type SignedIn struct {
 // AllDevices lists every signed-in device, one entry for each person on a
 // device, the one used last first (docs/04-api.md, section 8.6).
 func (d *DB) AllDevices(ctx context.Context) ([]SignedIn, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT t.id, t.device_name, t.client, t.created_at, t.last_used_at, u.id, u.name
+	rows, err := d.r.QueryContext(ctx, `SELECT t.id, t.device_name, t.client, t.created_at, t.last_used_at, t.scope, u.id, u.name
 		FROM tokens t JOIN users u ON u.id = t.user_id
 		WHERE t.revoked_at IS NULL ORDER BY COALESCE(t.last_used_at, t.created_at) DESC, t.id DESC`)
 	if err != nil {
@@ -275,10 +294,11 @@ func (d *DB) AllDevices(ctx context.Context) ([]SignedIn, error) {
 		var s SignedIn
 		var name, client sql.NullString
 		var last sql.NullInt64
-		if err := rows.Scan(&s.ID, &name, &client, &s.SignedInAt, &last, &s.UserID, &s.UserName); err != nil {
+		var scope string
+		if err := rows.Scan(&s.ID, &name, &client, &s.SignedInAt, &last, &scope, &s.UserID, &s.UserName); err != nil {
 			return nil, fmt.Errorf("db: read devices: %w", err)
 		}
-		s.Name, s.Client, s.LastUsedAt = name.String, client.String, last.Int64
+		s.Name, s.Client, s.LastUsedAt, s.Scope = name.String, client.String, last.Int64, model.ScopeOf(scope)
 		out = append(out, s)
 	}
 	return out, rows.Err()

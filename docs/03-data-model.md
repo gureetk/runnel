@@ -562,6 +562,15 @@ ALTER TABLE streams ADD COLUMN dv_compat INTEGER;                  -- video: its
 ALTER TABLE streams ADD COLUMN hdr10plus INTEGER NOT NULL DEFAULT 0;  -- video: 1 when the first frame carries HDR10+ metadata
 ```
 
+Migration `0012_token_scope.sql`, for what a token may do (D62; section 4, and `04-api.md`, section 3.2): a token's scope, `full` or `playback`, and the scope that a pairing's approver gave, which the token made from it takes. The column's default is the smaller scope, so that a row written without one can do less and never more, and the statement after it makes every token there is `full`, as it was before. Neither column has a CHECK: a later scope is then a new value and no rebuild, and a value the server does not know is read as `playback`. Columns without a constraint, or NOT NULL with a default, are added in place, so the migration rebuilds nothing:
+
+```sql
+ALTER TABLE tokens ADD COLUMN scope TEXT NOT NULL DEFAULT 'playback';  -- 'full' or 'playback'; any other value is read as 'playback'
+UPDATE tokens SET scope = 'full';                                     -- a token made before this migration keeps what it could do
+
+ALTER TABLE pairings ADD COLUMN approved_scope TEXT;                   -- the scope the approver gave, 'full' or 'playback'; NULL until approved, and read as 'playback'
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -700,6 +709,9 @@ ALTER TABLE streams ADD COLUMN hdr10plus INTEGER NOT NULL DEFAULT 0;  -- video: 
 - `setup_code` is made at a start without users and kept by later ones, and is deleted in the transaction that makes the first user, whichever call makes them.
 - The local admin token of the subcommands is not in the database. The server keeps its hash in memory (`02-architecture.md`, section 6).
 - `tokens.last_used_at` is written at most once in ten minutes for a token (P7). Otherwise every request would be a write.
+- `tokens.scope` is `full` or `playback` (D62). A sign-in with a password and the first run write `full`. Claiming a pairing writes the pairing's `approved_scope`, which is `playback` unless its approver asked for `full`, and `playback` too when it is NULL. Only the exact text `full` is read as `full`: any other value is `playback`. A device that signs in again gets a new row, with the scope of the new sign-in.
+- A media token is not in the database (`02-architecture.md`, section 10). It names a `tokens` row by its id and is signed over that row's `hash`, so it ends when the row is deleted, and nothing is written when one is given.
+- A person's change of password that signs their other devices out deletes their other `tokens` rows in the transaction that writes the password (`04-api.md`, section 3.5).
 - A pairing is deleted an hour after it expires or is claimed. Until then a lookup can say that the code has expired. The deleting is done when a pairing starts, and a row older than the hour answers as if it were gone already.
 
 **Background work and the start-time log**

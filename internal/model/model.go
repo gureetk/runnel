@@ -11,6 +11,28 @@ type User struct {
 	IsAdmin bool
 }
 
+// Scope is what a token may do (docs/04-api.md, section 3.2; D62).
+type Scope string
+
+const (
+	// ScopeFull is everything its person may do: an admin's full token
+	// takes the calls of administration.
+	ScopeFull Scope = "full"
+	// ScopePlayback is everything a person does to browse and to watch,
+	// and no call of administration, whoever the person is.
+	ScopePlayback Scope = "playback"
+)
+
+// ScopeOf reads a scope as it is stored. Only "full" is full: every other
+// value, one this server does not know among them, can do no more than
+// ScopePlayback.
+func ScopeOf(stored string) Scope {
+	if stored == string(ScopeFull) {
+		return ScopeFull
+	}
+	return ScopePlayback
+}
+
 // Device is what a client says about itself when it signs in
 // (docs/04-api.md, section 3.2).
 type Device struct {

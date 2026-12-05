@@ -24,7 +24,7 @@ func peopleFixture(t *testing.T) (*DB, []model.User) {
 			t.Fatal(err)
 		}
 		if err := d.ReplaceToken(ctx, u.ID, model.Device{ID: "d-" + name, Name: name + "'s phone", Client: "runnel-test/0"},
-			[]byte("token of "+name), 2); err != nil {
+			[]byte("token of "+name), model.ScopeFull, 2); err != nil {
 			t.Fatal(err)
 		}
 		users = append(users, u)
@@ -115,7 +115,7 @@ func TestDeleteUser(t *testing.T) {
 	if err := d.RevokeToken(ctx, highest); err != nil {
 		t.Fatal(err)
 	}
-	if err := d.ReplaceToken(ctx, cy.ID, model.Device{ID: "d-cy"}, []byte("token of cy"), 6); err != nil {
+	if err := d.ReplaceToken(ctx, cy.ID, model.Device{ID: "d-cy"}, []byte("token of cy"), model.ScopeFull, 6); err != nil {
 		t.Fatal(err)
 	}
 	devices, _ := d.AllDevices(ctx)
