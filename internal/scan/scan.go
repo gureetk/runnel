@@ -4,13 +4,16 @@ package scan
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
 	"runtime/debug"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -30,6 +33,12 @@ const youngFor = 10 * time.Second
 
 // nightlyAt is the hour of the nightly walk, in the server's local time.
 const nightlyAt = 4
+
+// settleFor is how long a missing file without a copy keeps the other
+// files of its title from taking the places of theirs (reunite): a
+// folder that is being moved is not split while the last of it is on its
+// way. After that the file was deleted, and the rest go on without it.
+const settleFor = 10 * time.Minute
 
 // Scanner is the one scanner of the server. It scans one root at a time,
 // writes what it found, and queues probes for the files that need one.
@@ -74,6 +83,12 @@ type Scanner struct {
 	// touched is, for each root scanned since its library's items were
 	// built, the top folders the scans looked at, or nil for all of it.
 	touched db.Scope
+	// A file that moved between two libraries: the top folders of the
+	// library it is in now, built before the scanned library's items
+	// (first), and those of the library it left, built after (then), by
+	// library id. The item follows its file only when the library that
+	// holds the file is built while the item still plays it.
+	first, then map[int64]db.Scope
 
 	mu      sync.Mutex
 	pending map[int64]bool             // library ids to scan; 0 means all
@@ -93,6 +108,8 @@ func New(d *db.DB, log *slog.Logger) *Scanner {
 		later:   map[int64]map[string]int64{},
 		found:   map[int64]foundImages{},
 		touched: db.Scope{},
+		first:   map[int64]db.Scope{},
+		then:    map[int64]db.Scope{},
 		wake:    make(chan struct{}, 1),
 	}
 }
@@ -327,6 +344,9 @@ func (s *Scanner) ScanFolders(ctx context.Context, lib model.Library, folders ma
 	if !scanned {
 		return nil
 	}
+	if err := s.reunite(ctx, lib); err != nil {
+		return err
+	}
 	scope := db.Scope{}
 	for _, root := range lib.Roots {
 		if tops, ok := s.touched[root.ID]; ok {
@@ -409,18 +429,36 @@ func (s *Scanner) scanLibrary(ctx context.Context, lib model.Library, allow db.A
 		}
 		results = append(results, r)
 	}
+	if err := s.reunite(ctx, lib); err != nil {
+		return results, err
+	}
 	return results, s.built(ctx, lib, nil, allow)
 }
 
 // built builds a library's items, those of the scope or all of them with
-// nil, and then hands on the images its roots' scans found.
+// nil, and then hands on the images its roots' scans found. Where the
+// scans found files that moved between this library and another, the
+// other's top folders are built too: those the files moved to before,
+// and those they left after.
 func (s *Scanner) built(ctx context.Context, lib model.Library, scope db.Scope, allow db.Allowed) error {
 	for _, root := range lib.Roots {
 		delete(s.touched, root.ID)
 	}
+	first, then := s.first, s.then
+	s.first, s.then = map[int64]db.Scope{}, map[int64]db.Scope{}
 	if s.Built != nil {
+		for _, id := range slices.Sorted(maps.Keys(first)) {
+			if err := s.Built(ctx, id, first[id], nil); err != nil {
+				return err
+			}
+		}
 		if err := s.Built(ctx, lib.ID, scope, allow); err != nil {
 			return err
+		}
+		for _, id := range slices.Sorted(maps.Keys(then)) {
+			if err := s.Built(ctx, id, then[id], nil); err != nil {
+				return err
+			}
 		}
 	}
 	for _, root := range lib.Roots {
@@ -493,8 +531,18 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 
 	// 4. What was not seen is missing, unless it moved: a new path whose
 	// fingerprint is that of a missing file, or of one not seen in this
-	// walk, is that file at a new path.
-	changes := s.matchMoves(root.Path, known, w)
+	// walk, is that file at a new path. So is one whose fingerprint is
+	// that of a file of another root, of this library and then of any
+	// other, that is missing or is not on disk any more.
+	sizes := map[int64]bool{}
+	for _, f := range w.new {
+		sizes[f.Size] = true
+	}
+	elsewhere, err := s.db.FilesElsewhere(ctx, root.ID, slices.Sorted(maps.Keys(sizes)))
+	if err != nil {
+		return model.ScanResult{}, err
+	}
+	changes, left := s.matchMoves(root.Path, known, w, elsewhere)
 
 	changes.Result = model.ScanResult{
 		At:      now.UnixMilli(),
@@ -530,6 +578,19 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 	// 5 and 6. Write it all in one transaction, with what the scan found.
 	if err := s.db.ApplyScan(ctx, root.ID, changes, now.UnixMilli(), purgeBefore); err != nil {
 		return model.ScanResult{}, err
+	}
+	// A file that came from another library: the top folder it left is
+	// built after this library's items, so that an item which did not
+	// follow it goes there. One that came from another root of this
+	// library is read with its item by the build that follows
+	// (library.BuildIn).
+	for _, l := range left {
+		if !l.SameLibrary {
+			if s.then[l.LibraryID] == nil {
+				s.then[l.LibraryID] = db.Scope{}
+			}
+			s.then[l.LibraryID].Add(l.RootID, db.Top(l.RelPath))
+		}
 	}
 	inScope := func(rel string) bool { return w.expected(rel) && !underFailed(rel, w.failed) }
 	if err := s.db.SyncTracks(ctx, root.ID, inScope, w.byVideo()); err != nil {
@@ -785,8 +846,11 @@ func underFailed(rel string, failed []failedDir) bool {
 }
 
 // matchMoves finds the new paths that are known files at a new place,
-// and lists what is missing.
-func (s *Scanner) matchMoves(rootPath string, known map[string]db.KnownFile, w walkResult) db.ScanChanges {
+// and lists what is missing. A new path is looked for among the root's
+// own files first, then among those of the library's other roots, then
+// among those of other libraries (elsewhere, in that order). It also
+// returns the files that came from another root, as they were there.
+func (s *Scanner) matchMoves(rootPath string, known map[string]db.KnownFile, w walkResult, elsewhere []db.FileElsewhere) (db.ScanChanges, []db.FileElsewhere) {
 	c := db.ScanChanges{Changed: w.changed, Back: w.back}
 
 	var unseen []db.KnownFile
@@ -808,11 +872,38 @@ func (s *Scanner) matchMoves(rootPath string, known map[string]db.KnownFile, w w
 	for size := range bySize {
 		sort.Slice(bySize[size], func(i, j int) bool { return bySize[size][i].ID < bySize[size][j].ID })
 	}
+	otherBySize := map[int64][]db.FileElsewhere{}
+	for _, k := range elsewhere {
+		otherBySize[k.Size] = append(otherBySize[k.Size], k)
+	}
+	// A file of another root that its root's last scan found is taken
+	// for moved only when it is not on disk now, and its root is: a
+	// root that is away holds every file it held.
+	there := map[string]bool{}
+	left := func(k db.FileElsewhere) bool {
+		if k.MissingSince != 0 {
+			return true
+		}
+		if !k.Available {
+			return false
+		}
+		ok, asked := there[k.RootPath]
+		if !asked {
+			ok = holdsSomething(k.RootPath)
+			there[k.RootPath] = ok
+		}
+		if !ok {
+			return false
+		}
+		_, err := os.Lstat(filepath.Join(k.RootPath, filepath.FromSlash(k.RelPath)))
+		return errors.Is(err, fs.ErrNotExist)
+	}
 
 	moved := map[int64]bool{}
+	var from []db.FileElsewhere
 	for _, f := range w.new {
-		candidates := bySize[f.Size]
-		if len(candidates) > 0 {
+		candidates, others := bySize[f.Size], otherBySize[f.Size]
+		if len(candidates) > 0 || len(others) > 0 {
 			fp, err := Fingerprint(filepath.Join(rootPath, filepath.FromSlash(f.RelPath)))
 			if err == nil {
 				for _, k := range candidates {
@@ -821,6 +912,17 @@ func (s *Scanner) matchMoves(rootPath string, known map[string]db.KnownFile, w w
 						f.ID = k.ID
 						c.Moved = append(c.Moved, f)
 						break
+					}
+				}
+				for _, k := range others {
+					if f.ID != 0 {
+						break
+					}
+					if !moved[k.ID] && k.Fingerprint == fp && left(k) {
+						moved[k.ID] = true
+						f.ID = k.ID
+						c.Moved = append(c.Moved, f)
+						from = append(from, k)
 					}
 				}
 			}
@@ -835,5 +937,126 @@ func (s *Scanner) matchMoves(rootPath string, known map[string]db.KnownFile, w w
 		}
 	}
 	sort.Slice(c.Missing, func(i, j int) bool { return c.Missing[i] < c.Missing[j] })
-	return c
+	return c, from
+}
+
+// holdsSomething reports whether a folder can be listed and is not
+// empty: a root that holds files and lists empty is away (scanRoot).
+func holdsSomething(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	names, _ := f.Readdirnames(1)
+	return len(names) > 0
+}
+
+// reunite gives each missing file the place of a copy of it that is
+// there, where that loses nothing (db.Reunite): a file that was copied
+// to another folder, of any root, and then deleted where it was, as a
+// move between two file systems does, is one file that moved. A scan
+// that ran in between found the copy as a new file. It runs once the
+// roots of a library are scanned, before its items are built, over the
+// missing files of every library: there are few, and none in a library
+// at rest.
+//
+// The top folders where a file was and where it is are built with the
+// library's items when they are its own. Those of another library are
+// built before them where the file is now, and after them where it was
+// (built).
+func (s *Scanner) reunite(ctx context.Context, lib model.Library) error {
+	orphans, err := s.db.Orphans(ctx)
+	if err != nil || len(orphans) == 0 {
+		return err
+	}
+	copies, err := s.db.CopiesOf(ctx, orphans)
+	if err != nil || len(copies) == 0 {
+		return err
+	}
+	bySize := map[int64][]*db.FileCopy{}
+	for i := range copies {
+		bySize[copies[i].Size] = append(bySize[copies[i].Size], &copies[i])
+	}
+	type onDisk struct {
+		ok            bool
+		size, mtimeNS int64
+	}
+	disk := map[int64]onDisk{}
+	taken := map[int64]bool{}
+	var pairs []db.Reunion
+	for _, o := range orphans {
+		for _, c := range bySize[o.Size] {
+			if taken[c.ID] {
+				continue
+			}
+			p := filepath.Join(c.RootPath, filepath.FromSlash(c.RelPath))
+			d, asked := disk[c.ID]
+			if !asked {
+				if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+					d = onDisk{true, info.Size(), info.ModTime().UnixNano()}
+				}
+				disk[c.ID] = d
+			}
+			if !d.ok || d.size != o.Size {
+				continue
+			}
+			// A file not probed yet has no fingerprint: it is read now.
+			if c.Fingerprint == "" {
+				if c.Fingerprint, err = Fingerprint(p); err != nil {
+					c.Fingerprint = "unreadable"
+				}
+			}
+			if c.Fingerprint != o.Fingerprint {
+				continue
+			}
+			taken[c.ID] = true
+			pairs = append(pairs, db.Reunion{Missing: o.ID, Copy: c.ID, Size: d.size, MtimeNS: d.mtimeNS})
+			break
+		}
+	}
+	now := s.now()
+	res, err := s.db.Reunite(ctx, pairs, now.Add(-settleFor).UnixMilli())
+	if err != nil {
+		return err
+	}
+	own := map[int64]bool{}
+	for _, r := range lib.Roots {
+		own[r.ID] = true
+	}
+	touch := func(other map[int64]db.Scope, library, root int64, rel string) {
+		if own[root] {
+			s.touched.Add(root, db.Top(rel))
+			return
+		}
+		if other[library] == nil {
+			other[library] = db.Scope{}
+		}
+		other[library].Add(root, db.Top(rel))
+	}
+	for _, m := range res.Made {
+		touch(s.then, m.FromLibrary, m.FromRoot, m.FromPath)
+		touch(s.first, m.ToLibrary, m.ToRoot, m.ToPath)
+	}
+	if len(res.Made) > 0 {
+		s.log.Info("scan: files found where their copies were, after the originals went", "files", len(res.Made))
+	}
+	// A title that waits for the rest of its files is looked at again
+	// once they have been missing long enough.
+	if len(res.Waiting) > 0 {
+		s.mu.Lock()
+		for _, o := range res.Waiting {
+			if s.later[o.RootID] == nil {
+				s.later[o.RootID] = map[string]int64{}
+			}
+			f := path.Dir(o.RelPath)
+			if f == "." {
+				f = ""
+			}
+			s.later[o.RootID][f] = max(s.later[o.RootID][f], o.MissingSince+settleFor.Milliseconds()+1000)
+		}
+		s.mu.Unlock()
+		s.poke()
+	}
+	return nil
 }

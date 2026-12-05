@@ -134,8 +134,32 @@ func (b *builder) number(s *DesiredSeries) (int, error) {
 	// gone, which this build takes back: its episodes are numbered as they
 	// were, and so are the items they were.
 	e := b.byKey[keyOf("series", s.RootID, s.Key)]
+	// The series that comes to this folder with its files, from another
+	// folder, another root or another library, there or gone (apply),
+	// brings its counts, and the manual match kept for the folder it had
+	// (moveOverride), unless this folder has one of its own.
+	var files []int64
+	comes := func(f *existing) {
+		if e = f; !manual {
+			o, manual = b.overrides[keyOfOverride(f.rootID, f.key)]
+		}
+	}
+	if e == nil || e.empty() {
+		for _, ep := range s.Episodes {
+			files = append(files, idsOf(ep.Files)...)
+		}
+		slices.Sort(files)
+		if f := b.successor("series", files, func(o *existing) bool { return !b.wanted[keyOf(o.typ, o.rootID, o.key)] }); f != nil {
+			comes(f)
+		}
+	}
 	if e == nil {
 		e = b.goneByKey[keyOf("series", s.RootID, s.Key)]
+	}
+	if e == nil {
+		if f := b.returning("series", files); f != nil {
+			comes(f)
+		}
 	}
 	if e != nil {
 		counts = parseCounts(e.counts)
