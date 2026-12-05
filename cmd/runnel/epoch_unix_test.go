@@ -96,6 +96,12 @@ func serveEnv(addr, data string) []string {
 	return append(os.Environ(), "RUNNEL_LISTEN="+addr, "RUNNEL_DATA="+data, "RUNNEL_LOG=info", "RUNNEL_UPDATE_CHECK=off", "RUNNEL_NIGHTLY_BACKUP=off")
 }
 
+// saidBesides is a server's output without the path of its data directory:
+// a word looked for in what the server said must not be found in the name
+// of a temporary folder, which the system's TMPDIR and the test's own name
+// are part of.
+func saidBesides(out, data string) string { return strings.ReplaceAll(out, data, "") }
+
 // TestAnUncleanStopStartsTheFeedAgain kills the binary that ships, and
 // takes away what a power cut can take: the commits that are only in the
 // write-ahead log, which SQLite does not sync as they are made. The
@@ -300,8 +306,9 @@ func TestASecondBinaryOnTheSameDataDirectory(t *testing.T) {
 		if !errors.As(err, &exit) || exit.ExitCode() != 1 {
 			t.Fatalf("a second server on %s: %v, want exit status 1\n%s", listen, err, out)
 		}
-		if !strings.Contains(string(out), "another runnel server is running on this data directory") || strings.Contains(string(out), "listen") ||
-			strings.Contains(string(out), "epoch") || strings.Count(strings.TrimSpace(string(out)), "\n") != 0 {
+		said := saidBesides(string(out), data)
+		if !strings.Contains(said, "another runnel server is running on this data directory") || strings.Contains(said, "listen") ||
+			strings.Contains(said, "epoch") || strings.Count(strings.TrimSpace(said), "\n") != 0 {
 			t.Fatalf("a second server on %s said:\n%s", listen, out)
 		}
 	}
@@ -409,7 +416,7 @@ func TestTwoBinariesStartedAtOnce(t *testing.T) {
 				}
 			}
 		}
-		if strings.Contains(refused.logs.String(), "epoch") {
+		if strings.Contains(saidBesides(refused.logs.String(), data), "epoch") {
 			t.Fatalf("round %d: the server that was refused made an epoch:\n%s", round, refused.logs.String())
 		}
 		tv.addr = listening.FindStringSubmatch(serving.logs.String())[1]
