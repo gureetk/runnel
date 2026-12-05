@@ -148,7 +148,7 @@ Everything on the card, and what a detail screen and the player need besides: th
     "backdrop": {"key": "9d0f1e3c5a7b5b1c0e9a3f6d4c7e8a2b", "w": [1280], "ar": 1.778, "color": "#0e1622"}
   },
   "state": {"position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000},
-  "prefs": {"audio_lang": "eng", "sub_lang": null, "sub_mode": "off"},
+  "prefs": {"audio_lang": "eng", "audio_title": null, "audio_channels": null, "sub_lang": null, "sub_title": null, "sub_forced": null, "sub_mode": "off"},
   "files": [
     {
       "id": 9901,
@@ -164,11 +164,11 @@ Everything on the card, and what a detail screen and the player need besides: th
       "video": {"idx": 0, "codec": "av1", "profile": "Main", "width": 1920, "height": 1080,
                 "bit_depth": 10, "pix_fmt": "yuv420p10le", "fps": 23.976, "hdr": null, "mp4_codecs": "av01.0.08M.10"},
       "audio": [
-        {"idx": 1, "codec": "opus", "channels": 2, "layout": "stereo", "lang": "jpn", "title": null, "default": true, "forced": false, "mp4_codecs": "opus"},
-        {"idx": 2, "codec": "opus", "channels": 2, "layout": "stereo", "lang": "eng", "title": null, "default": false, "forced": false, "mp4_codecs": "opus"}
+        {"idx": 1, "codec": "opus", "channels": 2, "layout": "stereo", "lang": "jpn", "title": null, "default": true, "forced": false, "comment": false, "original": true, "dub": false, "mp4_codecs": "opus"},
+        {"idx": 2, "codec": "opus", "channels": 2, "layout": "stereo", "lang": "eng", "title": null, "default": false, "forced": false, "comment": false, "original": false, "dub": true, "mp4_codecs": "opus"}
       ],
       "subtitles": [
-        {"idx": 3, "codec": "ass", "lang": "eng", "title": "Full", "default": true, "forced": false, "hearing_impaired": false, "external_id": null, "in_transcode": true}
+        {"idx": 3, "codec": "ass", "lang": "eng", "title": "Full", "default": true, "forced": false, "hearing_impaired": false, "comment": false, "original": false, "dub": false, "external_id": null, "in_transcode": true}
       ],
       "chapters": [
         {"start_ms": 0, "title": "Chapter 01"},
@@ -188,7 +188,7 @@ Everything on the card, and what a detail screen and the player need besides: th
 | Field | Notes |
 |---|---|
 | `original_title` | The title in its original language, where it differs from `title`; null otherwise, and until metadata has arrived. |
-| `prefs` | Films, episodes and series: the track choice to start with. For an episode or a series, the user's choice for the series if there is one, otherwise the user's defaults; for a film, the defaults. `sub_mode` is `off`, `forced`, `auto` or `on`. `auto` means subtitles are shown when the audio is not in `audio_lang`. |
+| `prefs` | Films, episodes and series: the track choice to start with. For an episode or a series, the user's choice for the series if there is one, otherwise the user's defaults; for a film, the defaults. `sub_mode` is `off`, `forced`, `auto` or `on`. `auto` means subtitles are shown when the audio is not in `audio_lang`. A choice also holds what the tracks that were chosen looked like, by which a client tells two tracks of one language apart: `audio_title`, `audio_channels`, `sub_title` and `sub_forced`, each null where the choice does not record it, as every choice made before this server kept them (7.8; `track_flags`, 3.1). |
 | `files` | Versions and parts. `part` 0 is a whole item. Parts 1..n play in order. The main version, whose `label` is null, comes first, then versions whose label is a number and a `p` or an `i`, such as `1080p`, the highest first, then the others by label. A version's parts follow each other. |
 | `numbering` | Series only: `seasons`, or `absolute` when its files carry one running count (`06-library-and-metadata.md`, section 5). |
 | `seasons` | Series only: its seasons in order, the specials last, each with its id, number, title and counts. |
@@ -200,6 +200,7 @@ Everything on the card, and what a detail screen and the player need besides: th
 | `files[].attachments` | Fonts and other files attached to the video. A client fetches them once, from `/files/{id}/attachments/{idx}`, and keeps them for as long as the file's `fingerprint` is the same (7.9). |
 | `files[].subtitles[].external_id`, `files[].audio[].external_id` | Set when the track is a file next to the video. It is fetched from `/files/{id}/external/{external_id}`. Such a track has `idx` null. It is not probed: its `codec` comes from its extension, and is null where that does not say, and an audio file's `channels` and `layout` are null (`06-library-and-metadata.md`, section 4.7). The file's own streams come first. |
 | `files[].subtitles[].in_transcode` | Whether a transcode's stream carries the track, with `subs=all` (7.3). False for a file beside the video, and for a codec that Matroska cannot hold, which the stream leaves out, such as TTML or teletext (`05-playback.md`, section 4.1). MP4's timed text is carried, as SubRip. The stream holds the tracks for which it is true in the order of their `idx`. |
+| `files[].audio[]`, `files[].subtitles[]`: `comment`, `original`, `dub` | The flags a track of the file carries, as the probe read them (`06-library-and-metadata.md`, section 3): a commentary, in the work's original language, dubbed. False is not flagged and says nothing of the opposite: MP4 has no flag for the original, and a file that sets none has none. A file beside the video has all three false. A client chooses a track with them and never picks a `comment` one by default (`10-clients.md`, section 3). They come with `track_flags` (3.1). |
 | `files[].sidecar` | Whether the audio-and-subtitles file exists yet (section 7.4). |
 | `prev`, `next` | Episodes only, in season and episode order, specials last. An episode without a number is in its place there: after the number its decimal follows, or after the season's numbered episodes, by title. `next.episode` is null for one. |
 | `match.state` | `unmatched`, `matched`, `manual`, `review`, or `ignored` for an item left unmatched on purpose (8.4). |
@@ -223,7 +224,7 @@ A series detail has `counts`, `seasons` and `credits` in place of `files`, `prev
     {"id": 378, "season": 1, "title": "Season 1", "counts": {"episodes": 12, "unplayed": 8}},
     {"id": 391, "season": 2, "title": "Season 2", "counts": {"episodes": 12, "unplayed": 12}}
   ],
-  "prefs": {"audio_lang": "eng", "sub_lang": null, "sub_mode": "off"},
+  "prefs": {"audio_lang": "eng", "audio_title": null, "audio_channels": null, "sub_lang": null, "sub_title": null, "sub_forced": null, "sub_mode": "off"},
   "resume": {"id": 4812, "season": 1, "episode": 5, "position_ms": 512000},
   "credits": {
     "cast": [{"person_id": 811, "name": "Ilse Varga", "role": "Edda", "episodes": 12}],
@@ -318,8 +319,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 22,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots"],
+    "revision": 23,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -358,6 +359,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `token_scope`: a token's `scope`, `full` or `playback`: in the answer of every sign-in and in every list of devices, as `scope` in `POST /auth/pair/approve`, where a pairing gives `playback` unless more is asked, and with the code `playback_only` (3.2, 3.3, 9; D62).
   - `sign_out_others`: `sign_out_others` in `PUT /auth/me/password`, which signs the person's other devices out with the change (3.5).
   - `move_roots`: `move_roots` in `PATCH /admin/libraries/{id}`, a folder of a library at another path, with nothing deleted (8.2).
+  - `track_flags`: a track choice that keeps the audio track's title and channels and the subtitle track's title and forced flag, `audio_title`, `audio_channels`, `sub_title` and `sub_forced` in the body of `PUT /series/{id}/prefs` and `PUT /auth/me/prefs`, and in every `prefs` the server sends (7.8, 2.2, 5); and `comment`, `original` and `dub` on `files[].audio[]` and `files[].subtitles[]` (2.2). A client that sends the four checks for the name first: a server without it ignores them, and keeps a language.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
@@ -607,7 +609,7 @@ Parameters: `since` (a sequence number, 0 for everything), `epoch` (the epoch th
   "reset": false,
   "items": [{"id": 4813, "type": "episode", "library_id": 2, "title": "Low Tide", "overview": "The ferry does not come.", "series_id": 377, "series_title": "Harbor Lantern", "season": 1, "episode": 6, "runtime_ms": 1440000, "available": true, "added_at": 1795100000000, "seq": 1257}],
   "state": [{"item_id": 4812, "position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000, "seq": 1259}],
-  "prefs": [{"series_id": 377, "audio_lang": "eng", "sub_lang": null, "sub_mode": "off", "seq": 1250}],
+  "prefs": [{"series_id": 377, "audio_lang": "jpn", "audio_title": "FLAC 2.0", "audio_channels": 2, "sub_lang": "eng", "sub_title": "Signs & Songs", "sub_forced": false, "sub_mode": "on", "seq": 1250}],
   "list": [{"item_id": 5031, "listed_at": 1795150000000, "seq": 1244}],
   "deleted": [4790, 4791],
   "libraries": [{"id": 2, "name": "Anime", "kind": "shows", "new_on_home": true, "roots": [{"id": 2, "available": true}, {"id": 3, "available": false}], "seq": 1252}],
@@ -638,7 +640,7 @@ Rules on the server side:
 - The page is read in one read transaction and written as it is read.
 - `items` are cards without the parts that belong to a user: no `state`, no `listed_at`, and `counts` without `unplayed`. Those arrive in `state` and `list`, for the signed-in user only. A client counts unplayed episodes from its own copy, by the rule of `counts` (2.1).
 - A new episode also returns its season and series, because their counts changed.
-- A `list` row with `listed_at` null was taken off the list. A `prefs` row with `sub_mode` null was reset (7.8).
+- A `list` row with `listed_at` null was taken off the list. A `prefs` row with `sub_mode` null was reset (7.8), and its other choices are null.
 - Collections arrive in `items` like any item. One leaves through `deleted` when its library no longer holds two of its films.
 - **An id in `deleted` is an item that is no longer in the library**: its files are gone, or they are read as something else now. A client removes the item, and with it what it holds of the user's on it: its rows of `state`, `list` and `prefs`. The server keeps such an item for 30 days before it deletes it (D59; `06-library-and-metadata.md`, section 5), and while it is kept nothing of it is in the feed: not the item, and no `state`, `list` or `prefs` row that names it, from `since=0` or from later.
 - **An id that was in `deleted` can come back.** When a scan finds the item again in those 30 days, it is in `items` again with the id it had, and every `state`, `list` and `prefs` row of the user's that names it comes with it, each at a new `seq`: a client that removed them receives them again. Its delete marker goes when it returns, so a client that had not yet read the page with the delete never sees it leave, and receives the item as changed. A client applies pages in order, and takes an id in `items` as there, whatever an earlier page said.
@@ -853,19 +855,29 @@ All four return `204`. With `?return=previous` they return `200` and what they r
 `PUT /series/{id}/prefs`, sent when the user picks an audio or subtitle track during an episode. `204`, and `404` for an id that is not a series:
 
 ```json
-{"audio_lang": "eng", "sub_lang": null, "sub_mode": "off"}
+{"audio_lang": "jpn", "audio_title": "FLAC 2.0", "audio_channels": 2, "sub_lang": "eng", "sub_title": "Signs & Songs", "sub_forced": false, "sub_mode": "on"}
 ```
 
-`sub_mode` is required. A language is the `lang` of a track as the detail gives it, or null: at most 16 letters, digits and hyphens.
+`sub_mode` is required. A language is the `lang` of a track as the detail gives it, or null: at most 16 letters, digits and hyphens. The other four are what the chosen track looked like, read from the track in the detail, and each may be left out or null:
 
-The next episode of that series then arrives with these in `prefs`, so it starts on the right tracks and no switch is needed. `PUT /auth/me/prefs` with the same body sets the user's defaults, which also apply to films. `204`.
+| Field | Is | Limit |
+|---|---|---|
+| `audio_title`, `sub_title` | The track's `title`. | 1 to 200 bytes of text. Anything longer, or empty, is `400`: a client sends null for a track without a title. |
+| `audio_channels` | The audio track's `channels`. | A whole number from 1 to 255. Null for a file beside the video, which has none known. |
+| `sub_forced` | The subtitle track's `forced`. | `true`, `false` or null. |
 
-- `DELETE /series/{id}/prefs` forgets a series' choice, so the series follows the user's defaults again. `204`. In `/changes` it is a `prefs` row with `sub_mode` null.
+Two tracks of one language are told apart by these, and by nothing the server decides: a dual-audio release has two English subtitle tracks, "Full" and "Signs & Songs", and often an audio track in stereo beside one in 5.1. The server stores what it is sent, and does not check it against any file. How a client picks the next episode's tracks from it is in `10-clients.md`, section 3.
+
+The call replaces the whole choice. What it leaves out is null afterwards, so a client that sends a language alone, as a settings page does when the language is changed, forgets the title and the channels that belonged to the language before. A choice made before `track_flags` (3.1) has the four null, and is a choice of languages. A server without the name ignores the four and keeps the languages: a client that sends them checks `api.features` first.
+
+The next episode of that series then arrives with these in `prefs`, so it starts on the right tracks and no switch is needed. `PUT /auth/me/prefs` with the same body sets the user's defaults, which also apply to films. `204`. Both are a person's own settings, so a `playback` token makes them as a `full` one does (3.2).
+
+- `DELETE /series/{id}/prefs` forgets a series' choice, so the series follows the user's defaults again. `204`. In `/changes` it is a `prefs` row with `sub_mode` null and every other choice null.
 - The defaults are not in `/changes`. A client reads them with `GET /auth/me/prefs` when it starts, and a detail's `prefs` already applies them. Changing them takes a sequence value, so the `ETag`s of details move (section 1).
 - `GET /auth/me/prefs` returns the defaults and every series with a choice of its own, by title, for a settings page:
 
 ```json
-{"defaults": {"audio_lang": "eng", "sub_lang": "eng", "sub_mode": "auto"}, "series": [{"series_id": 377, "title": "Harbor Lantern", "audio_lang": "jpn", "sub_lang": "eng", "sub_mode": "on"}]}
+{"defaults": {"audio_lang": "eng", "audio_title": null, "audio_channels": null, "sub_lang": "eng", "sub_title": null, "sub_forced": null, "sub_mode": "auto"}, "series": [{"series_id": 377, "title": "Harbor Lantern", "audio_lang": "jpn", "audio_title": "FLAC 2.0", "audio_channels": 2, "sub_lang": "eng", "sub_title": "Signs & Songs", "sub_forced": false, "sub_mode": "on"}]}
 ```
 
 ### 7.9 Playing in a browser, and a file's fonts and subtitle tracks
@@ -1319,7 +1331,7 @@ From D65. The server copies its whole database file into `backup/` in its data d
 
 **Playing an episode the TV cannot decode.** The episode's page opens: the app has no fonts kept for file 9901 with its `fingerprint`, so it fetches `/files/9901/attachments/4?fp=…` and keeps it. Focus rests: `prepare` with `mode: transcode` returns a ticket. Play is pressed: the player opens `/files/9901/transcode.mkv?v=hevc&depth=10&start_ms=512000&fonts=0&ticket=…`, with its header, or with `&t=…` and a media token, and with the kept fonts given to it. Had the fonts not arrived, the request would say `fonts=1`, without the ticket, and the fonts would come in the stream. If `sidecar.ready` was true, the request says `audio=none&subs=none&fonts=0` and the player adds `/files/9901/sidecar.mkv` as its audio and subtitle source.
 
-**Switching audio during a transcode.** With the sidecar: the player selects another track. Nothing is asked of the server. Without it: the player stops, and opens the transcode URL again with `start_ms` at the current position, `seek=exact`, and the new track chosen when the stream loads. Either way it then sends `PUT /series/377/prefs`.
+**Switching audio during a transcode.** With the sidecar: the player selects another track. Nothing is asked of the server. Without it: the player stops, and opens the transcode URL again with `start_ms` at the current position, `seek=exact`, and the new track chosen when the stream loads. Either way it then sends `PUT /series/377/prefs`, with the title and the channels of the track it switched to.
 
 **Seeking during a transcode.** Inside what the player has buffered: the player seeks by itself. Outside it: a new transcode request with the new `start_ms`.
 

@@ -173,10 +173,16 @@ export interface ImportReport {
 }
 
 // Prefs are a choice of tracks: the person's defaults, or one series' own
-// (section 7.8).
+// (section 7.8). The title, the channels and the forced flag are what the
+// chosen tracks looked like (`track_flags`): a server without the name
+// sends none of them, and a choice made of languages has them null.
 export interface Prefs {
   audio_lang: string | null
+  audio_title?: string | null
+  audio_channels?: number | null
   sub_lang: string | null
+  sub_title?: string | null
+  sub_forced?: boolean | null
   sub_mode: 'off' | 'forced' | 'auto' | 'on'
 }
 export interface SeriesPrefs extends Prefs {
@@ -405,6 +411,11 @@ export interface Stream {
   title: string | null
   default: boolean
   forced: boolean
+  // The flags a file's own track carries (`track_flags`); false is not
+  // flagged. A server without the name sends none.
+  comment?: boolean
+  original?: boolean
+  dub?: boolean
   external_id?: string | null
 }
 

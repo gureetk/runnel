@@ -114,6 +114,11 @@ func TestOlderTokensStayFull(t *testing.T) {
 		for _, q := range []string{
 			`ALTER TABLE tokens DROP COLUMN scope`,
 			`ALTER TABLE pairings DROP COLUMN approved_scope`,
+			// And what a track choice keeps besides a language, which a later migration adds again.
+			`ALTER TABLE series_prefs DROP COLUMN audio_title`, `ALTER TABLE series_prefs DROP COLUMN audio_channels`,
+			`ALTER TABLE series_prefs DROP COLUMN sub_title`, `ALTER TABLE series_prefs DROP COLUMN sub_forced`,
+			`ALTER TABLE users DROP COLUMN audio_title`, `ALTER TABLE users DROP COLUMN audio_channels`,
+			`ALTER TABLE users DROP COLUMN sub_title`, `ALTER TABLE users DROP COLUMN sub_forced`,
 			`INSERT INTO tokens (id, hash, user_id, device_id, created_at) VALUES (7, CAST('made before' AS BLOB), 1, 'phone', 2)`,
 			`INSERT INTO pairings (code, secret_hash, device_id, created_at, expires_at) VALUES ('AAAAAA', CAST('secret a' AS BLOB), 'tv a', 2, 1000)`,
 			`INSERT INTO pairings (code, secret_hash, device_id, created_at, expires_at, approved_user_id)

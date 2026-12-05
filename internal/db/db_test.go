@@ -133,6 +133,7 @@ var frozen = map[string]string{
 	"0010_gone.sql":          "8f03c1995b03dc2248283f75de7199b5bf18706e4159356e3030293dd35c48d8",
 	"0011_probe_facts.sql":   "14818bcaba1fe4c6aa5d266bdd60fb1c8fb57a0f6f4ca2e62fb3b86079192655",
 	"0012_token_scope.sql":   "365e0b6ee6a9c270ca409b93db0b08ea21b36a54e00fe8c5088ca7e776038aa8",
+	"0013_track_flags.sql":   "3f4412c389ba85aaf3c9561d747e1d472b19580dc7abb6448c586d9f70006f5f",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {
@@ -159,7 +160,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 12 || SchemaVersion() != 12 {
+	if err != nil || v != 13 || SchemaVersion() != 13 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -179,7 +180,7 @@ func TestSchema(t *testing.T) {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "12", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "13", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)
@@ -558,7 +559,11 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 			"streams DROP COLUMN is_dub", "streams DROP COLUMN rotation", "streams DROP COLUMN field_order", "streams DROP COLUMN transfer",
 			"streams DROP COLUMN dv_profile", "streams DROP COLUMN dv_compat", "streams DROP COLUMN hdr10plus",
 			// And a token's scope, with the one a pairing's approver gave.
-			"tokens DROP COLUMN scope", "pairings DROP COLUMN approved_scope"} {
+			"tokens DROP COLUMN scope", "pairings DROP COLUMN approved_scope",
+			// And what a track choice keeps besides a language.
+			"series_prefs DROP COLUMN audio_title", "series_prefs DROP COLUMN audio_channels", "series_prefs DROP COLUMN sub_title",
+			"series_prefs DROP COLUMN sub_forced", "users DROP COLUMN audio_title", "users DROP COLUMN audio_channels",
+			"users DROP COLUMN sub_title", "users DROP COLUMN sub_forced"} {
 			if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE `+c); err != nil {
 				return err
 			}
