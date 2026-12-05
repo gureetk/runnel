@@ -31,10 +31,13 @@ func RetryDelay(n int) time.Duration { return time.Minute << max(0, n-1) }
 type Kind struct {
 	Name  string
 	Limit int
-	// Network is work that waits on a provider over the network, and
-	// little on the CPU or the disks, such as fetching metadata. It goes
-	// on while a playback starts. Every other kind takes nothing new while
-	// the playback gate is held (docs/02-architecture.md, section 5).
+	// Network is work that asks a provider over the network and writes
+	// its answer into the database, such as fetching metadata: it starts
+	// no child and reads nothing from a library's disks. It goes on while
+	// a playback starts. Every other kind takes nothing new while the
+	// playback gate is held (docs/02-architecture.md, section 5). Marking
+	// another kind needs a decision with its own measurement
+	// (docs/08-decisions.md, D72).
 	Network bool
 	// Run does one task. An error is a failed run, retried as Retries
 	// says; a *Pause is not.
