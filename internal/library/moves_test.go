@@ -641,9 +641,10 @@ func (e *env) seasons(user int64) (series int64, episodes map[string]int64) {
 // with it 30 days later.
 func TestASeriesMovedSeasonBySeasonKeepsEveryEpisode(t *testing.T) {
 	e := newEnv(t, "shows")
-	_, more := e.folder()
+	second, more := e.folder()
 	user := e.user()
-	_, episodes := e.seasons(user)
+	series, episodes := e.seasons(user)
+	e.list(user, series, 7)
 
 	for s := 1; s <= 2; s++ {
 		season := fmt.Sprintf("Season %02d", s)
@@ -670,16 +671,141 @@ func TestASeriesMovedSeasonBySeasonKeepsEveryEpisode(t *testing.T) {
 			t.Errorf("%s lost its played mark", name)
 		}
 	}
+	wentToo := false
 	for _, g := range e.gone() {
 		if g.Type == "episode" && marks[g.ID] {
 			t.Errorf("a watched episode is gone: %+v", g)
 		}
+		wentToo = wentToo || g.ID == series
 	}
 	before := e.seq()
 	e.scan()
 	if e.seq() != before {
 		t.Errorf("a second scan took the sequence from %d to %d", before, e.seq())
 	}
+
+	// What does not follow, as section 5 of the library document says
+	// under that name: a series moved in parts is a new series. The
+	// episodes are in the one that the first copies made, and the one
+	// they were in went when its last file left, with what hangs on the
+	// series itself, here its place on My list. It is kept for 30 days.
+	// When that is built otherwise, this half is turned round.
+	after := byTitle(e.items(), "series", "Tidewater")
+	if after == nil || after.RootID != second {
+		t.Fatalf("the series: %+v, want one in folder %d", after, second)
+	}
+	if after.ID == series || !wentToo || e.listed(user, after.ID) != 0 {
+		t.Errorf("the series is %d, was %d (gone: %v), and is on My list since %d: the document says a series moved in parts is a new one, and the old one goes with its place on My list",
+			after.ID, series, wentToo, e.listed(user, after.ID))
+	}
+	if at := e.listed(user, series); at != 7 {
+		t.Errorf("the series that went is on My list since %d, want 7: it is kept with what hangs on it", at)
+	}
+}
+
+// TestAFilmOfTwoFilesMovedOneAtATime states the same limit for a film
+// of several files (docs/06-library-and-metadata.md, section 5, "What
+// does not follow"): moved whole, it is the same film, and moved one
+// file at a time, with a scan in between, the first file makes a new
+// film at the new folder, the second joins it, and the film that people
+// watched goes when its last file has left, kept for 30 days.
+func TestAFilmOfTwoFilesMovedOneAtATime(t *testing.T) {
+	files := []string{"Paper Relay (2001).mkv", "Paper Relay (2001) - Extended.mkv"}
+	for _, whole := range []bool{true, false} {
+		name := "one file at a time"
+		if whole {
+			name = "whole"
+		}
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, "movies")
+			second, more := e.folder()
+			keep(t, e.root)
+			for _, f := range files {
+				e.put("Paper Relay (2001)/" + f)
+			}
+			e.scan()
+			e.probed()
+			user := e.user()
+			played := e.playAll(user)
+			film := byTitle(e.items(), "movie", "Paper Relay")
+			if film == nil || len(film.FileIDs) != 2 || len(played) != 1 {
+				t.Fatalf("the film as it was made: %+v, played %v", film, played)
+			}
+			if whole {
+				rename(t, filepath.Join(e.root, "Paper Relay (2001)"), filepath.Join(more, "Paper Relay (2001)"))
+				e.scan()
+			} else {
+				for _, f := range files {
+					rename(t, filepath.Join(e.root, "Paper Relay (2001)", f), filepath.Join(more, "Paper Relay (2001)", f))
+					e.scan()
+				}
+			}
+			got := byTitle(e.items(), "movie", "Paper Relay")
+			if got == nil || got.RootID != second || len(got.FileIDs) != 2 || len(e.items()) != 1 {
+				t.Fatalf("the film: %+v of %d items, want one film of two files in folder %d", got, len(e.items()), second)
+			}
+			if whole {
+				if got.ID != film.ID || !maps.Equal(e.marks(user), played) || len(e.gone()) != 0 {
+					t.Errorf("moved whole: film %d, played %v, %d gone; want film %d, played %v and nothing gone",
+						got.ID, e.marks(user), len(e.gone()), film.ID, played)
+				}
+				return
+			}
+			g := e.gone()
+			if got.ID == film.ID || len(e.marks(user)) != 0 || len(g) != 1 || g[0].ID != film.ID {
+				t.Errorf("moved one file at a time: film %d, played %v, gone %+v: the document says it is a new film, and the watched one, %d, goes",
+					got.ID, e.marks(user), g, film.ID)
+			}
+		})
+	}
+}
+
+// TestAnItemWithoutFilesGivesWay: an item that has a title's key and
+// plays no file gives way to the item that played the title's files and
+// follows them. Mostly it was made of copies. It can also be an item
+// whose files' rows went after 30 days missing, when another film's file
+// was put into its folder meanwhile: the film whose file is there takes
+// the folder, with what hangs on it, and the one without files goes,
+// kept for 30 days with what hangs on it. Before, the item that had the
+// folder took the file, and the film that played it went.
+func TestAnItemWithoutFilesGivesWay(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "movies")
+	e.put("Amber Atlas (1969)/Amber Atlas (1969).mkv")
+	e.put("Salt Road (2005)/Salt Road (2005).mkv")
+	e.scan()
+	e.fingerprint()
+	user := e.user()
+	played := e.playAll(user)
+	old, there := byTitle(e.items(), "movie", "Amber Atlas"), byTitle(e.items(), "movie", "Salt Road")
+	e.list(user, old.ID, 4)
+	e.list(user, there.ID, 7)
+
+	// The first film's file is deleted, and its row goes 30 days later.
+	// By then the second film's file is in the first one's folder.
+	e.remove("Amber Atlas (1969)/Amber Atlas (1969).mkv")
+	e.scan()
+	if err := e.db.ApplyScan(ctx, e.lib.Roots[0].ID, db.ScanChanges{}, 1, 1<<62); err != nil {
+		t.Fatal(err)
+	}
+	e.move("Salt Road (2005)/Salt Road (2005).mkv", "Amber Atlas (1969)/Amber Atlas (1969).mkv")
+	e.scan()
+
+	items := e.items()
+	if len(items) != 1 || items[0].ID != there.ID || items[0].PathKey != "Amber Atlas (1969)" {
+		t.Fatalf("the library holds %+v, want the film whose file is there, %d, in the folder its file is in", items, there.ID)
+	}
+	if g := e.gone(); len(g) != 1 || g[0].ID != old.ID {
+		t.Fatalf("gone: %+v, want the film without files, %d", g, old.ID)
+	}
+	if got := e.marks(user); len(got) != 1 || !got[there.ID] || !played[there.ID] {
+		t.Errorf("played %v, want the film whose file is there", got)
+	}
+	if e.listed(user, there.ID) != 7 || e.listed(user, old.ID) != 4 {
+		t.Errorf("on My list since %d and %d, want 7 for the film that is there and 4 kept with the one that went",
+			e.listed(user, there.ID), e.listed(user, old.ID))
+	}
+	e.unchanged("after the film without files gave way")
 }
 
 // TestAFileThatMovedTakesTheNearestCopy: a film is kept in two libraries,
@@ -749,4 +875,132 @@ func TestAFileThatMovedTakesTheNearestCopy(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestAFolderEmptiedIntoAnother: a folder of a library whose every file
+// was moved into another folder lists empty, and a folder that held
+// files and lists empty is one that is away, as a disk that is not
+// mounted is: nothing is taken from it. The files are new files where
+// they are now, and make new titles without history, beside the watched
+// ones, which stay as files of the folder that is away. Removing that
+// folder then removes them at once, with what hangs on them
+// (docs/06-library-and-metadata.md, section 2.1, "What this does not
+// reach"). The way out is in the same section: with anything put into
+// the emptied folder it is a folder that is there, its files are
+// missing, and they take the places of their copies, so the watched
+// titles follow them. The folder can be removed after that.
+func TestAFolderEmptiedIntoAnother(t *testing.T) {
+	emptied := func(t *testing.T) (e *env, w watched, first, second int64) {
+		t.Helper()
+		e = newEnv(t, "shows")
+		first = e.lib.Roots[0].ID
+		second, more := e.folder()
+		w = e.watch("Tidewater")
+		rename(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
+		if err := os.Remove(filepath.Join(e.root, "notes.txt")); err != nil {
+			t.Fatal(err)
+		}
+		e.scan()
+		series := 0
+		for _, it := range e.items() {
+			if it.Type == "series" {
+				series++
+			}
+		}
+		if got := byTitle(e.items(), "series", "Tidewater"); series != 2 || !maps.Equal(e.marks(w.user), w.played) {
+			t.Fatalf("with the first folder emptied: %d series, the first found %+v, played %v; want the watched one where it was, and a new one", series, got, e.marks(w.user))
+		}
+		return e, w, first, second
+	}
+	remove := func(e *env, root int64) {
+		e.t.Helper()
+		lib, err := e.db.ChangeLibrary(context.Background(), e.lib.ID, db.LibraryChange{RemoveRoots: []int64{root}}, 5)
+		if err != nil {
+			e.t.Fatal(err)
+		}
+		e.lib = lib
+		e.scan()
+	}
+
+	t.Run("removed as it is", func(t *testing.T) {
+		e, w, first, _ := emptied(t)
+		remove(e, first)
+		if got := e.marks(w.user); len(got) != 0 {
+			t.Errorf("played %v: the watched series followed its files after all, and section 2.1 of the library document says it does not", got)
+		}
+		if at := e.listed(w.user, w.series); at != 0 {
+			t.Errorf("the watched series is on My list since %d: it was kept after all", at)
+		}
+	})
+
+	t.Run("something put into it first", func(t *testing.T) {
+		e, w, first, second := emptied(t)
+		keep(t, e.root)
+		e.scan()
+		// What goes is the series that the files made as new files.
+		for _, g := range e.gone() {
+			if _, was := w.played[g.ID]; was || g.ID == w.series {
+				t.Fatalf("an item of the watched series is gone: %+v", g)
+			}
+		}
+		if n, err := e.db.SweepGone(context.Background(), 1<<62); err != nil || n != 5 {
+			t.Fatalf("the sweep removed %d (%v), want the 5 items the moved files had made", n, err)
+		}
+		e.same(w, second, "with something put into the emptied folder")
+		remove(e, first)
+		e.same(w, second, "with the emptied folder removed after that")
+	})
+}
+
+// TestAFilmMovedToAnotherFolderIsNotOfItsCategory: a film that follows
+// its file to another folder of the library has left its category, as
+// one moved to another category has (TestATitleThatLeavesItsCategoryIsNotOfIt).
+// With four films and a stray video held, moving one film to the
+// library's second folder leaves two that would go and none that would
+// stay: the build is still held, and nothing goes. Before, the film that
+// moved was counted with those that stay, the two were no more than half
+// of four, and they went with nothing held.
+func TestAFilmMovedToAnotherFolderIsNotOfItsCategory(t *testing.T) {
+	e := newEnv(t, "movies")
+	second, more := e.folder()
+	keep(t, e.root)
+	ids := e.films("films", 4)
+	e.probed()
+	user := e.user()
+	played := e.playAll(user)
+	same := func(when string) {
+		t.Helper()
+		if got := titled(e.items(), "movie"); !maps.Equal(got, ids) {
+			t.Errorf("%s: the films are %v, want %v", when, got, ids)
+		}
+		if got := e.marks(user); !maps.Equal(got, played) {
+			t.Errorf("%s: played %v, want %v", when, got, played)
+		}
+		if g := e.gone(); len(g) != 0 {
+			t.Errorf("%s: gone: %+v, want none", when, g)
+		}
+	}
+
+	e.put("films/Stray.mkv")
+	e.scan()
+	if e.built != (db.BuildResult{Held: 3}) {
+		t.Fatalf("four films and a stray video: %+v, want three held and nothing written", e.built)
+	}
+	rename(t, filepath.Join(e.root, "films", "Film 02 (1982)"), filepath.Join(more, "Film 02 (1982)"))
+	e.scan()
+	if h := e.held(); e.built != (db.BuildResult{Held: 2}) || h == nil || h.Removes() != 2 {
+		t.Fatalf("with a film moved to the second folder: %+v, held %+v; want two held and nothing written", e.built, h)
+	}
+	same("held")
+
+	e.remove("films/Stray.mkv")
+	e.scan()
+	if e.built.Held != 0 || e.held() != nil {
+		t.Fatalf("after the stray video went: %+v, held %+v", e.built, e.held())
+	}
+	same("put right")
+	if f := byTitle(e.items(), "movie", "Film 02"); f == nil || f.RootID != second {
+		t.Errorf("the film that moved: %+v, want it in folder %d", f, second)
+	}
+	e.unchanged("put right")
 }
