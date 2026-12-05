@@ -99,7 +99,9 @@ var addedColumns = map[string]any{"episode_order": nil, "airing": nil, "season_c
 	"new_on_home": int64(1), "gone_since": nil, "stray": nil, "held": nil, "start_ms": nil, "is_comment": int64(0), "is_original": int64(0),
 	"is_dub": int64(0), "rotation": nil, "field_order": nil, "transfer": nil, "dv_profile": nil, "dv_compat": nil, "hdr10plus": int64(0),
 	// A token that was there before 0012 is full, as it was (D62).
-	"scope": "full", "approved_scope": nil}
+	"scope": "full", "approved_scope": nil,
+	// A track choice that was there before 0014 is a choice of languages.
+	"audio_title": nil, "audio_channels": nil, "sub_title": nil, "sub_forced": nil}
 
 // dump reads every row of the kept tables, as text, in order.
 func dump(t *testing.T, db *sql.DB, skipMeta ...string) map[string][]string {

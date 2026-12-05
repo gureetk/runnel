@@ -571,6 +571,20 @@ UPDATE tokens SET scope = 'full';                                     -- a token
 ALTER TABLE pairings ADD COLUMN approved_scope TEXT;                   -- the scope the approver gave, 'full' or 'playback'; NULL until approved, and read as 'playback'
 ```
 
+Migration `0014_track_flags.sql`, for what a track choice keeps besides a language (`04-api.md`, section 7.8; section 4 below): a series' choice and a person's defaults gain the audio track's title and channels and the subtitle track's title and forced flag, by which a client tells two tracks of one language apart (`10-clients.md`, section 3). The server keeps them as a client sends them, and does not look at the file's tracks to do so. A row that is there keeps NULL in all four, and reads as a choice of languages, which it was. The columns have no constraint: the limits are the API's, and a later one is no rebuild. They are added in place, so the migration rebuilds nothing:
+
+```sql
+ALTER TABLE series_prefs ADD COLUMN audio_title    TEXT;     -- the audio track's title; NULL when not recorded
+ALTER TABLE series_prefs ADD COLUMN audio_channels INTEGER;  -- its channel count, 1 or more; NULL when not recorded
+ALTER TABLE series_prefs ADD COLUMN sub_title      TEXT;     -- the subtitle track's title; NULL when not recorded
+ALTER TABLE series_prefs ADD COLUMN sub_forced     INTEGER;  -- 1 or 0 for the subtitle track's forced flag; NULL when not recorded
+
+ALTER TABLE users ADD COLUMN audio_title    TEXT;
+ALTER TABLE users ADD COLUMN audio_channels INTEGER;
+ALTER TABLE users ADD COLUMN sub_title      TEXT;
+ALTER TABLE users ADD COLUMN sub_forced     INTEGER;
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -699,7 +713,8 @@ ALTER TABLE pairings ADD COLUMN approved_scope TEXT;                   -- the sc
 
 - One row per user and item, for films, series and home videos only (`04-api.md`, section 4.7).
 - Taking an item off the list keeps the row, sets `listed_at` to NULL and stamps a new `updated_seq`, so that `/changes` can say it went. Such a row is deleted once its `updated_seq` is at or below `meta.tombstone_floor`.
-- Resetting a series' track choice works the same way: the `series_prefs` row stays, with its three choices NULL.
+- Resetting a series' track choice works the same way: the `series_prefs` row stays, with every choice NULL: `sub_mode`, the two languages, and the four that migration 0014 added. A row is a reset when its `sub_mode` is NULL, and a write that resets clears them all, so a title never outlives the choice it belonged to.
+- **A track choice is kept as it was sent** (`04-api.md`, section 7.8). The two languages, the audio track's title and channels, the subtitle track's title and its forced flag are what the person's pick looked like, at the time of the pick. The server does not check them against any file: the next episode's tracks are not the same tracks, and which of them the choice names is the client's to say (`10-clients.md`, section 3). `sub_forced` is NULL for a choice that did not record it, 1 and 0 for one that did. A write that changes none of the seven writes nothing and takes no sequence value, as it did for three.
 
 **The change feed's epoch** (D60, D73)
 
