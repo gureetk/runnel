@@ -10,15 +10,13 @@ import "net/http"
 // is not there, which is not_found (docs/04-api.md, section 9; D61). A call
 // that no document describes answers as any unknown address does.
 //
-// The two subtitle calls of section 7.9 end in .ass, which a pattern cannot
-// say: the first is taken by its directory, and the second by
-// handleExternal, where the route for a track's own file is.
+// A subtitle file beside the video as ASS, /external/{external_id}.ass of
+// section 7.9, ends in .ass, which a pattern cannot say: handleExternal,
+// where the route for a track's own file is, answers it.
 var unbuilt = []string{
-	"GET " + Prefix + "/files/{id}/video.mp4",         // stage 7: playing in a browser
-	"GET " + Prefix + "/files/{id}/audio.mp4",         // stage 7
-	"GET " + Prefix + "/files/{id}/subs/{idx}",        // stage 7: /subs/{idx}.ass
-	"GET " + Prefix + "/files/{id}/attachments/{idx}", // stage 7
-	"GET " + Prefix + "/files/{id}/sidecar.mkv",       // stage 10: the sidecar
+	"GET " + Prefix + "/files/{id}/video.mp4",   // stage 7: playing in a browser
+	"GET " + Prefix + "/files/{id}/audio.mp4",   // stage 7
+	"GET " + Prefix + "/files/{id}/sidecar.mkv", // stage 10: the sidecar
 }
 
 // noRoute answers a call that is not built yet. It is behind the token, as

@@ -359,6 +359,10 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	if !ok {
 		return
 	}
+	// A warm-up never carries the file's fonts, whatever the request says:
+	// a warmed start is for a client that has them (D67). So its ticket is
+	// claimed by a request with fonts=0, and one with fonts=1 starts fresh.
+	t.Fonts = false
 	token := callerOf(r.Context()).tokenID
 	now := s.now().UnixMilli()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -395,14 +399,15 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	}
 
 	// The start ends early when the warm-up is put aside, or its request
-	// goes. What comes before the first video packet, and 4 MiB of video.
+	// goes. It holds the header and media up to play.WarmBuffer, whatever
+	// the file's attachments.
 	start, stop := context.WithCancel(r.Context())
 	defer stop()
 	defer context.AfterFunc(ctx, stop)()
 	var warm *play.Warm
 	err := ctx.Err()
 	if err == nil {
-		warm, err = s.transcodes.Warm(start, src, t, int(src.Attachments)+play.WarmExtra)
+		warm, err = s.transcodes.Warm(start, src, t, play.WarmBuffer)
 	}
 	s.warm.mu.Lock()
 	mine := s.warm.by[token] == wu

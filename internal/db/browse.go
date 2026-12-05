@@ -390,7 +390,8 @@ type FileDetail struct {
 	DurationMS       int64
 	BitRate          int64
 	AttachmentsBytes int64
-	StartMS          int64 // the container's start time; 0 when 0 or not known
+	StartMS          int64  // the container's start time; 0 when 0 or not known
+	Fingerprint      string // the scan's, "" when it could not be read
 	Streams          []model.Stream
 	Chapters         []model.Chapter
 	Tracks           []ExternalTrack // files beside it
@@ -439,7 +440,7 @@ func (d *DB) FileDetailOf(ctx context.Context, fileID int64) (FileDetail, error)
 
 // fileColumns reads a FileDetail, from files f, roots r and item_files l.
 const fileColumns = `f.id, l.label, COALESCE(l.part, 0), f.missing_since IS NULL AND r.available = 1, f.container, f.size,
-  f.duration_ms, f.bit_rate, f.attachments_bytes, COALESCE(f.start_ms, 0)`
+  f.duration_ms, f.bit_rate, f.attachments_bytes, COALESCE(f.start_ms, 0), COALESCE(f.fingerprint, '')`
 
 // fileDetails runs a query of fileColumns and reads each file's streams
 // and chapters.
@@ -453,7 +454,7 @@ func (d *DB) fileDetails(ctx context.Context, query string, args ...any) ([]File
 		var f FileDetail
 		var label, container sql.NullString
 		var duration, bitRate sql.NullInt64
-		if err := rows.Scan(&f.ID, &label, &f.Part, &f.Available, &container, &f.Size, &duration, &bitRate, &f.AttachmentsBytes, &f.StartMS); err != nil {
+		if err := rows.Scan(&f.ID, &label, &f.Part, &f.Available, &container, &f.Size, &duration, &bitRate, &f.AttachmentsBytes, &f.StartMS, &f.Fingerprint); err != nil {
 			rows.Close()
 			return nil, err
 		}

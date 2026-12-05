@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 )
@@ -16,8 +17,18 @@ const (
 	// writeEvery is how often a playing session's position is written
 	// (docs/04-api.md, section 7.6).
 	writeEvery = 10_000 // ms
+	// seekSlack is how far a playing report's position may be from where
+	// steady playing since the session's last report puts it before the
+	// report is taken for a seek, which is written at once (D64).
+	seekSlack = 3_000 // ms
+	// silentAfter is how long a session goes without a report before the
+	// server closes it as if it had stopped (D64), and closeEvery how
+	// often it looks for one.
+	silentAfter = 5 * 60_000 // ms
+	closeEvery  = 30 * time.Second
 	// sessionIdle is how long a session is remembered after its last
-	// report.
+	// report: after its stop or its close too, so that a late report of
+	// it is known for one.
 	sessionIdle = 30 * 60_000 // ms
 	// maxMarked is how many ids one request marks, and maxRestored how many
 	// states one Undo writes (docs/04-api.md, section 7.7).
@@ -87,8 +98,11 @@ func (p personal) state(id int64) *stateBody {
 	return stateJSON(db.State{ItemID: id})
 }
 
-// sessions remembers, for each playback that reports progress, when its
-// position was last written and whether its start was logged.
+// sessions remembers each playback that reports progress
+// (docs/04-api.md, section 7.6): what its last report said, when its
+// position was last written, the highest seq it took, and whether it
+// ended. One that ended is remembered too, for sessionIdle, so that a
+// report that arrives after its stop is known for a late one (D64).
 type sessions struct {
 	mu        sync.Mutex
 	by        map[sessionKey]*session
@@ -100,13 +114,28 @@ type sessionKey struct {
 	id   string
 }
 
+// How a session ended.
+const (
+	stoppedByClient = "stopped" // its report said stopped
+	closedSilent    = "closed"  // the server closed it after silentAfter without a report
+)
+
 type session struct {
-	written int64 // when its position was last written; 0 never
-	seen    int64 // its last report
-	since   int64 // its first report
-	logged  bool  // its start is in play_log
-	// What its last report said, for GET /admin/sessions.
-	last sessionReport
+	// turn is held while a report of the session, or its close, is
+	// applied: one at a time, each judged by what the one before it left.
+	turn sync.Mutex
+
+	// The rest is guarded by sessions.mu.
+	holders int    // reports and closes that hold it now: it is not forgotten while one does
+	taken   bool   // it took a report; until then it is not listed, and it goes if its first is refused
+	written int64  // when its position was last written; 0 never
+	seen    int64  // when it took its last report
+	since   int64  // when it took its first report
+	newest  int64  // the highest seq it took; 0 none
+	ended   string // "" while it plays, or how it ended
+	logID   int64  // its row of the start-time log; 0 none
+	counted bool   // a stop or a close of it counted a play
+	last    sessionReport
 }
 
 // sessionReport is what a progress report says about its playback.
@@ -115,19 +144,18 @@ type sessionReport struct {
 	itemID, fileID int64
 	positionMS     int64
 	state, mode    string
+	seq            int64  // its place in its session; 0 when the client sent none
 	playingMS      *int64 // Play pressed to the first frame, from the report that had timings
 }
 
-// report decides what to do with one report of a session at now: whether
-// to write its position, and whether to log its start, which happens once
-// for the first report that carries timings or stats.
-func (ss *sessions) report(key sessionKey, rep sessionReport, timed bool, now int64) (write, log bool) {
-	playing := rep.state == "playing"
+// hold finds a session, or makes one that is not listed until it takes a
+// report, and keeps it from being forgotten until release.
+func (ss *sessions) hold(key sessionKey, now int64) *session {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	if now-ss.lastSweep > 60_000 {
 		for k, v := range ss.by {
-			if now-v.seen > sessionIdle {
+			if v.holders == 0 && now-v.seen > sessionIdle {
 				delete(ss.by, k)
 			}
 		}
@@ -135,45 +163,219 @@ func (ss *sessions) report(key sessionKey, rep sessionReport, timed bool, now in
 	}
 	se := ss.by[key]
 	if se == nil {
-		se = &session{since: now}
+		se = &session{}
 		ss.by[key] = se
 	}
+	se.holders++
+	return se
+}
+
+// release lets go of a session that hold returned. One that took no
+// report is forgotten: its first report was refused, and its ids are not
+// recorded.
+func (ss *sessions) release(key sessionKey, se *session) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	se.holders--
+	if se.holders == 0 && !se.taken && ss.by[key] == se {
+		delete(ss.by, key)
+	}
+}
+
+// verdict is what to do with one report of a session.
+type verdict struct {
+	take    bool  // it is newer than what the session holds; false: it changes nothing
+	write   bool  // its position is written now
+	log     bool  // it makes the session's row of the start-time log
+	restat  int64 // the row of the start-time log whose stats it replaces; 0 none
+	counted bool  // the session counted a play already
+}
+
+// judge decides what to do at now with a report of a session whose turn
+// the caller holds (docs/04-api.md, section 7.6; D64). timed is a report
+// that carries timings or stats, and stats one that carries stats.
+func (ss *sessions) judge(se *session, rep sessionReport, timed, stats bool, now int64) verdict {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if se.taken {
+		switch {
+		case rep.seq != 0 && rep.seq <= se.newest:
+			// Older than one it took, as a report that crossed the stop on
+			// its way, or the same one again.
+			return verdict{}
+		case rep.seq == 0 && se.ended == stoppedByClient:
+			// Without a seq a late report cannot be told from a new one, and
+			// a playback that stopped sends no new one.
+			return verdict{}
+		}
+	}
+	// A report of steady playing is written once every writeEvery. Any
+	// other is written at once: the first, a pause, a stop, a seek, one
+	// that names another item or file, whose ids are checked so, and one
+	// that opens a session that was closed.
+	steady := rep.state == "playing" && se.taken && se.ended == "" &&
+		rep.itemID == se.last.itemID && rep.fileID == se.last.fileID && !se.seek(rep, now)
+	v := verdict{take: true, write: !steady || now-se.written >= writeEvery, counted: se.counted}
+	v.log = timed && se.logID == 0
+	if rep.state == "stopped" && stats && se.logID != 0 {
+		v.restat = se.logID
+	}
+	return v
+}
+
+// seek reports whether a playing report's position is away from where
+// steady playing since the session's last report puts it: a seek.
+func (se *session) seek(rep sessionReport, now int64) bool {
+	want := se.last.positionMS
+	if se.last.state == "playing" {
+		want += now - se.seen
+	}
+	return rep.positionMS > want+seekSlack || rep.positionMS < want-seekSlack
+}
+
+// took records a report that was applied at now. A stop ends the session.
+func (ss *sessions) took(se *session, rep sessionReport, v verdict, saved db.Saved, now int64) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if !se.taken {
+		se.taken, se.since = true, now
+	}
 	se.seen = now
+	if v.write {
+		se.written = now
+	}
+	se.newest = max(se.newest, rep.seq)
 	if rep.playingMS == nil {
 		rep.playingMS = se.last.playingMS
 	}
 	se.last = rep
-	write = !playing || se.written == 0 || now-se.written >= writeEvery
-	if write {
-		se.written = now
+	se.counted = se.counted || saved.Counted
+	se.ended = ""
+	if rep.state == "stopped" {
+		se.ended = stoppedByClient
 	}
-	log = timed && !se.logged
-	if log {
-		se.logged = true
-	}
-	return write, log
 }
 
-// snapshot copies the sessions that report progress, as of now.
-func (ss *sessions) snapshot() map[sessionKey]session {
+// logged records a session's row of the start-time log.
+func (ss *sessions) logged(se *session, id int64) {
+	ss.mu.Lock()
+	se.logID = id
+	ss.mu.Unlock()
+}
+
+// liveSession is a session that plays, as GET /admin/sessions lists it.
+type liveSession struct {
+	key         sessionKey
+	since, seen int64
+	last        sessionReport
+}
+
+// live copies the sessions that report progress and have not ended.
+func (ss *sessions) live() []liveSession {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	out := make(map[sessionKey]session, len(ss.by))
+	var out []liveSession
 	for k, v := range ss.by {
-		out[k] = *v
+		if v.taken && v.ended == "" {
+			out = append(out, liveSession{key: k, since: v.since, seen: v.seen, last: v.last})
+		}
 	}
 	return out
 }
 
-// end forgets a session that has stopped.
-func (ss *sessions) end(key sessionKey) {
+type heldSession struct {
+	key sessionKey
+	se  *session
+}
+
+// silent holds the sessions that play and have taken no report for
+// silentAfter at now. The caller releases each.
+func (ss *sessions) silent(now int64) []heldSession {
 	ss.mu.Lock()
-	delete(ss.by, key)
+	defer ss.mu.Unlock()
+	var out []heldSession
+	for k, v := range ss.by {
+		if v.taken && v.ended == "" && now-v.seen >= silentAfter {
+			v.holders++
+			out = append(out, heldSession{k, v})
+		}
+	}
+	return out
+}
+
+// toClose is what the close of a silent session applies: its last
+// report, when that came, and whether it counted a play. False when it
+// took a report meanwhile, or ended. The caller holds its turn.
+func (ss *sessions) toClose(se *session, now int64) (last sessionReport, at int64, counted, ok bool) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if !se.taken || se.ended != "" || now-se.seen < silentAfter {
+		return sessionReport{}, 0, false, false
+	}
+	return se.last, se.seen, se.counted, true
+}
+
+// closed records the close of a silent session.
+func (ss *sessions) closed(se *session, saved db.Saved) {
+	ss.mu.Lock()
+	se.ended = closedSilent
+	se.counted = se.counted || saved.Counted
 	ss.mu.Unlock()
+}
+
+// CloseSilent closes, every closeEvery until ctx ends, the sessions that
+// have taken no report for five minutes, each as if it had stopped at its
+// last report (D64): an app that the system killed, or a device that lost
+// its power or its network, sends no stop.
+func (s *Server) CloseSilent(ctx context.Context) {
+	tick := time.NewTicker(closeEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			s.closeSilent(ctx)
+		}
+	}
+}
+
+// closeSilent closes the sessions that are silent now.
+func (s *Server) closeSilent(ctx context.Context) {
+	now := s.now().UnixMilli()
+	for _, h := range s.sessions.silent(now) {
+		s.closeSession(ctx, h.key, h.se, now)
+		s.sessions.release(h.key, h.se)
+	}
+}
+
+// closeSession judges a silent session as a stop at its last report. A
+// report that came meanwhile keeps it open. When the write fails it stays
+// open, and the next look tries again.
+func (s *Server) closeSession(ctx context.Context, key sessionKey, se *session, now int64) {
+	se.turn.Lock()
+	defer se.turn.Unlock()
+	last, at, counted, ok := s.sessions.toClose(se, now)
+	if !ok {
+		return
+	}
+	saved, err := s.db.SaveProgress(ctx, key.user, db.Progress{ItemID: last.itemID, FileID: last.fileID,
+		PositionMS: last.positionMS, Stopped: true, Counted: counted, At: at})
+	switch {
+	case errors.Is(err, db.ErrNotFound), errors.Is(err, db.ErrNoState), errors.Is(err, db.ErrWrongFile):
+		// Its item or its file went since: there is nothing to judge.
+	case err != nil:
+		if ctx.Err() == nil && !errors.Is(err, db.ErrClosed) {
+			s.log.Warn("could not close a playback that sent no report", "err", err)
+		}
+		return
+	}
+	s.sessions.closed(se, saved)
 }
 
 type progressBody struct {
 	Session    string `json:"session"`
+	Seq        *int64 `json:"seq"`
 	ItemID     *int64 `json:"item_id"`
 	FileID     *int64 `json:"file_id"`
 	PositionMS *int64 `json:"position_ms"`
@@ -214,6 +416,9 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 	case b.Session == "" || len(b.Session) > 64:
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "session is 1 to 64 characters")
 		return
+	case b.Seq != nil && *b.Seq < 1:
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "seq is a whole number from 1")
+		return
 	case b.ItemID == nil || b.FileID == nil || b.PositionMS == nil:
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "item_id, file_id and position_ms are needed")
 		return
@@ -232,19 +437,31 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r.Context())
-	now := s.now().UnixMilli()
 	key := sessionKey{user: c.user.ID, id: b.Session}
 	rep := sessionReport{tokenID: c.tokenID, itemID: *b.ItemID, fileID: *b.FileID, positionMS: *b.PositionMS, state: b.State, mode: b.Mode}
+	if b.Seq != nil {
+		rep.seq = *b.Seq
+	}
 	if b.Timings != nil {
 		rep.playingMS = b.Timings.Playing
 	}
-	write, logStart := s.sessions.report(key, rep, b.Timings != nil || b.Stats != nil, now)
-	if b.State == "stopped" {
-		defer s.sessions.end(key)
+	// The session's reports are applied one at a time, and its ids are
+	// checked before it is recorded.
+	se := s.sessions.hold(key, s.now().UnixMilli())
+	defer s.sessions.release(key, se)
+	se.turn.Lock()
+	defer se.turn.Unlock()
+	now := s.now().UnixMilli()
+	v := s.sessions.judge(se, rep, b.Timings != nil || b.Stats != nil, b.Stats != nil, now)
+	if !v.take {
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
-	if write {
-		_, err := s.db.SaveProgress(r.Context(), c.user.ID, db.Progress{ItemID: *b.ItemID, FileID: *b.FileID,
-			PositionMS: *b.PositionMS, Stopped: b.State == "stopped", At: now})
+	var saved db.Saved
+	if v.write {
+		var err error
+		saved, err = s.db.SaveProgress(r.Context(), c.user.ID, db.Progress{ItemID: *b.ItemID, FileID: *b.FileID,
+			PositionMS: *b.PositionMS, Stopped: b.State == "stopped", Counted: v.counted, At: now})
 		switch {
 		case errors.Is(err, db.ErrNotFound):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
@@ -260,7 +477,8 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if logStart {
+	s.sessions.took(se, rep, v, saved, now)
+	if v.log {
 		start := db.PlayStart{At: now, UserID: c.user.ID, TokenID: c.tokenID, ItemID: *b.ItemID, FileID: *b.FileID, Mode: b.Mode}
 		if t := b.Timings; t != nil {
 			start.LoadedMS, start.PlayingMS = t.Loaded, t.Playing
@@ -281,7 +499,21 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			start.Encoder = t.encoder
 			start.Warmed = start.Warmed || t.warmed
 		}
-		if err := s.db.LogPlay(r.Context(), start); err != nil {
+		id, err := s.db.LogPlay(r.Context(), start)
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		s.sessions.logged(se, id)
+	}
+	// The stop's figures replace the start's: a count of dropped frames
+	// taken as playback starts is near zero (D64).
+	if v.restat != 0 {
+		st := db.PlayStats{Hardware: b.Stats.Hardware, DroppedFrames: b.Stats.DroppedFrames}
+		if b.Stats.Decoder != nil {
+			st.Decoder = *b.Stats.Decoder
+		}
+		if err := s.db.SetPlayStats(r.Context(), v.restat, st); err != nil {
 			s.internal(w, r, err)
 			return
 		}

@@ -316,6 +316,14 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		MaxRSS: int64(cfg.FFmpegMaxRSSMB) << 20, Log: log}, encoders)
 	// A check on request waits for no transcode: it would take the GPU.
 	encoders.Busy = func() bool { return transcoder.Running() > 0 }
+	// A file's fonts and text subtitle tracks, copied out of it once when
+	// a client first asks, beside the sidecars and in the same cap
+	// (docs/02-architecture.md, section 7; D67). It waits at the gate.
+	extracts, err := play.NewExtracts(play.ExtractsConfig{FFmpeg: ffmpeg, Dir: filepath.Join(cfg.DataDir, "subs"),
+		Cap: int64(cfg.SidecarCacheMB) << 20, Gate: gate, Fingerprint: scan.Fingerprint, Log: log})
+	if err != nil {
+		return err
+	}
 
 	// The web interface, as this binary carries it (docs/02-architecture.md,
 	// section 12).
@@ -362,6 +370,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Encoders:       encoders,
 		Slots:          cfg.TranscodeSlots,
 		Transcodes:     transcoder,
+		Extracts:       extracts,
 		Metadata:       metadata,
 		TMDBKey:        cfg.TMDBKey,
 		Fetches:        fetcher,
@@ -373,6 +382,13 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Updates:        updates,
 		Install:        cfg.Install,
 	})
+	// A playback that sends no report for five minutes is closed as if it
+	// had stopped (D64).
+	closing := make(chan struct{})
+	go func() {
+		defer close(closing)
+		server.CloseSilent(background)
+	}()
 	srv := &http.Server{
 		Handler: server.Handler(),
 		// A transcode that ends before the file's end resets its
@@ -405,6 +421,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// their connections are reset.
 	transcoder.Close()
 	server.EndStreams()
+	extracts.Close()
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), shutdownHTTP)
 	defer cancel()
 	if err := srv.Shutdown(shutdownCtx); err != nil {
@@ -420,6 +437,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	<-scanning
 	<-queueing
 	<-watching
+	<-closing
 	log.Debug("background work stopped", "ms", time.Since(start).Milliseconds())
 	if err := database.Close(); err != nil {
 		return err
