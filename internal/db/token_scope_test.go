@@ -87,7 +87,7 @@ func TestTokenScope(t *testing.T) {
 	// A token that is signed out is not found by its id either, and no id
 	// is found that was never given.
 	full1, _ := d.UserByToken(ctx, []byte("token on full"))
-	if err := d.SignOut(ctx, u.ID, full1.TokenID); err != nil {
+	if err := d.SignOut(ctx, u.ID, full1.TokenID, model.ScopeFull); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []int64{full1.TokenID, 0, -1, 9999} {
@@ -338,5 +338,55 @@ func TestSetPasswordWithdrawsApprovals(t *testing.T) {
 	}
 	if approved, err := claim("EEEEEE"); err != nil || !approved {
 		t.Errorf("a pairing approved after the change: %v (%v)", approved, err)
+	}
+}
+
+// TestAPlaybackTokenSignsOutNoFullOne: a token signs out a token of its
+// person that holds no more than it does (D62).
+func TestAPlaybackTokenSignsOutNoFullOne(t *testing.T) {
+	d, u := peopleFixture(t)
+	ctx := context.Background()
+	ada, noor := u[0], u[1]
+	id := func(device string, scope model.Scope) int64 {
+		t.Helper()
+		if err := d.ReplaceToken(ctx, ada.ID, model.Device{ID: device}, []byte("ada on "+device), scope, 3); err != nil {
+			t.Fatal(err)
+		}
+		tu, err := d.UserByToken(ctx, []byte("ada on "+device))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tu.TokenID
+	}
+	laptop, desk := id("laptop", model.ScopeFull), id("desk", model.ScopeFull)
+	tv, bedroom := id("tv", model.ScopePlayback), id("bedroom", model.ScopePlayback)
+	signedIn := func(tokenID int64) bool {
+		_, _, err := d.UserByTokenID(ctx, tokenID)
+		return err == nil
+	}
+
+	for _, by := range []model.Scope{model.ScopePlayback, "", "owner"} {
+		if err := d.SignOut(ctx, ada.ID, laptop, by); !errors.Is(err, ErrNeedsFull) || !signedIn(laptop) {
+			t.Fatalf("a token of scope %q signs a full one out: %v, signed in %v", by, err, signedIn(laptop))
+		}
+	}
+	if err := d.SignOut(ctx, ada.ID, bedroom, model.ScopePlayback); err != nil || signedIn(bedroom) {
+		t.Errorf("a playback token signs another out: %v", err)
+	}
+	if err := d.SignOut(ctx, ada.ID, tv, model.ScopeFull); err != nil || signedIn(tv) {
+		t.Errorf("a full token signs a playback one out: %v", err)
+	}
+	if err := d.SignOut(ctx, ada.ID, desk, model.ScopeFull); err != nil || signedIn(desk) {
+		t.Errorf("a full token signs another full one out: %v", err)
+	}
+	// Someone else's token is not found, whatever it holds and whoever
+	// asks: the answer does not say that it is there.
+	for _, by := range []model.Scope{model.ScopePlayback, model.ScopeFull} {
+		if err := d.SignOut(ctx, noor.ID, laptop, by); !errors.Is(err, ErrNotFound) || !signedIn(laptop) {
+			t.Errorf("noor, with a %s token, signs ada's laptop out: %v", by, err)
+		}
+	}
+	if err := d.SignOut(ctx, ada.ID, 9999, model.ScopePlayback); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a token that is not there: %v", err)
 	}
 }

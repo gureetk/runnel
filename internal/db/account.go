@@ -65,20 +65,31 @@ func (d *DB) DeviceOf(ctx context.Context, tokenID int64) (Device, error) {
 	return dev, nil
 }
 
-// SignOut deletes one of a user's tokens. ErrNotFound: the user has no
-// such token.
-func (d *DB) SignOut(ctx context.Context, userID, tokenID int64) error {
+// ErrNeedsFull is returned when a playback token asks for what only a full
+// one may do to a full one (D62).
+var ErrNeedsFull = errors.New("db: a playback token ends no full one")
+
+// SignOut deletes one of a user's tokens, for a caller whose own token has
+// the scope by. A playback token signs out itself and the user's other
+// playback tokens, and no full one: ErrNeedsFull (docs/04-api.md, section
+// 3.2; D62). ErrNotFound: the user has no such token.
+func (d *DB) SignOut(ctx context.Context, userID, tokenID int64, by model.Scope) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		res, err := tx.tx.ExecContext(ctx, `DELETE FROM tokens WHERE id = ? AND user_id = ?`, tokenID, userID)
+		var scope string
+		err := tx.tx.QueryRowContext(ctx, `SELECT scope FROM tokens WHERE id = ? AND user_id = ?`, tokenID, userID).Scan(&scope)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotFound
+		if by != model.ScopeFull && model.ScopeOf(scope) == model.ScopeFull {
+			return ErrNeedsFull
 		}
-		return nil
+		_, err = tx.tx.ExecContext(ctx, `DELETE FROM tokens WHERE id = ? AND user_id = ?`, tokenID, userID)
+		return err
 	})
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNeedsFull) {
 		return fmt.Errorf("db: sign out: %w", err)
 	}
 	return err

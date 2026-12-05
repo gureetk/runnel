@@ -73,7 +73,7 @@ These come from how the server is built. A design that fights them cannot be mad
 14. **A token stays out of addresses, and a paired device browses and plays.** An address is written down where a header is not, as in a proxy's log, so the server takes a device's token in the header only, and a token has a scope (D62; `04-api.md`, sections 1, 3.2 and 3.5). So the app:
    - gives its player the token as a header where the player takes one, and puts nothing in the address. Which of the apps' players take a header is found out when each app is built: untested;
    - where a player cannot send a header, asks for a media token (`POST /auth/media-token`) and puts that in the address as `t`. It keeps it in memory only, and asks for another before its twelve hours end, or when a media call answers `401`, and opens the address again;
-   - reads its own token's `scope` at sign-in. A paired device holds a `playback` token: it offers nothing of administration, and takes `403` with the code `playback_only` as "sign in with a password to do this", not as an error of the server;
+   - reads its own token's `scope` at sign-in. A paired device holds a `playback` token: it offers nothing of administration, and takes `403` with the code `playback_only` as "sign in with a password to do this", not as an error of the server. In its list of the person's devices it offers to sign out itself and the other `playback` devices, and not a `full` one;
    - when it approves another device's code, asks for a `full` token only where the person turned that on, and offers the choice only from a `full` token of its own.
 
 ## 4. What the server gives a client

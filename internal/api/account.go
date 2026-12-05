@@ -55,7 +55,8 @@ func (s *Server) handleMe(w http.ResponseWriter, r *http.Request) {
 // with.
 func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r.Context())
-	if err := s.db.SignOut(r.Context(), c.user.ID, c.tokenID); err != nil && !errors.Is(err, db.ErrNotFound) {
+	// A token signs itself out, whatever its scope.
+	if err := s.db.SignOut(r.Context(), c.user.ID, c.tokenID, model.ScopeFull); err != nil && !errors.Is(err, db.ErrNotFound) {
 		s.internal(w, r, err)
 		return
 	}
@@ -151,18 +152,23 @@ func (s *Server) handleMyDevices(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleSignOutDevice is DELETE /auth/me/devices/{id}: signs one of the
-// user's devices out.
+// user's devices out. A playback token signs out itself and the person's
+// other playback devices, and no full one: a token ends no sign-in that
+// holds more than it does (docs/04-api.md, sections 3.2 and 3.5; D62).
 func (s *Server) handleSignOutDevice(w http.ResponseWriter, r *http.Request) {
+	c := callerOf(r.Context())
 	id, perr := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	err := db.ErrNotFound
 	if perr == nil {
-		err = s.db.SignOut(r.Context(), callerOf(r.Context()).user.ID, id)
+		err = s.db.SignOut(r.Context(), c.user.ID, id, c.scope)
 	}
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such device of yours")
+	case errors.Is(err, db.ErrNeedsFull):
+		s.playbackOnly(w, r, "this device is signed in to browse and to watch: signing out a device that may do more needs a sign-in with a password, or a change of password that signs the others out")
 	default:
 		s.internal(w, r, err)
 	}

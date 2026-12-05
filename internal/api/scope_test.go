@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -734,5 +735,101 @@ func TestAPasswordChangeWithdrawsApprovals(t *testing.T) {
 				t.Errorf("a device approved after the change: %d %+v", code, s)
 			}
 		})
+	}
+}
+
+// TestAPlaybackTokenSignsOutNoFullDevice: from the list of a person's
+// devices, a playback token signs out itself and the person's other
+// playback devices, and no full one. A token ends no sign-in that holds
+// more than it does: that takes a full token, or the password (D62;
+// docs/04-api.md, sections 3.2 and 3.5).
+func TestAPlaybackTokenSignsOutNoFullDevice(t *testing.T) {
+	ts := newTestServer(t)
+	ada := ts.addUser(t, "ada", "correct horse", true)
+	noor := ts.person(t, "noor", false)
+	laptop := ts.token(t, ada, "laptop", model.ScopeFull)
+	desk := ts.token(t, ada, "desk", model.ScopeFull)
+	tv := ts.token(t, ada, "tv", model.ScopePlayback)
+	bedroom := ts.token(t, ada, "bedroom", model.ScopePlayback)
+	kitchen := ts.token(t, ada, "kitchen", model.ScopePlayback)
+	noorPhone := ts.token(t, noor, "noor's phone", model.ScopeFull)
+	noorTV := ts.token(t, noor, "noor's tv", model.ScopePlayback)
+
+	id := func(token string) string {
+		t.Helper()
+		var m struct {
+			Device myDeviceBody `json:"device"`
+		}
+		if rec := ts.call(t, "GET", "/api/v1/auth/me", token, "", nil, &m); rec.Code != 200 {
+			t.Fatalf("GET /auth/me: %d", rec.Code)
+		}
+		return strconv.FormatInt(m.Device.ID, 10)
+	}
+	ids := map[string]string{}
+	for name, token := range map[string]string{"laptop": laptop, "desk": desk, "tv": tv, "bedroom": bedroom, "kitchen": kitchen,
+		"noor's phone": noorPhone, "noor's tv": noorTV} {
+		ids[name] = id(token)
+	}
+	signOut := func(by, device string) *httptest.ResponseRecorder {
+		return ts.call(t, "DELETE", "/api/v1/auth/me/devices/"+ids[device], by, "", nil, nil)
+	}
+	signedIn := func(token string) bool {
+		return ts.call(t, "GET", "/api/v1/auth/me", token, "", nil, nil).Code == 200
+	}
+
+	// The living-room TV signs out neither of ada's full devices, and
+	// they stay signed in. An admin's playback token and anyone else's
+	// are held to the same.
+	for _, device := range []string{"laptop", "desk"} {
+		if rec := signOut(tv, device); refusal(rec) != "playback_only" {
+			t.Errorf("the TV signs the %s out: %d %s, want 403 playback_only", device, rec.Code, strings.TrimSpace(rec.Body.String()))
+		}
+	}
+	if rec := signOut(noorTV, "noor's phone"); refusal(rec) != "playback_only" {
+		t.Errorf("noor's TV signs her phone out: %d %s, want 403 playback_only", rec.Code, strings.TrimSpace(rec.Body.String()))
+	}
+	if !signedIn(laptop) || !signedIn(desk) || !signedIn(noorPhone) {
+		t.Fatal("a full device was signed out by a playback token")
+	}
+	// Someone else's device is not found, whatever it holds: the answer
+	// does not say that it is there.
+	for _, device := range []string{"noor's phone", "noor's tv"} {
+		if rec := signOut(tv, device); rec.Code != 404 {
+			t.Errorf("ada's TV signs %s out: %d, want 404", device, rec.Code)
+		}
+	}
+	if rec := ts.call(t, "DELETE", "/api/v1/auth/me/devices/9999", tv, "", nil, nil); rec.Code != 404 {
+		t.Errorf("a device that is not there: %d, want 404", rec.Code)
+	}
+
+	// It signs out another playback device of its person, and itself: by
+	// its id, and by POST /auth/logout.
+	if rec := signOut(tv, "bedroom"); rec.Code != 204 || signedIn(bedroom) {
+		t.Errorf("the TV signs the bedroom TV out: %d, still signed in %v", rec.Code, signedIn(bedroom))
+	}
+	if rec := signOut(kitchen, "kitchen"); rec.Code != 204 || signedIn(kitchen) {
+		t.Errorf("the kitchen's device signs itself out: %d", rec.Code)
+	}
+	if rec := ts.call(t, "POST", "/api/v1/auth/logout", noorTV, "", nil, nil); rec.Code != 204 || signedIn(noorTV) {
+		t.Errorf("noor's TV signs itself out: %d", rec.Code)
+	}
+
+	// A full token signs out either kind.
+	if rec := signOut(laptop, "desk"); rec.Code != 204 || signedIn(desk) {
+		t.Errorf("the laptop signs the desk out: %d", rec.Code)
+	}
+	// With the password, a playback token signs the full ones out too:
+	// the password is what a full token is given for.
+	if rec := ts.call(t, "PUT", "/api/v1/auth/me/password", tv, "",
+		map[string]any{"current": "correct horse", "new": "a second horse", "sign_out_others": true}, nil); rec.Code != 204 {
+		t.Fatalf("the TV changes the password: %d %s", rec.Code, rec.Body.String())
+	}
+	if signedIn(laptop) || !signedIn(tv) {
+		t.Errorf("after the TV's change of password: the laptop signed in %v, the TV %v", signedIn(laptop), signedIn(tv))
+	}
+	// And a full token signs a playback one out.
+	fresh := ts.token(t, ada, "phone", model.ScopeFull)
+	if rec := signOut(fresh, "tv"); rec.Code != 204 || signedIn(tv) {
+		t.Errorf("a full token signs the TV out: %d", rec.Code)
 	}
 }
