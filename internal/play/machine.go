@@ -10,31 +10,12 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 // What the machine has to spare, read from /proc, for the transcodes let
 // in by measure (D76): the time the processors this server may run on
 // were idle, the time each ffmpeg child used, and the memory available.
 // Where /proc is not there, nothing is read, and nothing is refused for it.
-
-// cpus are the processors this process may run on, which its children
-// inherit: those of its affinity, as taskset or a container's cpuset sets
-// it. nil for all of them. A container's quota of CPU time is not seen.
-func cpus() map[int]bool {
-	var set unix.CPUSet
-	if err := unix.SchedGetaffinity(0, &set); err != nil {
-		return nil
-	}
-	in := map[int]bool{}
-	for i := 0; i < len(set)*64; i++ {
-		if set.IsSet(i) {
-			in[i] = true
-		}
-	}
-	return in
-}
 
 // idleTicks is the time the processors in set were idle, waits for the
 // disk included, in clock ticks, from /proc/stat: all of them when set is
