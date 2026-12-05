@@ -57,7 +57,7 @@ export interface Stats {
 export interface Waiting {
   code: string
   device: { name: string; client: string }
-  expires_in: number
+  expires_in_ms: number
 }
 
 // AdminUser is a person as an admin's list gives them (section 8.6).
@@ -94,7 +94,7 @@ export interface Pairing {
   code: string
   device: { name: string; client: string }
   created_at: number
-  expires_in: number
+  expires_in_ms: number
 }
 
 // ReviewItem is a film or series to match, or an episode without a
@@ -403,6 +403,8 @@ export interface Card {
   genres?: string[]
   series_id?: number
   series_title?: string
+  // season_id is an episode's season, whose episodes are GET /items?parent=.
+  season_id?: number
   season?: number
   episode?: number | null
   episode_order?: number
@@ -495,6 +497,12 @@ export interface Previous {
   file_id: number | null
 }
 
+// Marked is what a mark with ?return=previous answers (section 7.7).
+export interface Marked {
+  previous: Previous[]
+  seq: number
+}
+
 export interface HomeRows {
   continue: Card[]
   next_up: Card[]
@@ -524,8 +532,8 @@ export interface ItemsQuery {
   library?: number
   type?: string
   genre?: string
-  played?: 0 | 1
-  list?: 1
+  played?: boolean
+  list?: boolean
   collection?: number
   person?: number
   folder?: string
@@ -534,7 +542,7 @@ export interface ItemsQuery {
   limit?: number
   offset?: number
   cursor?: string
-  [k: string]: string | number | undefined
+  [k: string]: string | number | boolean | undefined
 }
 
 // Hooks lets the rest of the page learn of what every call finds: whether
@@ -666,12 +674,12 @@ export const api = {
       { token, query: { q, year: year || undefined } },
     ),
   match: (token: string, id: number, m: MatchChoice) => call<object>('PUT', `/admin/items/${id}/match`, { token, body: m }),
-  previewMatch: (token: string, id: number, m: MatchChoice) => call<MatchPreview>('PUT', `/admin/items/${id}/match?dry_run=1`, { token, body: m }),
+  previewMatch: (token: string, id: number, m: MatchChoice) => call<MatchPreview>('PUT', `/admin/items/${id}/match?dry_run=true`, { token, body: m }),
   forgetMatch: (token: string, id: number) => call<void>('DELETE', `/admin/items/${id}/match`, { token }),
   jellyfinUsers: (token: string, url: string, key: string) =>
     call<{ version: string; users: { id: string; name: string }[] }>('POST', '/admin/import/jellyfin/users', { token, body: { url, api_key: key } }),
   startImport: (token: string, r: ImportRequest) => call<object>('POST', '/admin/import/jellyfin', { token, body: r }),
-  importReport: (token: string, full = false) => call<ImportReport>('GET', '/admin/import/jellyfin', { token, query: { full: full ? 1 : undefined } }),
+  importReport: (token: string, full = false) => call<ImportReport>('GET', '/admin/import/jellyfin', { token, query: { full: full || undefined } }),
   myDevices: (token: string) => call<{ devices: MyDevice[] }>('GET', '/auth/me/devices', { token }),
   signOutDevice: (token: string, id: number) => call<void>('DELETE', `/auth/me/devices/${id}`, { token }),
   // changePassword signs the person's other devices out when asked to; this
@@ -680,8 +688,8 @@ export const api = {
     call<void>('PUT', '/auth/me/password', { token, body: { current, new: next, sign_out_others: signOutOthers } }),
   prefs: (token: string) => call<{ defaults: Prefs; series: SeriesPrefs[] }>('GET', '/auth/me/prefs', { token }),
   setPrefs: (token: string, p: Prefs) => call<void>('PUT', '/auth/me/prefs', { token, body: p }),
-  setSeriesPrefs: (token: string, id: number, p: Prefs) => call<void>('PUT', `/series/${id}/prefs`, { token, body: p }),
-  resetSeriesPrefs: (token: string, id: number) => call<void>('DELETE', `/series/${id}/prefs`, { token }),
+  setSeriesPrefs: (token: string, id: number, p: Prefs) => call<void>('PUT', `/items/${id}/prefs`, { token, body: p }),
+  resetSeriesPrefs: (token: string, id: number) => call<void>('DELETE', `/items/${id}/prefs`, { token }),
   libraries: (token: string) => call<{ libraries: Library[] }>('GET', '/libraries', { token }),
   setup: (code: string, name: string, password: string, device: Device) =>
     call<SignedIn>('POST', '/setup', { body: { code, name, password, device } }),
@@ -691,7 +699,7 @@ export const api = {
   removeLibrary: (token: string, id: number) => call<void>('DELETE', `/admin/libraries/${id}`, { token }),
   refreshLibrary: (token: string, id: number) => call<object>('POST', `/admin/libraries/${id}/refresh`, { token }),
   parseReport: (token: string, library: number, show: { class?: string; noted?: boolean }) =>
-    call<ParseReport>('GET', '/admin/parse-report', { token, query: { library: String(library), class: show.class, noted: show.noted ? '1' : undefined } }),
+    call<ParseReport>('GET', '/admin/parse-report', { token, query: { library: String(library), class: show.class, noted: show.noted || undefined } }),
   folders: (token: string, path?: string) => call<Folders>('GET', '/admin/fs', { token, query: { path } }),
   settings: (token: string) => call<Settings>('GET', '/admin/settings', { token }),
   changeSettings: (token: string, change: SettingsChange) => call<Settings>('PATCH', '/admin/settings', { token, body: change }),
@@ -714,12 +722,17 @@ export const api = {
     }),
   item: (token: string, id: number) => call<Detail>('GET', `/items/${id}`, { token }),
   person: (token: string, id: number) => call<PersonDetail>('GET', `/people/${id}`, { token }),
-  // played marks one item, or with ids several, and says what it replaced.
+  // played marks one item, or with ids several, and says what it replaced
+  // and the sequence value of the mark, which Undo gives back (section 7.7).
+  // A DELETE has no body, so several are marked either way by one PUT.
   played: (token: string, id: number, on: boolean) =>
-    call<{ previous: Previous[] }>(on ? 'PUT' : 'DELETE', `/items/${id}/played`, { token, query: { return: 'previous' } }),
+    call<Marked>(on ? 'PUT' : 'DELETE', `/items/${id}/played`, { token, query: { return: 'previous' } }),
   playedMany: (token: string, ids: number[], on: boolean) =>
-    call<{ previous: Previous[] }>(on ? 'PUT' : 'DELETE', '/items/played', { token, body: { ids }, query: { return: 'previous' } }),
-  restore: (token: string, states: Previous[]) => call<void>('PUT', '/items/state', { token, body: { states } }),
+    call<Marked>('PUT', '/items/played', { token, body: { ids, played: on }, query: { return: 'previous' } }),
+  // restore puts states back, but not those of items whose state was
+  // written after the sequence value of the mark: it says which it left.
+  restore: (token: string, states: Previous[], ifSeq: number) =>
+    call<{ skipped: number[] }>('PUT', '/items/state', { token, body: { if_seq: ifSeq, states } }),
   list: (token: string, id: number, on: boolean) => call<void>(on ? 'PUT' : 'DELETE', `/items/${id}/list`, { token }),
 }
 

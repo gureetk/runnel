@@ -307,7 +307,7 @@ func TestRemovalsReachACopy(t *testing.T) {
 	b.call(t, "GET", "/api/v1/items?library="+idStr(shows.ID), b.token, "", nil, &page)
 	series := page.Items[0].ID
 	b.call(t, "PUT", "/api/v1/items/"+idStr(series)+"/played", b.token, "", nil, nil)
-	b.call(t, "PUT", "/api/v1/series/"+idStr(series)+"/prefs", b.token, "", map[string]any{"sub_mode": "on"}, nil)
+	b.call(t, "PUT", "/api/v1/items/"+idStr(series)+"/prefs", b.token, "", map[string]any{"sub_mode": "on"}, nil)
 	b.call(t, "PUT", "/api/v1/items/"+idStr(series)+"/list", b.token, "", nil, nil)
 
 	kept := newCopy()

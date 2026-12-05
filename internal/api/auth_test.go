@@ -82,7 +82,7 @@ func (ts *testServer) mediaToken(t *testing.T, token string) string {
 	t.Helper()
 	var a struct {
 		MediaToken string `json:"media_token"`
-		ExpiresIn  int    `json:"expires_in"`
+		ExpiresIn  int    `json:"expires_in_ms"`
 	}
 	if rec := ts.call(t, "POST", "/api/v1/auth/media-token", token, "", nil, &a); rec.Code != 200 || a.MediaToken == "" {
 		t.Fatalf("POST /auth/media-token: %d %s", rec.Code, rec.Body.String())

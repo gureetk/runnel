@@ -298,14 +298,14 @@ func TestGoneItemsAreInNoAnswer(t *testing.T) {
 		"/libraries", "/home", "/home?library=" + film, "/home?library=" + show, "/home?library=" + videos, "/genres", "/genres?library=" + film,
 		"/items?library=" + film, "/items?library=" + show, "/items?library=" + videos,
 		"/items?library=" + film + "&sort=added&order=desc", "/items?library=" + show + "&sort=added", "/items?library=" + film + "&sort=date",
-		"/items?library=" + film + "&sort=rating", "/items?list=1", "/items?list=1&sort=title",
-		"/items?library=" + film + "&played=1", "/items?library=" + film + "&played=0", "/items?library=" + show + "&played=1",
-		"/items?library=" + show + "&played=0", "/items?library=" + videos + "&played=1",
+		"/items?library=" + film + "&sort=rating", "/items?list=true", "/items?list=true&sort=title",
+		"/items?library=" + film + "&played=true", "/items?library=" + film + "&played=false", "/items?library=" + show + "&played=true",
+		"/items?library=" + show + "&played=false", "/items?library=" + videos + "&played=true",
 		"/items?genre=Zebrafilm", "/items?genre=Drama", "/items?collection=" + idStr(g.ids["Keeps Collection"]),
 		"/items?person=" + idStr(g.person), "/items?person=" + idStr(g.lonePerson),
 		"/items?parent=" + stays, "/items?parent=" + season, "/items?series=" + stays, "/items?ids=" + strings.Join(all, ","),
 		"/items?library=" + videos + "&folder=", "/items?library=" + videos + "&folder=trip", "/items?library=" + videos + "&folder=zebra%20days",
-		"/items/letters?library=" + film, "/items/letters?library=" + show, "/items/letters?list=1", "/items/letters?genre=Zebrafilm",
+		"/items/letters?library=" + film, "/items/letters?library=" + show, "/items/letters?list=true", "/items/letters?genre=Zebrafilm",
 		"/items/folders?library=" + videos, "/items/folders?library=" + videos + "&folder=trip",
 		"/search?q=zebra", "/search?q=ze", "/search?q=z", "/search?q=zebra&types=movie,series,video,episode,collection",
 		"/search?q=episode&types=episode", "/search?q=season&types=season",
@@ -406,8 +406,8 @@ func TestGoneItemsAreInNoAnswer(t *testing.T) {
 			{"DELETE", "/items/" + s + "/played", g.token, nil, 404},
 			{"PUT", "/items/" + s + "/list", g.token, nil, 404},
 			{"DELETE", "/items/" + s + "/list", g.token, nil, 404},
-			{"PUT", "/series/" + s + "/prefs", g.token, map[string]any{"sub_mode": "off"}, 404},
-			{"DELETE", "/series/" + s + "/prefs", g.token, nil, 404},
+			{"PUT", "/items/" + s + "/prefs", g.token, map[string]any{"sub_mode": "off"}, 404},
+			{"DELETE", "/items/" + s + "/prefs", g.token, nil, 404},
 			{"POST", "/progress", g.token, map[string]any{"session": "s" + s, "item_id": id, "file_id": 1, "position_ms": 1000,
 				"state": "stopped", "mode": "direct"}, 404},
 			{"POST", "/admin/items/" + s + "/refresh", g.adminToken, nil, 404},
@@ -425,7 +425,7 @@ func TestGoneItemsAreInNoAnswer(t *testing.T) {
 	for id := range gone {
 		ids = append(ids, id)
 	}
-	if rec := g.call(t, "DELETE", "/api/v1/items/played", g.token, local, map[string]any{"ids": ids}, nil); rec.Code != 204 {
+	if rec := g.call(t, "PUT", "/api/v1/items/played", g.token, local, map[string]any{"ids": ids, "played": false}, nil); rec.Code != 204 {
 		t.Errorf("unmark gone items: %d %s", rec.Code, rec.Body.String())
 	}
 	if st, err := g.db.StatesOf(ctx, g.user.ID, []int64{g.ids["Zebra One"]}); err != nil || !st[g.ids["Zebra One"]].Played {

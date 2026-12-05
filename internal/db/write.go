@@ -104,6 +104,22 @@ func (t *Tx) Seq(ctx context.Context) (int64, error) {
 	return seq, err
 }
 
+// Stamped is the highest sequence value this transaction has stamped on a
+// row, or, when it has stamped none, the value the sequence stands at. A
+// client that was told it afterwards knows that every row this transaction
+// wrote is at or below it, and that a row of a later change is above it
+// (docs/04-api.md, section 7.7).
+func (t *Tx) Stamped(ctx context.Context) (int64, error) {
+	if t.seq != 0 {
+		return t.seq, nil
+	}
+	var seq int64
+	if err := t.tx.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'`).Scan(&seq); err != nil {
+		return 0, fmt.Errorf("db: read sequence: %w", err)
+	}
+	return seq, nil
+}
+
 // seqFor returns the value to stamp on up to n rows, and on how many of
 // them it may go.
 func (t *Tx) seqFor(ctx context.Context, n int) (int64, int, error) {

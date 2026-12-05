@@ -325,13 +325,12 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	o := db.Override{Provider: req.Provider, Value: req.Value, SeasonOffset: req.SeasonOffset,
 		EpisodeOffset: req.EpisodeOffset, Numbering: req.Numbering}
-	switch r.URL.Query().Get("dry_run") {
-	case "":
-	case "1":
-		s.preview(w, r, c, o)
+	switch dry, _, ok := flag(r.URL.Query(), "dry_run"); {
+	case !ok:
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "dry_run is true or false")
 		return
-	default:
-		s.fail(w, r, http.StatusBadRequest, "bad_request", "dry_run is 1")
+	case dry:
+		s.preview(w, r, c, o)
 		return
 	}
 	err = s.db.SetOverride(r.Context(), id, o, s.now().UnixMilli())
@@ -409,7 +408,7 @@ type previewSample struct {
 	Title   *string `json:"title"`
 }
 
-// preview answers PUT /admin/items/{id}/match?dry_run=1 (docs/04-api.md,
+// preview answers PUT /admin/items/{id}/match?dry_run=true (docs/04-api.md,
 // section 8.4; docs/06-library-and-metadata.md, section 6.7): how the
 // series' files would map with the match given, writing nothing. It waits
 // for the provider, as the search for candidates does: for the series'

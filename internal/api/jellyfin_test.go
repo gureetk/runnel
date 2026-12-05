@@ -119,7 +119,7 @@ func TestImportAPI(t *testing.T) {
 	}
 	release()
 	drain()
-	ts.call(t, "GET", "/api/v1/admin/import/jellyfin?full=1", ts.adminToken, local, nil, &rep)
+	ts.call(t, "GET", "/api/v1/admin/import/jellyfin?full=true", ts.adminToken, local, nil, &rep)
 	if rep.State != "done" || rep.DryRun || rep.States["ada"] != 1 {
 		t.Fatalf("the import: %+v", rep)
 	}

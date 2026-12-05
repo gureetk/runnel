@@ -251,12 +251,11 @@ func transcodeTarget(q url.Values, video play.Source, audio map[int]bool) (play.
 	default:
 		return t, "subs is all or none"
 	}
-	switch q.Get("fonts") {
-	case "", "1":
-	case "0":
-		t.Fonts = false
-	default:
-		return t, "fonts is 1 or 0"
+	switch fonts, present, ok := flag(q, "fonts"); {
+	case !ok:
+		return t, "fonts is true or false"
+	case present:
+		t.Fonts = fonts
 	}
 	if len(q.Get("session")) > 64 {
 		return t, "session is at most 64 characters"
@@ -376,11 +375,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	h.Set("Content-Type", "video/x-matroska")
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Runnel-Encoder", child.Encoder)
-	if warmed {
-		h.Set("X-Runnel-Warmed", "1")
-	} else {
-		h.Set("X-Runnel-Warmed", "0")
-	}
+	h.Set("X-Runnel-Warmed", strconv.FormatBool(warmed))
 	w.WriteHeader(http.StatusOK)
 	first := true
 	err = child.Relay(stallWriter{w, st, s.now}, func() {

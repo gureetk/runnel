@@ -120,20 +120,22 @@ func (s *Server) handleStartImport(w http.ResponseWriter, r *http.Request) {
 
 // handleImportReport is GET /admin/import/jellyfin: the state and the
 // report of the running or the last import, with every row that did not
-// join for full=1.
+// join for full=true.
 func (s *Server) handleImportReport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
+	full, _, ok := flag(q, "full")
 	for k := range q {
-		if k != "full" || (q.Get("full") != "1" && q.Get("full") != "0") {
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameter is full, 1 or 0")
-			return
-		}
+		ok = ok && k == "full"
+	}
+	if !ok {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameter is full, true or false")
+		return
 	}
 	if s.imports == nil {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no import has run")
 		return
 	}
-	rep, err := s.imports.Report(r.Context(), q.Get("full") == "1")
+	rep, err := s.imports.Report(r.Context(), full)
 	switch {
 	case errors.Is(err, jellyfin.ErrNoReport):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no import has run")

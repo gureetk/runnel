@@ -2,9 +2,10 @@
 // Played, unplayed and My list, from any page, with Undo
 // (docs/04-api.md, sections 4.7 and 7.7). The cards on screen register
 // here, so that a change shows on every card of the item at once.
-import { api, ApiError, type Card, type Previous } from './api.ts'
+import { api, ApiError, type Card, type Marked, type Previous } from './api.ts'
 import { session } from './session.svelte.ts'
 import { snack } from './snack.svelte.ts'
+import { undo } from './undo.ts'
 
 const shown = new Map<number, Set<Card>>()
 
@@ -64,12 +65,14 @@ function token(): string {
   return p.token
 }
 
-// restore sends back what a mark replaced, at most 2000 entries a request.
-async function restore(prev: Previous[]) {
-  const t = token()
-  for (let i = 0; i < prev.length; i += 2000) await api.restore(t, prev.slice(i, i + 2000))
-  for (const p of prev) applyState(p)
+// restore sends back what a mark replaced, except for the items that
+// changed since, such as by another device's report. It resolves to how
+// many it left.
+async function restore(m: Marked): Promise<number> {
+  const r = await undo(token(), m)
+  for (const p of r.put) applyState(p)
   marks.changed++
+  return r.left.length
 }
 
 // setPlayed marks one item, or several by id, as played or not, and offers
@@ -78,6 +81,7 @@ export async function setPlayed(ids: number | number[], on: boolean, what: strin
   const t = token()
   const r = Array.isArray(ids) ? await api.playedMany(t, ids, on) : await api.played(t, ids, on)
   const prev = r?.previous ?? []
+  const seq = r?.seq ?? 0
   applyMark(Array.isArray(ids) ? ids : [ids], on)
   for (const p of prev) patch(p.item_id, (c) => c.state && (c.state = { ...c.state, played: on, position_ms: 0 }))
   marks.changed++
@@ -85,8 +89,8 @@ export async function setPlayed(ids: number | number[], on: boolean, what: strin
     snack.show(`${what} ${on ? 'marked as played' : 'marked as unplayed'}`, {
       label: 'Undo',
       run: () => {
-        restore(prev).then(
-          () => snack.show('Put back as it was'),
+        restore({ previous: prev, seq }).then(
+          (left) => snack.show(left ? 'Put back, except what has changed since' : 'Put back as it was'),
           () => snack.show("Couldn't undo. Try again."),
         )
       },

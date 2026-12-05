@@ -63,7 +63,7 @@ export function query(library: number, f: Filters): ItemsQuery {
   return {
     library,
     type: f.type || undefined,
-    played: f.unwatched ? 0 : undefined,
+    played: f.unwatched ? false : undefined,
     genre: f.genre || undefined,
     sort: s.sort,
     order: s.order,
@@ -103,7 +103,7 @@ export function writeList(f: ListFilters): string {
 
 // listQuery is what GET /items is asked for My list.
 export function listQuery(f: ListFilters): ItemsQuery {
-  return { list: 1, type: f.type || undefined, sort: f.sort, order: f.sort === 'title' ? 'asc' : 'desc' }
+  return { list: true, type: f.type || undefined, sort: f.sort, order: f.sort === 'title' ? 'asc' : 'desc' }
 }
 
 // A home-videos library's view by folder (A3): the folder, Unwatched, and
@@ -157,7 +157,7 @@ export function videosQuery(library: number, f: VideoFilters): ItemsQuery {
   return {
     library,
     folder: folderPath(f.folder) || '/',
-    played: f.unwatched ? 0 : undefined,
+    played: f.unwatched ? false : undefined,
     sort: f.sort === 'title' ? 'title' : 'date',
     order: f.sort === 'date-asc' || f.sort === 'title' ? 'asc' : 'desc',
   }

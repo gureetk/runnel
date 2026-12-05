@@ -22,14 +22,17 @@ Added the same day, after the research on browsers (D39, D40): playing in a brow
 | Base | `http://<host>:8610/api/v1`. The port is a setting. TLS, if wanted, is a reverse proxy's job: a client is then given an `https://` address and appends `/api/v1` to it. Tokens travel in requests, so plain HTTP is for a trusted network (D32). |
 | Format | JSON, UTF-8. Field names are `snake_case`. Unknown fields must be ignored by clients. |
 | Identifiers | Integers, as stored. Stable for the life of one server database, which a client knows by `instance_id` and by the epoch of its change sequence (3.1). What a client keeps by id, it keeps with both, and drops when the `instance_id` is another, or when the change feed tells its copy to start again (section 5). |
-| Time | Unix milliseconds. Durations and positions are milliseconds. Dates are `YYYY-MM-DD`. |
+| Time | Unix milliseconds. Durations and positions are milliseconds, and the name of a field that holds one ends in `_ms`: `runtime_ms`, `position_ms`, `expires_in_ms`, `poll_every_ms`. Dates are `YYYY-MM-DD`. |
+| Booleans | `true` or `false`, written the same way in a body, in a query and in a header: `"dry_run": true` in a body, `?dry_run=true` in an address, `X-Runnel-Warmed: true`. A query takes no `1`, `0`, `yes` or other spelling, and a body takes no number or text for one: either is `400`. |
 | Authentication | `Authorization: Bearer <token>`. A token is one person on one device, and it has a scope, `full` or `playback` (3.2). It travels in the header, never in an address. The media calls, which are the `GET` calls under `/files/{id}/` (7.2 to 7.4 and 7.9), also take `?t=<media token>`, for players that cannot send headers: a media token reads media and nothing else, lasts twelve hours, and is asked for by a signed-in device (3.5; D62). A `t` there is read alone, whatever the header says, and a device's token in it is `401`. An address takes one `t`: given twice it is `401`, so that no token is served as the second beside a media token. No other call reads a `t`, and images take no token (6). The server never logs a query string. The subcommands use the server's local admin token instead (section 8). |
 | Errors | An HTTP status and a body `{"error":{"code":"…","message":"…"}}`. Codes are in section 9. A client that does not know a code reads the answer by its status (Values, below). |
 | Wrong tries | A call that takes a secret (a password, a setup code, a pairing code) answers `429` with code `too_many` and a `Retry-After` header after too many wrong tries. The limit is given with each call. |
+| Bodies | A body is JSON. A call that takes one reads at most 64 KiB of it, `PUT /items/state` 512 KiB (7.7), and the calls that need no token, `POST /setup`, `POST /auth/login`, `POST /auth/pair/start` and `POST /auth/pair/poll`, 4 KiB: anyone can send those. A larger body is `413` with code `too_large`, refused without being read when its length was announced. A `DELETE` has no body, and one that is sent is not read. |
+| Retries | The calls that mark items played or unplayed (7.7) take an `Idempotency-Key` header, so that a retry after a lost answer is answered as the first request was. Other calls ignore it. |
 | Paging | `limit` and `cursor`. A response carries `next`, a cursor for the following page, or `null`. Cursors are opaque. |
 | Caching | `GET /home`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the epoch of its change sequence (3.1), the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. The epoch is in it because the sequence can come to the same value again for other content, after a copy of the database was put back or a stop that was not clean: a tag from before is then never answered `304` (D60). Every start of the server makes an epoch (D73), so no tag from before a start is answered `304`: a page kept across one is sent once in full. A tag is opaque: a client sends back what it was given and reads nothing from it. Other JSON is sent with `Cache-Control: no-store`. Images are immutable and cache forever, and so are a file's fonts and subtitle tracks, under addresses that carry its fingerprint (7.9). |
 | Compression | JSON is gzip-compressed when the request allows it. Media is never compressed. |
-| Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields, new values in a list that may grow (Values, below). Anything else is `/api/v2`. Every addition has one name in `api.features`, added in the change that builds it, and `api.revision` rises by one with each name, so a client can ask before it uses something newer, and can tell a server that is too old for it (3.1). A call described here that this server has not built answers `404` with the code `no_route`; `not_found` is for a thing that is not there (section 9). |
+| Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields, new values in a list that may grow (Values, below). Anything else is `/api/v2`, with one exception, made once and before any app used the API: D75 renamed what no app had yet written against, in the same release as the additions it names. From the first release of an app on, the rule holds with no exception. Every addition has one name in `api.features`, added in the change that builds it, and `api.revision` rises by one with each name, so a client can ask before it uses something newer, and can tell a server that is too old for it (3.1). A call described here that this server has not built answers `404` with the code `no_route`; `not_found` is for a thing that is not there (section 9). |
 | Client | Every official client names itself and its version in `X-Runnel-Client`, on every request it can put a header on: `<app>/<version> (<platform>)`, such as `runnel-androidtv/1.0.0 (android-tv)`. `<app>/<version>` is what the client sends as `device.client` when it signs in (3.2). The version is `MAJOR.MINOR.PATCH`, with a `v` before it allowed, as a release's tag has one, and what follows a `-` or a `+` is left out when versions are compared. `<platform>` is one lower-case word for what the app runs on, such as `web`, `android-tv`, `android`, `ios`, `linux`, `windows` or `macos`. It is for a log and a bug report, and nothing is decided by it. A call from an app below its `api.min_client` (3.1) is refused with `400`, the code `client_too_old`, and in the body the version it needs: `{"error": {…}, "min_client": {"runnel-androidtv": "1.2.0"}}`. The app tells the person that it must be updated. `GET /server` is never refused, since it is where a client reads what it needs. A request without the header, one whose header does not read this way, and a client that is not one of Runnel's are served as before: the API is private to nobody. A raised minimum stops every copy of that app until someone updates it, so it is not a way around "only grows". It is for what growing cannot do, such as a fix to what a token may do. |
 | Values | A list of values in an answer grows as a list of fields does. A client that meets a value it does not know takes it as `other`: it shows the item or the row plainly, or leaves it out, and goes on. It never fails a page, or a sync of section 5, on one. That holds for every list this document gives for a field of an answer: the `type` of a card, a library's `kind`, a video's `hdr`, the names of codecs and containers, a playback's `mode`, the `kind` and `state` of a task, the reasons of the review list, a token's `scope` (3.2), and the `code` of an error, for which the answer is read by its HTTP status. The lists that are closed are those of values a client sends and the server checks, answering `400` for any other, such as `sort`, `seek`, `sub_mode` and the `state` of a progress report: a new value of one would be a new parameter. |
 | Upgrades | An upgrade of the server stamps no row, so what it adds to a card reaches an app's copy (section 5) only as rows change. An app that needs a new field on every row builds its copy again once `api.revision` has passed the number it was built from. |
@@ -57,6 +60,7 @@ The short form of an item, used in every list. A client's local copy is made of 
   "content_rating": "TV-14",
   "series_id": 377,
   "series_title": "Harbor Lantern",
+  "season_id": 378,
   "season": 1,
   "episode": 5,
   "episode_end": null,
@@ -107,7 +111,7 @@ An episode without a number whose name gives a decimal, `08.5`, shortened:
 
 ```json
 {"id": 4817, "type": "episode", "library_id": 2, "title": "Copper Tower - 08.5", "sort_title": "copper tower - 08.5",
- "series_id": 380, "series_title": "Copper Tower", "season": 1, "episode": null, "episode_order": 8.5, "available": true, "seq": 1262}
+ "series_id": 380, "series_title": "Copper Tower", "season_id": 381, "season": 1, "episode": null, "episode_order": 8.5, "available": true, "seq": 1262}
 ```
 
 | Field | Notes |
@@ -116,7 +120,7 @@ An episode without a number whose name gives a decimal, `08.5`, shortened:
 | `sort_title` | Every card: the title as it sorts, in lower case and without a leading `the`, `a` or `an` (`06-library-and-metadata.md`, section 5). A list by title goes by it, then by `id`. It is compared byte by byte as UTF-8, as SQLite's default collation compares text, which puts characters in the order of their code points; its first character gives the letter of 4.3. So a client with a local copy sorts, and finds a letter, as the server does. |
 | `overview`, `date`, `runtime_ms`, `rating`, `content_rating` | The same values as on the detail. Absent until metadata has arrived (`06-library-and-metadata.md`, section 6.3), and absent again when it is dropped after 180 days without a refresh (D53). A home video's `date` and `runtime_ms` come from its file instead: the day it was recorded, which its container says, or else the day its file was last modified, in UTC, and its duration once it is probed (6 there, section 4.11). `rating` is the provider's average of its users' votes, out of 10. `content_rating` is the certification of one country (6.3 there). |
 | `genres` | Films and series only, by name. Absent until metadata has arrived. |
-| `series_id`, `series_title`, `season`, `episode`, `episode_end`, `absolute` | Seasons and episodes only. `episode_end` is set when one file holds several episodes. `absolute` is set for series numbered in one running count. `episode` is null for an episode without a number (D51): a file whose name gives none, or only a decimal such as `08.5`, titled from its name. |
+| `series_id`, `series_title`, `season_id`, `season`, `episode`, `episode_end`, `absolute` | Seasons and episodes only, except `season_id`, which is an episode's alone: the season that holds it, whose episodes are `GET /items?parent={season_id}` (4.3), so that a client with a local copy finds a season's episodes and an episode's season without asking. A season's card has `series_id` and no `season_id`. `episode_end` is set when one file holds several episodes. `absolute` is set for series numbered in one running count. `episode` is null for an episode without a number (D51): a file whose name gives none, or only a decimal such as `08.5`, titled from its name. |
 | `episode_order` | Episodes without a number only, whose name gives a decimal: the decimal, such as `8.5` for `08.5`. Absent on every other card. An episode's place in its season is its `episode`, or else its `episode_order`, or else after every number; episodes at one place go by `sort_title`, then `id`. That is the order of a season's list, of `prev` and `next` (2.2) and of `03-data-model.md`, section 4, so a client with a local copy puts 8.5 after 8 as the server does, specials last. |
 | `root_id` | Films, series and home videos: the library folder the item was built from. Seasons and episodes are in their series' folder. |
 | `folder` | Home videos only: the folder the video is in, below its library folder, such as `"2019/Summer"`, or `""` at the top. A client with a local copy builds a view by folder from it (4.3). |
@@ -151,6 +155,7 @@ Everything on the card, and what a detail screen and the player need besides: th
   "content_rating": "TV-14",
   "series_id": 377,
   "series_title": "Harbor Lantern",
+  "season_id": 378,
   "season": 1,
   "episode": 5,
   "episode_end": null,
@@ -210,7 +215,7 @@ Everything on the card, and what a detail screen and the player need besides: th
 | `seasons` | Series only: its seasons in order, the specials last, each with its id, number, title and counts. |
 | `files[].available` | False while the file is missing or its disk is away. |
 | `files[].fingerprint` | The file's size and a hash of its first and last 64 KiB, as the scan read them (`00-start-here.md`, section 8). A file that is replaced has another. The addresses of its fonts and subtitle tracks carry it (7.9), and its `raw` sends it as its `ETag` (7.2). Null where the file could not be read for it. |
-| `files[].attachments_bytes` | Fonts and other attachments: what a transcode with `fonts=1` sends ahead of its first frame (7.3). |
+| `files[].attachments_bytes` | Fonts and other attachments: what a transcode with `fonts=true` sends ahead of its first frame (7.3). |
 | `files[].video.fps` | Frames per second as a number. |
 | `files[].video.hdr` | The kind of high dynamic range: `hdr10` for PQ, `hlg`, or `dv` for Dolby Vision, which wins over the transfer a Dolby Vision file also carries. Null for standard dynamic range. An HDR10+ file says `hdr10`: its metadata goes frame by frame (`06-library-and-metadata.md`, section 3). A card's `play.hdr` (2.1) is the same value. A list that may grow (1). |
 | `mp4_codecs` | On the video and on each audio stream: the stream's name as a browser asks about it, for the `codecs` part of `video/mp4; codecs="…"`. Null when the codec cannot be carried in MP4. For a page (7.9). |
@@ -336,8 +341,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 28,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats"],
+    "revision": 32,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 1}
@@ -369,19 +374,24 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `busy_holders`: `holders` in a transcode's `503 busy`, who holds each slot, and a stream stalled for a minute that gives its slot up, `evicted` in `transcode_ended` (7.3, 8.7).
   - `prepare_limit`: a token starts one transcode's warm-up every 3 seconds, and a `prepare` sooner is `429 too_many`; another device's transcode `prepare` is `503 busy` while a warm-up is held, and does not replace it (7.5).
   - `progress_seq`: `seq` in a progress report, its place in its session, by which a report older than one the server took changes nothing; and the `stats` of the report that ends a playback, which replace the first ones in the start-time log (7.6; D64).
-  - `extracts`: a file's fonts and text subtitle tracks as files, `GET /files/{id}/attachments/{idx}` and `GET /files/{id}/subs/{idx}.ass`, under addresses that carry `files[].fingerprint`, and the code `extract_failed` (7.9, 2.2); a transcode's warm-up never carries fonts, and is claimed with `fonts=0` (7.5; D67).
+  - `extracts`: a file's fonts and text subtitle tracks as files, `GET /files/{id}/attachments/{idx}` and `GET /files/{id}/subs/{idx}.ass`, under addresses that carry `files[].fingerprint`, and the code `extract_failed` (7.9, 2.2); a transcode's warm-up never carries fonts, and is claimed with `fonts=false` (7.5; D67).
   - `in_transcode`: `files[].subtitles[].in_transcode`, whether a transcode's stream carries a subtitle track (2.2). With it a transcode maps subtitles by codec, converting MP4's timed text and leaving out what Matroska cannot hold, is upright and progressive, and counts its times from the file's start (7.3).
   - `epoch`: `epoch` here, the `epoch` parameter of `GET /changes` with `epoch` and `instance_id` in its answer, a copy carried on from an epoch before the server's, and the epoch in every `ETag` (1, 5). A server without this name never tells a copy to start again for a sequence that went back: a client that keeps a copy needs it.
   - `media_token`: `POST /auth/media-token`, and a `t` in a media call's address that takes a media token only: a device's token there is `401` (1, 3.5; D62).
   - `token_scope`: a token's `scope`, `full` or `playback`: in the answer of every sign-in and in every list of devices, as `scope` in `POST /auth/pair/approve`, where a pairing gives `playback` unless more is asked, and with the code `playback_only` (3.2, 3.3, 9; D62).
   - `sign_out_others`: `sign_out_others` in `PUT /auth/me/password`, which signs the person's other devices out with the change (3.5).
   - `move_roots`: `move_roots` in `PATCH /admin/libraries/{id}`, a folder of a library at another path, with nothing deleted (8.2).
-  - `track_flags`: a track choice that keeps the audio track's title and channels and the subtitle track's title and forced flag, `audio_title`, `audio_channels`, `sub_title` and `sub_forced` in the body of `PUT /series/{id}/prefs` and `PUT /auth/me/prefs`, and in every `prefs` the server sends (7.8, 2.2, 5); and `comment`, `original` and `dub` on `files[].audio[]` and `files[].subtitles[]` (2.2). A client that sends the four checks for the name first: a server without it ignores them, and keeps a language.
+  - `track_flags`: a track choice that keeps the audio track's title and channels and the subtitle track's title and forced flag, `audio_title`, `audio_channels`, `sub_title` and `sub_forced` in the body of `PUT /items/{id}/prefs` and `PUT /auth/me/prefs`, and in every `prefs` the server sends (7.8, 2.2, 5); and `comment`, `original` and `dub` on `files[].audio[]` and `files[].subtitles[]` (2.2). A client that sends the four checks for the name first: a server without it ignores them, and keeps a language.
   - `card_order`: `sort_title` on every card, and `episode_order` on an episode without a number whose name gives a decimal, in every list and in the feed (2.1, 5).
   - `state_file`: `file_id` in watch state, the file a playback last saved it from: on cards and details, in the feed's `state`, in `previous`, and taken by Undo (2.1, 5, 7.7).
   - `card_play`: `play` on a card that can be played: the file Play starts with, its video's codec, profile, bit depth and HDR, and how many versions the item has (2.1).
   - `sync_total`: `total` on a page of `GET /changes` from `since=0`, how many items the copy will hold (5).
   - `library_formats`: `formats` in `GET /libraries`, the kinds of video each library holds (4.1).
+  - `card_season`: `season_id` on an episode's card and detail, the season that holds it (2.1).
+  - `body_limit`: the limits on a request's body, 4 KiB for the calls that need no token and 64 KiB for the rest, and `413` with the code `too_large` for a larger one (1, 9).
+  - `if_seq`: `seq` in the answer of a mark with `?return=previous`, and `if_seq` in `PUT /items/state`, which leaves the items whose state was written after it and answers `skipped` (7.7).
+  - `idempotency`: the `Idempotency-Key` header of the calls that mark items played or unplayed, and `Idempotent-Replayed` in the answer to a retry (7.7).
+- **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
 
@@ -415,14 +425,14 @@ For a TV, where typing a password with a D-pad is slow.
 1. The TV calls `POST /auth/pair/start` with its `device` object, as in 3.2. No authentication.
 
    ```json
-   {"code": "K7Q2M9", "secret": "s_4f8a1c2e9b7d60358c1e2a9f7b3d6e04", "expires_in": 600, "poll_every": 2}
+   {"code": "K7Q2M9", "secret": "s_4f8a1c2e9b7d60358c1e2a9f7b3d6e04", "expires_in_ms": 600000, "poll_every_ms": 2000}
    ```
 
 2. The TV shows the code, and a QR code for `http://<host>:8610/pair?code=K7Q2M9`, at the address the TV itself reached the server by.
 3. Someone already signed in enters the code on their own device, which looks it up: `GET /auth/pair/K7Q2M9`.
 
    ```json
-   {"code": "K7Q2M9", "device": {"name": "Living room TV", "client": "runnel-androidtv/1.0.0"}, "expires_in": 412}
+   {"code": "K7Q2M9", "device": {"name": "Living room TV", "client": "runnel-androidtv/1.0.0"}, "expires_in_ms": 412000}
    ```
 
    Their screen shows the device's name and client, so they see what is being let in before they approve.
@@ -463,7 +473,7 @@ Returns `200` with the same body as a password sign-in, and a `full` token. The 
 |---|---|
 | `GET /auth/me` | The user and the device of the token: `{"user": {"id": 1, "name": "ada", "is_admin": true, "has_password": true}, "device": {…}}`, the device shaped as in the list below. |
 | `POST /auth/logout` | Revokes the token it is called with, and its media tokens with it. `204`. |
-| `POST /auth/media-token` | A media token for the device that asks, to put in a media call's address: `{"media_token": "rm_…", "expires_in": 43200}`. Below. |
+| `POST /auth/media-token` | A media token for the device that asks, to put in a media call's address: `{"media_token": "rm_…", "expires_in_ms": 43200000}`. Below. |
 | `PUT /auth/me/password` | `{"current": "…", "new": "…", "sign_out_others": true}`. `204`. A wrong `current` is `401` with code `wrong_login`, counted with failed sign-ins, and limited with them. With `"sign_out_others": true` the change signs the person's other devices out: every token of theirs but the one that asks, in the same step as the password. The same step takes back every pairing approved as them that no device has collected (3.3), whoever approved it, so that no device comes in afterwards on an approval given before the change: its poll answers `404`. Without it tokens and approvals stay valid, and a device is signed out from the list below. Either scope may make the change, since it needs the current password. The web interface asks for it unless the person turns it off (D62). Someone who has no password yet, because they sign in by pairing only, gets `403` and asks an admin to set one. |
 | `GET /auth/me/devices` | The person's signed-in devices, the one used last first. |
 | `DELETE /auth/me/devices/{id}` | Signs one of them out. `204`, and `404` for a device that is not the person's. A `playback` token signs out itself and the person's other `playback` devices. For a `full` device it gets `403` with code `playback_only`, and the device stays signed in: that takes a `full` token, or the change of password above (3.2). |
@@ -481,12 +491,12 @@ Returns `200` with the same body as a password sign-in, and a `full` token. The 
 **A media token** is for an address that a player opens without a header, as `mpv` does with `…/files/9901/raw?t=rm_…` (D62). `POST /auth/media-token` takes no body and answers `200`:
 
 ```json
-{"media_token": "rm_AAAAAAAAAA8AAAGh_QMUwOSgds1qR-Rcac6k7SprNj-uBdLkxynbz0DbkEcoJtV5", "expires_in": 43200}
+{"media_token": "rm_AAAAAAAAAA8AAAGh_QMUwOSgds1qR-Rcac6k7SprNj-uBdLkxynbz0DbkEcoJtV5", "expires_in_ms": 43200000}
 ```
 
 - It is good in the `t` of a media call (1), for what its person may play, and for nothing else. No other call reads a `t`, and a media token sent as a bearer token is `401`, as any token that is not a device's.
 - It is its device's: the person and the device of the token that asked. A stream opened with it counts as that device's, for the transcode slot, a warm-up's ticket and the session list (7.3, 7.5, 8.7).
-- It ends `expires_in` seconds after the answer, which is twelve hours, a figure to confirm in use (D62). It ends at once when its device is signed out: by `POST /auth/logout`, from a list of devices, by an admin, by the device signing in again, by a change of password that signs the others out, or with its person. Then it is `401`.
+- It ends `expires_in_ms` milliseconds after the answer, which is twelve hours, a figure to confirm in use (D62). It ends at once when its device is signed out: by `POST /auth/logout`, from a list of devices, by an admin, by the device signing in again, by a change of password that signs the others out, or with its person. Then it is `401`.
 - A token is read when a request starts. A stream that is running when its media token ends goes on; the next request with it is `401`, and a seek in a file played as it is (7.2) is a next request. A client asks for a new one then, or before, and opens the address again.
 - Each call answers a new token, and the ones before it stay good until their own end. Either scope may ask. The call stores nothing and writes nothing: the server signs the token with a key that it keeps in its data directory, so a media token lasts through a restart (`02-architecture.md`, sections 7 and 10).
 - It is `rm_` and 64 characters that need no escaping in an address. A client keeps it as it comes and reads nothing from it.
@@ -557,11 +567,11 @@ The cards are shortened here. They are whole cards, so `recent` carries the `ove
 | `series` | With `type=episode`: every episode of a series in one list. |
 | `ids` | Comma-separated ids, at most 200. For refreshing a few cards. It goes alone. The cards come in the order asked for, once each, and an id that no item has is left out. |
 | `genre` | One genre name. Without `library`: the films and series of every library. |
-| `list` | `1`: what the signed-in user has on My list (4.7). Unavailable items are included. It does not go with `library`, `parent` or `series`. |
+| `list` | `true`: what the signed-in user has on My list (4.7). Unavailable items are included. It does not go with `library`, `parent` or `series`. `false` is as if it were left out. |
 | `collection` | A collection's id: its films. It needs no `library`, and `type` can only be `movie`. `404` for an id that is not a collection's. |
 | `folder` | In a home-videos library only: the videos directly in one folder below the library's folders, such as `2019/Summer`; empty for those at the top. A slash at either end is ignored. Folders of the same path in two of the library's folders are one. `400` with another kind of library or another `type`. |
 | `person` | A person's id: the films and series that credit them, newest first unless `sort` says otherwise. Each card gains `credit`, the credit of theirs the title shows first, such as `{"kind": "cast", "role": "Edda", "episodes": 12}`; `episodes` only on a series. It needs no `library`. `404` for an id that is not a person's. |
-| `played` | `0` or `1`. For series, `0` means some episode outside the specials, and with a number (D51), is unplayed. |
+| `played` | `true` or `false`. For series, `false` means some episode outside the specials, and with a number (D51), is unplayed. |
 | `sort` | `title` (default), `added`, `date`, `rating`. Episodes default to season and episode order. With `list` there is also `listed`, its default. With `collection` and `person` the default is `date`. A series was `added` when its newest episode was. `date` is the release date, or the year where that is not known. Items without a date or a rating come last, in either order. Items that sort the same go by title. |
 | `order` | `asc` or `desc`. Defaults to `asc` for `title` and `desc` for the others, except with `collection`, where `date` runs `asc`. |
 | `limit` | 1 to 1000, default 100. |
@@ -613,7 +623,7 @@ A person's own list of films, series and home videos to watch.
 
 - `PUT /items/{id}/list` puts an item on the signed-in user's list, with the time of the request as its `listed_at`. `DELETE /items/{id}/list` takes it off. Both return `204`, and repeating either changes nothing: an item already on the list keeps its `listed_at`. One taken off and put back is listed anew.
 - Only films, series and home videos can be listed. Anything else is `400`, and an id that no item has is `404`.
-- The list is read with `GET /items?list=1`. Its newest entries are the `list` row of `GET /home`. A listed item's card says `listed_at`.
+- The list is read with `GET /items?list=true`. Its newest entries are the `list` row of `GET /home`. A listed item's card says `listed_at`.
 - The list travels in `/changes` as watch state does (section 5), so every device of a person shows the same list.
 
 ### 4.8 `GET /people/{id}`
@@ -724,7 +734,7 @@ A Matroska stream produced as it is requested. The video is re-encoded. Everythi
 | `seek` | `key`, `exact` | `key` | `key` starts at the keyframe at or before `start_ms`, which is fast. `exact` decodes forward to `start_ms`, which costs time in proportion to the distance from the keyframe. |
 | `audio` | `all`, `none`, a stream index | `all` | Which audio streams to copy in. `none` is for use with the sidecar. An index is one of the file's own audio streams. |
 | `subs` | `all`, `none` | `all` | Whether to carry the file's subtitle streams: with `all`, those whose `in_transcode` is true (2.2), copied, and MP4's timed text converted to SubRip. |
-| `fonts` | `1`, `0` | `1` | Whether to copy attachments in. They come ahead of the first frame, at every request, so a client that has the file's fonts (7.9) asks `0`. The default is for a player that is given an address and nothing else (D67). |
+| `fonts` | `true`, `false` | `true` | Whether to copy attachments in. They come ahead of the first frame, at every request, so a client that has the file's fonts (7.9) asks `false`. The default is for a player that is given an address and nothing else (D67). |
 | `ticket` | from `prepare` | none | Claims a warm-up (7.5). |
 | `session` | client's playback id, at most 64 characters | none | Ties the stream to its progress reports: the session's first report with timings logs the stream's first byte and encoder (7.6). |
 | `t` | a media token | none | For a player that cannot send the header (1, 3.5). |
@@ -739,7 +749,7 @@ Behaviour:
 - **Who gives way** (D63). A request that finds every slot taken frees one in this order: the device's own stream (above), then a transcode's warm-up (7.5), then the stream that has stalled longest. A stream is stalled when its client has taken no byte for 60 seconds, as a paused player's has once its buffers are full: a write to it has waited that long. That stream ends with its connection reset, as every early end does (below), and its session says `evicted`, so that its player asks again from its position when it is wanted. A stream whose client reads is never ended for another's sake, and with nobody waiting a stalled stream keeps its slot: a viewer who pauses for an hour plays on at once. A `prepare` never ends a stream (7.5).
 - **A client that is gone.** A client that leaves what it was sent unacknowledged for 30 seconds, as a TV that lost its power does, is taken for gone: the server gives its connection up (`TCP_USER_TIMEOUT`), the stream ends as `client`, and its slot is free. A paused client whose system still answers keeps its connection, however long the pause (`05-playback.md`, section 5). On a system without the option, a client that is gone is found by the system's own retries, which take many minutes [not measured].
 - The stream ends cleanly only at the file's end (below). On disconnect the server kills ffmpeg at once.
-- Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`1` when a warm-up was claimed, `0` otherwise).
+- Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`true` when a warm-up was claimed, `false` otherwise).
 - The answer starts once ffmpeg's output holds the first of the media (a Matroska Cluster), or comes to 64 KiB, as a header with many fonts does, or once ffmpeg has ended well. Until then nothing is sent, so an error is still an ordinary answer. ffmpeg that writes the start of a header and then exits is a failed start, not a short stream: it does that for a stream that Matroska cannot hold, writing 282 bytes with ffmpeg 6.1.1 and 280 with 8.0.1 in a development sandbox, for an MP4's `mov_text` copied as it was. The server converts that codec and leaves out the ones Matroska cannot hold (`05-playback.md`, section 4.1), so this comes of a file replaced since its probe.
 
 Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` and `Retry-After: 5` when every transcode slot is in use and none gives way (above), with who holds each slot (below). `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error. A file replaced since its probe, an MP4 with `mov_text` subtitles where the probe found SubRip, is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
@@ -796,23 +806,23 @@ The server answers `204` at once, and reads the file's header and index in the b
 For a file that will be transcoded, the body carries the transcode parameters:
 
 ```json
-{"mode": "transcode", "v": "hevc", "depth": 10, "start_ms": 512000, "seek": "key", "audio": "all", "subs": "all", "fonts": 0}
+{"mode": "transcode", "v": "hevc", "depth": 10, "start_ms": 512000, "seek": "key", "audio": "all", "subs": "all", "fonts": false}
 ```
 
-The parameters are those of 7.3, with the same defaults: `depth`, `max_h`, `start_ms` and `fonts` are numbers, `audio` is `"all"`, `"none"` or a stream index as a number, and `seek` and `subs` are strings. The server starts ffmpeg now, holds its first output in memory, and answers once that output has come. A warm-up never carries the file's fonts, whatever `fonts` says (D67): it is made as with `fonts=0`, and holds 4 MiB of the stream at most, whatever the file's attachments (`05-playback.md`, section 6). A warmed start is for a client that has the fonts (7.9). A server that cannot encode what is asked answers `409 unsupported`, as one that encodes nothing does to any transcode. A token that started a transcode's warm-up less than 3 seconds before is answered `429` with the code `too_many` and `Retry-After` in whole seconds, whatever the file, and nothing starts. The other errors are those of 7.3. `200`:
+The parameters are those of 7.3, with the same defaults: `depth`, `max_h` and `start_ms` are numbers, `fonts` is a boolean, `audio` is `"all"`, `"none"` or a stream index as a number, and `seek` and `subs` are strings. The server starts ffmpeg now, holds its first output in memory, and answers once that output has come. A warm-up never carries the file's fonts, whatever `fonts` says (D67): it is made as with `fonts=false`, and holds 4 MiB of the stream at most, whatever the file's attachments (`05-playback.md`, section 6). A warmed start is for a client that has the fonts (7.9). A server that cannot encode what is asked answers `409 unsupported`, as one that encodes nothing does to any transcode. A token that started a transcode's warm-up less than 3 seconds before is answered `429` with the code `too_many` and `Retry-After` in whole seconds, whatever the file, and nothing starts. The other errors are those of 7.3. `200`:
 
 ```json
-{"ticket": "p_7c1e4a90b2d3", "expires_in": 30, "sidecar": {"ready": false}}
+{"ticket": "p_7c1e4a90b2d3", "expires_in_ms": 30000, "sidecar": {"ready": false}}
 ```
 
 - The transcode request that carries the ticket gets the held output at once and then the live stream.
-- A ticket is good for one request and for 30 seconds. A transcode request with a ticket that is gone, or with different parameters, starts fresh. It never fails because of the ticket. So the request that claims a warm-up asks `fonts=0`: one with `fonts=1`, the default, starts fresh, with the fonts.
+- A ticket is good for one request and for 30 seconds. A transcode request with a ticket that is gone, or with different parameters, starts fresh. It never fails because of the ticket. So the request that claims a warm-up asks `fonts=false`: one with `fonts=true`, the default, starts fresh, with the fonts.
 - One warm-up per token. A new `prepare` replaces the one before it, of either mode.
 - One transcode's warm-up a token every 3 seconds. Someone who moves through a row asks for a warm-up of each item that keeps the focus for half a second, and each would start an ffmpeg and kill the one before it. A `prepare` refused with `429` leaves the token's warm-up as it was.
 - One transcode's warm-up is held on the server at a time, and it takes a transcode slot from before its ffmpeg starts. Only its own token's next `prepare` replaces it: another device's transcode `prepare` is answered `503 busy`, since two people who browse at once would otherwise cancel each other's. A transcode request that finds every slot taken puts it aside, also while it is still starting, and takes its slot; its `prepare`, if it has not answered yet, answers `503 busy`.
 - A `prepare` never ends a stream, not even a stalled one: a warm-up is a guess, and a paused film is given up only for a real request (7.3). With every slot held by streams it answers `503 busy`, with who holds them. `holders` lists streams only, so a `503` for another device's warm-up has none.
 - A `prepare` holds the playback gate for 5 seconds at most: until its file's playback starts, the token's next `prepare` replaces it, or 5 seconds pass. The warm-up itself waits for its ticket for 30 (`02-architecture.md`, section 5).
-- `X-Runnel-Warmed: 1` on the transcode says that the ticket was claimed.
+- `X-Runnel-Warmed: true` on the transcode says that the ticket was claimed.
 - `prepare` is always optional. A client that never calls it still works.
 
 ### 7.6 `POST /progress`
@@ -865,22 +875,32 @@ Returns `204`, also for a report that changes nothing (below). `400` when a fiel
 
 - `PUT /items/{id}/played` marks an item played: `played` true, the position cleared, `last_played_at` the time of the request, and a play count of at least 1. On a season it marks every episode in it, on a series every episode, the specials too, and on a collection every film. An item already played is left as it is.
 - `DELETE /items/{id}/played` clears played and the position, with the same reach. The play count and `last_played_at` stay. An item that is neither played nor started is left as it is.
-- `PUT /items/played` and `DELETE /items/played` take `{"ids": [4801, 4802, 4803]}`, at most 1000 ids, and do the same for each of them. That is one request for "Mark earlier episodes as played". An id that no item has, such as one a scan has just removed, is skipped. The forms with one id answer `404` for it.
+- `PUT /items/played` takes `{"ids": [4801, 4802, 4803], "played": true}`, at most 1000 ids, and does the same for each of them: with `played` true it marks them played, and with `"played": false` it clears them as `DELETE /items/{id}/played` does. A `played` that is left out is `true`. That is one request for "Mark earlier episodes as played". An id that no item has, such as one a scan has just removed, is skipped. The forms with one id answer `404` for it. There is no `DELETE` of several, since it would need a body (1).
 
-All four return `204`. With `?return=previous` they return `200` and what they replaced, one entry for each item whose state changed:
+The three return `204`. With `?return=previous` they return `200`, what they replaced, one entry for each item whose state changed, and `seq`, the change sequence value that every state the call wrote is at or below, for Undo. A call that changed nothing gives the value the sequence stands at:
 
 ```json
 {"previous": [
   {"item_id": 4811, "position_ms": 0, "played": false, "play_count": 0, "last_played_at": null, "file_id": null},
   {"item_id": 4812, "position_ms": 512000, "played": false, "play_count": 0, "last_played_at": 1795200000000, "file_id": 9901}
-]}
+], "seq": 1310}
 ```
 
-**Undo.** `PUT /items/state` with `{"states": [ … ]}` writes each entry as given, for the signed-in user, and returns `204`. Entries have the shape above, at most 2000 of them, so a longer `previous` goes back in several requests. An entry is for a film, an episode or a home video, and one with `played` true has `position_ms` 0: anything else is `400`. An entry for an item that no longer exists is skipped. Its `file_id` is written when it is one of the item's files; null, left out, or a file that is no longer the item's keeps the file the state has, since nothing but a playback names one. A client asks for `previous`, keeps it while its Undo is on screen, and sends it back if Undo is pressed. Nothing else sets a position or a play count directly: playback uses `POST /progress`.
+**A retry.** The three calls take an `Idempotency-Key` header: 1 to 100 visible ASCII characters, such as a UUID, once. A mark that is sent again because its answer was lost finds nothing left to change, and would answer that nothing was replaced, so that the Undo of the first answer is gone. A request with a key that the server has an answer for is not done again: it gets the first answer as it was, status and body, with `Idempotent-Replayed: true`. A key is a person's, so two people's are not each other's, and belongs to one request: the same method, address and body. The same key on another request is `409` with code `conflict`. A request that waits on the first one's end gets its answer too. Only a success is kept, so a request that failed can be sent again under its key. The server keeps the answers in memory, at most 256 of them, 1 MiB together and none over 256 KiB, for 10 minutes each, and a restart forgets them; an answer over 256 KiB is not kept, and its retry is done again. These figures are a proposal, to confirm in use. A malformed key is `400`. Without the header the call is as it was.
+
+**Undo.** `PUT /items/state` with `{"states": [ … ]}` writes each entry as given, for the signed-in user, and returns `204`. Entries have the shape above, at most 2000 of them, so a longer `previous` goes back in several requests, and the body is at most 512 KiB (1). An entry is for a film, an episode or a home video, and one with `played` true has `position_ms` 0: anything else is `400`. An entry for an item that no longer exists is skipped. Its `file_id` is written when it is one of the item's files; null, left out, or a file that is no longer the item's keeps the file the state has, since nothing but a playback names one. A client asks for `previous`, keeps it with its `seq` while its Undo is on screen, and sends it back if Undo is pressed.
+
+**An Undo that leaves what changed since.** Between the mark and Undo another device may report progress on one of the items, and a blind write would lose it. With `"if_seq": 1310`, the `seq` that the mark answered, an item whose stored state was written after that value is left as it is, whatever entry is given for it, and the call answers `200` and the ids it left:
+
+```json
+{"skipped": [4812]}
+```
+
+The ids come in the order of the first entry for each, and `skipped` is `[]` when nothing had changed. A state is written when a playback reports, when an item is marked and when an Undo writes it, so an item that was marked again, or whose file was deleted, is left too. An `if_seq` below 0 is `400`. Without it every entry is written, as a state is when nothing is known of what came between, and the answer is `204`. Nothing else sets a position or a play count directly: playback uses `POST /progress`.
 
 ### 7.8 Track preferences
 
-`PUT /series/{id}/prefs`, sent when the user picks an audio or subtitle track during an episode. `204`, and `404` for an id that is not a series:
+`PUT /items/{id}/prefs`, sent when the user picks an audio or subtitle track during an episode. `204`, and `404` for an id that is not a series, as a film's or an episode's is:
 
 ```json
 {"audio_lang": "jpn", "audio_title": "FLAC 2.0", "audio_channels": 2, "sub_lang": "eng", "sub_title": "Signs & Songs", "sub_forced": false, "sub_mode": "on"}
@@ -900,7 +920,7 @@ The call replaces the whole choice. What it leaves out is null afterwards, so a 
 
 The next episode of that series then arrives with these in `prefs`, so it starts on the right tracks and no switch is needed. `PUT /auth/me/prefs` with the same body sets the user's defaults, which also apply to films. `204`. Both are a person's own settings, so a `playback` token makes them as a `full` one does (3.2).
 
-- `DELETE /series/{id}/prefs` forgets a series' choice, so the series follows the user's defaults again. `204`. In `/changes` it is a `prefs` row with `sub_mode` null and every other choice null.
+- `DELETE /items/{id}/prefs` forgets a series' choice, so the series follows the user's defaults again. `204`. In `/changes` it is a `prefs` row with `sub_mode` null and every other choice null.
 - The defaults are not in `/changes`. A client reads them with `GET /auth/me/prefs` when it starts, and a detail's `prefs` already applies them. Changing them takes a sequence value, so the `ETag`s of details move (section 1).
 - `GET /auth/me/prefs` returns the defaults and every series with a choice of its own, by title, for a settings page:
 
@@ -949,7 +969,7 @@ Behaviour:
 
 `POST /files/{id}/prepare` takes `"container": "mp4"` with a transcode's parameters, so that the ticket is claimed by `video.mp4`. With `"extract": true` it also starts the subtitle pass, so the tracks are ready when Play is pressed. Both come with stage 7.
 
-**A file's fonts and text subtitle tracks, as files** (D67). For every client: an app keeps a file's fonts and gives them to its player, so that a transcode need not carry them (`fonts=0`, 7.3), and a page draws subtitles over its video.
+**A file's fonts and text subtitle tracks, as files** (D67). For every client: an app keeps a file's fonts and gives them to its player, so that a transcode need not carry them (`fonts=false`, 7.3), and a page draws subtitles over its video.
 
 - `GET /files/{id}/attachments/{idx}?fp={fingerprint}` returns one of the file's attachments, a font as a rule, byte for byte as the file holds it. `idx` is the attachment's, from `files[].attachments`.
 - `GET /files/{id}/subs/{idx}.ass?fp={fingerprint}` returns one of the file's text subtitle tracks as an ASS file. A track in ASS is copied as it is; one in SSA, SubRip, WebVTT, MP4's `mov_text` or plain text is converted by ffmpeg. Its times are the file's own, counted from its start, as a transcode's stream has them (7.3).
@@ -1008,7 +1028,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 | `GET /admin/fs` | The folders inside a folder on the server, for choosing a library's folders. Parameter: `path`. |
 | `POST /admin/scan` | `{"library_id": 2}` or `{}` for all; an empty body is all too. `{"library_id": 2, "allow_removes": 29}` scans the library and lets its held changes through (below). Returns `202` with `{}`, `404` for a library that does not exist, and `409` with code `conflict` for an `allow_removes` that is not what is held now. A scan asked for while one runs is gathered into the next. |
 | `POST /admin/libraries/{id}/refresh` | Fetch details again for every matched film and series of the library whose metadata is past its age, 30 days, or 7 for a series that airs, and for what failed (`06-library-and-metadata.md`, section 6.3). What is younger is read from the provider's cache, so a second refresh asks the provider for nothing. Returns `202` with `{}`, `404` for a library that does not exist, and `409` with code `no_key` when no metadata key is set. |
-| `GET /admin/parse-report` | How every file's name parsed (`06-library-and-metadata.md`, section 4), counted by class for each library, with the files asked for, and the files ffprobe could not read. Parameters: `library`; `class`, a class or `all`; and `noted=1` for the noted files only. A noted file makes an item and has a note: it is one of several files that make an item and whose names do not tell them apart, or it sits in a folder that is not a season folder (sections 4.2 to 4.4 there), or, in a mixed library, it is a film's whose files, read as episodes, give different numbers (section 4.10 there). A file read as an episode's has `season` and `episode`, a film's has neither. Left out, the files listed are those in `guess`, `unnumbered` and `none`, and the noted ones. `unnumbered` is an episode without a number (D51): it makes an item, and its `episode` is null; its reason is its note, which does not count it as noted. A file that a word in its name makes an extra, such as `NCOP`, is not among the files or the counts, as an extra the scanner tells is not (section 4.3 there). The names are parsed again for each request: nothing about it is stored. |
+| `GET /admin/parse-report` | How every file's name parsed (`06-library-and-metadata.md`, section 4), counted by class for each library, with the files asked for, and the files ffprobe could not read. Parameters: `library`; `class`, a class or `all`; and `noted=true` for the noted files only. A noted file makes an item and has a note: it is one of several files that make an item and whose names do not tell them apart, or it sits in a folder that is not a season folder (sections 4.2 to 4.4 there), or, in a mixed library, it is a film's whose files, read as episodes, give different numbers (section 4.10 there). A file read as an episode's has `season` and `episode`, a film's has neither. Left out, the files listed are those in `guess`, `unnumbered` and `none`, and the noted ones. `unnumbered` is an episode without a number (D51): it makes an item, and its `episode` is null; its reason is its note, which does not count it as noted. A file that a word in its name makes an extra, such as `NCOP`, is not among the files or the counts, as an extra the scanner tells is not (section 4.3 there). The names are parsed again for each request: nothing about it is stored. |
 
 `GET /admin/libraries`:
 
@@ -1123,7 +1143,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 - **Leaving an item unmatched.** `PUT /admin/items/{id}/match` with `{"provider": "none"}`. The item keeps the title from its file name, leaves the review list and is not matched again. Its ids go, and so does what was fetched for it, and the library is built again, so that it is titled from its names. Its `match.state` is `ignored`. It is stored by folder like a match, and the `DELETE` undoes it. An episode without a number takes only this, and keeps it on itself, not by folder: it leaves the review list.
 - **Forgetting a match.** `DELETE /admin/items/{id}/match` removes the folder's row, the item's ids and what was fetched for it, its seasons and its episodes, builds the library again and searches for the item. Its `match.state` is `unmatched`, or `matched` again at that build when its names carry ids. An episode without a number goes back on the review list.
 - **Ids stay.** A match, a new match, forgetting a match and a refresh never change an item's id, nor anyone's watch state on it.
-- **A preview.** `PUT /admin/items/{id}/match?dry_run=1` writes nothing and returns how the files would map:
+- **A preview.** `PUT /admin/items/{id}/match?dry_run=true` writes nothing and returns how the files would map:
 
 ```json
 {"files": 112, "mapped": 112, "unmapped": 0, "samples": [
@@ -1145,7 +1165,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 |---|---|
 | `POST /admin/import/jellyfin/users` | `{"url": "…", "api_key": "…"}`. Returns Jellyfin's users, `{"version": "12.0", "users": [{"id": "…", "name": "ada"}]}`, for the form that maps them to people here. |
 | `POST /admin/import/jellyfin` | Starts the import, or its dry run, with the body of `06-library-and-metadata.md`, section 7. Returns `202` with `{}` once Jellyfin and the people named are checked. `409` with code `conflict` while one is queued or running. |
-| `GET /admin/import/jellyfin` | The state and the report of the running or the last import or dry run. With `full=1`, every row that did not join, for download. `404` before any has run. |
+| `GET /admin/import/jellyfin` | The state and the report of the running or the last import or dry run. With `full=true`, every row that did not join, for download. `404` before any has run. |
 
 ```json
 {
@@ -1170,7 +1190,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 - Without `dry_run` the import is a dry run: it writes only with `"dry_run": false`.
 - `joined` and `not_joined` count Jellyfin's films, episodes and videos, the items that are one file each, which exit criterion 2 of stage 2 is about. `series_joined` and `series_not_joined` count its series. `matches` counts the films and series whose provider ids are written. `states` counts, for each person here, the films, episodes and home videos whose play state is written. A dry run counts what the import would write.
 - Jellyfin's user names and the names of people here are compared without case. A user Jellyfin does not have, a person who is not here, or a path to rewrite that is not absolute is `400` with code `bad_request`.
-- `full` is `1` or `0`.
+- `full` is `true` or `false`.
 - `400` with code `bad_key` when Jellyfin refuses the key. `502` with code `upstream` when it cannot be reached, or answers with something the server does not read.
 - `url` is Jellyfin's address, `http` or `https`, with its base path if it has one. `api_key` is a key made in Jellyfin's dashboard: 1 to 200 printable characters, without `"` or `,`. Either one missing or malformed is `400` with code `bad_request`.
 - `version` is the `Version` that Jellyfin's `GET /System/Info/Public` gives. The users are listed by name.
@@ -1184,7 +1204,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | `PATCH /admin/users/{id}` | Rename, set a new password, make admin or not: `{"name": "Noor", "password": "…", "is_admin": true}`, any of them. Returns the person as `GET /admin/users` lists them. |
 | `DELETE /admin/users/{id}` | Removes the person, with their progress, their list and their sign-ins. Returns `204`. |
 | `GET /admin/tokens`, `DELETE /admin/tokens/{id}` | Signed-in devices, one entry for each person on a device, shaped as in 3.5, its `scope` too, with the `user` added: `{"devices": [{"id": 12, "name": "Living room TV", …, "scope": "playback", …, "current": false, "user": {"id": 1, "name": "ada"}}]}`, the one used last first. Deleting one signs it out, its media tokens with it, and returns `204`. |
-| `GET /admin/pairings` | Devices waiting with a pairing code: `{"pairings": [{"code": "K7Q2M9", "device": {"name": "Bedroom TV", "client": "runnel-androidtv/1.0.0"}, "created_at": 1795203000000, "expires_in": 412}]}`. |
+| `GET /admin/pairings` | Devices waiting with a pairing code: `{"pairings": [{"code": "K7Q2M9", "device": {"name": "Bedroom TV", "client": "runnel-androidtv/1.0.0"}, "created_at": 1795203000000, "expires_in_ms": 412000}]}`. |
 
 - The last admin cannot be removed or made a non-admin: `409` with code `last_admin`.
 - `PATCH` changes everything it is given or nothing, and any other field is `400`. A new password leaves the person's devices signed in: an admin signs them out with `DELETE /admin/tokens/{id}`, and the person's own change of password can sign the others out (3.5). `"password": null` takes the password away: the person signs in by pairing only.
@@ -1331,8 +1351,9 @@ From D65. The server copies its whole database file into `backup/` in its data d
 | 409 | `locked` | The setting is fixed by the server's environment. |
 | 409 | `no_key` | No metadata key is set, so nothing can be fetched. |
 | 409 | `last_admin` | The change would leave the server without an admin. |
-| 409 | `conflict` | It is already running, as a second import while one runs, or it exists already, as a name that is taken, or it answers something that is no longer so, as an `allow_removes` for changes that are not held now (8.2). |
+| 409 | `conflict` | It is already running, as a second import while one runs, or it exists already, as a name that is taken, or it answers something that is no longer so, as an `allow_removes` for changes that are not held now (8.2), or an `Idempotency-Key` that was used for another request (7.7). |
 | 410 | `expired` | A pairing code that ran out or was spent. |
+| 413 | `too_large` | A request's body is larger than its call takes (1). |
 | 429 | `too_many` | Too many wrong sign-ins, setup codes or code lookups, too many pairings started, or a transcode's warm-up asked for within 3 seconds of the token's last (7.5). |
 | 502 | `upstream` | TMDB or Jellyfin could not be reached, or answered with something unexpected. |
 | 503 | `unavailable` | The file is missing or its disk is away. |
@@ -1357,12 +1378,12 @@ From D65. The server copies its whole database file into `backup/` in its data d
 
 **Playing an episode the TV can decode.** Focus rests on the episode's card: its `play` names file 9901, AV1 at 10 bits, which the TV decodes, so it sends `POST /files/9901/prepare` with `mode: direct` without fetching the detail. Play is pressed: the player opens `/files/9901/raw` with a keyframe seek to the saved position and the tracks from `prefs`, and sends the token in its header. A player that cannot send one opens `/files/9901/raw?t=…` with a media token from `POST /auth/media-token`. Progress is reported every 10 seconds. At the end: `stopped`, then the client asks `/changes` and moves to `next`.
 
-**Playing an episode the TV cannot decode.** The episode's page opens: the app has no fonts kept for file 9901 with its `fingerprint`, so it fetches `/files/9901/attachments/4?fp=…` and keeps it. Focus rests: `prepare` with `mode: transcode` returns a ticket. Play is pressed: the player opens `/files/9901/transcode.mkv?v=hevc&depth=10&start_ms=512000&fonts=0&ticket=…`, with its header, or with `&t=…` and a media token, and with the kept fonts given to it. Had the fonts not arrived, the request would say `fonts=1`, without the ticket, and the fonts would come in the stream. If `sidecar.ready` was true, the request says `audio=none&subs=none&fonts=0` and the player adds `/files/9901/sidecar.mkv` as its audio and subtitle source.
+**Playing an episode the TV cannot decode.** The episode's page opens: the app has no fonts kept for file 9901 with its `fingerprint`, so it fetches `/files/9901/attachments/4?fp=…` and keeps it. Focus rests: `prepare` with `mode: transcode` returns a ticket. Play is pressed: the player opens `/files/9901/transcode.mkv?v=hevc&depth=10&start_ms=512000&fonts=false&ticket=…`, with its header, or with `&t=…` and a media token, and with the kept fonts given to it. Had the fonts not arrived, the request would say `fonts=true`, without the ticket, and the fonts would come in the stream. If `sidecar.ready` was true, the request says `audio=none&subs=none&fonts=false` and the player adds `/files/9901/sidecar.mkv` as its audio and subtitle source.
 
-**Switching audio during a transcode.** With the sidecar: the player selects another track. Nothing is asked of the server. Without it: the player stops, and opens the transcode URL again with `start_ms` at the current position, `seek=exact`, and the new track chosen when the stream loads. Either way it then sends `PUT /series/377/prefs`, with the title and the channels of the track it switched to.
+**Switching audio during a transcode.** With the sidecar: the player selects another track. Nothing is asked of the server. Without it: the player stops, and opens the transcode URL again with `start_ms` at the current position, `seek=exact`, and the new track chosen when the stream loads. Either way it then sends `PUT /items/377/prefs`, with the title and the channels of the track it switched to.
 
 **Seeking during a transcode.** Inside what the player has buffered: the player seeks by itself. Outside it: a new transcode request with the new `start_ms`.
 
-**Marking a season as played, then Undo.** `PUT /items/378/played?return=previous` returns what each episode's state was. The client shows Undo. If it is pressed: `PUT /items/state` with that list.
+**Marking a season as played, then Undo.** `PUT /items/378/played?return=previous`, with an `Idempotency-Key`, returns what each episode's state was and the `seq` of the mark, 1310. The client shows Undo. Meanwhile the person's phone reports progress on one of the episodes. If Undo is pressed: `PUT /items/state` with that list and `"if_seq": 1310`. The server puts the others back, leaves the episode that the phone wrote, and answers `{"skipped": [4812]}`.
 
 **Playing an episode in a browser.** The page checks `av01.0.08M.10` and `opus` with the browser. Both are fine, so it asks for `/files/9901/video.mp4?v=copy&start_ms=512000` and `/files/9901/audio.mp4?track=1&start_ms=512000`, appends both, and plays from where the video's buffer starts. It asks for `/files/9901/subs/3.ass?fp=…` and the font in `attachments`, and draws the subtitles on a canvas. When the person picks the English track, it replaces the audio request with `track=2` at the current position. In a browser that cannot decode AV1, the first request says `v=h264` instead.

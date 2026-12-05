@@ -63,18 +63,18 @@ func TestListSorts(t *testing.T) {
 	// What the user played.
 	film := b.film(t, "Paper Comets")
 	b.call(t, "PUT", "/api/v1/items/"+idStr(film.ID)+"/played", b.token, "", nil, nil)
-	if p := get("library=1&played=1"); titlesOf(p) != "Paper Comets" || *p.Total != 1 {
+	if p := get("library=1&played=true"); titlesOf(p) != "Paper Comets" || *p.Total != 1 {
 		t.Fatalf("played: %s", titlesOf(p))
 	}
-	if p := get("library=1&played=0"); titlesOf(p) != "Broken Lantern, An Echo Garden, The Salt Road" {
+	if p := get("library=1&played=false"); titlesOf(p) != "Broken Lantern, An Echo Garden, The Salt Road" {
 		t.Fatalf("not played: %s", titlesOf(p))
 	}
 	eps := b.episodes(t)
-	if p := get("library=2&played=0"); titlesOf(p) != "Harbor Lantern" {
+	if p := get("library=2&played=false"); titlesOf(p) != "Harbor Lantern" {
 		t.Fatalf("a series with an episode to play: %s", titlesOf(p))
 	}
 	b.call(t, "PUT", "/api/v1/items/played", b.token, "", map[string]any{"ids": []int64{eps[0].ID, eps[1].ID, eps[2].ID}}, nil)
-	if p := get("library=2&played=1"); titlesOf(p) != "Harbor Lantern" {
+	if p := get("library=2&played=true"); titlesOf(p) != "Harbor Lantern" {
 		t.Fatalf("a series whose specials alone are left: %s", titlesOf(p))
 	}
 
@@ -108,9 +108,9 @@ func TestListSorts(t *testing.T) {
 	}
 	for _, query := range []string{
 		"library=1&sort=listed", "library=1&order=up", "library=1&offset=-1",
-		"library=1&offset=1&cursor=" + *date.Next, "library=1&cursor=" + *date.Next, "list=1&library=1",
+		"library=1&offset=1&cursor=" + *date.Next, "library=1&cursor=" + *date.Next, "list=true&library=1",
 		"ids=1,x", "ids=" + strings.Join(many, ","), "ids=1&library=1", "parent=" + idStr(series.ID) + "&sort=added",
-		"series=" + idStr(series.ID) + "&played=1", "library=1&type=episode", "parent=" + idStr(series.ID) + "&library=2",
+		"series=" + idStr(series.ID) + "&played=true", "library=1&type=episode", "parent=" + idStr(series.ID) + "&library=2",
 	} {
 		var e apiError
 		if rec := b.call(t, "GET", "/api/v1/items?"+query, b.token, "", nil, &e); rec.Code != 400 {

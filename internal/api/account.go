@@ -73,9 +73,9 @@ func (s *Server) handleMediaToken(w http.ResponseWriter, r *http.Request) {
 	stored := auth.HashToken(bearer(r))
 	token := auth.NewMediaToken(s.mediaKey, c.tokenID, stored, s.now().Add(auth.MediaTokenLife))
 	writeJSON(w, http.StatusOK, struct {
-		MediaToken string `json:"media_token"`
-		ExpiresIn  int    `json:"expires_in"`
-	}{token, int(auth.MediaTokenLife.Seconds())})
+		MediaToken  string `json:"media_token"`
+		ExpiresInMS int64  `json:"expires_in_ms"`
+	}{token, auth.MediaTokenLife.Milliseconds()})
 }
 
 // handleSetMyPassword is PUT /auth/me/password. A wrong current password

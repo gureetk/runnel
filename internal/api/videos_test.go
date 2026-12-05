@@ -193,7 +193,7 @@ func TestHomeVideos(t *testing.T) {
 		t.Errorf("Home: continue %+v, %d recent", home.Continue, len(home.Recent))
 	}
 	expect(t, v.testServer, "PUT", "/api/v1/items/"+idStr(lake.ID)+"/list", v.token, http.StatusNoContent)
-	if listed := videosOf(t, v, "list=1"); listed["Lake Day"].ListedAt == nil {
+	if listed := videosOf(t, v, "list=true"); listed["Lake Day"].ListedAt == nil {
 		t.Errorf("My list: %v", listed)
 	}
 	var found struct{ Items []cardBody }
@@ -202,7 +202,7 @@ func TestHomeVideos(t *testing.T) {
 		t.Errorf("search: %+v", found.Items)
 	}
 	v.call(t, "PUT", "/api/v1/items/played", v.token, "", map[string]any{"ids": []int64{all["Birthday"].ID}}, nil)
-	if unplayed := videosOf(t, v, "library="+idStr(v.lib)+"&played=0&limit=100"); len(unplayed) != 6 || unplayed["Birthday"].ID != 0 {
+	if unplayed := videosOf(t, v, "library="+idStr(v.lib)+"&played=false&limit=100"); len(unplayed) != 6 || unplayed["Birthday"].ID != 0 {
 		t.Errorf("unplayed: %v", unplayed)
 	}
 	// Undo puts a home video back as it was (04-api.md, section 7.7).
@@ -214,7 +214,7 @@ func TestHomeVideos(t *testing.T) {
 	if rec := v.call(t, "PUT", "/api/v1/items/state", v.token, "", map[string]any{"states": prev.Previous}, nil); rec.Code != http.StatusNoContent {
 		t.Fatalf("undo: %d %s", rec.Code, rec.Body)
 	}
-	if unplayed := videosOf(t, v, "library="+idStr(v.lib)+"&played=0&limit=100"); len(unplayed) != 6 || unplayed["Garden Party"].ID == 0 {
+	if unplayed := videosOf(t, v, "library="+idStr(v.lib)+"&played=false&limit=100"); len(unplayed) != 6 || unplayed["Garden Party"].ID == 0 {
 		t.Errorf("after undo: %v", unplayed)
 	}
 	var libs struct{ Libraries []libraryBody }

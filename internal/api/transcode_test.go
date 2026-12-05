@@ -182,7 +182,7 @@ func TestATranscodeStreams(t *testing.T) {
 	}
 	h := resp.Header
 	if resp.StatusCode != 200 || h.Get("Content-Type") != "video/x-matroska" || h.Get("Cache-Control") != "no-store" ||
-		h.Get("X-Runnel-Encoder") != "libx264" || h.Get("X-Runnel-Warmed") != "0" || resp.ContentLength != -1 || h.Get("Accept-Ranges") != "" {
+		h.Get("X-Runnel-Encoder") != "libx264" || h.Get("X-Runnel-Warmed") != "false" || resp.ContentLength != -1 || h.Get("Accept-Ranges") != "" {
 		t.Fatalf("%d %v, length %d", resp.StatusCode, h, resp.ContentLength)
 	}
 	if !bytes.HasPrefix(body, []byte{0x1a, 0x45, 0xdf, 0xa3}) || len(body) < 50<<10 {
@@ -348,7 +348,7 @@ func TestTheLadderForgets(t *testing.T) {
 
 type prepareAnswer struct {
 	Ticket    string `json:"ticket"`
-	ExpiresIn int    `json:"expires_in"`
+	ExpiresIn int    `json:"expires_in_ms"`
 	Sidecar   *struct {
 		Ready bool `json:"ready"`
 	} `json:"sidecar"`
@@ -367,7 +367,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	b.firstByteHold = 100 * time.Millisecond
 	long := b.fileOf(t, "Long Water")
 	noor := b.signIn(t, "noor", false, "tv")
-	body := map[string]any{"mode": "transcode", "v": "h264", "start_ms": 10000, "audio": "all", "subs": "all", "fonts": 1}
+	body := map[string]any{"mode": "transcode", "v": "h264", "start_ms": 10000, "audio": "all", "subs": "all", "fonts": true}
 	prepare := func(token string, body map[string]any) prepareAnswer {
 		t.Helper()
 		b.advance(prepareEvery) // a token starts one every prepareEvery
@@ -399,14 +399,14 @@ func TestTranscodeWarmUps(t *testing.T) {
 	held := func() int { return tr.Running() }
 
 	a := prepare(b.token, body)
-	if len(a.Ticket) != 14 || !strings.HasPrefix(a.Ticket, "p_") || a.ExpiresIn != 30 || a.Sidecar == nil || a.Sidecar.Ready {
+	if len(a.Ticket) != 14 || !strings.HasPrefix(a.Ticket, "p_") || a.ExpiresIn != 30_000 || a.Sidecar == nil || a.Sidecar.Ready {
 		t.Fatalf("prepare's answer %+v", a)
 	}
 	if held() != 1 || g.held() != 1 {
 		t.Fatalf("a warm-up: %d slots, gate held %d times", held(), g.held())
 	}
 	// Claimed by the request with its ticket and the same parameters.
-	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&session=w1&ticket="+a.Ticket, false); warmed != "1" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=false&session=w1&ticket="+a.Ticket, false); warmed != "true" {
 		t.Fatalf("with the ticket: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -425,7 +425,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	}
 
 	// The ticket is good once.
-	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+a.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=false&ticket="+a.Ticket, true); warmed != "false" {
 		t.Errorf("the ticket again: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -434,14 +434,14 @@ func TestTranscodeWarmUps(t *testing.T) {
 	// request that asks for them starts fresh, with them, and the warm-up
 	// goes.
 	a = prepare(b.token, body)
-	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+a.Ticket, true); warmed != "0" {
-		t.Errorf("fonts=1 with the ticket: warmed %q", warmed)
+	if warmed := play(b.token, "v=h264&start_ms=10000&ticket="+a.Ticket, true); warmed != "false" {
+		t.Errorf("fonts=true with the ticket: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
 
 	// Other parameters start fresh, and the warm-up goes.
 	a = prepare(b.token, body)
-	if warmed := play(b.token, "v=h264&start_ms=20000&fonts=0&ticket="+a.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=20000&fonts=false&ticket="+a.Ticket, true); warmed != "false" {
 		t.Errorf("other parameters: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -449,11 +449,11 @@ func TestTranscodeWarmUps(t *testing.T) {
 	// Someone else's playback needs the one slot: the warm-up goes, and
 	// the playback is not refused.
 	a = prepare(b.token, body)
-	if warmed := play(noor, "v=h264", true); warmed != "0" {
+	if warmed := play(noor, "v=h264", true); warmed != "false" {
 		t.Errorf("another's playback: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
-	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+a.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=false&ticket="+a.Ticket, true); warmed != "false" {
 		t.Errorf("a ticket whose warm-up was put aside: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -468,7 +468,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	if held() != 1 {
 		t.Fatalf("two prepares hold %d slots", held())
 	}
-	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+first.Ticket, true); warmed != "1" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=false&ticket="+first.Ticket, true); warmed != "true" {
 		t.Errorf("a warm-up after another device's prepare: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -477,7 +477,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	if held() != 1 {
 		t.Fatalf("a token's two prepares hold %d slots", held())
 	}
-	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+first.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=false&ticket="+first.Ticket, true); warmed != "false" {
 		t.Errorf("a replaced warm-up: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free", func() bool { return held() == 0 })
@@ -486,7 +486,7 @@ func TestTranscodeWarmUps(t *testing.T) {
 	b.warmLife = 300 * time.Millisecond
 	a = prepare(b.token, body)
 	waitUntil(t, "the warm-up ends", func() bool { return held() == 0 && g.held() == 0 })
-	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=0&ticket="+a.Ticket, true); warmed != "0" {
+	if warmed := play(b.token, "v=h264&start_ms=10000&fonts=false&ticket="+a.Ticket, true); warmed != "false" {
 		t.Errorf("an expired ticket: warmed %q", warmed)
 	}
 	waitUntil(t, "the slot is free and the gate open", func() bool { return held() == 0 && g.held() == 0 })

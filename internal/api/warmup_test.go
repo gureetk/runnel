@@ -182,11 +182,11 @@ func TestPrepareLimits(t *testing.T) {
 	if tr.Running() != 1 || counted.warms.Load() != 1 {
 		t.Fatalf("after the gate opened: %d slots held, %d warm-ups started", tr.Running(), counted.warms.Load())
 	}
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&fonts=0&ticket=" + ticket + "&t=" + b.mediaToken(t, b.token))
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&fonts=false&ticket=" + ticket + "&t=" + b.mediaToken(t, b.token))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := io.Copy(io.Discard, resp.Body); resp.StatusCode != 200 || err != nil || resp.Header.Get("X-Runnel-Warmed") != "1" {
+	if _, err := io.Copy(io.Discard, resp.Body); resp.StatusCode != 200 || err != nil || resp.Header.Get("X-Runnel-Warmed") != "true" {
 		t.Errorf("the ticket: %d %v, warmed %q", resp.StatusCode, err, resp.Header.Get("X-Runnel-Warmed"))
 	}
 	resp.Body.Close()

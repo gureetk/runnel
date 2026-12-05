@@ -531,18 +531,18 @@ type previousEntry struct {
 }
 
 // marked answers a request that marked items: 204, or with
-// ?return=previous 200 and the states replaced (docs/04-api.md,
-// section 7.7).
-func (s *Server) marked(w http.ResponseWriter, prev []db.State, wantPrevious bool) {
+// ?return=previous 200, the states replaced and the sequence value that
+// Undo gives back as if_seq (docs/04-api.md, section 7.7).
+func (s *Server) marked(w http.ResponseWriter, m db.Marked, wantPrevious bool) {
 	if !wantPrevious {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	out := make([]previousEntry, 0, len(prev))
-	for _, p := range prev {
+	out := make([]previousEntry, 0, len(m.Previous))
+	for _, p := range m.Previous {
 		out = append(out, previousEntry{ItemID: p.ItemID, stateBody: *stateJSON(p)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"previous": out})
+	writeJSON(w, http.StatusOK, map[string]any{"previous": out, "seq": m.Seq})
 }
 
 // wantsPrevious reads ?return=, or answers 400.
@@ -575,44 +575,46 @@ func (s *Server) handlePlayed(played bool) http.HandlerFunc {
 			s.internal(w, r, gerr)
 			return
 		}
-		prev, err := s.db.MarkPlayed(r.Context(), callerOf(r.Context()).user.ID, []int64{id}, played, s.now().UnixMilli())
+		m, err := s.db.MarkPlayed(r.Context(), callerOf(r.Context()).user.ID, []int64{id}, played, s.now().UnixMilli())
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
-		s.marked(w, prev, want)
+		s.marked(w, m, want)
 	}
 }
 
-// handlePlayedMany is PUT and DELETE /items/played.
-func (s *Server) handlePlayedMany(played bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		want, ok := s.wantsPrevious(w, r)
-		if !ok {
-			return
-		}
-		var b struct {
-			IDs []int64 `json:"ids"`
-		}
-		if !s.decode(w, r, &b) {
-			return
-		}
-		if len(b.IDs) > maxMarked {
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "at most 1000 ids")
-			return
-		}
-		prev, err := s.db.MarkPlayed(r.Context(), callerOf(r.Context()).user.ID, b.IDs, played, s.now().UnixMilli())
-		if err != nil {
-			s.internal(w, r, err)
-			return
-		}
-		s.marked(w, prev, want)
+// handlePlayedMany is PUT /items/played: the items of ids marked played, or
+// unplayed with "played": false. A DELETE has no body, so there is no
+// second route for the other way.
+func (s *Server) handlePlayedMany(w http.ResponseWriter, r *http.Request) {
+	want, ok := s.wantsPrevious(w, r)
+	if !ok {
+		return
 	}
+	var b struct {
+		IDs    []int64 `json:"ids"`
+		Played *bool   `json:"played"`
+	}
+	if !s.decode(w, r, &b) {
+		return
+	}
+	if len(b.IDs) > maxMarked {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "at most 1000 ids")
+		return
+	}
+	m, err := s.db.MarkPlayed(r.Context(), callerOf(r.Context()).user.ID, b.IDs, b.Played == nil || *b.Played, s.now().UnixMilli())
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	s.marked(w, m, want)
 }
 
 // handleRestore is PUT /items/state: Undo (docs/04-api.md, section 7.7).
 func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	var b struct {
+		IfSeq  *int64 `json:"if_seq"`
 		States []struct {
 			ItemID       *int64 `json:"item_id"`
 			PositionMS   int64  `json:"position_ms"`
@@ -622,11 +624,15 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 			FileID       *int64 `json:"file_id"`
 		} `json:"states"`
 	}
-	if !s.decodeUpTo(w, r, &b, 512<<10) {
+	if !s.decodeUpTo(w, r, &b, bodyLimitUndo) {
 		return
 	}
 	if len(b.States) > maxRestored {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "at most 2000 states")
+		return
+	}
+	if b.IfSeq != nil && *b.IfSeq < 0 {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "if_seq is a sequence value, not negative")
 		return
 	}
 	states := make([]db.State, 0, len(b.States))
@@ -651,7 +657,7 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		states = append(states, st)
 	}
-	err := s.db.RestoreStates(r.Context(), callerOf(r.Context()).user.ID, states)
+	skipped, err := s.db.RestoreStates(r.Context(), callerOf(r.Context()).user.ID, states, b.IfSeq)
 	switch {
 	case errors.Is(err, db.ErrNoState):
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "watch state is for films, episodes and home videos")
@@ -659,8 +665,14 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		s.internal(w, r, err)
 		return
+	case b.IfSeq == nil:
+		w.WriteHeader(http.StatusNoContent)
+		return
 	}
-	w.WriteHeader(http.StatusNoContent)
+	if skipped == nil {
+		skipped = []int64{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"skipped": skipped})
 }
 
 // prefsBody is a track choice (docs/04-api.md, section 7.8). Besides the
@@ -764,7 +776,8 @@ func (s *Server) readPrefs(w http.ResponseWriter, r *http.Request) (db.Prefs, bo
 	return p, true
 }
 
-// handleSeriesPrefs is PUT /series/{id}/prefs, and with reset DELETE.
+// handleSeriesPrefs is PUT /items/{id}/prefs, for an id that is a series,
+// and with reset DELETE.
 func (s *Server) handleSeriesPrefs(reset bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		var p db.Prefs

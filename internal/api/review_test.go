@@ -273,7 +273,7 @@ func TestCandidates(t *testing.T) {
 	}
 }
 
-// TestMatchPreview: PUT /admin/items/{id}/match?dry_run=1 says how a
+// TestMatchPreview: PUT /admin/items/{id}/match?dry_run=true says how a
 // series' files would map with the match given, its offsets and its
 // numbering, and writes nothing: the first file, the first of each later
 // season, and the last, with the provider's titles (docs/04-api.md,
@@ -291,7 +291,7 @@ func TestMatchPreview(t *testing.T) {
 		t.Fatal(err)
 	}
 	series := b.series(t)
-	path := "/api/v1/admin/items/" + idStr(series.ID) + "/match?dry_run=1"
+	path := "/api/v1/admin/items/" + idStr(series.ID) + "/match?dry_run=true"
 	raw := b.call(t, "PUT", path, b.token, "", json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil).Body.String()
 	want := `{"files":6,"mapped":5,"unmapped":1,"samples":[` +
 		`{"n":1,"file":"[Grp] Salt Road - 001 [1080p].mkv","season":1,"episode":1,"title":"Invented S1E1"},` +
@@ -325,7 +325,7 @@ func TestMatchPreview(t *testing.T) {
 		}
 	}
 	film := b.film(t, "Paper Comets")
-	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(film.ID)+"/match?dry_run=1", b.token, "",
+	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(film.ID)+"/match?dry_run=true", b.token, "",
 		json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 400 {
 		t.Errorf("a film's preview: %d", rec.Code)
 	}

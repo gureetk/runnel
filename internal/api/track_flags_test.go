@@ -258,7 +258,7 @@ func TestNextEpisodeStartsOnTheChosenTrack(t *testing.T) {
 		"sub_lang": pickedSub.Lang, "sub_title": pickedSub.Title, "sub_forced": pickedSub.Forced, "sub_mode": "on"}
 	var feedBefore struct{ Latest int64 }
 	b.call(t, "GET", "/api/v1/changes?since=0", b.token, "", nil, &feedBefore)
-	if rec := b.call(t, "PUT", "/api/v1/series/"+idStr(series.ID)+"/prefs", b.token, "", body, nil); rec.Code != 204 {
+	if rec := b.call(t, "PUT", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", body, nil); rec.Code != 204 {
 		t.Fatalf("the choice: %d %s", rec.Code, rec.Body.String())
 	}
 
@@ -311,7 +311,7 @@ func TestNextEpisodeStartsOnTheChosenTrack(t *testing.T) {
 	// A choice of languages, as a client that does not send the rest makes
 	// it, replaces the whole choice: the titles do not outlive it.
 	langs := map[string]any{"audio_lang": "jpn", "sub_lang": "eng", "sub_mode": "on"}
-	if rec := b.call(t, "PUT", "/api/v1/series/"+idStr(series.ID)+"/prefs", b.token, "", langs, nil); rec.Code != 204 {
+	if rec := b.call(t, "PUT", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", langs, nil); rec.Code != 204 {
 		t.Fatalf("languages: %d", rec.Code)
 	}
 	lp := b.detail(t, b.token, first.Next.ID).Prefs
@@ -320,8 +320,8 @@ func TestNextEpisodeStartsOnTheChosenTrack(t *testing.T) {
 	}
 
 	// A reset sends the series' row with every choice null, and the series follows the defaults.
-	b.call(t, "PUT", "/api/v1/series/"+idStr(series.ID)+"/prefs", b.token, "", body, nil)
-	if rec := b.call(t, "DELETE", "/api/v1/series/"+idStr(series.ID)+"/prefs", b.token, "", nil, nil); rec.Code != 204 {
+	b.call(t, "PUT", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", body, nil)
+	if rec := b.call(t, "DELETE", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", nil, nil); rec.Code != 204 {
 		t.Fatalf("reset: %d", rec.Code)
 	}
 	b.call(t, "GET", "/api/v1/changes?since=0", b.token, "", nil, &feed)
@@ -397,7 +397,7 @@ func TestAPlaybackTokenSetsItsOwnTrackChoices(t *testing.T) {
 
 	choice := map[string]any{"audio_lang": "jpn", "audio_title": "FLAC 2.0", "audio_channels": 2, "sub_lang": "eng",
 		"sub_title": "Signs & Songs", "sub_forced": false, "sub_mode": "on"}
-	if rec := b.call(t, "PUT", "/api/v1/series/"+idStr(series.ID)+"/prefs", tv, "", choice, nil); rec.Code != 204 {
+	if rec := b.call(t, "PUT", "/api/v1/items/"+idStr(series.ID)+"/prefs", tv, "", choice, nil); rec.Code != 204 {
 		t.Fatalf("a series' choice from a playback token: %d %s", rec.Code, rec.Body.String())
 	}
 	if rec := b.call(t, "PUT", "/api/v1/auth/me/prefs", tv, "", choice, nil); rec.Code != 204 {
@@ -449,7 +449,7 @@ func TestAPlaybackTokenSetsItsOwnTrackChoices(t *testing.T) {
 		{"a flag as text", with("sub_forced", "yes"), 400},
 		{"a title that is a number", with("audio_title", 5), 400},
 	} {
-		for _, target := range []string{"/api/v1/series/" + idStr(series.ID) + "/prefs", "/api/v1/auth/me/prefs"} {
+		for _, target := range []string{"/api/v1/items/" + idStr(series.ID) + "/prefs", "/api/v1/auth/me/prefs"} {
 			if rec := b.call(t, "PUT", target, tv, "", c.body, nil); rec.Code != c.want {
 				t.Errorf("%s, PUT %s: %d %s, want %d", c.name, target, rec.Code, strings.TrimSpace(rec.Body.String()), c.want)
 			}

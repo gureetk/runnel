@@ -326,14 +326,24 @@ func progressed(cur State, p Progress, runtime int64) State {
 	return next
 }
 
+// Marked is what MarkPlayed did: the states it replaced, in the order it
+// reached them, and the change sequence value that every row it wrote is at
+// or below. Undo gives that value back, so that the states of items that
+// changed after it are left alone (RestoreStates).
+type Marked struct {
+	Previous []State
+	Seq      int64
+}
+
 // MarkPlayed marks played, or unplayed, every film and episode that ids
 // reach (docs/04-api.md, section 7.7): a film or an episode itself, a
 // season's episodes, a series' episodes with its specials, a collection's
 // films. An id that no item has is skipped, and so is an item that is
 // gone: its state stays as it is (D59). It returns the states it
-// replaced, in the order it reached them, for Undo.
-func (d *DB) MarkPlayed(ctx context.Context, userID int64, ids []int64, played bool, at int64) ([]State, error) {
+// replaced, for Undo, and the sequence value of its writes.
+func (d *DB) MarkPlayed(ctx context.Context, userID int64, ids []int64, played bool, at int64) (Marked, error) {
 	var prev []State
+	var seq int64
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		prev = nil
 		reached, err := tx.reach(ctx, ids)
@@ -362,12 +372,16 @@ func (d *DB) MarkPlayed(ctx context.Context, userID int64, ids []int64, played b
 			prev = append(prev, c)
 			next = append(next, n)
 		}
-		return tx.putStates(ctx, userID, next)
+		if err := tx.putStates(ctx, userID, next); err != nil {
+			return err
+		}
+		seq, err = tx.Stamped(ctx)
+		return err
 	})
 	if err != nil {
-		return nil, fmt.Errorf("db: mark played: %w", err)
+		return Marked{}, fmt.Errorf("db: mark played: %w", err)
 	}
-	return prev, nil
+	return Marked{Previous: prev, Seq: seq}, nil
 }
 
 // reach lists, once each, the films and episodes that ids stand for: in
@@ -423,8 +437,15 @@ func (t *Tx) reach(ctx context.Context, ids []int64) ([]int64, error) {
 // that is not a film or an episode. A state's file is written when it is
 // one of the item's files; a FileID of 0, or of a file that is not the
 // item's now, keeps the file the stored state has.
-func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) error {
+//
+// With ifSeq, an item whose stored state was written after that sequence
+// value, by a playback or a mark since, is left as it is, and its id is
+// returned, in the order the items first come in states. Without it every
+// state is written, whatever happened since.
+func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State, ifSeq *int64) ([]int64, error) {
+	var skipped []int64
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		skipped = nil
 		last := map[int64]int{}
 		var ids []int64
 		for i, s := range states {
@@ -445,6 +466,12 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) er
 		if err != nil {
 			return err
 		}
+		var changed map[int64]bool
+		if ifSeq != nil {
+			if changed, err = tx.changedSince(ctx, userID, ids, *ifSeq); err != nil {
+				return err
+			}
+		}
 		var next []State
 		for _, id := range ids {
 			typ, ok := types[id]
@@ -453,6 +480,10 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) er
 			}
 			if typ != "movie" && typ != "episode" && typ != "video" {
 				return ErrNoState
+			}
+			if changed[id] {
+				skipped = append(skipped, id)
+				continue
 			}
 			s, was := states[last[id]], stateOr(cur, id)
 			if !files[[2]int64{id, s.FileID}] {
@@ -466,11 +497,38 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State) er
 	})
 	if err != nil {
 		if errors.Is(err, ErrNoState) {
-			return err
+			return nil, err
 		}
-		return fmt.Errorf("db: restore watch state: %w", err)
+		return nil, fmt.Errorf("db: restore watch state: %w", err)
 	}
-	return nil
+	return skipped, nil
+}
+
+// changedSince says which of a user's states of ids were written after the
+// sequence value seq.
+func (t *Tx) changedSince(ctx context.Context, userID int64, ids []int64, seq int64) (map[int64]bool, error) {
+	out := map[int64]bool{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	list, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := t.tx.QueryContext(ctx, `SELECT item_id FROM user_state
+		WHERE user_id = ? AND updated_seq > ? AND item_id IN (SELECT value FROM json_each(?))`, userID, seq, string(list))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // filesOf reads which files play each item of ids, as pairs of an item
