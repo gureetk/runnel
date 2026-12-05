@@ -136,26 +136,32 @@ func (t *ticks) due(now time.Time, every time.Duration) bool {
 	return t.last.IsZero() || now.Sub(t.last) >= every
 }
 
-// rate is how many ticks a second the counter rose, from its last reading
-// at or before now-w to its newest, and false when the readings do not
-// reach back w.
-func (t *ticks) rate(now time.Time, w time.Duration) (float64, bool) {
+// span is how much the counter rose from its last reading at or before
+// now-w to its newest, and the times of the two; false when the readings do
+// not reach back w.
+func (t *ticks) span(now time.Time, w time.Duration) (from, to time.Time, rise int64, ok bool) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	from := -1
+	first := -1
 	for i, at := range t.at {
 		if now.Sub(at) >= w {
-			from = i
+			first = i
 		}
 	}
 	last := len(t.at) - 1
-	if from < 0 || from == last || now.Sub(t.at[from]) > 2*w {
+	if first < 0 || first == last || now.Sub(t.at[first]) > 2*w || !t.at[last].After(t.at[first]) {
 		// Too few readings, or none since a pause in the reading.
+		return from, to, 0, false
+	}
+	return t.at[first], t.at[last], t.v[last] - t.v[first], true
+}
+
+// rate is how many ticks a second the counter rose over span, and false
+// when the readings do not reach back w.
+func (t *ticks) rate(now time.Time, w time.Duration) (float64, bool) {
+	from, to, rise, ok := t.span(now, w)
+	if !ok {
 		return 0, false
 	}
-	span := t.at[last].Sub(t.at[from]).Seconds()
-	if span <= 0 {
-		return 0, false
-	}
-	return float64(t.v[last]-t.v[from]) / span, true
+	return float64(rise) / to.Sub(from).Seconds(), true
 }

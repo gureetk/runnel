@@ -341,6 +341,16 @@ func (t *Transcoder) Full() string {
 // (D76). Proposed, to confirm on real hardware.
 const headroom = 1.5
 
+// streamsWithin is how lately a stream's last Cluster passed for it to be
+// streaming now, and what it takes to be measured. ffmpeg writes a Cluster
+// a frame at 1080p, and one a second at a low bitrate (meter.go).
+const streamsWithin = 2 * time.Second
+
+// minMoved is the least media, in milliseconds, that a stream must have
+// moved over the span its processor time was read for, for what it takes
+// at real time to be worked out from them.
+const minMoved = 1000
+
 // verdict is what the machine was judged to have room for, and why it had
 // none. The processors' figures are in processors, over the time judged:
 // idle is what was idle, need what the streams that were judged take at
@@ -378,11 +388,13 @@ func (t *Transcoder) full(now time.Time) verdict {
 		return verdict{why: FullStarting, after: t.judging - now.Sub(youngest)}
 	}
 	// The processors. What a stream takes at real time is what it took,
-	// divided by its speed: one that fills its player's buffer faster
-	// would give the rest up to a newcomer, as the scheduler shares the
-	// processors out. A paused stream takes nothing now, and keeps what
-	// it took for when its player plays on; so does a warm-up, which
-	// streams once it is claimed, at what the others take on average.
+	// divided by the media it moved over the same span: one that fills
+	// its player's buffer faster would give the rest up to a newcomer, as
+	// the scheduler shares the processors out. It is measured only while
+	// the stream streams. A paused stream takes nothing now, and keeps
+	// what it took when it last streamed, for when its player plays on;
+	// so does a warm-up, which streams once it is claimed, at what the
+	// others take on average.
 	var v verdict
 	var kept float64
 	paused, unknown := 0, 0
@@ -399,13 +411,13 @@ func (t *Transcoder) full(now time.Time) verdict {
 		if pace.Behind {
 			return verdict{why: FullBehind}
 		}
-		r, ok := c.cpu.rate(now, t.judging)
+		var r, at float64
+		ok := pace.Judged && now.Sub(pace.Last) < streamsWithin
+		if ok {
+			r, at, ok = c.takes(now, t.judging)
+		}
 		switch {
-		case pace.Judged && now.Sub(pace.Last) < t.judging && ok:
-			at := r
-			if pace.Speed > 0 {
-				at = r / pace.Speed
-			}
+		case ok:
 			c.need = at
 			v.need += at / ticksPerSecond
 			v.spare += (r - at) / ticksPerSecond
@@ -774,6 +786,23 @@ func (c *Child) RSS() int64 { return c.rss.Load() }
 
 // Pace is how its stream moved over the time judged, up to now (D76).
 func (c *Child) Pace() Pace { return c.meter.pace(c.t.now(), c.t.judging) }
+
+// takes is what its ffmpeg took over the last w, and what it takes at real
+// time, in ticks a second: its processor time over the span its readings
+// cover, divided by the span, and by the seconds of media its stream moved
+// over that same span. false when the readings do not cover w, or the
+// stream moved too little over it to tell.
+func (c *Child) takes(now time.Time, w time.Duration) (r, at float64, ok bool) {
+	from, to, rise, ok := c.cpu.span(now, w)
+	if !ok {
+		return 0, 0, false
+	}
+	ms, ok := c.meter.moved(from, to)
+	if !ok || ms < minMoved {
+		return 0, 0, false
+	}
+	return float64(rise) / to.Sub(from).Seconds(), float64(rise) * 1000 / ms, true
+}
 
 // streaming marks its place as streaming from now: a warm-up that is
 // claimed.

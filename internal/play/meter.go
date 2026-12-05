@@ -255,6 +255,46 @@ func (m *meter) relayed(now time.Time, p []byte, keep time.Duration) {
 	})
 }
 
+// moved is how much media the stream moved from one time to another, in
+// milliseconds, by where it was at each (placeAt); false when it was not
+// followed at both.
+func (m *meter) moved(from, to time.Time) (float64, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.clock.broken {
+		return 0, false
+	}
+	a, ok := m.placeAt(from)
+	b, ok2 := m.placeAt(to)
+	return b - a, ok && ok2
+}
+
+// placeAt is where the stream was at a time, in milliseconds of media: by
+// the place kept at or before it and the next after it, as though it moved
+// evenly between the two, and by its newest Cluster after that. false
+// before the first sample kept. m.mu is held.
+func (m *meter) placeAt(at time.Time) (float64, bool) {
+	n := len(m.samples)
+	if n == 0 || at.Before(m.samples[0].at) {
+		return 0, false
+	}
+	i := 0
+	for i+1 < n && !m.samples[i+1].at.After(at) {
+		i++
+	}
+	p, q := m.samples[i], m.newest
+	if i+1 < n {
+		q = m.samples[i+1]
+	}
+	if !q.at.After(at) {
+		return float64(q.ms), true
+	}
+	if !q.at.After(p.at) {
+		return float64(p.ms), true
+	}
+	return float64(p.ms) + float64(q.ms-p.ms)*float64(at.Sub(p.at))/float64(q.at.Sub(p.at)), true
+}
+
 // waits marks a write to the client as begun, and done marks it as ended.
 func (m *meter) waits(now time.Time) {
 	m.mu.Lock()

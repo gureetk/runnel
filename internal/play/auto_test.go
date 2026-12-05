@@ -646,3 +646,56 @@ func TestARungIsNotBlamedWhileAnotherRuns(t *testing.T) {
 		t.Errorf("alone again, remembered %+v", tr.Failures())
 	}
 }
+
+// TestWhatAPausedStreamKeeps: a stream at real time that takes a third of
+// a processor, its Clusters a quarter of a second or a second apart and
+// its processor time read every 2 s at any phase, keeps a third of one
+// once its player pauses, whenever it is judged: what it takes is set only
+// while it streams, from its processor time and the media it moved over
+// the same span (D76). A Cluster's place is where it begins, so Clusters a
+// second apart read up to a tenth more.
+func TestWhatAPausedStreamKeeps(t *testing.T) {
+	for _, step := range []time.Duration{sampleEvery, time.Second} {
+		for _, phase := range []time.Duration{0, 700 * time.Millisecond, 1500 * time.Millisecond} {
+			clk := &clock{now: time.Unix(1_800_000_000, 0)}
+			tr := NewTranscoder(TranscoderConfig{FFmpeg: "ffmpeg", Machine: plenty()}, softwareOnly)
+			tr.now = clk.Now
+			t0 := clk.Now()
+			a := tr.stand(t0)
+			// Thirty seconds streaming, read by a player that holds it
+			// back, then a pause.
+			pause := t0.Add(30 * time.Second)
+			steady(&a.meter, t0, 0, 30*time.Second, step, 1, 0.9)
+			a.meter.waits(pause)
+			var readings []time.Time
+			for at := t0.Add(phase); at.Before(pause.Add(15 * time.Second)); at = at.Add(2 * time.Second) {
+				readings = append(readings, at)
+			}
+			lo, hi := math.Inf(1), math.Inf(-1)
+			next := 0
+			for d := -2 * time.Second; d <= 12*time.Second; d += 100 * time.Millisecond {
+				now := pause.Add(d)
+				clk.mu.Lock()
+				clk.now = now
+				clk.mu.Unlock()
+				// The readings taken by now: 33 ticks a second while it
+				// streams.
+				for ; next < len(readings) && !readings[next].After(now); next++ {
+					run := min(readings[next].Sub(t0), 30*time.Second)
+					a.cpu.add(readings[next], int64(run.Seconds()*33), 0, 14*time.Second)
+				}
+				tr.Full()
+				tr.mu.Lock()
+				need := a.need / ticksPerSecond
+				tr.mu.Unlock()
+				if d >= 0 {
+					lo, hi = min(lo, need), max(hi, need)
+				}
+			}
+			if lo < 0.32 || hi > 0.375 {
+				t.Errorf("Clusters %v apart, readings from %v: after the pause it keeps %.2f to %.2f of a processor, not 0.33",
+					step, phase, lo, hi)
+			}
+		}
+	}
+}
