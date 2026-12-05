@@ -14,7 +14,7 @@
   import Switch from '../../components/Switch.svelte'
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type AdminLibrary, type Library } from '../../lib/api.ts'
-  import { emptiedFolder, kindNames, movedLine, movingFolder, removingFolder } from '../../lib/libraryadmin.ts'
+  import { emptiedFolder, kindNames, movedLine, movingFolder, profileChange, profileOf, removingFolder } from '../../lib/libraryadmin.ts'
   import { close as closeIcon, folder as folderIcon, restart as undoIcon } from '../../lib/icons.ts'
 
   type Kind = Library['kind']
@@ -100,13 +100,12 @@
       return
     }
     busy = true
-    const profile = anime && (kind === 'shows' || kind === 'mixed') ? 'anime' : 'default'
     try {
       if (start) {
         const l = await api.changeLibrary(token, start.id, {
           name: n,
           kind,
-          profile,
+          profile: profileChange(start.profile, kind, anime),
           new_on_home: onHome,
           add_roots: added.length ? added : undefined,
           remove_roots: removed.length ? removed.map((r) => r.id) : undefined,
@@ -114,7 +113,7 @@
         })
         onsaved(l, false)
       } else {
-        const l = await api.addLibrary(token, { name: n, kind, profile, new_on_home: onHome, roots: added })
+        const l = await api.addLibrary(token, { name: n, kind, profile: profileOf(kind, anime), new_on_home: onHome, roots: added })
         onsaved(l, true)
       }
       open = false

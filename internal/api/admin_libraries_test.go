@@ -490,3 +490,80 @@ func TestMixedLibraryAPI(t *testing.T) {
 		t.Errorf("a lone episode at the top: %+v", f)
 	}
 }
+
+// TestAFilmsLibraryHasTheAnimeProfile: a films library takes the anime
+// profile, when it is made and when it is changed, and keeps it through
+// every change that does not name a profile (docs/04-api.md, section
+// 8.2). Its films are then looked up among the anime files' film entries
+// (docs/06-library-and-metadata.md, section 6.5).
+func TestAFilmsLibraryHasTheAnimeProfile(t *testing.T) {
+	ts := newTestServer(t)
+	ts.scans = &scansAsked{}
+	ctx := context.Background()
+	dirA, dirB := t.TempDir(), t.TempDir()
+
+	var lib adminLibraryBody
+	rec := ts.call(t, "POST", "/api/v1/admin/libraries", ts.adminToken, local,
+		map[string]any{"name": "Anime films", "kind": "movies", "profile": "anime", "roots": []string{dirA}}, &lib)
+	if rec.Code != 201 || lib.Kind != "movies" || lib.Profile != "anime" {
+		t.Fatalf("made: %d %+v", rec.Code, lib)
+	}
+	path := "/api/v1/admin/libraries/" + idStr(lib.ID)
+
+	// Both the admin's list and the database say which profile it has.
+	profileIs := func(want string) {
+		t.Helper()
+		var body adminLibrariesBody
+		if rec := ts.call(t, "GET", "/api/v1/admin/libraries", ts.adminToken, local, nil, &body); rec.Code != 200 || len(body.Libraries) != 1 {
+			t.Fatalf("%d %+v", rec.Code, body)
+		}
+		stored, err := ts.db.Library(ctx, lib.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := body.Libraries[0].Profile; got != want || stored.Profile != want {
+			t.Fatalf("the profile is %q in the list and %q in the database, want %q", got, stored.Profile, want)
+		}
+	}
+	profileIs("anime")
+
+	// A change that does not name the profile leaves it alone.
+	for _, c := range []struct {
+		what string
+		body map[string]any
+	}{
+		{"a new name", map[string]any{"name": "Cinema"}},
+		{"new_on_home", map[string]any{"new_on_home": false}},
+		{"its own kind", map[string]any{"kind": "movies"}},
+		{"a folder added", map[string]any{"add_roots": []string{dirB}}},
+		{"mixed", map[string]any{"kind": "mixed"}},
+	} {
+		var got adminLibraryBody
+		if rec := ts.call(t, "PATCH", path, ts.adminToken, local, c.body, &got); rec.Code != 200 || got.Profile != "anime" {
+			t.Fatalf("%s: %d %+v, want the anime profile kept", c.what, rec.Code, got)
+		}
+		profileIs("anime")
+	}
+
+	// Naming it changes it, and names it again.
+	var got adminLibraryBody
+	if rec := ts.call(t, "PATCH", path, ts.adminToken, local, map[string]any{"profile": "default"}, &got); rec.Code != 200 || got.Profile != "default" {
+		t.Fatalf("to the default: %d %+v", rec.Code, got)
+	}
+	profileIs("default")
+	if rec := ts.call(t, "PATCH", path, ts.adminToken, local, map[string]any{"name": "Anime films", "profile": "anime"}, &got); rec.Code != 200 || got.Profile != "anime" {
+		t.Fatalf("to anime: %d %+v", rec.Code, got)
+	}
+	profileIs("anime")
+
+	// A films library that was made without one has the default, and takes
+	// the anime profile alone, without anything else in the call.
+	var plain adminLibraryBody
+	if rec := ts.call(t, "POST", "/api/v1/admin/libraries", ts.adminToken, local,
+		map[string]any{"name": "Films", "kind": "movies", "roots": []string{t.TempDir()}}, &plain); rec.Code != 201 || plain.Profile != "default" {
+		t.Fatalf("made without a profile: %d %+v", rec.Code, plain)
+	}
+	if rec := ts.call(t, "PATCH", "/api/v1/admin/libraries/"+idStr(plain.ID), ts.adminToken, local, map[string]any{"profile": "anime"}, &got); rec.Code != 200 || got.Profile != "anime" {
+		t.Fatalf("the profile alone: %d %+v", rec.Code, got)
+	}
+}

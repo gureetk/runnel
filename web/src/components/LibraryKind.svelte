@@ -1,12 +1,13 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- What a library holds: four kinds as chips, a line on what the chosen one
-     means, and for shows and mixed libraries the switch to match as anime
+     means, and for every kind but home videos the switch to match as anime
      (docs/18-web-interface.md, section 5). Editing a library (from), only
      its own kind and, for films or shows, Mixed can be chosen (D49). -->
 <script lang="ts">
   import ChoiceChips from './ChoiceChips.svelte'
   import Switch from './Switch.svelte'
   import type { Library } from '../lib/api.ts'
+  import { animeLine, canBeAnime } from '../lib/libraryadmin.ts'
 
   type Kind = Library['kind']
 
@@ -36,8 +37,6 @@
     mixed: 'Each folder is read as a film or a series.',
     videos: 'Every video is its own item. Nothing is looked up.',
   }
-
-  const matched = $derived(kind === 'shows' || kind === 'mixed')
 </script>
 
 <div class="kind">
@@ -46,12 +45,8 @@
   <p class="t-body-m ink2">
     {from && kind !== from ? 'Saved, its folders are read again, each as a film or a series. It cannot be undone.' : lines[kind]}
   </p>
-  {#if matched}
-    <Switch label="Match as anime" bind:on={anime}>
-      {animeFiles
-        ? 'Each folder is matched through the anime lists first, then by TMDB.'
-        : 'The anime lists are off: until an admin turns them on in About, each folder is matched by TMDB alone.'}
-    </Switch>
+  {#if canBeAnime(kind)}
+    <Switch label="Match as anime" bind:on={anime}>{animeLine(kind, animeFiles)}</Switch>
   {/if}
 </div>
 

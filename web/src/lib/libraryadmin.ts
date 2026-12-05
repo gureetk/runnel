@@ -8,6 +8,39 @@ import { ago, n } from './admin.ts'
 
 export const kindNames: Record<Library['kind'], string> = { movies: 'Films', shows: 'Shows', mixed: 'Films and shows', videos: 'Home videos' }
 
+type Profile = AdminLibrary['profile']
+
+// canBeAnime is whether a library of that kind can have the anime profile
+// (docs/04-api.md, section 8.2): every kind that is looked up, films too,
+// whose films are then looked for among the anime files' film entries
+// (docs/06-library-and-metadata.md, section 6.5). A home-videos library
+// matches nothing, so the server takes the default profile only.
+export const canBeAnime = (kind: Library['kind']): boolean => kind !== 'videos'
+
+// profileOf is the profile a library of that kind has when its switch says
+// anime: the switch counts only where the kind can have the profile.
+export const profileOf = (kind: Library['kind'], anime: boolean): Profile => (anime && canBeAnime(kind) ? 'anime' : 'default')
+
+// profileChange is the profile that saving a library's changes sends, or
+// undefined for none. A library that was made sends its profile. One that
+// is edited sends it only when the switch moved it from what the library
+// has, so that saving a new name, a folder or a kind never writes the
+// profile, and so never resets it.
+export const profileChange = (was: Profile | undefined, kind: Library['kind'], anime: boolean): Profile | undefined => {
+  const now = profileOf(kind, anime)
+  return now === was ? undefined : now
+}
+
+// animeLine is what the anime switch says it does, for a kind of library:
+// the folder, or for films the film, is matched through the anime lists
+// first, then by TMDB, or by TMDB alone while the lists are off.
+export function animeLine(kind: Library['kind'], animeFiles: boolean): string {
+  const each = kind === 'movies' ? 'film' : 'folder'
+  return animeFiles
+    ? `Each ${each} is matched through the anime lists first, then by TMDB.`
+    : `The anime lists are off: until an admin turns them on in About, each ${each} is matched by TMDB alone.`
+}
+
 // What a library's items are called, one and many.
 const itemWords: Record<Library['kind'], [string, string]> = {
   movies: ['film', 'films'],

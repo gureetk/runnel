@@ -251,3 +251,32 @@ test('a server on a pre-release is updated with --pre (D66)', async () => {
   // A container is updated from its image, whatever it runs.
   assert.equal(sentence(howToUpdate('container', 'v0.4.0-rc.1')), sentence(howToUpdate('container', 'v0.4.0')))
 })
+
+test('the anime profile of a library, for every kind that is looked up', async () => {
+  const { animeLine, canBeAnime, profileChange, profileOf } = await import('./libraryadmin.ts')
+  // Films can have it, as shows and mixed libraries do; home videos match nothing.
+  assert.deepEqual((['movies', 'shows', 'mixed', 'videos'] as const).map(canBeAnime), [true, true, true, false])
+  assert.equal(profileOf('movies', true), 'anime')
+  assert.equal(profileOf('movies', false), 'default')
+  assert.equal(profileOf('shows', true), 'anime')
+  assert.equal(profileOf('mixed', true), 'anime')
+  // The switch of a library that became home videos in the dialog does not count.
+  assert.equal(profileOf('videos', true), 'default')
+  // A library that is made sends its profile, whichever it is.
+  assert.equal(profileChange(undefined, 'movies', true), 'anime')
+  assert.equal(profileChange(undefined, 'movies', false), 'default')
+  // A Films library with the anime profile, saved as it is or with another
+  // name, folder or kind, sends no profile: it is not reset.
+  assert.equal(profileChange('anime', 'movies', true), undefined)
+  assert.equal(profileChange('anime', 'mixed', true), undefined)
+  assert.equal(profileChange('default', 'movies', false), undefined)
+  // The switch moved it, so the new profile is sent.
+  assert.equal(profileChange('anime', 'movies', false), 'default')
+  assert.equal(profileChange('default', 'movies', true), 'anime')
+  // What the switch says, in the neighbouring words: a film for Films, a folder for the others.
+  assert.equal(animeLine('movies', true), 'Each film is matched through the anime lists first, then by TMDB.')
+  assert.equal(animeLine('shows', true), 'Each folder is matched through the anime lists first, then by TMDB.')
+  assert.equal(animeLine('mixed', true), 'Each folder is matched through the anime lists first, then by TMDB.')
+  assert.equal(animeLine('movies', false), 'The anime lists are off: until an admin turns them on in About, each film is matched by TMDB alone.')
+  assert.equal(animeLine('shows', false), 'The anime lists are off: until an admin turns them on in About, each folder is matched by TMDB alone.')
+})
