@@ -207,20 +207,20 @@ func (c *Changes) Prefs(ctx context.Context, fn func(ChangedPrefs) error) error 
 	if c.Reset {
 		return nil
 	}
-	rows, err := c.tx.QueryContext(ctx, `SELECT series_id, audio_lang, sub_lang, sub_mode, updated_seq
-		FROM series_prefs WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND series_id NOT IN `+goneItems+`
-		ORDER BY updated_seq, series_id`, c.user, c.Since, c.Upto)
+	rows, err := c.tx.QueryContext(ctx, `SELECT p.series_id, `+prefsColumns("p")+`, p.updated_seq
+		FROM series_prefs p WHERE p.user_id = ? AND p.updated_seq > ? AND p.updated_seq <= ? AND p.series_id NOT IN `+goneItems+`
+		ORDER BY p.updated_seq, p.series_id`, c.user, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changed track choices: %w", err)
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var p ChangedPrefs
-		var audio, sub, mode sql.NullString
-		if err := rows.Scan(&p.SeriesID, &audio, &sub, &mode, &p.Seq); err != nil {
+		var cur storedPrefs
+		if err := rows.Scan(append(append([]any{&p.SeriesID}, cur.dest()...), &p.Seq)...); err != nil {
 			return err
 		}
-		p.AudioLang, p.SubLang, p.SubMode = audio.String, sub.String, mode.String
+		p.Prefs = cur.prefs()
 		if err := fn(p); err != nil {
 			return err
 		}

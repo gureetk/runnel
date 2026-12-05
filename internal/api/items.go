@@ -420,7 +420,10 @@ type videoBody struct {
 // audioBody and subtitleBody are a file's tracks: its own streams, by
 // idx, and the files beside it, by external_id, with idx null. Such a file
 // is not probed: its codec is what its extension says, or null, and its
-// channels are not known.
+// channels are not known. Comment, original and dub are the flags that a
+// file's own track carries (docs/04-api.md, section 2.2): false is not
+// flagged, which says nothing of the opposite, and a file beside the video
+// has none.
 type audioBody struct {
 	Idx        *int    `json:"idx"`
 	Codec      *string `json:"codec"`
@@ -430,6 +433,9 @@ type audioBody struct {
 	Title      *string `json:"title"`
 	Default    bool    `json:"default"`
 	Forced     bool    `json:"forced"`
+	Comment    bool    `json:"comment"`
+	Original   bool    `json:"original"`
+	Dub        bool    `json:"dub"`
 	ExternalID *int64  `json:"external_id"`
 }
 
@@ -441,6 +447,9 @@ type subtitleBody struct {
 	Default         bool    `json:"default"`
 	Forced          bool    `json:"forced"`
 	HearingImpaired bool    `json:"hearing_impaired"`
+	Comment         bool    `json:"comment"`
+	Original        bool    `json:"original"`
+	Dub             bool    `json:"dub"`
 	ExternalID      *int64  `json:"external_id"`
 	// InTranscode is whether a transcode's stream carries the track: not a
 	// file beside the video, nor one whose codec Matroska cannot hold
@@ -510,10 +519,12 @@ func fileJSON(f db.FileDetail) fileBody {
 			b.Video = &v
 		case "audio":
 			b.Audio = append(b.Audio, audioBody{Idx: &s.Index, Codec: &s.Codec, Channels: &s.Channels, Layout: strOrNil(s.ChannelLayout),
-				Lang: strOrNil(s.Lang), Title: strOrNil(s.Title), Default: s.Default, Forced: s.Forced})
+				Lang: strOrNil(s.Lang), Title: strOrNil(s.Title), Default: s.Default, Forced: s.Forced,
+				Comment: s.Comment, Original: s.Original, Dub: s.Dub})
 		case "subtitle":
 			b.Subtitles = append(b.Subtitles, subtitleBody{Idx: &s.Index, Codec: &s.Codec, Lang: strOrNil(s.Lang), Title: strOrNil(s.Title),
-				Default: s.Default, Forced: s.Forced, HearingImpaired: s.HearingImpaired, InTranscode: play.InTranscode(s.Codec)})
+				Default: s.Default, Forced: s.Forced, HearingImpaired: s.HearingImpaired,
+				Comment: s.Comment, Original: s.Original, Dub: s.Dub, InTranscode: play.InTranscode(s.Codec)})
 		case "attachment":
 			b.Attachments = append(b.Attachments, attachmentBody{Idx: s.Index, Filename: strOrNil(s.Filename), MIME: strOrNil(s.MIME), Size: s.Size})
 		}

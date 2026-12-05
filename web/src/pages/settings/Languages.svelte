@@ -11,7 +11,7 @@
   import { api, type Prefs, type SeriesPrefs } from '../../lib/api.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
-  import { languageName, languageOptions, seriesLine, subLine, subModes, type SubMode } from '../../lib/settings.ts'
+  import { choiceOf, languageName, languageOptions, seriesLine, subLine, subModes, withChange, type SubMode } from '../../lib/settings.ts'
 
   const token = $derived(session.current?.token ?? '')
   let defaults = $state<Prefs | null>(null)
@@ -34,7 +34,7 @@
   async function change(p: Partial<Prefs>) {
     if (!defaults) return
     const before = defaults
-    defaults = { ...defaults, ...p }
+    defaults = withChange(defaults, p)
     try {
       await api.setPrefs(token, defaults)
     } catch {
@@ -56,7 +56,7 @@
       label: 'Undo',
       run: () => {
         api
-          .setSeriesPrefs(token, s.series_id, { audio_lang: s.audio_lang, sub_lang: s.sub_lang, sub_mode: s.sub_mode })
+          .setSeriesPrefs(token, s.series_id, choiceOf(s))
           .then(() => (series = [...series, s].sort((a, b) => a.title.localeCompare(b.title))))
           .catch(() => snack.show(`${s.title}'s choice could not be put back.`))
       },
