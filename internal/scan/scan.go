@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -212,7 +211,7 @@ func (s *Scanner) Run(ctx context.Context) {
 		}
 		soon.Stop()
 		if s.runAsked(ctx) {
-			debug.FreeOSMemory()
+			db.FreeMemory()
 		}
 	}
 }

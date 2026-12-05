@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -106,7 +105,7 @@ func (p *Probes) end() {
 	p.log.Info("probing done", "probed", p.probed.Load(), "unreadable", p.unreadable.Load(),
 		"ms", p.now().Sub(start).Milliseconds())
 	// A pass allocates as it goes; give what it freed back before idling.
-	debug.FreeOSMemory()
+	db.FreeMemory()
 }
 
 // run probes the file a task names. A file that went, changed or was

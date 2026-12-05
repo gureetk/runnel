@@ -12,7 +12,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -299,7 +298,7 @@ func (im *Importer) finish(rep *Report, err error, took time.Duration) {
 	im.mu.Unlock()
 	// A run holds every joined item and a page at a time; give what it
 	// freed back before idling (docs/02-architecture.md, section 8).
-	debug.FreeOSMemory()
+	db.FreeMemory()
 	im.log.Info("Jellyfin import "+final.State, "dry_run", final.DryRun, "joined", final.Joined, "not_joined", final.NotJoined,
 		"series_joined", final.Series, "series_not_joined", final.SeriesNot, "matches", final.Matches, "states", final.States,
 		"ms", took.Milliseconds(), "err", err)
