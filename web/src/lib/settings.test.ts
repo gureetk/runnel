@@ -43,4 +43,15 @@ test('a device let in to browse and play only says so', () => {
   // A scope this page does not know, and none, are read as the smaller one.
   assert.equal(deviceLine('kodi-thing/2', 'guest'), 'kodi-thing/2 · Browse and play only')
   assert.equal(deviceLine('kodi-thing/2', undefined), 'kodi-thing/2 · Browse and play only')
+  // Whoever its person is.
+  assert.equal(deviceLine('runnel-androidtv/1.0.0', 'playback', true), 'Runnel for Android TV 1.0.0 · Browse and play only')
+})
+
+test("an admin's device with a full token says that it can manage the server", () => {
+  assert.equal(deviceLine('runnel-androidtv/1.0.0', 'full', true), 'Runnel for Android TV 1.0.0 · Can manage the server')
+  assert.equal(deviceLine('', 'full', true), 'Can manage the server')
+  // Nothing of the server is anyone else's to manage.
+  assert.equal(deviceLine('runnel-androidtv/1.0.0', 'full', false), 'Runnel for Android TV 1.0.0')
+  assert.equal(deviceLine('runnel-androidtv/1.0.0', 'full'), 'Runnel for Android TV 1.0.0')
+  assert.equal(deviceLine('', 'full'), '')
 })

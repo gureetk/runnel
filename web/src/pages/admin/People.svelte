@@ -29,6 +29,9 @@
   let signedIn = $state<AdminDevice[] | null>(null)
   let pairings = $state<Waiting[]>([])
   let failed = $state(false)
+  // Who is an admin: a device of theirs with a full token can manage the
+  // server, and its line says so.
+  const admins = $derived(new Set((users ?? []).filter((u) => u.is_admin).map((u) => u.id)))
   let menu = $state<{ x: number; y: number; items: MenuItem[]; label: string; back: HTMLElement } | null>(null)
 
   function load() {
@@ -278,7 +281,7 @@
     <DataTable label="Signed-in devices" columns={deviceColumns} rows={signedIn}>
       {#snippet cell(d: AdminDevice, key: string)}
         {#if key === 'device'}
-          <span class="two"><span>{d.current ? 'This browser' : d.name}</span><span class="sub">{d.current ? d.name : deviceLine(d.client, d.scope)}</span></span>
+          <span class="two"><span>{d.current ? 'This browser' : d.name}</span><span class="sub">{d.current ? d.name : deviceLine(d.client, d.scope, admins.has(d.user.id))}</span></span>
         {:else if key === 'who'}
           {d.user.name}
         {:else if key === 'since'}

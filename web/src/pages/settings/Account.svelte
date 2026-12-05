@@ -99,7 +99,7 @@
           {#if key === 'device'}
             <span class="dev">
               <span>{d.current ? 'This browser' : d.name}</span>
-              <span class="t-body-m ink2">{d.current ? d.name : deviceLine(d.client, d.scope)}</span>
+              <span class="t-body-m ink2">{d.current ? d.name : deviceLine(d.client, d.scope, me.is_admin)}</span>
             </span>
           {:else if key === 'signed'}{shortDate(d.signed_in_at)}
           {:else if key === 'used'}{d.current ? 'Now' : lastUsed(d.last_used_at)}
