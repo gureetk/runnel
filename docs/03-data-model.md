@@ -720,7 +720,7 @@ ALTER TABLE pairings ADD COLUMN approved_scope TEXT;                   -- the sc
 - **The epochs kept** are the newest 256 (`db.EpochsKept`). A copy that last synced more clean starts ago than that starts again. It is what keeps the row bounded: under 12 KiB [a test, with a sequence of ten digits].
 - The check runs after the migrations, so a migration that took sequence values would leave the sequence away from where the stop left it, and the start that applied it would carry on from none. None does: an upgrade stamps no row (`04-api.md`, section 1) [a test: a database at schema 9, with a clean stop recorded, is carried on from by the start that applies the migrations after it].
 - **One server to a data directory.** `runnel serve` locks the directory before it opens the database, and a second server stops there (`02-architecture.md`, section 7). The check does not rest on the lock. It reads, decides and writes in one write transaction, so of two starts at the same moment one carries on and the other finds an epoch that no stop has ended [a test: 200 rounds, and in none did both carry on]. A server whose epoch is no longer the one the database holds records no stop. So where a second server does get onto a database, the first serves on in an epoch that no later start carries on from, and the second's is carried on from only when the database is where the second's own stop left it [a test: six ways the two can end].
-- **The cost** is one full copy of the library for each app after each stop that was not clean and each copy put back: for 20,000 generated items, 3.8 MiB of JSON (D58, D60). After a start, no `ETag` from before it is answered `304`, which costs each page a browser kept one answer in full. What is stored is three rows of `meta`.
+- **The cost** is one full copy of the library for each app after each stop that was not clean and each copy put back: for 20,000 generated items, 3.8 MiB of JSON (D58, D60). Since cards carry `play` and `sort_title` (`04-api.md`, section 2.1), 20,000 generated items with a probe written for each file are 5.6 MiB, 0.37 MiB gzipped, where the build before gave 3.4 MiB and 0.18 MiB on the same database [sandbox, 5 December 2026]. After a start, no `ETag` from before it is answered `304`, which costs each page a browser kept one answer in full. What is stored is three rows of `meta`.
 
 **Settings and sign-in**
 
@@ -962,21 +962,19 @@ LIMIT 1;
 
 A cover's picture is a stream of kind `attachment`, so the stream is the film itself. An item none of whose files is offered for playback yet has no `play`.
 
-**The formats of each library** (`formats`, `04-api.md`, section 4.1):
+**The formats of each library** (`formats`, `04-api.md`, section 4.1): the first video stream of every file that counts, which the server counts by library, codec and bit depth as it reads them.
 
 ```sql
-SELECT r.library_id, v.codec, v.bit_depth, count(*) AS files
+SELECT r.library_id, v.codec, v.bit_depth
 FROM files f JOIN roots r ON r.id = f.root_id
 JOIN streams v ON v.file_id = f.id
   AND v.idx = (SELECT min(s.idx) FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
 WHERE f.kind = 'video' AND f.probe_version > 0 AND f.probe_error IS NULL AND f.missing_since IS NULL
   AND EXISTS (SELECT 1 FROM item_files l JOIN items i ON i.id = l.item_id
-              WHERE l.file_id = f.id AND i.gone_since IS NULL)
-GROUP BY r.library_id, v.codec, v.bit_depth
-ORDER BY r.library_id, files DESC, v.codec, v.bit_depth;
+              WHERE l.file_id = f.id AND i.gone_since IS NULL);
 ```
 
-It reads every file of every library, and is asked once for each `GET /libraries`.
+It reads every file of every library, and is asked once for each `GET /libraries`. A `GROUP BY` would have SQLite sort a row for each file, and the memory of that sort stays with the server: in the sandbox, 20 library lists and 20 Home answers on 19,000 generated files, each with a probe written for it, left the memory outside the Go heap 2.7 to 5.3 MiB higher with a `GROUP BY`, in three runs, and from 1.2 MiB lower to 1.4 MiB higher with the count made by the server, in five. The count takes 41 to 43 ms an answer there, where the `GROUP BY` took 32 to 33 ms [5 December 2026].
 
 **Whether an item's own files are there**, for `available` on a card. For a series the same test runs over its episodes.
 

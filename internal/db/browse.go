@@ -3,6 +3,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -10,6 +11,7 @@ import (
 	"fmt"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/gureetk/runnel/internal/model"
@@ -287,30 +289,48 @@ type Format struct {
 // LibraryFormats lists, for each library, the kinds of video it holds
 // (docs/04-api.md, section 4.1): the first video stream of each file that
 // is offered for playback, is there, and plays an item that is there,
-// grouped by codec and bit depth, the most files first. Versions and parts
+// counted by codec and bit depth, the most files first. Versions and parts
 // are files of their own. A library without such a file is absent.
+//
+// The files are counted here and not by a GROUP BY: SQLite would sort a
+// row for every file of every library, and the memory of that sort stays
+// with the process after the answer (docs/03-data-model.md, section 6).
 func (d *DB) LibraryFormats(ctx context.Context) (map[int64][]Format, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT r.library_id, COALESCE(v.codec, ''), COALESCE(v.bit_depth, 0), count(*) AS n
+	rows, err := d.r.QueryContext(ctx, `SELECT r.library_id, COALESCE(v.codec, ''), COALESCE(v.bit_depth, 0)
 		FROM files f JOIN roots r ON r.id = f.root_id
 		JOIN streams v ON v.file_id = f.id AND v.idx = (SELECT min(s.idx) FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
 		WHERE f.kind = 'video' AND `+offered("f")+` AND f.missing_since IS NULL
-		  AND EXISTS (SELECT 1 FROM item_files l JOIN items i ON i.id = l.item_id WHERE l.file_id = f.id AND i.gone_since IS NULL)
-		GROUP BY r.library_id, v.codec, v.bit_depth
-		ORDER BY r.library_id, n DESC, v.codec, v.bit_depth`)
+		  AND EXISTS (SELECT 1 FROM item_files l JOIN items i ON i.id = l.item_id WHERE l.file_id = f.id AND i.gone_since IS NULL)`)
 	if err != nil {
 		return nil, fmt.Errorf("db: read the formats of libraries: %w", err)
 	}
 	defer rows.Close()
-	out := map[int64][]Format{}
+	type key struct {
+		lib   int64
+		codec string
+		depth int
+	}
+	counts := map[key]int{}
 	for rows.Next() {
-		var lib int64
-		var f Format
-		if err := rows.Scan(&lib, &f.Codec, &f.BitDepth, &f.Files); err != nil {
+		var k key
+		if err := rows.Scan(&k.lib, &k.codec, &k.depth); err != nil {
 			return nil, err
 		}
-		out[lib] = append(out[lib], f)
+		counts[k]++
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	out := map[int64][]Format{}
+	for k, n := range counts {
+		out[k.lib] = append(out[k.lib], Format{Codec: k.codec, BitDepth: k.depth, Files: n})
+	}
+	for _, list := range out {
+		slices.SortFunc(list, func(a, b Format) int {
+			return cmp.Or(cmp.Compare(b.Files, a.Files), cmp.Compare(a.Codec, b.Codec), cmp.Compare(a.BitDepth, b.BitDepth))
+		})
+	}
+	return out, nil
 }
 
 // ItemsByTitle is a page of a library's films or series, sorted by title,
