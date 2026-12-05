@@ -59,6 +59,11 @@ These come from how the server is built. A design that fights them cannot be mad
    - offers to play the file as it is, without converting it, where the device can decode it in software, which a TV does not do by default (D37; `00-start-here.md`, section 6), and says that it may not play smoothly;
    - offers to try again, and never asks again by itself, in silence or in a loop: the slot is freed when the other stream ends, or once that player has been paused a minute and someone asks. A holder whose `stalled_ms` is near 60,000 is a paused player that the next try will take the slot from, and the app may say that it is paused;
    - treats a `503 busy` to a `prepare` as nothing to show: a warm-up is a guess, and the person has not pressed Play. So is a `429` to a `prepare`, which a device gets when it asked for a transcode's warm-up less than 3 seconds before (`04-api.md`, section 7.5): the app does not ask again for that item, and Play works without a warm-up.
+12. **A file's fonts are fetched once.** Styled subtitles come with their fonts attached to the file, sometimes tens of megabytes of them, and a transcode with fonts sends every one ahead of its first frame, again at each seek outside the buffer and each change of audio track (`05-playback.md`, section 10). So an app that transcodes (D67):
+   - fetches the fonts of a file when its detail page opens, each attachment of `files[].attachments` from `GET /files/{id}/attachments/{idx}`, before Play is pressed. The address carries the file's `fingerprint`, so what was fetched is kept for that file for as long as the fingerprint is the same, and a replaced file has new addresses (`04-api.md`, section 7.9);
+   - gives them to its player, and asks for every transcode of the file with `fonts=0`, a warm-up's `prepare` among them, since a warm-up never carries fonts (`04-api.md`, section 7.5);
+   - asks with `fonts=1` until the fonts have arrived, and when a `503 busy` to them says that the server is starting a playback, it asks again later, as `Retry-After` says, and never in a loop;
+   - keeps them by file, not by font: a font cache shared between files, keyed by a font's hash, is for later (stage 10). How a player is given a folder of fonts (in mpv, by its options for a fonts folder) is to be checked when the app is built: untested.
 
 ## 4. What the server gives a client
 

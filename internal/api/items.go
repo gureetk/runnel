@@ -435,6 +435,7 @@ type fileBody struct {
 	Available        bool             `json:"available"`
 	Container        string           `json:"container"`
 	Size             int64            `json:"size"`
+	Fingerprint      *string          `json:"fingerprint"`
 	DurationMS       *int64           `json:"duration_ms"`
 	BitRate          *int64           `json:"bit_rate"`
 	AttachmentsBytes int64            `json:"attachments_bytes"`
@@ -461,7 +462,7 @@ func int64OrNil(n int64) *int64 {
 
 func fileJSON(f db.FileDetail) fileBody {
 	b := fileBody{ID: f.ID, Label: strOrNil(f.Label), Part: f.Part, Available: f.Available, Container: f.Container,
-		Size: f.Size, DurationMS: int64OrNil(f.DurationMS), BitRate: int64OrNil(f.BitRate), AttachmentsBytes: f.AttachmentsBytes,
+		Size: f.Size, Fingerprint: strOrNil(f.Fingerprint), DurationMS: int64OrNil(f.DurationMS), BitRate: int64OrNil(f.BitRate), AttachmentsBytes: f.AttachmentsBytes,
 		Audio: []audioBody{}, Subtitles: []subtitleBody{}, Chapters: []chapterBody{}, Attachments: []attachmentBody{}}
 	for _, s := range f.Streams {
 		switch s.Kind {

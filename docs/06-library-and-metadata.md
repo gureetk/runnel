@@ -568,7 +568,6 @@ One queue in the `tasks` table, so work survives a restart.
 | `sidecar` | when a transcode starts | 1 |
 | `import` | on request | 1 |
 | `anime` | at start, each night and when an admin agrees, for each of the anime profile's files that is due (6.4); and when an admin withdraws, once, to build the anime libraries' series again (6.5) | 1 |
-| `extract` | when a browser first asks for a file's subtitles or fonts, or a `prepare` says so | 1 |
 
 - A failed task is retried five times, after 1, 2, 4, 8 and 16 minutes, then left as failed for `GET /admin/tasks`. A probe of a file that ffprobe cannot read has not failed: it is done, and the file keeps the reason (section 3).
 - A run that the server's stop cut short is queued again at the next start, and is not counted. Neither is a run that could not work for a reason that is not the task's own, such as an ffprobe that cannot be run: its whole kind waits, and then tries again.
@@ -578,3 +577,4 @@ One queue in the `tasks` table, so work survives a restart.
 - An admin can cancel what is queued or failed, and retry what failed. Cancelled work is found again by the next scan or refresh.
 - The import is the exception to the retries: a run that fails ends there, and its report says why (section 7).
 - A scan is not a task. The scanner reports its own state: walking, then probing with done out of total, which are its library's `probe` tasks.
+- Extracting a file's fonts and text subtitle tracks is not a task either, though the data model names a kind for it (`03-data-model.md`, section 3). It runs when a client first asks for one of them, and the request waits for it. It waits at the playback gate as the kinds above do, two run at once, and one that waits 15 seconds is given up and answered busy (D67; `05-playback.md`, section 10.1). A request that goes leaves it to finish, and the server's stop ends it; nothing of it is kept to run again.

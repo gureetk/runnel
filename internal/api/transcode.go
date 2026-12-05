@@ -567,7 +567,7 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 		s.internal(w, r, err)
 		return play.Source{}, play.Target{}, false
 	}
-	src := play.Source{Path: f.Path, Attachments: d.AttachmentsBytes}
+	src := play.Source{Path: f.Path}
 	audio := map[int]bool{}
 	hasVideo := false
 	for _, st := range d.Streams {
