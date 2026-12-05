@@ -212,7 +212,7 @@ State on 4 December 2026: built (D48). Everything on the list is merged, and the
 
 Between stages 5 and 6. Fixes to the server as built, and nothing new. Five stages were built one after another, each checked against its own criteria, and before the first app was written against the server it was read again as a whole, documents and code. This is what that reading found that would lose a household's data, leave a hole open, or be baked into every app. It is numbered 7a so that the sections after it keep their numbers.
 
-Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71 and D72 were written with the fixes they are for, lines 17 and 10.
+Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71, D72 and D73 were written with the fixes they are for, lines 17, 10 and 6.
 
 Build, each line an issue of the milestone "Hardening pass" (number 6), with a pull request that closes it:
 
@@ -221,7 +221,7 @@ Build, each line an issue of the milestone "Hardening pass" (number 6), with a p
 3. A transcode that ends abnormally cuts the connection, so that a player never takes it for the end of the file. A first output of a few hundred bytes followed by ffmpeg's exit is a failed start (#173).
 4. A backup before every migration, each night, and on request with `runnel backup` (D65; #174).
 5. The install script: a build from source without Node, the check for `curl`, the GPU's groups, and full releases by default (D66; #175).
-6. An epoch on the change feed, on `GET /server` and in the `ETag`s (D60; #176).
+6. An epoch on the change feed, on `GET /server` and in the `ETag`s: a new one at every start, which carries on from the one before after a clean stop, and one server to a data directory (D60, D73; #176).
 7. Rules for clients older or newer than the server: the client's header, `min_client`, `api.revision`, `no_route`, a feature name for each addition, and a test that decodes as a client would (D61; #177).
 8. The fields the apps need: an episode's place and `sort_title` on cards and in the feed, the file on watch state, a `play` object on a card that can be played, a total on a first sync, and the formats a library holds (#178).
 9. Who loses the transcode slot: the stream stalled longest, and only when someone waits. `503 busy` says who holds it (D63; #179).

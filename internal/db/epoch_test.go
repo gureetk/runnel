@@ -807,3 +807,54 @@ func TestAStopWithAReadStillOpen(t *testing.T) {
 	}
 	d.Close()
 }
+
+// TestTheCopyBeforeAMigrationPutBack: the copy that a start makes before
+// its migrations is made before the start's epoch is, of a database as the
+// stop before left it, with the record of that stop in it. Put back, as
+// when a release is taken back, it is seen as a data directory copied while
+// the server was stopped is: it carries on from the epoch whose stop it
+// holds, and has not heard of the one made after the copy.
+func TestTheCopyBeforeAMigrationPutBack(t *testing.T) {
+	ctx := context.Background()
+	path := oldDatabase(t, 9)
+	dir := filepath.Dir(path)
+	// The release before left it with an epoch, stopped cleanly at its
+	// sequence value.
+	const before = "0be40be40be40be4"
+	raw := openRaw(t, path)
+	if _, err := raw.Exec(`INSERT INTO meta (key, value) SELECT 'epoch_stopped', value FROM meta WHERE key = 'seq'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := raw.Exec(`INSERT INTO meta (key, value) VALUES ('epoch', ?)`, before); err != nil {
+		t.Fatal(err)
+	}
+	raw.Close()
+
+	d, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { d.Close() })
+	if d.Backup == "" {
+		t.Fatal("the start with migrations to apply made no copy")
+	}
+	upgraded := startEpoch(t, d)
+	stopped := upgraded.Seq
+	if upgraded.Why != EpochCarriesOn || !reflect.DeepEqual(upgraded.Before, []Stopped{{before, stopped}}) {
+		t.Fatalf("the start that applied the migrations: %+v, want it to carry on from %s: no migration takes a sequence value", upgraded, before)
+	}
+	seen := takeSeq(t, d, 3) // an app syncs with the new release
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	putBack(t, d.Backup, dir)
+	d = openIn(t, dir)
+	e := startEpoch(t, d)
+	if e.Seq != stopped || vouches(e, upgraded.ID, seen) || vouches(e, upgraded.ID, 1) {
+		t.Fatalf("the copy put back: %+v, want it at %d and not to vouch for %s", e, stopped, upgraded.ID)
+	}
+	if e.Why != EpochCarriesOn || !vouches(e, before, stopped) || vouches(e, before, seen) {
+		t.Errorf("the copy put back: %+v, want it to carry on from %s up to %d", e, before, stopped)
+	}
+}

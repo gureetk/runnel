@@ -22,7 +22,7 @@ type Changes struct {
 	Latest int64
 	// Reset is set when the page cannot continue from Since: the delete
 	// markers that far back are gone, Since is ahead of this database, or
-	// the copy that asks was not made in this epoch of the sequence
+	// the copy that asks is of an epoch that the server does not vouch for
 	// (StartAgain). The page then holds nothing.
 	Reset bool
 }
@@ -37,8 +37,9 @@ func (d *DB) Changes(ctx context.Context, userID, since int64, limit int) (*Chan
 }
 
 // StartAgain opens the page that answers a copy which cannot carry on from
-// its since whatever the sequence says, because it was not made in this
-// epoch of the sequence (D60): a page that is Reset, and holds nothing.
+// its since whatever the sequence says, because it is of an epoch that the
+// server does not vouch for (D60, D73): a page that is Reset, and holds
+// nothing.
 func (d *DB) StartAgain(ctx context.Context, userID, since int64) (*Changes, error) {
 	return d.changes(ctx, &Changes{user: userID, Since: since, Reset: true}, 0)
 }
