@@ -68,7 +68,7 @@ func TestSessionsForAdmins(t *testing.T) {
 	}
 
 	// Noor transcodes, and reports it.
-	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&start_ms=5000&session=tv1&t=" + noor)
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&start_ms=5000&session=tv1&t=" + b.mediaToken(t, noor))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -33,13 +33,22 @@ const (
 // the local admin token, which have no user.
 type caller struct {
 	user    model.User
-	tokenID int64 // the token the user signed in with
+	tokenID int64       // the token the user signed in with
+	scope   model.Scope // what that token may do (D62); the local admin token has none
 	local   bool
 }
+
+// full reports whether the caller may do everything its person may: a
+// full token, or the local admin token. A playback token may not.
+func (c caller) full() bool { return c.local || c.scope == model.ScopeFull }
 
 func callerOf(ctx context.Context) caller {
 	c, _ := ctx.Value(callerKey).(caller)
 	return c
+}
+
+func withCaller(r *http.Request, c caller) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), callerKey, c))
 }
 
 // bearer is the token in the Authorization header, or "".
@@ -51,34 +60,64 @@ func bearer(r *http.Request) string {
 	return ""
 }
 
+// Who a route takes is said by the one wrapper it is added with
+// (docs/04-api.md, sections 1, 3 and 8; D62):
+//
+//	none      nobody's token: GET /server, sign-in, setup, a pairing's start and poll, images
+//	signedIn  a device's token of either scope, in the header
+//	media     the same, or a media token as ?t=
+//	admin     an admin's full token in the header, or the local admin token
+//
+// The two pairing calls that the local admin token also makes are added
+// with signedInOrLocal (pairing.go), which is admin for that token and
+// signedIn for every other.
+//
+// A device's token is taken from the header only, and a media token from
+// the address only. A test walks every route with each kind of token, and
+// fails on a route that it has no line for (TestWhatEachTokenMayDo).
+
 // signedIn wraps a route that needs a user's token in the Authorization
-// header.
+// header. The token may be of either scope: what a playback token may not
+// do outside administration, the handler refuses (handlePairApprove).
 func (s *Server) signedIn(h http.HandlerFunc) http.HandlerFunc {
-	return s.authenticate(h, false)
-}
-
-// media wraps a media route, which also takes the token as ?t=, for
-// players that cannot send headers (docs/04-api.md, section 1).
-func (s *Server) media(h http.HandlerFunc) http.HandlerFunc {
-	return s.authenticate(h, true)
-}
-
-func (s *Server) authenticate(h http.HandlerFunc, query bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		token := bearer(r)
-		if token == "" && query {
-			token = r.URL.Query().Get("t")
-		}
-		t, ok := s.userOf(w, r, token)
+		t, ok := s.userOf(w, r, bearer(r))
 		if !ok {
 			return
 		}
-		h(w, r.WithContext(context.WithValue(r.Context(), callerKey, caller{user: t.User, tokenID: t.TokenID})))
+		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope}))
+	}
+}
+
+// media wraps a media route, a GET under /files/{id}/. It takes a device's
+// token in the header as signedIn does, or a media token as ?t=, for a
+// player that cannot send headers (docs/04-api.md, section 1). A t in the
+// address decides alone, and is one media token or is refused: a device's
+// token never works there, with a good header or without, nor beside a
+// media token as a second t (D62).
+func (s *Server) media(h http.HandlerFunc) http.HandlerFunc {
+	signedIn := s.signedIn(h)
+	return func(w http.ResponseWriter, r *http.Request) {
+		given, has := r.URL.Query()["t"]
+		if !has {
+			signedIn(w, r)
+			return
+		}
+		if len(given) != 1 {
+			s.fail(w, r, http.StatusUnauthorized, "unauthorized", "an address takes one media token as t, and nothing else")
+			return
+		}
+		t, ok := s.userOfMediaToken(w, r, given[0])
+		if !ok {
+			return
+		}
+		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope}))
 	}
 }
 
 // admin wraps a route of docs/04-api.md, section 8: it takes an admin's
-// token, or the local admin token from the server's own host.
+// full token, or the local admin token from the server's own host. A
+// playback token is refused whoever its person is (D62).
 func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		token := bearer(r)
@@ -88,7 +127,7 @@ func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 				s.fail(w, r, http.StatusUnauthorized, "unauthorized", "the local admin token is taken only from the server's own host")
 				return
 			}
-			h(w, r.WithContext(context.WithValue(r.Context(), callerKey, caller{local: true})))
+			h(w, withCaller(r, caller{local: true}))
 			return
 		}
 		t, ok := s.userOf(w, r, token)
@@ -99,14 +138,27 @@ func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 			s.fail(w, r, http.StatusForbidden, "forbidden", "this needs an admin")
 			return
 		}
-		h(w, r.WithContext(context.WithValue(r.Context(), callerKey, caller{user: t.User, tokenID: t.TokenID})))
+		if t.Scope != model.ScopeFull {
+			s.playbackOnly(w, r, "this device is signed in to browse and to watch: managing the server needs a sign-in with a password, or a device that was let in to manage it")
+			return
+		}
+		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope}))
 	}
 }
 
-// userOf looks up the user of a token, or answers 401 and reports false.
+// playbackOnly answers 403 with the code playback_only: the token is a
+// playback token, and the call is one that only a full token makes
+// (docs/04-api.md, section 9; D62).
+func (s *Server) playbackOnly(w http.ResponseWriter, r *http.Request, message string) {
+	s.fail(w, r, http.StatusForbidden, "playback_only", message)
+}
+
+// userOf looks up the user of a device's token, or answers 401 and reports
+// false. A media token is not one: it has another prefix and another
+// length, and is taken by userOfMediaToken alone.
 func (s *Server) userOf(w http.ResponseWriter, r *http.Request, token string) (db.TokenUser, bool) {
 	if !auth.LooksLikeToken(token) {
-		s.fail(w, r, http.StatusUnauthorized, "unauthorized", "a token is needed")
+		s.fail(w, r, http.StatusUnauthorized, "unauthorized", "a token is needed, in the Authorization header")
 		return db.TokenUser{}, false
 	}
 	t, err := s.db.UserByToken(r.Context(), auth.HashToken(token))
@@ -116,6 +168,36 @@ func (s *Server) userOf(w http.ResponseWriter, r *http.Request, token string) (d
 	}
 	if err != nil {
 		s.internal(w, r, err)
+		return db.TokenUser{}, false
+	}
+	s.touch(t)
+	return t, true
+}
+
+// userOfMediaToken looks up the user of a media token from an address, or
+// answers 401 and reports false (docs/04-api.md, section 3.5; D62). The
+// token names its device's token, which must still be signed in, and is
+// signed over that token's stored hash: so it ends with its device's
+// sign-in, and anything else in ?t=, a device's token among it, is
+// refused.
+func (s *Server) userOfMediaToken(w http.ResponseWriter, r *http.Request, token string) (db.TokenUser, bool) {
+	const refused = "an address takes a media token only, from POST /auth/media-token: this one is none, has ended, or its device is signed out"
+	// The device's row is read before the signature is checked, because
+	// the signature is over that row's hash. So the time an answer takes
+	// can say whether a token's id is in use, and no more: an id is a
+	// count of sign-ins, and says nothing of the token.
+	m, ok := auth.ParseMediaToken(token)
+	if !ok || s.now().UnixMilli() >= m.Ends {
+		s.fail(w, r, http.StatusUnauthorized, "unauthorized", refused)
+		return db.TokenUser{}, false
+	}
+	t, hash, err := s.db.UserByTokenID(r.Context(), m.TokenID)
+	if err != nil && !errors.Is(err, db.ErrNotFound) {
+		s.internal(w, r, err)
+		return db.TokenUser{}, false
+	}
+	if err != nil || !m.Signed(s.mediaKey, hash) {
+		s.fail(w, r, http.StatusUnauthorized, "unauthorized", refused)
 		return db.TokenUser{}, false
 	}
 	s.touch(t)
@@ -215,6 +297,15 @@ type userBody struct {
 
 func userJSON(u model.User) userBody { return userBody{ID: u.ID, Name: u.Name, IsAdmin: u.IsAdmin} }
 
+// signedInBody is what a sign-in answers, by password, by the first run's
+// setup or by pairing: the device's token, what it may do, and its person
+// (docs/04-api.md, section 3.2).
+type signedInBody struct {
+	Token string      `json:"token"`
+	Scope model.Scope `json:"scope"`
+	User  userBody    `json:"user"`
+}
+
 type loginRequest struct {
 	Name     string `json:"name"`
 	Password string `json:"password"`
@@ -263,16 +354,14 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A sign-in with the password gives a full token (D62).
 	token, hash := auth.NewToken()
 	dev := model.Device{ID: req.Device.ID, Name: req.Device.Name, Client: req.Device.Client}
-	if err := s.db.ReplaceToken(r.Context(), u.ID, dev, hash, s.now().UnixMilli()); err != nil {
+	if err := s.db.ReplaceToken(r.Context(), u.ID, dev, hash, model.ScopeFull, s.now().UnixMilli()); err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, struct {
-		Token string   `json:"token"`
-		User  userBody `json:"user"`
-	}{token, userJSON(u)})
+	writeJSON(w, http.StatusOK, signedInBody{token, model.ScopeFull, userJSON(u)})
 }
 
 type createUserRequest struct {

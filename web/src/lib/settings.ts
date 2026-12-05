@@ -35,6 +35,19 @@ export function clientName(client: string): string {
   return version ? `${known} ${version}` : known
 }
 
+// deviceLine is the line under a device's name: its client, and what its
+// token may do where that is worth a look (docs/04-api.md, section 3.2;
+// D62). A device that was let in to browse and to watch only says so. An
+// admin's device with a full token says that it can manage the server:
+// every token made before tokens had a scope is full, a shared TV's too,
+// and this is what points an admin at it. Only 'full' is full: a scope
+// this page does not know is read as the smaller one.
+export function deviceLine(client: string, scope: string | undefined, admin = false): string {
+  const name = clientName(client)
+  const may = scope !== 'full' ? 'Browse and play only' : admin ? 'Can manage the server' : ''
+  return name && may ? `${name} · ${may}` : name || may
+}
+
 // shortDate is "3 Nov 2026".
 export function shortDate(at: number): string {
   return new Date(at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })

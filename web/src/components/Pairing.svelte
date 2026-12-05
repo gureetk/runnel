@@ -3,16 +3,21 @@
      docs/04-api.md, section 3.3): the six boxes of the code, the device
      that waits with it, who it will sign in as, and Approve. The code is
      looked up as soon as it has six characters, so that the device is seen
-     before anything is approved. Paste fills all six boxes. -->
+     before anything is approved. Paste fills all six boxes.
+
+     The device is let in to browse and to watch (D62). Where it signs in
+     as an admin, a switch, off unless turned on, lets it manage the server
+     too. -->
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import Button from './Button.svelte'
   import Banner from './Banner.svelte'
   import Icon from './Icon.svelte'
   import MenuChip from './MenuChip.svelte'
+  import Switch from './Switch.svelte'
   import { api, ApiError, type AdminUser, type Waiting } from '../lib/api.ts'
   import { session } from '../lib/session.svelte.ts'
-  import { boxes, cleanCode, codeLength } from '../lib/pairing.ts'
+  import { boxes, cleanCode, codeLength, signedInAs } from '../lib/pairing.ts'
   import { clientName } from '../lib/settings.ts'
   import { check, shows } from '../lib/icons.ts'
 
@@ -40,6 +45,10 @@
   let looking = $state(false)
   let busy = $state(false)
   let done = $state<{ device: string; as: string } | null>(null)
+  // Whether the device may manage the server too: asked on purpose, for
+  // each device and each person it could sign in as. Another code, or
+  // another person, turns it off again.
+  let manage = $state(false)
   let users = $state<AdminUser[]>([])
   let as = $state('')
   let input = $state<HTMLInputElement>()
@@ -57,6 +66,10 @@
   })
   const choices = $derived(users.map((u) => ({ value: String(u.id), label: u.name })))
   const chosen = $derived(as || String(me?.id ?? ''))
+  // The person the device will sign in as, and whether they are an admin:
+  // only then is there a server for it to manage.
+  const target = $derived(users.find((u) => String(u.id) === chosen) ?? me)
+  const full = $derived(manage && !!target?.is_admin)
 
   // Look the code up once it is whole.
   $effect(() => {
@@ -65,6 +78,7 @@
     waiting = null
     problem = ''
     expired = false
+    manage = false
     if (c.length !== codeLength || !token) return
     looking = true
     api
@@ -89,6 +103,13 @@
     return e instanceof Error ? e.message : String(e)
   }
 
+  // Who the device signs in as. What was asked for one person is not
+  // carried over to the next.
+  function choose(v: string) {
+    as = v
+    manage = false
+  }
+
   function typed(e: Event) {
     const el = e.currentTarget as HTMLInputElement
     code = cleanCode(el.value)
@@ -101,9 +122,12 @@
     if (!p || !w || busy) return
     busy = true
     const other = p.is_admin && Number(chosen) !== p.id ? Number(chosen) : undefined
+    const name = target?.name ?? p.name
+    const admin = !!target?.is_admin
+    const all = full
     try {
-      await api.approve(p.token, w.code, other)
-      done = { device: w.device.name, as: users.find((u) => String(u.id) === chosen)?.name ?? p.name }
+      await api.approve(p.token, w.code, other, all)
+      done = { device: w.device.name, as: signedInAs(name, admin, all) }
       ondone?.()
       await tick()
       document.querySelector<HTMLElement>('[data-done]')?.focus()
@@ -132,7 +156,7 @@
   <div class="done">
     <span class="tick" aria-hidden="true"><Icon shape={check} /></span>
     <h2 class="t-headline" tabindex="-1" data-done>{done.device} is signed in</h2>
-    <p class="t-body-l ink2">As {done.as}.{page ? ' You can close this page.' : ''}</p>
+    <p class="t-body-l ink2">{done.as}{page ? ' You can close this page.' : ''}</p>
     {#if !page}<Button onclick={again}>Let another device sign in</Button>{/if}
   </div>
 {:else}
@@ -170,11 +194,18 @@
       <div class="as">
         <span class="t-body-m">Will sign in as</span>
         {#if me?.is_admin && choices.length > 1}
-          <MenuChip label="Will sign in as" options={choices} value={chosen} text={choices.find((c) => c.value === chosen)?.label ?? me.name} onchange={(v) => (as = v)} />
+          <MenuChip label="Will sign in as" options={choices} value={chosen} text={choices.find((c) => c.value === chosen)?.label ?? me.name} onchange={choose} />
         {:else}
           <span class="t-body-m name">{me?.name}</span>
         {/if}
       </div>
+      {#if target?.is_admin}
+        <Switch label="This device may manage the server" flush bind:on={manage}>
+          {manage
+            ? `It can do everything ${target.name} can: people, libraries and settings too.`
+            : `It browses and plays as ${target.name}, and cannot manage the server.`}
+        </Switch>
+      {/if}
     {/if}
 
     <div class="actions">

@@ -161,7 +161,7 @@ func TestATranscodesConnectionHasTheLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	fmt.Fprintf(conn, "GET /api/v1/files/%d/transcode.mkv?v=h264&start_ms=56000&t=%s HTTP/1.1\r\nHost: runnel.test\r\n\r\n", long.ID, b.token)
+	fmt.Fprintf(conn, "GET /api/v1/files/%d/transcode.mkv?v=h264&start_ms=56000&t=%s HTTP/1.1\r\nHost: runnel.test\r\n\r\n", long.ID, b.mediaToken(t, b.token))
 	br := bufio.NewReader(conn)
 	resp, err := http.ReadResponse(br, nil)
 	if err != nil || resp.StatusCode != 200 {
@@ -186,7 +186,7 @@ func TestATranscodesConnectionHasTheLimit(t *testing.T) {
 		t.Errorf("after the file's end: TCP_USER_TIMEOUT %v %v, want the system's", d, err)
 	}
 	// The connection still serves the client's next request.
-	fmt.Fprintf(conn, "GET /api/v1/files/%d?t=%s HTTP/1.1\r\nHost: runnel.test\r\nAuthorization: Bearer %s\r\n\r\n", long.ID, b.token, b.token)
+	fmt.Fprintf(conn, "GET /api/v1/files/%d HTTP/1.1\r\nHost: runnel.test\r\nAuthorization: Bearer %s\r\n\r\n", long.ID, b.token)
 	next, err := http.ReadResponse(br, nil)
 	if err != nil || next.StatusCode != 200 {
 		t.Fatalf("the next request on the connection: %v %v", next, err)

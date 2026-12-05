@@ -49,6 +49,9 @@ type Config struct {
 	// AdminTokenHash is the hash of the local admin token that the server
 	// wrote into its data directory at start. Nil takes no admin token.
 	AdminTokenHash []byte
+	// MediaKey signs media tokens (auth.LoadMediaKey). Nil makes a key
+	// that lasts as long as this API does.
+	MediaKey []byte
 	// Now is the clock: time.Now outside tests.
 	Now func() time.Time
 	// Scans is the scanner, which admin calls ask to scan.
@@ -116,6 +119,7 @@ type Server struct {
 	log        *slog.Logger
 	info       Info
 	adminHash  []byte
+	mediaKey   []byte // signs media tokens
 	now        func() time.Time
 	scans      Scans
 	gate       Gate
@@ -181,6 +185,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		log:           log,
 		info:          c.Info,
 		adminHash:     c.AdminTokenHash,
+		mediaKey:      c.MediaKey,
 		now:           now,
 		scans:         c.Scans,
 		gate:          gate,
@@ -220,6 +225,9 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 	if s.startedAt.IsZero() {
 		s.startedAt = now()
 	}
+	if s.mediaKey == nil {
+		s.mediaKey = auth.NewMediaKey()
+	}
 	s.setMinClient(minClients)
 	s.routes()
 	return s
@@ -235,6 +243,7 @@ func (s *Server) routes() {
 	s.handle("POST "+Prefix+"/auth/pair/poll", s.json(s.handlePairPoll))
 	s.handle("GET "+Prefix+"/auth/me", s.json(s.signedIn(s.handleMe)))
 	s.handle("POST "+Prefix+"/auth/logout", s.json(s.signedIn(s.handleLogout)))
+	s.handle("POST "+Prefix+"/auth/media-token", s.json(s.signedIn(s.handleMediaToken)))
 	s.handle("PUT "+Prefix+"/auth/me/password", s.json(s.signedIn(s.handleSetMyPassword)))
 	s.handle("GET "+Prefix+"/auth/me/devices", s.json(s.signedIn(s.handleMyDevices)))
 	s.handle("DELETE "+Prefix+"/auth/me/devices/{id}", s.json(s.signedIn(s.handleSignOutDevice)))

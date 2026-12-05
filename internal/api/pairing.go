@@ -117,23 +117,43 @@ func (s *Server) handlePairLookup(w http.ResponseWriter, r *http.Request) {
 
 // handlePairApprove is POST /auth/pair/approve: signs the waiting device
 // in as the approving user, or, for an admin or the local admin token, as
-// the user named by user_id.
+// the user named by user_id. The device's token is a playback token,
+// unless scope asks for a full one (D62).
+//
+// No token gives out more than it holds. A playback token lets a device in
+// as its own person, for playback: it cannot ask for a full token, and it
+// cannot sign a device in as someone else, which is an admin's to do.
 func (s *Server) handlePairApprove(w http.ResponseWriter, r *http.Request) {
 	var req struct {
-		Code   string `json:"code"`
-		UserID *int64 `json:"user_id"`
+		Code   string  `json:"code"`
+		UserID *int64  `json:"user_id"`
+		Scope  *string `json:"scope"`
 	}
 	if !s.decode(w, r, &req) {
 		return
 	}
+	scope := model.ScopePlayback
+	if req.Scope != nil {
+		switch model.Scope(*req.Scope) {
+		case model.ScopeFull, model.ScopePlayback:
+			scope = model.Scope(*req.Scope)
+		default:
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "scope is full or playback")
+			return
+		}
+	}
 	c := callerOf(r.Context())
 	user := c.user.ID
+	other := req.UserID != nil && *req.UserID != c.user.ID
 	switch {
 	case c.local && req.UserID == nil:
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "with the local admin token, user_id is needed")
 		return
-	case req.UserID != nil && *req.UserID != c.user.ID && !c.local && !c.user.IsAdmin:
+	case other && !c.local && !c.user.IsAdmin:
 		s.fail(w, r, http.StatusForbidden, "forbidden", "only an admin signs a device in as someone else")
+		return
+	case !c.full() && (other || scope == model.ScopeFull):
+		s.playbackOnly(w, r, "this device is signed in to browse and to watch: it lets another device in as its own person, to browse and to watch, and no more")
 		return
 	case req.UserID != nil:
 		user = *req.UserID
@@ -149,7 +169,7 @@ func (s *Server) handlePairApprove(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	err := s.db.ApprovePairing(r.Context(), p.Code, user, s.now().UnixMilli())
+	err := s.db.ApprovePairing(r.Context(), p.Code, user, scope, s.now().UnixMilli())
 	switch {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
@@ -180,7 +200,7 @@ func (s *Server) handlePairPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token, hash := auth.NewToken()
-	u, approved, err := s.db.ClaimPairing(r.Context(), code, auth.HashSecret(req.Secret), hash, s.now().UnixMilli())
+	u, scope, approved, err := s.db.ClaimPairing(r.Context(), code, auth.HashSecret(req.Secret), hash, s.now().UnixMilli())
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no device waits with that code and secret")
@@ -191,10 +211,7 @@ func (s *Server) handlePairPoll(w http.ResponseWriter, r *http.Request) {
 	case !approved:
 		writeJSON(w, http.StatusAccepted, map[string]any{"waiting": true})
 	default:
-		writeJSON(w, http.StatusOK, struct {
-			Token string   `json:"token"`
-			User  userBody `json:"user"`
-		}{token, userJSON(u)})
+		writeJSON(w, http.StatusOK, signedInBody{token, scope, userJSON(u)})
 	}
 }
 
@@ -214,8 +231,9 @@ func (s *Server) handleAdminPairings(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"pairings": out})
 }
 
-// signedInOrLocal wraps a route that takes any user's token, or the local
-// admin token from the server's own host, as approving a pairing does.
+// signedInOrLocal wraps a route that takes any user's token, of either
+// scope, or the local admin token from the server's own host, as approving
+// a pairing does.
 func (s *Server) signedInOrLocal(h http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if s.isLocalToken(bearer(r)) {

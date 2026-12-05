@@ -15,10 +15,14 @@ import (
 	"github.com/gureetk/runnel/internal/config"
 )
 
-const pairUsage = `Usage: runnel pair approve <code> --user <name>
+const pairUsage = `Usage: runnel pair approve <code> --user <name> [--full]
 
 Signs in the device that shows the code, as the user named, on the
 running server. It prints the device's name before it approves.
+
+The device is signed in to browse and to watch: it cannot manage the
+server, whoever the user is. With --full it can do everything the user
+can.
 `
 
 func pairCmd(args []string, stdout, stderr io.Writer) int {
@@ -29,6 +33,7 @@ func pairCmd(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runnel pair approve", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	user := fs.String("user", "", "the user the device is signed in as")
+	full := fs.Bool("full", false, "let the device do everything the user can, and not only browse and watch")
 	codes, err := parseArgs(fs, args[1:])
 	if err != nil || len(codes) != 1 || *user == "" {
 		fmt.Fprint(stderr, pairUsage)
@@ -46,7 +51,7 @@ func pairCmd(args []string, stdout, stderr io.Writer) int {
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := pairApprove(ctx, client, codes[0], *user, stdout); err != nil {
+	if err := pairApprove(ctx, client, codes[0], *user, *full, stdout); err != nil {
 		fmt.Fprintf(stderr, "runnel: %v\n", err)
 		return 1
 	}
@@ -55,8 +60,9 @@ func pairCmd(args []string, stdout, stderr io.Writer) int {
 
 // pairApprove finds the user by name with GET /admin/users, shows what
 // the code lets in with GET /auth/pair/{code}, and approves it with POST
-// /auth/pair/approve (docs/04-api.md, sections 3.3 and 8.6).
-func pairApprove(ctx context.Context, c *adminClient, code, name string, stdout io.Writer) error {
+// /auth/pair/approve (docs/04-api.md, sections 3.3 and 8.6): for playback,
+// or with full for everything the user may do (D62).
+func pairApprove(ctx context.Context, c *adminClient, code, name string, full bool, stdout io.Writer) error {
 	var users struct {
 		Users []struct {
 			ID   int64  `json:"id"`
@@ -85,7 +91,11 @@ func pairApprove(ctx context.Context, c *adminClient, code, name string, stdout 
 	if err := c.do(ctx, "GET", "/auth/pair/"+code, nil, &p); err != nil {
 		return err
 	}
-	if err := c.do(ctx, "POST", "/auth/pair/approve", map[string]any{"code": p.Code, "user_id": id}, nil); err != nil {
+	scope, can := "playback", "to browse and to watch"
+	if full {
+		scope, can = "full", "with everything "+name+" can do"
+	}
+	if err := c.do(ctx, "POST", "/auth/pair/approve", map[string]any{"code": p.Code, "user_id": id, "scope": scope}, nil); err != nil {
 		return err
 	}
 	device := p.Device.Name
@@ -95,6 +105,6 @@ func pairApprove(ctx context.Context, c *adminClient, code, name string, stdout 
 	if p.Device.Client != "" {
 		device += " (" + p.Device.Client + ")"
 	}
-	fmt.Fprintf(stdout, "Approved %s: %s is signed in as %s when it next asks.\n", p.Code, device, name)
+	fmt.Fprintf(stdout, "Approved %s: %s is signed in as %s, %s, when it next asks.\n", p.Code, device, name, can)
 	return nil
 }

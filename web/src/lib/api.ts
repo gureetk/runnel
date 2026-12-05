@@ -70,11 +70,14 @@ export interface AdminUser {
   last_active_at: number | null
 }
 
-// MyDevice is one of a person's signed-in devices (section 3.5).
+// MyDevice is one of a person's signed-in devices (section 3.5). Its scope
+// is what its sign-in may do, 'full' or 'playback' (section 3.2; D62); a
+// scope the page does not know is read as the smaller one.
 export interface MyDevice {
   id: number
   name: string
   client: string
+  scope: string
   signed_in_at: number
   last_used_at: number | null
   current: boolean
@@ -181,8 +184,12 @@ export interface SeriesPrefs extends Prefs {
   title: string
 }
 
+// SignedIn is what a sign-in answers. The page signs in with a password or
+// the setup code, which give a full token (section 3.2), so it keeps
+// nothing of the scope.
 export interface SignedIn {
   token: string
+  scope?: string
   user: User
 }
 
@@ -572,6 +579,13 @@ export async function call<T>(
   return data as T
 }
 
+// approval is what POST /auth/pair/approve takes: the code, the person when
+// an admin signs the device in as someone else, and what the device may do.
+export function approval(code: string, userID: number | undefined, full: boolean): { code: string; user_id?: number; scope: 'full' | 'playback' } {
+  const scope = full ? 'full' : 'playback'
+  return userID === undefined ? { code, scope } : { code, user_id: userID, scope }
+}
+
 export const api = {
   server: () => call<ServerInfo>('GET', '/server'),
   login: (name: string, password: string, device: Device) =>
@@ -579,8 +593,10 @@ export const api = {
   logout: (token: string) => call<void>('POST', '/auth/logout', { token }),
   me: (token: string) => call<{ user: User & { has_password: boolean } }>('GET', '/auth/me', { token }),
   pairing: (token: string, code: string) => call<Waiting>('GET', `/auth/pair/${encodeURIComponent(code)}`, { token }),
-  approve: (token: string, code: string, userID?: number) =>
-    call<void>('POST', '/auth/pair/approve', { token, body: userID === undefined ? { code } : { code, user_id: userID } }),
+  // approve lets the device in to browse and to watch, or with full for
+  // everything its person may do; the scope is always said (section 3.3).
+  approve: (token: string, code: string, userID?: number, full = false) =>
+    call<void>('POST', '/auth/pair/approve', { token, body: approval(code, userID, full) }),
   stats: (token: string) => call<Stats>('GET', '/admin/stats', { token }),
   sessions: (token: string) => call<{ sessions: Session[] }>('GET', '/admin/sessions', { token }),
   stopSession: (token: string, id: string) => call<void>('DELETE', `/admin/sessions/${encodeURIComponent(id)}`, { token }),
@@ -626,8 +642,10 @@ export const api = {
   importReport: (token: string, full = false) => call<ImportReport>('GET', '/admin/import/jellyfin', { token, query: { full: full ? 1 : undefined } }),
   myDevices: (token: string) => call<{ devices: MyDevice[] }>('GET', '/auth/me/devices', { token }),
   signOutDevice: (token: string, id: number) => call<void>('DELETE', `/auth/me/devices/${id}`, { token }),
-  changePassword: (token: string, current: string, next: string) =>
-    call<void>('PUT', '/auth/me/password', { token, body: { current, new: next } }),
+  // changePassword signs the person's other devices out when asked to; this
+  // browser stays signed in (section 3.5).
+  changePassword: (token: string, current: string, next: string, signOutOthers: boolean) =>
+    call<void>('PUT', '/auth/me/password', { token, body: { current, new: next, sign_out_others: signOutOthers } }),
   prefs: (token: string) => call<{ defaults: Prefs; series: SeriesPrefs[] }>('GET', '/auth/me/prefs', { token }),
   setPrefs: (token: string, p: Prefs) => call<void>('PUT', '/auth/me/prefs', { token, body: p }),
   setSeriesPrefs: (token: string, id: number, p: Prefs) => call<void>('PUT', `/series/${id}/prefs`, { token, body: p }),

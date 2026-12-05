@@ -18,17 +18,19 @@ type Device struct {
 	Name       string
 	Client     string
 	SignedInAt int64
-	LastUsedAt int64 // 0 if never written
+	LastUsedAt int64       // 0 if never written
+	Scope      model.Scope // what its token may do (D62)
 }
 
-const deviceColumns = `id, device_name, client, created_at, last_used_at`
+const deviceColumns = `id, device_name, client, created_at, last_used_at, scope`
 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
 	var dev Device
 	var name, client sql.NullString
 	var last sql.NullInt64
-	err := row.Scan(&dev.ID, &name, &client, &dev.SignedInAt, &last)
-	dev.Name, dev.Client, dev.LastUsedAt = name.String, client.String, last.Int64
+	var scope string
+	err := row.Scan(&dev.ID, &name, &client, &dev.SignedInAt, &last, &scope)
+	dev.Name, dev.Client, dev.LastUsedAt, dev.Scope = name.String, client.String, last.Int64, model.ScopeOf(scope)
 	return dev, err
 }
 
@@ -63,20 +65,31 @@ func (d *DB) DeviceOf(ctx context.Context, tokenID int64) (Device, error) {
 	return dev, nil
 }
 
-// SignOut deletes one of a user's tokens. ErrNotFound: the user has no
-// such token.
-func (d *DB) SignOut(ctx context.Context, userID, tokenID int64) error {
+// ErrNeedsFull is returned when a playback token asks for what only a full
+// one may do to a full one (D62).
+var ErrNeedsFull = errors.New("db: a playback token ends no full one")
+
+// SignOut deletes one of a user's tokens, for a caller whose own token has
+// the scope by. A playback token signs out itself and the user's other
+// playback tokens, and no full one: ErrNeedsFull (docs/04-api.md, section
+// 3.2; D62). ErrNotFound: the user has no such token.
+func (d *DB) SignOut(ctx context.Context, userID, tokenID int64, by model.Scope) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		res, err := tx.tx.ExecContext(ctx, `DELETE FROM tokens WHERE id = ? AND user_id = ?`, tokenID, userID)
+		var scope string
+		err := tx.tx.QueryRowContext(ctx, `SELECT scope FROM tokens WHERE id = ? AND user_id = ?`, tokenID, userID).Scan(&scope)
+		if errors.Is(err, sql.ErrNoRows) {
+			return ErrNotFound
+		}
 		if err != nil {
 			return err
 		}
-		if n, _ := res.RowsAffected(); n == 0 {
-			return ErrNotFound
+		if by != model.ScopeFull && model.ScopeOf(scope) == model.ScopeFull {
+			return ErrNeedsFull
 		}
-		return nil
+		_, err = tx.tx.ExecContext(ctx, `DELETE FROM tokens WHERE id = ? AND user_id = ?`, tokenID, userID)
+		return err
 	})
-	if err != nil && !errors.Is(err, ErrNotFound) {
+	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNeedsFull) {
 		return fmt.Errorf("db: sign out: %w", err)
 	}
 	return err
@@ -101,16 +114,52 @@ func (d *DB) PasswordOf(ctx context.Context, userID int64) (*model.Password, err
 	return &p, nil
 }
 
-// SetPassword stores a user's new password. Their tokens stay valid.
-func (d *DB) SetPassword(ctx context.Context, userID int64, p model.Password) error {
+// SignedOut is what a change of password that signs the others out ended.
+type SignedOut struct {
+	Devices   int // the user's other tokens
+	Approvals int // pairings approved as the user that no device had collected
+}
+
+// SetPassword stores a user's new password. Their tokens stay valid,
+// unless keepOnly names one: then, in the same transaction, every other
+// token of theirs is deleted, so that the devices they signed in on before
+// are signed out, and so is every pairing that was approved as them and
+// not collected yet, so that no device comes in afterwards on an approval
+// given before. It returns what was ended (docs/04-api.md, section 3.5;
+// D62).
+func (d *DB) SetPassword(ctx context.Context, userID int64, p model.Password, keepOnly int64) (SignedOut, error) {
+	var out SignedOut
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		_, err := tx.tx.ExecContext(ctx, `UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ?`, p.Hash, p.Salt, p.Iter, userID)
+		out = SignedOut{}
+		if _, err := tx.tx.ExecContext(ctx, `UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ?`, p.Hash, p.Salt, p.Iter, userID); err != nil {
+			return err
+		}
+		if keepOnly == 0 {
+			return nil
+		}
+		res, err := tx.tx.ExecContext(ctx, `DELETE FROM tokens WHERE user_id = ? AND id <> ?`, userID, keepOnly)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil {
+			return err
+		}
+		out.Devices = int(n)
+		// A pairing that is spent stays, so that its code is still said to
+		// have run out (PairingKept).
+		res, err = tx.tx.ExecContext(ctx, `DELETE FROM pairings WHERE approved_user_id = ? AND claimed_at IS NULL`, userID)
+		if err != nil {
+			return err
+		}
+		n, err = res.RowsAffected()
+		out.Approvals = int(n)
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("db: store a password: %w", err)
+		return SignedOut{}, fmt.Errorf("db: store a password: %w", err)
 	}
-	return nil
+	return out, nil
 }
 
 // UserRow is a user as GET /admin/users lists them (docs/04-api.md,
@@ -263,7 +312,7 @@ type SignedIn struct {
 // AllDevices lists every signed-in device, one entry for each person on a
 // device, the one used last first (docs/04-api.md, section 8.6).
 func (d *DB) AllDevices(ctx context.Context) ([]SignedIn, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT t.id, t.device_name, t.client, t.created_at, t.last_used_at, u.id, u.name
+	rows, err := d.r.QueryContext(ctx, `SELECT t.id, t.device_name, t.client, t.created_at, t.last_used_at, t.scope, u.id, u.name
 		FROM tokens t JOIN users u ON u.id = t.user_id
 		WHERE t.revoked_at IS NULL ORDER BY COALESCE(t.last_used_at, t.created_at) DESC, t.id DESC`)
 	if err != nil {
@@ -275,10 +324,11 @@ func (d *DB) AllDevices(ctx context.Context) ([]SignedIn, error) {
 		var s SignedIn
 		var name, client sql.NullString
 		var last sql.NullInt64
-		if err := rows.Scan(&s.ID, &name, &client, &s.SignedInAt, &last, &s.UserID, &s.UserName); err != nil {
+		var scope string
+		if err := rows.Scan(&s.ID, &name, &client, &s.SignedInAt, &last, &scope, &s.UserID, &s.UserName); err != nil {
 			return nil, fmt.Errorf("db: read devices: %w", err)
 		}
-		s.Name, s.Client, s.LastUsedAt = name.String, client.String, last.Int64
+		s.Name, s.Client, s.LastUsedAt, s.Scope = name.String, client.String, last.Int64, model.ScopeOf(scope)
 		out = append(out, s)
 	}
 	return out, rows.Err()
