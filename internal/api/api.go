@@ -75,6 +75,9 @@ type Config struct {
 	// Transcodes runs the ffmpeg children of transcodes. Nil transcodes
 	// nothing.
 	Transcodes Transcodes
+	// Extracts copies a file's fonts and text subtitle tracks out of it.
+	// Nil extracts nothing.
+	Extracts Extracts
 	// Metadata checks a new metadata key with the provider. Nil can check
 	// none, and a key cannot be set.
 	Metadata Metadata
@@ -126,6 +129,7 @@ type Server struct {
 	install    string
 	slots      int
 	transcodes Transcodes
+	extracts   Extracts
 	metadata   Metadata
 	fetches    Fetches
 	matches    Matches
@@ -190,6 +194,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		install:       cmp.Or(c.Install, "service"),
 		slots:         max(c.Slots, 1),
 		transcodes:    c.Transcodes,
+		extracts:      c.Extracts,
 		metadata:      c.Metadata,
 		fetches:       c.Fetches,
 		matches:       c.Matches,
@@ -248,6 +253,8 @@ func (s *Server) routes() {
 	s.handle("GET "+Prefix+"/files/{id}/raw", s.media(s.handleRaw))
 	s.handle("GET "+Prefix+"/files/{id}/external/{external_id}", s.media(s.handleExternal))
 	s.handle("GET "+Prefix+"/files/{id}/transcode.mkv", s.media(s.handleTranscode))
+	s.handle("GET "+Prefix+"/files/{id}/attachments/{idx}", s.media(s.handleAttachment))
+	s.handle("GET "+Prefix+"/files/{id}/subs/{name}", s.media(s.handleSubtitle))
 	s.handle("POST "+Prefix+"/files/{id}/prepare", s.json(s.signedIn(s.handlePrepare)))
 	s.handle("POST "+Prefix+"/progress", s.json(s.signedIn(s.handleProgress)))
 	s.handle("PUT "+Prefix+"/items/{id}/played", s.json(s.signedIn(s.handlePlayed(true))))

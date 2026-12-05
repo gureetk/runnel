@@ -38,6 +38,9 @@ var features = []string{
 	"held_builds",     // an id in deleted can come back; held in GET /admin/libraries, allow_removes in POST /admin/scan, stray on the review list
 	"busy_holders",    // 503 busy says who holds each transcode slot; a stalled stream gives its slot up (evicted)
 	"prepare_limit",   // a token starts one transcode warm-up every 3 s (429 too_many); only its own next prepare replaces it
+	"progress_seq",    // seq orders a session's progress reports; a stop's stats replace the start's in play_log (D64)
+	"extracts",        // GET /files/{id}/attachments/{idx} and /subs/{idx}.ass with files[].fingerprint; a warm-up never carries fonts
+	"in_transcode",    // files[].subtitles[].in_transcode; a transcode maps subtitles by codec, is upright and progressive, and counts from the file's start
 	"epoch",           // the feed takes and returns an epoch, with the instance id, and carries a copy on over a clean restart; GET /server and the ETags carry it
 }
 

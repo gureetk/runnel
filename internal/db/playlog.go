@@ -16,7 +16,8 @@ import (
 const PlayLogKeep = 1000
 
 // PlayStart is what the first progress report of a playback tells about
-// its start (docs/04-api.md, section 7.6).
+// its start (docs/04-api.md, section 7.6). Its client's stats can be
+// replaced by those of the report that ends it (PlayStats).
 type PlayStart struct {
 	At                  int64
 	UserID, TokenID     int64
@@ -46,9 +47,10 @@ type playDetail struct {
 	Encoder       string `json:"encoder,omitempty"`
 }
 
-// LogPlay writes a row of the start-time log and keeps the newest
-// PlayLogKeep rows.
-func (d *DB) LogPlay(ctx context.Context, p PlayStart) error {
+// LogPlay writes a row of the start-time log, keeps the newest
+// PlayLogKeep rows, and returns the row's id.
+func (d *DB) LogPlay(ctx context.Context, p PlayStart) (int64, error) {
+	var id int64
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		detail := playDetail{Decoder: p.Decoder, Hardware: p.Hardware, DroppedFrames: p.DroppedFrames, Encoder: p.Encoder}
 		var user, device, client sql.NullString
@@ -77,17 +79,75 @@ func (d *DB) LogPlay(ctx context.Context, p PlayStart) error {
 		if err != nil {
 			return err
 		}
-		if _, err := tx.tx.ExecContext(ctx, `INSERT INTO play_log
+		res, err := tx.tx.ExecContext(ctx, `INSERT INTO play_log
 			  (at, user_id, item_id, file_id, mode, warmed, server_first_byte_ms, client_loaded_ms, client_playing_ms, detail)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.At, p.UserID, p.ItemID, p.FileID, p.Mode, p.Warmed, p.ServerFirstByteMS, p.LoadedMS, p.PlayingMS, string(js)); err != nil {
+			p.At, p.UserID, p.ItemID, p.FileID, p.Mode, p.Warmed, p.ServerFirstByteMS, p.LoadedMS, p.PlayingMS, string(js))
+		if err != nil {
+			return err
+		}
+		if id, err = res.LastInsertId(); err != nil {
 			return err
 		}
 		_, err = tx.tx.ExecContext(ctx, `DELETE FROM play_log WHERE id <= (SELECT MAX(id) FROM play_log) - ?`, PlayLogKeep)
 		return err
 	})
 	if err != nil {
-		return fmt.Errorf("db: log a playback's start: %w", err)
+		return 0, fmt.Errorf("db: log a playback's start: %w", err)
+	}
+	return id, nil
+}
+
+// PlayStats is what a playback's client says of it as it ends: its
+// decoder, whether that is hardware, and the frames it dropped. A field
+// that is empty or nil was not said.
+type PlayStats struct {
+	Decoder       string
+	Hardware      *bool
+	DroppedFrames *int64
+}
+
+// SetPlayStats replaces, in a row of the start-time log, what its client
+// said of its decoder and its dropped frames with what it said as the
+// playback ended (D64). What the end did not say stays as the start said
+// it. A row that the log no longer keeps is left alone.
+func (d *DB) SetPlayStats(ctx context.Context, id int64, st PlayStats) error {
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		var js sql.NullString
+		err := tx.tx.QueryRowContext(ctx, `SELECT detail FROM play_log WHERE id = ?`, id).Scan(&js)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		var detail playDetail
+		if js.String != "" {
+			if err := json.Unmarshal([]byte(js.String), &detail); err != nil {
+				return err
+			}
+		}
+		if st.Decoder != "" {
+			detail.Decoder = st.Decoder
+		}
+		if st.Hardware != nil {
+			detail.Hardware = st.Hardware
+		}
+		if st.DroppedFrames != nil {
+			detail.DroppedFrames = st.DroppedFrames
+		}
+		out, err := json.Marshal(detail)
+		if err != nil {
+			return err
+		}
+		if string(out) == js.String {
+			return nil
+		}
+		_, err = tx.tx.ExecContext(ctx, `UPDATE play_log SET detail = ? WHERE id = ?`, string(out), id)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("db: keep a playback's stats at its end: %w", err)
 	}
 	return nil
 }

@@ -42,7 +42,8 @@ func TestAnItemThatGoesWhilePlayedKeepsItsPosition(t *testing.T) {
 	}
 	second, third := byTitle(e.items(), "movie", "Film 02"), byTitle(e.items(), "movie", "Film 03")
 	report := func(item, file, position int64, stopped bool, at int64) (bool, error) {
-		return e.db.SaveProgress(ctx, user, db.Progress{ItemID: item, FileID: file, PositionMS: position, Stopped: stopped, At: at})
+		saved, err := e.db.SaveProgress(ctx, user, db.Progress{ItemID: item, FileID: file, PositionMS: position, Stopped: stopped, At: at})
+		return saved.Changed, err
 	}
 	if changed, err := report(second.ID, second.FileIDs[0], 600_000, false, 50); err != nil || !changed {
 		t.Fatalf("the first report: %v (%v)", changed, err)

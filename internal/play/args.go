@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -19,19 +20,73 @@ import (
 // (docs/05-playback.md, section 12).
 const DefaultDevice = "/dev/dri/renderD128"
 
-// Source is what the builder needs to know about the file.
+// Source is what the builder needs to know about the file, as its probe
+// found it.
 type Source struct {
 	Path string
+	// Video is the index of the video stream to encode: the probe's first,
+	// which is never a cover's picture. ffmpeg's own first video stream,
+	// 0:v:0, can be one (docs/05-playback.md, section 4.1).
+	Video int
 	// The video stream's codec and profile as ffprobe names them, and its
 	// bit depth: they key the failures remembered.
 	Codec   string
 	Profile string
 	Depth   int
-	// Height is the video's, for max_h. Zero is unknown.
-	Height int
-	// Attachments is the size of the file's attachments, which ffmpeg
-	// writes before the first video packet: a warm-up holds them.
-	Attachments int64
+	// Width and Height are the video's as coded, before Rotation. Zero is
+	// unknown.
+	Width, Height int
+	// Rotation is the clockwise turn that shows the picture upright, in
+	// whole degrees from 0 to 359, as the probe keeps it. Every rung makes
+	// a quarter turn or a half turn itself, and none makes another.
+	Rotation int
+	// Interlaced is video whose field order the probe found. Every rung
+	// deinterlaces it.
+	Interlaced bool
+	// Subs are the file's subtitle streams, in the order of their indexes.
+	Subs []Sub
+}
+
+// Sub is a subtitle stream of a file.
+type Sub struct {
+	Index int
+	Codec string // as ffprobe names it
+}
+
+// subtitleCodec is what a transcode does with a subtitle stream of a codec,
+// as ffprobe names it: "copy" for one that Matroska holds, "srt" for one it
+// converts to SubRip (the name of ffmpeg's encoder of it), and "" for one
+// it leaves out (docs/05-playback.md, section 4.1). Matroska's muxer holds
+// these, and ffmpeg 6.1.1 and 8.0.1 copied each of them into a transcode's
+// stream. It also takes Blu-ray's text subtitles (hdmv_text_subtitle) and
+// ARIB captions (arib_caption), which ffmpeg cannot make to try: until a
+// run shows that they copy, they are left out, since a stream that fails
+// to copy stops the whole transcode.
+func subtitleCodec(codec string) string {
+	switch codec {
+	case "subrip", "ass", "webvtt", "text", "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle":
+		return "copy"
+	case "mov_text":
+		// MP4's timed text, which Matroska cannot hold. As SubRip it keeps
+		// its bold, italics and underlining, and leaves the rest of its
+		// look to the player.
+		return "srt"
+	}
+	return ""
+}
+
+// InTranscode reports whether a transcode with subtitles carries a
+// subtitle stream of this codec, as ffprobe names it, copied or converted.
+// The others are left out (docs/04-api.md, section 2.2).
+func InTranscode(codec string) bool { return subtitleCodec(codec) != "" }
+
+// shownHeight is the height of the picture as it is shown, after its turn:
+// the coded width for a quarter turn.
+func (s Source) shownHeight() int {
+	if s.Rotation == 90 || s.Rotation == 270 {
+		return s.Width
+	}
+	return s.Height
 }
 
 // AllAudio and NoAudio are the values of Target.Audio other than a stream
@@ -135,7 +190,16 @@ func Args(src Source, t Target, hw Hardware, r Rung) []string {
 			a = append(a, "-noaccurate_seek")
 		}
 	}
-	a = append(a, "-i", src.Path, "-map", "0:v:0")
+	v := strconv.Itoa(src.Video)
+	if src.Rotation != 0 {
+		// The filters make the turn, the same on every rung (filters), so
+		// the file's own is set aside. Left with it, ffmpeg turns the
+		// picture on the software rungs and takes the turn out of the
+		// stream, but does not turn frames that are on the GPU, and then
+		// writes the turn into the stream for the player to make.
+		a = append(a, "-display_rotation:"+v, "0")
+	}
+	a = append(a, "-i", src.Path, "-map", "0:"+v)
 	switch t.Audio {
 	case AllAudio:
 		// A file may have no audio: without the question mark ffmpeg
@@ -145,29 +209,81 @@ func Args(src Source, t Target, hw Hardware, r Rung) []string {
 	default:
 		a = append(a, "-map", "0:"+strconv.Itoa(t.Audio))
 	}
+	// Subtitles one by one, by codec: one that Matroska cannot hold would
+	// stop the whole stream. The question mark keeps a stream that is gone
+	// from a file replaced since its probe from failing it.
+	var convert []string
 	if t.Subs {
-		a = append(a, "-map", "0:s?")
+		n := 0
+		for _, s := range src.Subs {
+			c := subtitleCodec(s.Codec)
+			if c == "" {
+				continue
+			}
+			a = append(a, "-map", "0:"+strconv.Itoa(s.Index)+"?")
+			if c != "copy" {
+				convert = append(convert, "-c:s:"+strconv.Itoa(n), c)
+			}
+			n++
+		}
 	}
 	if t.Fonts {
 		a = append(a, "-map", "0:t?")
 	}
 	a = append(a, "-c", "copy")
+	a = append(a, convert...)
 	a = append(a, video(src, t, r)...)
-	return append(a, "-copyts", "-max_interleave_delta", "500000",
+	// Times are the file's own, less its start time, so that they count
+	// from the file's start, as -ss does.
+	return append(a, "-copyts", "-start_at_zero", "-max_interleave_delta", "500000",
 		"-f", "matroska", "-flush_packets", "1", "pipe:1")
 }
 
-// video is the encoder's part of the arguments (docs/05-playback.md,
-// section 4.2).
+// filters are the video's filters ahead of its scaling, on the GPU or in
+// software: the deinterlacing, then the turn (docs/05-playback.md, section
+// 4.1). The software ones gave the picture of ffmpeg's own turn, to the bit;
+// those of the GPU are untested.
+func filters(src Source, gpu bool) []string {
+	var f []string
+	if src.Interlaced {
+		if gpu {
+			f = append(f, "deinterlace_vaapi")
+		} else {
+			f = append(f, "yadif")
+		}
+	}
+	switch {
+	case src.Rotation == 90 && gpu:
+		f = append(f, "transpose_vaapi=dir=clock")
+	case src.Rotation == 90:
+		f = append(f, "transpose=clock")
+	case src.Rotation == 180 && gpu:
+		f = append(f, "transpose_vaapi=dir=reversal")
+	case src.Rotation == 180:
+		f = append(f, "hflip", "vflip")
+	case src.Rotation == 270 && gpu:
+		f = append(f, "transpose_vaapi=dir=cclock")
+	case src.Rotation == 270:
+		f = append(f, "transpose=cclock")
+	}
+	return f
+}
+
+// video is the encoder's part of the arguments, with its filters
+// (docs/05-playback.md, section 4.2).
 func video(src Source, t Target, r Rung) []string {
 	scale := 0
-	if t.MaxH > 0 && src.Height > t.MaxH {
+	if t.MaxH > 0 && src.shownHeight() > t.MaxH {
 		scale = t.MaxH
 	}
 	if r == SoftwareH264 {
 		var a []string
+		f := filters(src, false)
 		if scale > 0 {
-			a = append(a, "-vf", fmt.Sprintf("scale=-2:%d", scale))
+			f = append(f, fmt.Sprintf("scale=-2:%d", scale))
+		}
+		if len(f) > 0 {
+			a = append(a, "-vf", strings.Join(f, ","))
 		}
 		return append(a, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p")
 	}
@@ -175,18 +291,18 @@ func video(src Source, t Target, r Rung) []string {
 	if t.V == "hevc" && t.Depth == 10 {
 		format = "p010"
 	}
-	var filter string
+	f := filters(src, r == HardwareBoth)
 	switch {
 	case r == HardwareBoth && scale > 0:
-		filter = fmt.Sprintf("scale_vaapi=w=-2:h=%d:format=%s", scale, format)
+		f = append(f, fmt.Sprintf("scale_vaapi=w=-2:h=%d:format=%s", scale, format))
 	case r == HardwareBoth:
-		filter = "scale_vaapi=format=" + format
+		f = append(f, "scale_vaapi=format="+format)
 	case scale > 0:
-		filter = fmt.Sprintf("scale=-2:%d,format=%s,hwupload", scale, format)
+		f = append(f, fmt.Sprintf("scale=-2:%d", scale), "format="+format, "hwupload")
 	default:
-		filter = "format=" + format + ",hwupload"
+		f = append(f, "format="+format, "hwupload")
 	}
-	a := []string{"-vf", filter}
+	a := []string{"-vf", strings.Join(f, ",")}
 	switch {
 	case t.V == "hevc" && t.Depth == 10:
 		a = append(a, "-c:v", "hevc_vaapi", "-profile:v", "main10", "-rc_mode", "CQP", "-qp", "24")

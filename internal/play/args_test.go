@@ -19,7 +19,8 @@ import (
 )
 
 var av1 = Source{Path: "/media/films/Invented Film (2020)/Invented Film (2020).mkv",
-	Codec: "av1", Profile: "Main", Depth: 10, Height: 1080}
+	Codec: "av1", Profile: "Main", Depth: 10, Width: 1920, Height: 1080,
+	Subs: []Sub{{Index: 3, Codec: "ass"}, {Index: 4, Codec: "subrip"}}}
 
 func all(t Target) Target {
 	t.Audio, t.Subs, t.Fonts = AllAudio, true, true
@@ -31,8 +32,8 @@ func all(t Target) Target {
 func TestArgs(t *testing.T) {
 	vaapi := Hardware{Device: DefaultDevice}
 	head := "-hide_banner -loglevel error -nostdin "
-	in := "-i " + av1.Path + " -map 0:v:0 "
-	tail := " -copyts -max_interleave_delta 500000 -f matroska -flush_packets 1 pipe:1"
+	in := "-i " + av1.Path + " -map 0:0 "
+	tail := " -copyts -start_at_zero -max_interleave_delta 500000 -f matroska -flush_packets 1 pipe:1"
 	cases := []struct {
 		name string
 		src  Source
@@ -44,31 +45,31 @@ func TestArgs(t *testing.T) {
 		{"HEVC 10-bit on the GPU, as run on real hardware", av1,
 			all(Target{V: "hevc", Depth: 10, StartMS: 65000}), vaapi, HardwareBoth,
 			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -ss 65.000 -noaccurate_seek " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -vf scale_vaapi=format=p010 -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale_vaapi=format=p010 -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
 		{"HEVC 8-bit on the GPU", av1,
 			all(Target{V: "hevc", Depth: 8}), vaapi, HardwareBoth,
 			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -vf scale_vaapi=format=nv12 -c:v hevc_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale_vaapi=format=nv12 -c:v hevc_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0" + tail},
 		{"H.264 on the GPU", av1,
 			all(Target{V: "h264", Depth: 8}), vaapi, HardwareBoth,
 			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -vf scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
 		{"another render device is named", av1,
 			all(Target{V: "hevc", Depth: 10}), Hardware{Device: "/dev/dri/renderD129"}, HardwareBoth,
 			head + "-hwaccel vaapi -hwaccel_device /dev/dri/renderD129 -hwaccel_output_format vaapi -noautorotate " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -vf scale_vaapi=format=p010 -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale_vaapi=format=p010 -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
 		{"software decode, hardware encode", av1,
 			all(Target{V: "hevc", Depth: 10, StartMS: 65000}), vaapi, HardwareEncode,
 			head + "-vaapi_device /dev/dri/renderD128 -ss 65.000 -noaccurate_seek " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -vf format=p010,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf format=p010,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
 		{"software H.264, the tested form", av1,
 			all(Target{V: "h264", Depth: 8, StartMS: 65000}), vaapi, SoftwareH264,
 			head + "-ss 65.000 -noaccurate_seek " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"an exact seek has no -noaccurate_seek", av1,
 			all(Target{V: "h264", Depth: 8, StartMS: 1234567, Exact: true}), vaapi, SoftwareH264,
 			head + "-ss 1234.567 " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"one audio stream, no subtitles, no fonts", av1,
 			Target{V: "h264", Depth: 8, Audio: 3}, vaapi, SoftwareH264,
 			head + in + "-map 0:3 -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
@@ -78,22 +79,129 @@ func TestArgs(t *testing.T) {
 		{"max_h on the GPU", av1,
 			all(Target{V: "hevc", Depth: 10, MaxH: 720}), vaapi, HardwareBoth,
 			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -vf scale_vaapi=w=-2:h=720:format=p010 -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale_vaapi=w=-2:h=720:format=p010 -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
 		{"max_h, software decode, hardware encode", av1,
 			all(Target{V: "h264", Depth: 8, MaxH: 720}), vaapi, HardwareEncode,
 			head + "-vaapi_device /dev/dri/renderD128 " + in +
-				"-map 0:a? -map 0:s? -map 0:t? -c copy -vf scale=-2:720,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale=-2:720,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
 		{"max_h in software", av1,
 			all(Target{V: "h264", Depth: 8, MaxH: 720}), vaapi, SoftwareH264,
-			head + in + "-map 0:a? -map 0:s? -map 0:t? -c copy -vf scale=-2:720 -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+			head + in + "-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale=-2:720 -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"max_h at or above the source's height scales nothing", av1,
 			all(Target{V: "h264", Depth: 8, MaxH: 1080}), vaapi, SoftwareH264,
-			head + in + "-map 0:a? -map 0:s? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+			head + in + "-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 	}
 	for _, c := range cases {
 		got := Args(c.src, c.t, c.hw, c.r)
 		if strings.Join(got, " ") != c.want {
 			t.Errorf("%s:\n got %s\nwant %s", c.name, strings.Join(got, " "), c.want)
+		}
+	}
+}
+
+// TestArgsForFilesThatAreNotMatroska holds the builder to
+// docs/05-playback.md, section 4.1, for what a phone, a camera or a
+// broadcast writes: the probe's video stream by its index, a turn made by
+// filters on every rung with the file's own set aside, deinterlacing ahead
+// of the turn, max_h on the height as shown, and subtitles mapped by codec.
+func TestArgsForFilesThatAreNotMatroska(t *testing.T) {
+	vaapi := Hardware{Device: DefaultDevice}
+	head := "-hide_banner -loglevel error -nostdin "
+	tail := " -copyts -start_at_zero -max_interleave_delta 500000 -f matroska -flush_packets 1 pipe:1"
+	phone := Source{Path: "/media/videos/Clip.mov", Codec: "h264", Profile: "High", Depth: 8, Width: 1920, Height: 1080, Rotation: 90}
+	field := Source{Path: "/media/recordings/Night.ts", Video: 1, Codec: "mpeg2video", Profile: "Main", Depth: 8, Width: 720, Height: 576,
+		Interlaced: true, Subs: []Sub{{Index: 3, Codec: "dvb_subtitle"}, {Index: 4, Codec: "dvb_teletext"}}}
+	turned := func(src Source, deg int) Source { src.Rotation = deg; return src }
+	captions := Source{Path: "/media/videos/Harbor.mp4", Video: 1, Codec: "h264", Profile: "High", Depth: 8, Width: 640, Height: 360,
+		Subs: []Sub{{Index: 3, Codec: "ttml"}, {Index: 4, Codec: "mov_text"}, {Index: 5, Codec: "eia_608"}, {Index: 6, Codec: "mov_text"}}}
+	h264 := Target{V: "h264", Depth: 8, Audio: AllAudio, Subs: true}
+	cases := []struct {
+		name string
+		src  Source
+		t    Target
+		r    Rung
+		want string
+	}{
+		{"a phone's video, turned a quarter clockwise, on the GPU", phone, h264, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
+				"-vf transpose_vaapi=dir=clock,scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+		{"the same, software decode, hardware encode", phone, h264, HardwareEncode,
+			head + "-vaapi_device /dev/dri/renderD128 -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
+				"-vf transpose=clock,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+		{"the same in software", phone, h264, SoftwareH264,
+			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
+				"-vf transpose=clock -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"a half turn on the GPU", turned(phone, 180), h264, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
+				"-vf transpose_vaapi=dir=reversal,scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+		{"a half turn in software", turned(phone, 180), h264, SoftwareH264,
+			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
+				"-vf hflip,vflip -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"a quarter turn the other way on the GPU", turned(phone, 270), h264, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
+				"-vf transpose_vaapi=dir=cclock,scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+		{"a quarter turn the other way in software", turned(phone, 270), h264, SoftwareH264,
+			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
+				"-vf transpose=cclock -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"a turn that is not a quarter is set aside and not made", turned(phone, 315), h264, SoftwareH264,
+			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
+				"-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"max_h counts the height as shown, on the GPU", phone, Target{V: "hevc", Depth: 8, MaxH: 720, Audio: NoAudio}, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -c copy " +
+				"-vf transpose_vaapi=dir=clock,scale_vaapi=w=-2:h=720:format=nv12 -c:v hevc_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0" + tail},
+		{"max_h counts the height as shown, software decode", phone, Target{V: "h264", Depth: 8, MaxH: 720, Audio: NoAudio}, HardwareEncode,
+			head + "-vaapi_device /dev/dri/renderD128 -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -c copy " +
+				"-vf transpose=clock,scale=-2:720,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+		{"max_h counts the height as shown, in software", phone, Target{V: "h264", Depth: 8, MaxH: 1280, Audio: NoAudio}, SoftwareH264,
+			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -c copy " +
+				"-vf transpose=clock,scale=-2:1280 -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"max_h above the height as shown scales nothing", phone, Target{V: "h264", Depth: 8, MaxH: 1920, Audio: NoAudio}, SoftwareH264,
+			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -c copy " +
+				"-vf transpose=clock -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"an interlaced broadcast on the GPU, its teletext left out", field, h264, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -i /media/recordings/Night.ts -map 0:1 -map 0:a? -map 0:3? -c copy " +
+				"-vf deinterlace_vaapi,scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+		{"the same, software decode, hardware encode", field, h264, HardwareEncode,
+			head + "-vaapi_device /dev/dri/renderD128 -i /media/recordings/Night.ts -map 0:1 -map 0:a? -map 0:3? -c copy " +
+				"-vf yadif,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
+		{"the same in software, from 10 s in", field, Target{V: "h264", Depth: 8, StartMS: 10000, Audio: AllAudio, Subs: true}, SoftwareH264,
+			head + "-ss 10.000 -noaccurate_seek -i /media/recordings/Night.ts -map 0:1 -map 0:a? -map 0:3? -c copy " +
+				"-vf yadif -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"interlaced and turned: the fields first, then the turn, then the scale", turned(field, 90), Target{V: "hevc", Depth: 8, MaxH: 480, Audio: NoAudio}, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -display_rotation:1 0 -i /media/recordings/Night.ts -map 0:1 -c copy " +
+				"-vf deinterlace_vaapi,transpose_vaapi=dir=clock,scale_vaapi=w=-2:h=480:format=nv12 -c:v hevc_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0" + tail},
+		{"the same in software", turned(field, 90), Target{V: "h264", Depth: 8, MaxH: 480, Audio: NoAudio}, SoftwareH264,
+			head + "-display_rotation:1 0 -i /media/recordings/Night.ts -map 0:1 -c copy " +
+				"-vf yadif,transpose=clock,scale=-2:480 -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"an MP4's timed text converted, by its place among the subtitles kept", captions, h264, SoftwareH264,
+			head + "-i /media/videos/Harbor.mp4 -map 0:1 -map 0:a? -map 0:4? -map 0:6? -c copy -c:s:0 srt -c:s:1 srt " +
+				"-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"no subtitles asked for", captions, Target{V: "h264", Depth: 8, Audio: AllAudio}, SoftwareH264,
+			head + "-i /media/videos/Harbor.mp4 -map 0:1 -map 0:a? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+	}
+	for _, c := range cases {
+		got := Args(c.src, c.t, vaapi, c.r)
+		if strings.Join(got, " ") != c.want {
+			t.Errorf("%s:\n got %s\nwant %s", c.name, strings.Join(got, " "), c.want)
+		}
+	}
+}
+
+// TestSubtitlesByCodec: what Matroska holds is copied, MP4's timed text is
+// converted, and the rest is left out, as the detail says.
+func TestSubtitlesByCodec(t *testing.T) {
+	copied := []string{"subrip", "ass", "webvtt", "text", "hdmv_pgs_subtitle", "dvd_subtitle", "dvb_subtitle"}
+	left := []string{"ttml", "eia_608", "dvb_teletext", "hdmv_text_subtitle", "arib_caption", "xsub", ""}
+	ways := map[string]string{"mov_text": "srt"}
+	for _, c := range copied {
+		ways[c] = "copy"
+	}
+	for _, c := range left {
+		ways[c] = ""
+	}
+	for codec, want := range ways {
+		if got := subtitleCodec(codec); got != want || InTranscode(codec) != (want != "") {
+			t.Errorf("%q: %q, in a transcode %v", codec, got, InTranscode(codec))
 		}
 	}
 }
@@ -200,8 +308,8 @@ func TestAFailureIsForgotten(t *testing.T) {
 
 // TestTheSoftwareRungStreams runs the software rung on a generated file
 // with two audio tracks, an ASS track and a font: the output is Matroska
-// from a keyframe at or before the start, with the file's own timestamps,
-// the streams asked for, and H.264 video.
+// from a keyframe at or before the start, with the file's own timestamps
+// less its start time, the streams asked for, and H.264 video.
 func TestTheSoftwareRungStreams(t *testing.T) {
 	ffmpeg, ffprobe := testmedia.Tools(t)
 	if !testmedia.HasEncoder(t, "libx264") {
@@ -227,7 +335,7 @@ func TestTheSoftwareRungStreams(t *testing.T) {
 		out := filepath.Join(dir, "out.mkv")
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, ffmpeg, Args(Source{Path: src, Height: 180}, tg, Hardware{}, SoftwareH264)...)
+		cmd := exec.CommandContext(ctx, ffmpeg, Args(Source{Path: src, Width: 320, Height: 180, Subs: []Sub{{Index: 3, Codec: "ass"}}}, tg, Hardware{}, SoftwareH264)...)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {
@@ -248,7 +356,8 @@ func TestTheSoftwareRungStreams(t *testing.T) {
 		t.Errorf("streams %s", got)
 	}
 	// A keyframe at or before 5 s, where the demuxer's seek lands, and the
-	// file's own time rather than zero. Keyframes are a second apart.
+	// file's own time rather than zero. Keyframes are a second apart. The
+	// file starts with its sound, 23 ms before its picture.
 	first := firstVideoTime(t, ffprobe, out)
 	if first < 3.9 || first > 5.001 {
 		t.Errorf("the first frame is at %.3f s, not at a keyframe at or before 5 s", first)
