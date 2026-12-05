@@ -123,23 +123,35 @@ func (t *Tx) putStates(ctx context.Context, userID int64, states []State, fileID
 type Progress struct {
 	ItemID, FileID int64
 	PositionMS     int64 // from the start of the item, across its parts
-	Stopped        bool
-	At             int64
+	// Stopped is a report that ends the playback: a stop, or the server's
+	// close of a session that went silent (D64).
+	Stopped bool
+	// Counted is a playback that has counted its play already: a stop at
+	// its end marks the item played and counts no other.
+	Counted bool
+	At      int64
 }
 
-// SaveProgress applies a report to the user's state of its item, and
-// reports whether the state changed. It returns ErrNotFound when there is
-// no such item, ErrNoState when the item is not a film, an episode or a
-// home video, and ErrWrongFile when the file is not one of the item's.
+// Saved is what a progress report did to its item's state.
+type Saved struct {
+	Changed bool // the state changed, and its row was written
+	Counted bool // it marked the item played and counted a play
+}
+
+// SaveProgress applies a report to the user's state of its item. It
+// returns ErrNotFound when there is no such item, ErrNoState when the item
+// is not a film, an episode or a home video, and ErrWrongFile when the
+// file is not one of the item's.
 //
 // An item that is gone is not found (D59), but for the file it played
 // when it went: a playback that began before a build made its item go
 // still reports, and its last position is kept on the item's row, which a
 // build can take back. Nothing of it is sent to clients while the item is
 // gone (Changes).
-func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (bool, error) {
-	changed := false
+func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved, error) {
+	var saved Saved
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		saved = Saved{}
 		var typ string
 		var gone bool
 		err := tx.tx.QueryRowContext(ctx, `SELECT type, gone_since IS NOT NULL FROM items WHERE id = ?`, p.ItemID).Scan(&typ, &gone)
@@ -185,10 +197,11 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (bool, 
 		}
 		before := stateOr(cur, p.ItemID)
 		after, withFile := progressed(before, p, runtime)
+		saved.Counted = after.PlayCount > before.PlayCount
 		if after == before {
 			return nil
 		}
-		changed = true
+		saved.Changed = true
 		file := int64(0)
 		if withFile {
 			file = p.FileID
@@ -197,11 +210,11 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (bool, 
 	})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNoState) || errors.Is(err, ErrWrongFile) {
-			return false, err
+			return Saved{}, err
 		}
-		return false, fmt.Errorf("db: save progress: %w", err)
+		return Saved{}, fmt.Errorf("db: save progress: %w", err)
 	}
-	return changed, nil
+	return saved, nil
 }
 
 // goneRuntime is the runtime of an item that is gone, for a report of a
@@ -230,14 +243,20 @@ func goneRuntime(ctx context.Context, tx *Tx, itemID, fileID int64) (int64, erro
 // progressed is a state after a report, by the rules of docs/04-api.md,
 // section 7.6, and whether the report's file becomes the state's file. A
 // runtime of 0 is not known.
+//
+// The 90% rule comes before the 30-second rule (D64), so that a clip
+// shorter than 30 seconds is played when it is watched to its end.
 func progressed(cur State, p Progress, runtime int64) (State, bool) {
 	next := cur
 	switch {
+	case p.Stopped && runtime > 0 && p.PositionMS*10 >= runtime*playedTenths:
+		next.Played, next.PositionMS, next.PlayCount, next.LastPlayedAt = true, 0, cur.PlayCount+1, p.At
+		if p.Counted {
+			next.PlayCount = max(cur.PlayCount, 1)
+		}
 	case p.PositionMS < KeptFromMS:
 		next.PositionMS = 0
 		return next, false
-	case p.Stopped && runtime > 0 && p.PositionMS*10 >= runtime*playedTenths:
-		next.Played, next.PositionMS, next.PlayCount, next.LastPlayedAt = true, 0, cur.PlayCount+1, p.At
 	default:
 		next.Played, next.PositionMS, next.LastPlayedAt = false, p.PositionMS, p.At
 	}
