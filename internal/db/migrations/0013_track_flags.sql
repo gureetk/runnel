@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- Migration 0014: a track choice remembers more than a language
+-- Migration 0013: a track choice remembers more than a language
 -- (docs/03-data-model.md, sections 3 and 4; docs/04-api.md, section 7.8).
 -- A series' choice, and a person's defaults, gain the chosen audio track's
 -- title and channels and the chosen subtitle track's title and forced flag,

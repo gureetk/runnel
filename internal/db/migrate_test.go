@@ -100,7 +100,7 @@ var addedColumns = map[string]any{"episode_order": nil, "airing": nil, "season_c
 	"is_dub": int64(0), "rotation": nil, "field_order": nil, "transfer": nil, "dv_profile": nil, "dv_compat": nil, "hdr10plus": int64(0),
 	// A token that was there before 0012 is full, as it was (D62).
 	"scope": "full", "approved_scope": nil,
-	// A track choice that was there before 0014 is a choice of languages.
+	// A track choice that was there before 0013 is a choice of languages.
 	"audio_title": nil, "audio_channels": nil, "sub_title": nil, "sub_forced": nil}
 
 // dump reads every row of the kept tables, as text, in order.

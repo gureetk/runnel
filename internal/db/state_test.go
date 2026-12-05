@@ -578,7 +578,7 @@ func TestPrefsKeepTheTracksChosen(t *testing.T) {
 	}
 }
 
-// TestChoicesMadeBeforeTheTracksWereKept: migration 0014 leaves a choice
+// TestChoicesMadeBeforeTheTracksWereKept: migration 0013 leaves a choice
 // that was there as a choice of languages, with the four new columns null.
 func TestChoicesMadeBeforeTheTracksWereKept(t *testing.T) {
 	ctx := context.Background()
