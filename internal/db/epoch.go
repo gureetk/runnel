@@ -39,6 +39,12 @@ import (
 // cannot make it again: a copy of such an epoch is told to start again.
 // Nothing here depends on what is on disk when: a start whose rows are
 // lost with the power is an epoch that no later start has heard of.
+//
+// All of that rests on the start that follows. A machine set back to a
+// snapshot that holds its memory has none: the server that ran then runs
+// again, in the epoch it made, and a copy that synced after the snapshot
+// is not told. Killed, and not stopped, that server leaves no record of a
+// stop, and the next start carries on from none.
 
 // EpochsKept is how many epochs before its own a start keeps, the newest:
 // a copy that last synced more clean starts ago than this starts again. It

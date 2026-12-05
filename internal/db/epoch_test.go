@@ -546,6 +546,109 @@ func TestADataDirectoryPutBackWhole(t *testing.T) {
 	}
 }
 
+// TestAMachineSetBackWithItsMemory pins the one way back that the epoch
+// does not see (D73; docs/03-data-model.md, section 4): a snapshot that
+// holds the machine's memory with its disks. Set back to one, the machine
+// runs the server that ran when it was taken, in the epoch that server
+// made, on the files as they were then. No start is made, so no epoch is.
+// An app that synced after the snapshot names that server's own epoch, and
+// is answered from the sequence. A clean stop does not mend it: the stop is
+// recorded under the same epoch, and the start after it carries on every
+// copy at or below where the sequence then stood. A server killed instead
+// leaves no record of a stop, and the start after it carries on from none,
+// which is what an admin is told to do.
+//
+// No machine is set back here. The server such a snapshot brings back is
+// stood in for by a handle on the files as they were, which holds the
+// epoch it made and makes no start.
+func TestAMachineSetBackWithItsMemory(t *testing.T) {
+	dir := t.TempDir()
+	d := openIn(t, dir)
+	first := startEpoch(t, d)
+	takeSeq(t, d, 2)
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d = openIn(t, dir)
+	e := startEpoch(t, d)
+	taken := takeSeq(t, d, 2)
+	snapshot := filepath.Join(t.TempDir(), "snapshot")
+	copyFiles(t, dir, snapshot, whole...) // the disk, as the snapshot holds it
+	seen := takeSeq(t, d, 3)              // an app syncs to here, in e
+	die(d)
+
+	// setBack puts the files back and returns the server that comes back
+	// with them: the one of epoch e, as it was, with no start of its own.
+	setBack := func() *DB {
+		t.Helper()
+		copyFiles(t, snapshot, dir, whole...)
+		d := openIn(t, dir)
+		d.epoch = e.ID
+		if seq, err := d.Seq(context.Background()); err != nil || seq != taken || seq >= seen {
+			t.Fatalf("set back: the sequence is at %d (%v), want %d, below the %d an app saw", seq, err, taken, seen)
+		}
+		if epoch, _ := metaValue(t, d, "epoch"); epoch != e.ID {
+			t.Fatalf("set back: the database holds epoch %q, want %q, the one that ran when the snapshot was taken", epoch, e.ID)
+		}
+		return d
+	}
+
+	// The server runs on until the sequence has passed what the app saw,
+	// and is stopped cleanly. This is the limit: the start after carries
+	// the app on, with other rows at the values it thinks it has.
+	d = setBack()
+	passed := takeSeq(t, d, 5)
+	if passed <= seen {
+		t.Fatalf("the sequence is at %d, want it past %d", passed, seen)
+	}
+	if !vouches(e, e.ID, seen) {
+		t.Fatalf("%+v does not answer a copy of its own epoch from the sequence", e)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d = openIn(t, dir)
+	next := startEpoch(t, d)
+	if next.Why != EpochCarriesOn || !reflect.DeepEqual(next.Before, []Stopped{{first.ID, 2}, {e.ID, passed}}) || !vouches(next, e.ID, seen) {
+		t.Fatalf("stopped cleanly once the sequence had passed the app: %+v; if this start no longer carries a copy of %s at %d on, "+
+			"the documents' limit on a snapshot that holds memory is out of date", next, e.ID, seen)
+	}
+	die(d)
+
+	// Stopped cleanly before the sequence has passed the app: the app is
+	// above where its epoch stopped, and starts again. So a stop mends it
+	// only when it comes in time, and the server cannot say when that is.
+	d = setBack()
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d = openIn(t, dir)
+	next = startEpoch(t, d)
+	if next.Why != EpochCarriesOn || vouches(next, e.ID, seen) || !vouches(next, e.ID, taken) {
+		t.Fatalf("stopped cleanly at once: %+v, want it to carry on from %s up to %d and no further", next, e.ID, taken)
+	}
+	die(d)
+
+	// Killed, whether the sequence has passed the app or not: no stop is
+	// recorded, and the start after carries on from none.
+	for _, more := range []int{0, 5} {
+		d = setBack()
+		takeSeq(t, d, more)
+		die(d)
+		d = openIn(t, dir)
+		next = startEpoch(t, d)
+		if next.Why != EpochNotStopped || len(next.Before) != 0 || next.ID == e.ID {
+			t.Fatalf("killed after %d changes: %+v, want a new epoch that carries on from none", more, next)
+		}
+		for _, since := range []int64{1, taken, seen} {
+			if vouches(next, e.ID, since) || vouches(next, first.ID, since) {
+				t.Errorf("killed after %d changes: %+v carries on a copy at %d of an epoch before it", more, next, since)
+			}
+		}
+		die(d)
+	}
+}
+
 // TestTwoStartsAtOnce: two servers that start on one database at the same
 // moment, after a clean stop, cannot both carry on from it. The check
 // reads, decides and writes in one write transaction, so one of them is
