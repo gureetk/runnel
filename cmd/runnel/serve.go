@@ -179,14 +179,8 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		start := time.Now()
 		res, err := library.BuildIn(ctx, database, libraryID, scope, time.Now().UnixMilli())
-		switch {
-		case err != nil:
-		case res.Held > 0:
-			log.Warn("items not built: the build would remove many items at once, and is held for an admin",
-				"library", libraryID, "would_remove", res.Held, "folders", 1)
-		default:
-			log.Info("items built", "library", libraryID, "ms", time.Since(start).Milliseconds(),
-				"added", res.Added, "changed", res.Changed, "removed", res.Removed, "folders", 1)
+		if err == nil {
+			logBuild(log, libraryID, scope, nil, res, time.Since(start))
 		}
 		return err
 	}
@@ -232,21 +226,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
-		attrs := []any{"library", libraryID, "ms", time.Since(start).Milliseconds(),
-			"added", res.Added, "changed", res.Changed, "removed", res.Removed}
-		// A build of some folders says how many it was asked to read.
-		if folders, whole := scopeSize(scope); scope != nil && !whole {
-			attrs = append(attrs, "folders", folders)
-		}
-		if n := allow.Removes(); n > 0 {
-			attrs = append(attrs, "allowed", n)
-		}
-		if res.Held > 0 {
-			log.Warn("some folders were not built: the build would remove many items at once there, and is held for an admin",
-				append(attrs, "would_remove", res.Held)...)
-		} else {
-			log.Info("items built", attrs...)
-		}
+		logBuild(log, libraryID, scope, allow, res, time.Since(start))
 		if err := fetcher.Built(ctx, libraryID); err != nil && ctx.Err() == nil {
 			log.Error("cannot sync collections or queue fetches after a build", "library", libraryID, "err", err)
 		}
@@ -508,6 +488,28 @@ func sweepGone(ctx context.Context, database *db.DB, now time.Time, log *slog.Lo
 	} else if n > 0 {
 		log.Info("removed the items gone for 30 days", "items", n)
 	}
+}
+
+// logBuild says what a build did: of a scan, or of one series whose
+// running count was mapped anew. A build that is held builds the rest of
+// what it read (docs/06-library-and-metadata.md, section 5), so the line
+// counts what it added, changed and removed there in either case.
+func logBuild(log *slog.Logger, libraryID int64, scope db.Scope, allow db.Allowed, res db.BuildResult, took time.Duration) {
+	attrs := []any{"library", libraryID, "ms", took.Milliseconds(),
+		"added", res.Added, "changed", res.Changed, "removed", res.Removed}
+	// A build of some folders says how many it was asked to read.
+	if folders, whole := scopeSize(scope); scope != nil && !whole {
+		attrs = append(attrs, "folders", folders)
+	}
+	if n := allow.Removes(); n > 0 {
+		attrs = append(attrs, "allowed", n)
+	}
+	if res.Held > 0 {
+		log.Warn("some folders were not built: the build would remove many items at once there, and is held for an admin",
+			append(attrs, "would_remove", res.Held)...)
+		return
+	}
+	log.Info("items built", attrs...)
 }
 
 // scopeSize counts the top folders a build's scope names, and reports
