@@ -25,9 +25,14 @@ func TestProgressForAnItemThatWent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Two films in a category, and a third beside it.
 	var seen []db.SeenFile
 	for i := 1; i <= 3; i++ {
-		seen = append(seen, db.SeenFile{RelPath: fmt.Sprintf("films/Film %02d (%d)/Film %02d (%d).mkv", i, 1980+i, i, 1980+i),
+		folder := "films/"
+		if i == 3 {
+			folder = ""
+		}
+		seen = append(seen, db.SeenFile{RelPath: fmt.Sprintf("%sFilm %02d (%d)/Film %02d (%d).mkv", folder, i, 1980+i, i, 1980+i),
 			Kind: "video", Size: int64(1000 + i), MtimeNS: 1})
 	}
 	b.applyAndBuild(t, lib, db.ScanChanges{New: seen}, 0)
@@ -49,8 +54,8 @@ func TestProgressForAnItemThatWent(t *testing.T) {
 		t.Fatalf("the first report: %d", code)
 	}
 
-	// A video put into the category makes it one film: the second and
-	// the third go, and their files stay.
+	// A video put into the category makes it one film: the second goes,
+	// and its file stays. One title of two is what no build holds.
 	b.advance(time.Second)
 	b.applyAndBuild(t, lib, db.ScanChanges{New: []db.SeenFile{{RelPath: "films/Stray.mkv", Kind: "video", Size: 1, MtimeNS: 1}}}, 0)
 	if rec := ts.call(t, "GET", "/api/v1/items/"+idStr(second.ID), a.Token, "", nil, nil); rec.Code != 404 {
