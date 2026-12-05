@@ -27,6 +27,7 @@ import (
 type Orphan struct {
 	ID           int64
 	RootID       int64
+	LibraryID    int64 // its root's library; 0 where it is not read
 	RelPath      string
 	Size         int64
 	Fingerprint  string
@@ -36,7 +37,8 @@ type Orphan struct {
 // Orphans lists the files that are missing, have a fingerprint and play
 // an item, in id order. A library at rest has none.
 func (d *DB) Orphans(ctx context.Context) ([]Orphan, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, f.rel_path, f.size, f.fingerprint, f.missing_since FROM files f
+	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.library_id, f.rel_path, f.size, f.fingerprint, f.missing_since
+		FROM files f JOIN roots r ON r.id = f.root_id
 		WHERE f.missing_since IS NOT NULL AND f.fingerprint IS NOT NULL AND f.kind = 'video'
 		  AND EXISTS (SELECT 1 FROM item_files l WHERE l.file_id = f.id) ORDER BY f.id`)
 	if err != nil {
@@ -46,7 +48,7 @@ func (d *DB) Orphans(ctx context.Context) ([]Orphan, error) {
 	var out []Orphan
 	for rows.Next() {
 		var o Orphan
-		if err := rows.Scan(&o.ID, &o.RootID, &o.RelPath, &o.Size, &o.Fingerprint, &o.MissingSince); err != nil {
+		if err := rows.Scan(&o.ID, &o.RootID, &o.LibraryID, &o.RelPath, &o.Size, &o.Fingerprint, &o.MissingSince); err != nil {
 			return nil, fmt.Errorf("db: read missing files: %w", err)
 		}
 		out = append(out, o)
@@ -60,15 +62,56 @@ func (d *DB) Orphans(ctx context.Context) ([]Orphan, error) {
 type FileCopy struct {
 	ID          int64
 	RootID      int64
+	LibraryID   int64 // its root's library
 	RootPath    string
 	RelPath     string
 	Size        int64
 	Fingerprint string // "" until the file is probed
+	FirstSeen   int64  // when a scan first found it, in ms
+}
+
+// How near a copy lies to where a missing file was.
+const (
+	SameRoot    = iota // in the same folder of the library
+	SameLibrary        // in another folder of its library
+	Elsewhere          // in another library
+)
+
+// Nearness is how near the copy lies to where a missing file was.
+func (c *FileCopy) Nearness(missing Orphan) int {
+	switch {
+	case c.RootID == missing.RootID:
+		return SameRoot
+	case c.LibraryID == missing.LibraryID:
+		return SameLibrary
+	}
+	return Elsewhere
+}
+
+// Nearer reports whether, of two copies of a missing file, c is the one
+// to take before d: one in the folder of the library that the file was
+// in, then one in another folder of its library, then one of another
+// library; and of two that are as near, the one a scan found last, the
+// higher id breaking a tie. A file that moved is where it was put last,
+// and mostly stays in its library. A copy that another library has held
+// all along is a title of that library's own: taken first, as the lowest
+// id once was, it drew a film that moved between two folders of its
+// library into the other library, with what people had watched of it,
+// and left the file that had moved as a new film without history.
+func (c *FileCopy) Nearer(d *FileCopy, missing Orphan) bool {
+	if a, b := c.Nearness(missing), d.Nearness(missing); a != b {
+		return a < b
+	}
+	if c.FirstSeen != d.FirstSeen {
+		return c.FirstSeen > d.FirstSeen
+	}
+	return c.ID > d.ID
 }
 
 // CopiesOf lists the files that are there, on roots that are there, and
 // that may be copies of the given missing files: each has the size of one
-// of them, and its fingerprint, or no fingerprint yet. In id order.
+// of them, and its fingerprint, or no fingerprint yet. In id order; which
+// of several a missing file takes is for Nearer to say.
 func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan) ([]FileCopy, error) {
 	if len(orphans) == 0 {
 		return nil, nil
@@ -79,7 +122,7 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan) ([]FileCopy, error)
 	}
 	sizeList, _ := json.Marshal(slices.Sorted(maps.Keys(sizes)))
 	printList, _ := json.Marshal(slices.Sorted(maps.Keys(prints)))
-	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.path, f.rel_path, f.size, COALESCE(f.fingerprint, '')
+	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.library_id, r.path, f.rel_path, f.size, COALESCE(f.fingerprint, ''), f.first_seen_at
 		FROM files f JOIN roots r ON r.id = f.root_id
 		WHERE f.missing_since IS NULL AND f.kind = 'video' AND r.available = 1 AND f.size IN (SELECT value FROM json_each(?1))
 		  AND (f.fingerprint IS NULL OR f.fingerprint IN (SELECT value FROM json_each(?2))) ORDER BY f.id`,
@@ -91,7 +134,7 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan) ([]FileCopy, error)
 	var out []FileCopy
 	for rows.Next() {
 		var c FileCopy
-		if err := rows.Scan(&c.ID, &c.RootID, &c.RootPath, &c.RelPath, &c.Size, &c.Fingerprint); err != nil {
+		if err := rows.Scan(&c.ID, &c.RootID, &c.LibraryID, &c.RootPath, &c.RelPath, &c.Size, &c.Fingerprint, &c.FirstSeen); err != nil {
 			return nil, fmt.Errorf("db: read copies of missing files: %w", err)
 		}
 		out = append(out, c)
@@ -141,13 +184,17 @@ type Reunions struct {
 //     is going: the files whose copies no scan has found yet are waited
 //     for. One that stays missing was deleted, and the rest go on without
 //     it once it has been missing that long.
-//   - The titles that play the copies hold nothing of a person's: no
-//     watch state, no place on My list, no track choices, no match made
-//     or refused by hand. Such a title was made by a scan that found the
-//     copy before the original went, and gives way to the title that
-//     played the original when items are built. A copy that someone has
-//     played, listed or matched is a title in its own right, and is left
-//     alone: the original is then missing, as before.
+//   - Nothing of a person's hangs on the copies: no watch state and no
+//     place on My list on the items that play them, and on their film,
+//     home video or series itself no place on My list, no track choices
+//     and no match made or refused by hand (untouched). Such an item was
+//     made by a scan that found the copy before the original went, and
+//     gives way to the one that played the original when items are
+//     built. A copy that someone has played, listed or matched is a
+//     title in its own right, and is left alone: the original is then
+//     missing, as before. What hangs on the other episodes of the
+//     copies' series is not asked: a series that is moved one season at
+//     a time holds the watched episodes of the seasons that came before.
 //
 // A missing file that no item plays is left alone too: nothing hangs on
 // it. The items of both files are stamped.
@@ -241,11 +288,11 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 				if p.y.title == 0 {
 					continue
 				}
-				empty, err := tx.holdsNothing(ctx, p.y.title)
+				free, err := tx.untouched(ctx, p.y.id, p.y.title)
 				if err != nil {
 					return err
 				}
-				if !empty {
+				if !free {
 					own = false
 					break
 				}
@@ -300,18 +347,29 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 	return res, nil
 }
 
-// holdsNothing reports whether nothing of a person's hangs on a film, a
-// series with its seasons and episodes, or a home video: no watch state,
-// no place on My list, no track choices, and no match made or refused by
-// hand, on the item or kept for its folder.
-func (t *Tx) holdsNothing(ctx context.Context, title int64) (bool, error) {
+// untouched reports whether nothing of a person's hangs on a copy: on the
+// items that play the file, no watch state and no place on My list; and
+// on its title, the film or the home video that plays it, or the series
+// of the episodes that do, no watch state, no place on My list, no track
+// choices, and no match made or refused by hand, on the item or kept for
+// its folder.
+//
+// The series' other episodes are not asked. Between two file systems,
+// `mv Show/* /other/Show/` copies and deletes one season after another,
+// and the watched episodes of the first follow their files into the
+// series that the copies made. Asked as a whole, that series then held
+// watch state, and every later season stayed missing beside its
+// unwatched copies.
+func (t *Tx) untouched(ctx context.Context, file, title int64) (bool, error) {
 	var holds bool
 	err := t.tx.QueryRowContext(ctx, `SELECT
-		   EXISTS (SELECT 1 FROM user_state s JOIN items i ON i.id = s.item_id WHERE i.id = ?1 OR i.series_id = ?1)
-		OR EXISTS (SELECT 1 FROM user_list u JOIN items i ON i.id = u.item_id WHERE i.id = ?1 OR i.series_id = ?1)
-		OR EXISTS (SELECT 1 FROM series_prefs WHERE series_id = ?1)
-		OR EXISTS (SELECT 1 FROM items WHERE id = ?1 AND match_state IN ('manual', 'ignored'))
-		OR EXISTS (SELECT 1 FROM overrides o JOIN items i ON i.root_id = o.root_id AND i.path_key = o.path_key WHERE i.id = ?1)`,
-		title).Scan(&holds)
+		   EXISTS (SELECT 1 FROM user_state s JOIN item_files l ON l.item_id = s.item_id WHERE l.file_id = ?1)
+		OR EXISTS (SELECT 1 FROM user_list u JOIN item_files l ON l.item_id = u.item_id WHERE l.file_id = ?1)
+		OR EXISTS (SELECT 1 FROM user_state WHERE item_id = ?2)
+		OR EXISTS (SELECT 1 FROM user_list WHERE item_id = ?2)
+		OR EXISTS (SELECT 1 FROM series_prefs WHERE series_id = ?2)
+		OR EXISTS (SELECT 1 FROM items WHERE id = ?2 AND match_state IN ('manual', 'ignored'))
+		OR EXISTS (SELECT 1 FROM overrides o JOIN items i ON i.root_id = o.root_id AND i.path_key = o.path_key WHERE i.id = ?2)`,
+		file, title).Scan(&holds)
 	return !holds, err
 }

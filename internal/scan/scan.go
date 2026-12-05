@@ -996,36 +996,59 @@ func (s *Scanner) reunite(ctx context.Context, lib model.Library) error {
 		size, mtimeNS int64
 	}
 	disk := map[int64]onDisk{}
-	taken := map[int64]bool{}
+	taken, paired := map[int64]bool{}, map[int64]bool{}
 	var pairs []db.Reunion
-	for _, o := range orphans {
-		for _, c := range bySize[o.Size] {
-			if taken[c.ID] {
+	// Of several copies a missing file takes the nearest: one in its own
+	// folder of the library, then one in its library, then one of
+	// another library, and of those the one found last (FileCopy.Nearer).
+	// The nearest are given out first over all the missing files, so
+	// that of two identical files which are missing in two libraries,
+	// each takes the copy in its own.
+	for near := db.SameRoot; near <= db.Elsewhere; near++ {
+		for _, o := range orphans {
+			if paired[o.ID] {
 				continue
 			}
-			p := filepath.Join(c.RootPath, filepath.FromSlash(c.RelPath))
-			d, asked := disk[c.ID]
-			if !asked {
-				if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-					d = onDisk{true, info.Size(), info.ModTime().UnixNano()}
-				}
-				disk[c.ID] = d
-			}
-			if !d.ok || d.size != o.Size {
-				continue
-			}
-			// A file not probed yet has no fingerprint: it is read now.
-			if c.Fingerprint == "" {
-				if c.Fingerprint, err = Fingerprint(p); err != nil {
-					c.Fingerprint = "unreadable"
+			var as []*db.FileCopy // the copies that are as near as this
+			for _, c := range bySize[o.Size] {
+				if !taken[c.ID] && c.Nearness(o) == near {
+					as = append(as, c)
 				}
 			}
-			if c.Fingerprint != o.Fingerprint {
-				continue
+			slices.SortFunc(as, func(a, b *db.FileCopy) int {
+				switch {
+				case a.Nearer(b, o):
+					return -1
+				case b.Nearer(a, o):
+					return 1
+				}
+				return 0
+			})
+			for _, c := range as {
+				p := filepath.Join(c.RootPath, filepath.FromSlash(c.RelPath))
+				d, asked := disk[c.ID]
+				if !asked {
+					if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+						d = onDisk{true, info.Size(), info.ModTime().UnixNano()}
+					}
+					disk[c.ID] = d
+				}
+				if !d.ok || d.size != o.Size {
+					continue
+				}
+				// A file not probed yet has no fingerprint: it is read now.
+				if c.Fingerprint == "" {
+					if c.Fingerprint, err = Fingerprint(p); err != nil {
+						c.Fingerprint = "unreadable"
+					}
+				}
+				if c.Fingerprint != o.Fingerprint {
+					continue
+				}
+				taken[c.ID], paired[o.ID] = true, true
+				pairs = append(pairs, db.Reunion{Missing: o.ID, Copy: c.ID, Size: d.size, MtimeNS: d.mtimeNS})
+				break
 			}
-			taken[c.ID] = true
-			pairs = append(pairs, db.Reunion{Missing: o.ID, Copy: c.ID, Size: d.size, MtimeNS: d.mtimeNS})
-			break
 		}
 	}
 	now := s.now()

@@ -599,3 +599,154 @@ func TestHalfASeriesMovedToAnotherLibrary(t *testing.T) {
 		t.Fatalf("gone: %+v", g)
 	}
 }
+
+// seasons puts a series of two seasons of two episodes into the library,
+// all played, and gives the episodes' ids by season and number.
+func (e *env) seasons(user int64) (series int64, episodes map[string]int64) {
+	e.t.Helper()
+	keep(e.t, e.root)
+	for s := 1; s <= 2; s++ {
+		for i := 1; i <= 2; i++ {
+			e.put(fmt.Sprintf("Tidewater/Season %02d/Tidewater S%02dE%02d.mkv", s, s, i))
+		}
+	}
+	e.scan()
+	e.probed()
+	e.playAll(user)
+	episodes = map[string]int64{}
+	for _, it := range e.items() {
+		switch it.Type {
+		case "series":
+			series = it.ID
+		case "episode":
+			episodes[fmt.Sprintf("S%02dE%02d", it.Season, it.Episode)] = it.ID
+		}
+	}
+	if series == 0 || len(episodes) != 4 {
+		e.t.Fatalf("the series as it was made: %d with episodes %v", series, episodes)
+	}
+	return series, episodes
+}
+
+// TestASeriesMovedSeasonBySeasonKeepsEveryEpisode: between two file
+// systems, `mv Show/* /other/Show/` copies the first season and deletes
+// it, then the second, and so on. With a scan after each step, as the
+// watcher asks for, the first season's files take their copies' places,
+// and its watched episodes follow them into the series that the copies
+// made. That series then holds what people watched, and it still must
+// give way for the next season: what is asked of it is that nobody has
+// played the copies themselves, or put the series on a list or matched it
+// by hand. Before, the whole series was asked, so every season after the
+// first stayed missing beside unwatched copies, and its watch state went
+// with it 30 days later.
+func TestASeriesMovedSeasonBySeasonKeepsEveryEpisode(t *testing.T) {
+	e := newEnv(t, "shows")
+	_, more := e.folder()
+	user := e.user()
+	_, episodes := e.seasons(user)
+
+	for s := 1; s <= 2; s++ {
+		season := fmt.Sprintf("Season %02d", s)
+		copyTree(t, filepath.Join(e.root, "Tidewater", season), filepath.Join(more, "Tidewater", season))
+		e.scan()
+		os.RemoveAll(filepath.Join(e.root, "Tidewater", season))
+		e.scan()
+		if all, missing := e.files(); all != 4 || missing != 0 {
+			t.Fatalf("after season %d was copied and deleted: %d files, %d of them missing, want the 4 that are there", s, all, missing)
+		}
+	}
+	now := map[string]int64{}
+	for _, it := range e.items() {
+		if it.Type == "episode" {
+			now[fmt.Sprintf("S%02dE%02d", it.Season, it.Episode)] = it.ID
+		}
+	}
+	if !maps.Equal(now, episodes) {
+		t.Errorf("the episodes are %v, want those that were watched, %v", now, episodes)
+	}
+	marks := e.marks(user)
+	for name, id := range episodes {
+		if !marks[id] {
+			t.Errorf("%s lost its played mark", name)
+		}
+	}
+	for _, g := range e.gone() {
+		if g.Type == "episode" && marks[g.ID] {
+			t.Errorf("a watched episode is gone: %+v", g)
+		}
+	}
+	before := e.seq()
+	e.scan()
+	if e.seq() != before {
+		t.Errorf("a second scan took the sequence from %d to %d", before, e.seq())
+	}
+}
+
+// TestAFileThatMovedTakesTheNearestCopy: a film is kept in two libraries,
+// Films and Kids, as identical files, and the one in Films is watched
+// and on My list. Then the file in Films is moved between two file
+// systems, copied and then deleted. When it is missing, two files have
+// its size and its fingerprint: the copy the move made, and the file
+// that Kids has held all along. It takes the place of the nearest: the
+// one in its own library, when it moved to another folder of Films, and
+// otherwise the one a scan found last, when it moved to a third library.
+// Before, it took the copy with the lowest id, which is the oldest: the
+// watched film went to Kids in the place of Kids' own, and the file that
+// had moved was a new film without history.
+func TestAFileThatMovedTakesTheNearestCopy(t *testing.T) {
+	for _, to := range []string{"another folder of its library", "a third library"} {
+		t.Run(to, func(t *testing.T) {
+			films := newEnv(t, "movies")
+			kids := films.library("Kids", "movies")
+			keep(t, films.root)
+			films.put("Salt Road (2005)/Salt Road (2005).mkv")
+			films.scan()
+			films.probed()
+			copyTree(t, filepath.Join(films.root, "Salt Road (2005)"), filepath.Join(kids.root, "Salt Road (2005)"))
+			kids.scan()
+			kids.probed()
+			film, other := byTitle(films.items(), "movie", "Salt Road"), byTitle(kids.items(), "movie", "Salt Road")
+			if film == nil || other == nil || film.ID == other.ID {
+				t.Fatalf("the film in Films, %+v, and in Kids, %+v: want two films", film, other)
+			}
+			user := films.user()
+			played := films.playAll(user)
+			films.list(user, film.ID, 7)
+
+			// Where it moves to, and the library that holds it then.
+			now, root, dir := films, int64(0), ""
+			if to == "a third library" {
+				now = films.library("Archive", "movies")
+				root, dir = now.lib.Roots[0].ID, now.root
+			} else {
+				root, dir = films.folder()
+			}
+			copyTree(t, filepath.Join(films.root, "Salt Road (2005)"), filepath.Join(dir, "Salt Road (2005)"))
+			films.scan()
+			now.scan()
+			os.RemoveAll(filepath.Join(films.root, "Salt Road (2005)"))
+			films.scan()
+			now.scan()
+			kids.scan()
+
+			got := byTitle(now.items(), "movie", "Salt Road")
+			if got == nil || got.ID != film.ID || got.RootID != root {
+				t.Fatalf("the film that moved: %+v, want film %d in folder %d; Kids holds %+v", got, film.ID, root, kids.items())
+			}
+			if !maps.Equal(now.marks(user), played) || now.listed(user, film.ID) != 7 {
+				t.Errorf("the film that moved: played %v, on My list since %d; want %v and 7", now.marks(user), now.listed(user, film.ID), played)
+			}
+			if it := kids.items(); len(it) != 1 || it[0].ID != other.ID {
+				t.Errorf("Kids holds %+v, want its own film, %d, as it was", it, other.ID)
+			}
+			if g := kids.gone(); len(g) != 0 {
+				t.Errorf("gone from Kids: %+v, want nothing", g)
+			}
+			for _, l := range []*env{films, kids, now} {
+				if _, missing := l.files(); missing != 0 {
+					t.Errorf("%s has %d files missing, want none", l.lib.Name, missing)
+				}
+			}
+		})
+	}
+}

@@ -32,7 +32,7 @@ var readsGone = map[string]struct {
 }{
 	"builder.load":         {6, "the build reads the gone items too, with their files, and those of another library whose file moved here: it takes them back"},
 	"Reunite":              {2, "through item_files: a gone item plays no file"},
-	"Tx.holdsNothing":      {1, "what hangs on a title, on its seasons and episodes that are gone too: it may come back"},
+	"Tx.untouched":         {1, "what hangs on the title of a copy, by its id: it plays a file, so it is there"},
 	"builder.nameIDs":      {1, "the state of an item the build writes, by id"},
 	"builder.override":     {1, "as nameIDs"},
 	"builder.noteUnmapped": {1, "as nameIDs"},
