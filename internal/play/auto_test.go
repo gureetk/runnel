@@ -373,7 +373,7 @@ func busy(t *testing.T, tr *Transcoder, inPlace bool) (string, time.Duration) {
 // TestTheMachineDecides: with no number set, one transcode is always let
 // in. Beyond it, one is let in only once every other that streams has
 // streamed for the time judged; while none is behind; while the processors
-// have room for one and a half of what a stream takes at real time,
+// have room for two of what a stream takes at real time,
 // counting what a faster one would give up and what a paused one or a
 // warm-up keeps; while the machine has the memory a child may take; and
 // while fewer than 16 hold a place.
@@ -422,13 +422,13 @@ func TestTheMachineDecides(t *testing.T) {
 	expect("idle for less than one transcode took", FullCPU)
 	tr.idle = ticks{}
 	for i := 0; i <= 6; i++ {
-		tr.idle.add(clk.Now().Add(time.Duration(i-6)*2*time.Second), int64(i*200), 0, keep)
+		tr.idle.add(clk.Now().Add(time.Duration(i-6)*2*time.Second), int64(i*240), 0, keep)
 	}
-	expect("idle for more than one transcode took", "")
+	expect("idle for more than twice what one transcode took", "")
 
 	// A stream that fills its player's buffer at three times real time,
 	// on three processors, needs one at real time: the two it would give
-	// up and a fifth of one idle make room for another.
+	// up and a fifth of one idle make room for two more.
 	again := func(speed, held float64) {
 		a.meter = meter{}
 		a.meter.relayed(clk.Now().Add(-15*time.Second), streamHead(), keep)
@@ -455,10 +455,10 @@ func TestTheMachineDecides(t *testing.T) {
 	for i := 0; i <= 6; i++ {
 		a.cpu.add(clk.Now().Add(time.Duration(i-6)*2*time.Second), int64(i*100), 0, keep)
 	}
-	idle(100)
-	expect("idle for one and a half of what one took", "")
-	idle(70)
-	expect("idle for less than one and a half", FullCPU)
+	idle(110)
+	expect("idle for twice what one took", "")
+	idle(90)
+	expect("idle for less than twice", FullCPU)
 
 	// A paused stream keeps what it took for when its player plays on.
 	idle(200)

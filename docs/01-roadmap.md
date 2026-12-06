@@ -236,7 +236,7 @@ Build, each line an issue of the milestone "Hardening pass" (number 6), with a p
 18. Next up and the unplayed counts: no Next up for a series whose next episode is in progress, a special is not "last played", and an episode without a number is not counted unplayed (#188).
 19. Track choices remembered by more than language: the chosen track's title, channels and forced flag (#189).
 20. The small changes to the API that are renames, made while no app depends on them: milliseconds in names, no body on `DELETE`, `/items/{id}/prefs`, one way to write a boolean, the season on an episode's card, a limit on a request's body, an Undo that skips what has changed since, and an `Idempotency-Key` on the marking calls (D75; #190).
-21. As many transcodes at once as the machine keeps up with, when no number is set: a new one let in while every stream keeps up with real time and the memory and the processors have room, `503 busy` that says why, and a rung not blamed for a start that failed while another transcode ran (D76; #220).
+21. As many transcodes at once as the machine keeps up with, when no number is set: a new one let in while every stream keeps up with real time and the memory and the processors have room, `503 busy` that says why, and a rung not blamed for a start that failed for what another transcode held, the GPU or the machine (D76; #220).
 
 How it is built:
 
@@ -269,7 +269,7 @@ How it is built:
 18. With episode 6 half watched, its series is under Continue watching only. A special watched last does not move Next up back.
 19. With two English subtitle tracks, the next episode starts on the one chosen.
 20. The test of the endpoints and the web interface's tests pass on the new names. An Undo after another device's report skips that item.
-21. With no number set, several transcodes of generated films play at once, each let in once the one before it has streamed for 10 seconds. While a stream falls behind, or the memory has no room for another child, the next request is `503 busy` with that reason, and a paused stream gives way to it only where it holds what is lacking. With a number set, the machine is not judged and line 9's proof holds as it is. A rung that fails while another transcode runs is not remembered.
+21. With no number set, several transcodes of generated films play at once, each let in once the one before it has streamed for 10 seconds. While a stream falls behind, or the memory has no room for another child, the next request is `503 busy` with that reason, and a paused stream gives way to it only where it holds what is lacking. With a number set, the machine is not judged and line 9's proof holds as it is. A rung that gives no output in its time while another transcode runs is not remembered, nor is one on the GPU that stops while another is on the GPU; one that stops beside software streams is.
 
 The pass is built when the twenty-one are merged with their tests. What it changes is then checked on real hardware, in one run with what stages 1 to 5 still owe (D48), and stage 6 starts after that run (D70). The run needs the first five merged, and is best made once all twenty-one are, so that it checks the server stage 6 is written against. It gains:
 

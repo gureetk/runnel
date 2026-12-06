@@ -340,11 +340,14 @@ func (t *Transcoder) Full() string {
 }
 
 // headroom is how many average streams the processors must have room for
-// to let one more in. What a stream would give up is an estimate: in a
-// development sandbox it let in one stream too many, on four processors
-// that held eleven software encodes, where the half kept back refused it
-// (D76). Proposed, to confirm on real hardware.
-const headroom = 1.5
+// to let one more in: the one, and one more for what the others do while
+// it fills its player's buffer as fast as it can. In a development sandbox
+// four processors held eleven software encodes at 1080p, and twelve at the
+// edge: with room for one or for one and a half, twelve were let in, and
+// the streams fell behind in two runs of three; with two, eleven, and
+// twelve once, and none fell behind (D76). A proposal, to confirm on real
+// hardware.
+const headroom = 2.0
 
 // streamsWithin is how lately a stream's last Cluster passed for it to be
 // streaming now, and what it takes to be measured. ffmpeg writes a Cluster
