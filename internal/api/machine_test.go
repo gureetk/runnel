@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -357,5 +358,117 @@ func TestWhatEndingAStreamFrees(t *testing.T) {
 	}
 	if freedByEnding(errors.New("ffmpeg failed")) || freedByEnding(nil) {
 		t.Error("an error that is no refusal frees nothing")
+	}
+}
+
+// slowExitFFmpeg is an ffmpeg whose end is seen a second after it is
+// killed: something it started holds its standard error that long, so its
+// stream, once stopped, holds its place for that second.
+func slowExitFFmpeg(t *testing.T) string {
+	t.Helper()
+	ffmpeg, _ := tm.Tools(t)
+	path := filepath.Join(t.TempDir(), "ffmpeg")
+	script := "#!/bin/sh\nme=$$\n(while kill -0 $me 2>/dev/null; do sleep 0.05; done; sleep 1) >/dev/null </dev/null &\n" +
+		"exec '" + ffmpeg + "' \"$@\"\n"
+	if err := os.WriteFile(path, []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// TestADeviceThatClosesAndAsksAgain: a device that closes its stream and
+// asks again at once, as a player that seeks may, takes the place of its
+// stream while that stream is still being stopped, as one that asks first
+// does: with no number set, where the stream it closed is still starting,
+// and with one slot (D63, D76).
+func TestADeviceThatClosesAndAsksAgain(t *testing.T) {
+	for _, slots := range []int{0, 1} {
+		t.Run("slots "+strconv.Itoa(slots), func(t *testing.T) {
+			b, tr := newTranscodesWith(t, play.TranscoderConfig{FFmpeg: slowExitFFmpeg(t), Slots: slots,
+				Machine: &testMachine{memory: 1 << 40}})
+			srv := streamServer(b.Handler())
+			t.Cleanup(srv.Close)
+			long := b.fileOf(t, "Long Water")
+			ada := b.signInOn(t, "ada", "Living room TV", false)
+			target := func(query string) string {
+				return "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&session=tv&t=" + b.mediaToken(t, ada) + query
+			}
+			resp, err := http.Get(srv.URL + target(""))
+			if err != nil || resp.StatusCode != 200 {
+				t.Fatalf("Ada: %v", err)
+			}
+			if _, err := io.ReadFull(resp.Body, make([]byte, 64<<10)); err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close() // before its end: the connection closes
+			waitUntil(t, "the server stops the stream", func() bool {
+				b.streams.mu.Lock()
+				defer b.streams.mu.Unlock()
+				for st := range b.streams.running {
+					if st.child.Stopped() {
+						return true
+					}
+				}
+				return false
+			})
+			if n := tr.Running(); n != 1 {
+				t.Fatalf("%d places held while the stream is stopped", n)
+			}
+			if status, _ := readStream(t, srv.Listener.Addr().String(), target("&start_ms=20000"), false, 64<<10); status != 200 {
+				t.Errorf("asked again at once: %d", status)
+			}
+		})
+	}
+}
+
+// TestADevicesOwnWarmUpGivesWay: with no number set and the machine full,
+// a device's own warm-up of a film gives way to its playback of the film
+// without the ticket, which takes its place unjudged, as it gives way to
+// another device's playback; and a device's next warm-up takes its last
+// one's place (D63, D76).
+func TestADevicesOwnWarmUpGivesWay(t *testing.T) {
+	for _, who := range []string{"its own device", "another device", "its own device's next warm-up"} {
+		t.Run(who, func(t *testing.T) {
+			m := &testMachine{memory: 1 << 40}
+			b, tr := newTranscodesWith(t, play.TranscoderConfig{Judging: 500 * time.Millisecond, Machine: m})
+			srv := streamServer(b.Handler())
+			t.Cleanup(srv.Close)
+			addr := srv.Listener.Addr().String()
+			long := b.fileOf(t, "Long Water")
+			ada := b.signInOn(t, "ada", "Living room TV", false)
+			noor := b.signInOn(t, "noor", "Bedroom TV", true)
+			bo := b.signInOn(t, "bo", "Kitchen", true)
+			target := func(token, query string) string {
+				return "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, token) + query
+			}
+			// Ada plays; once she has been judged, Bo's TV warms the film
+			// up, and then the machine has not the memory for another.
+			if status, _ := readStream(t, addr, target(ada, "&session=tv"), false, 64<<10); status != 200 {
+				t.Fatalf("Ada: %d", status)
+			}
+			time.Sleep(600 * time.Millisecond)
+			if pc := b.prepareTranscode(t, bo, long.ID, map[string]any{"mode": "transcode", "v": "h264"}); pc.status != 200 {
+				t.Fatalf("Bo's warm-up: %+v", pc)
+			}
+			m.set(0)
+			switch who {
+			case "its own device", "another device":
+				asker := bo
+				if who == "another device" {
+					asker = noor
+				}
+				if status, _ := readStream(t, addr, target(asker, "&start_ms=20000&session=x"), false, 64<<10); status != 200 {
+					t.Errorf("asked without the ticket: %d", status)
+				}
+			default:
+				b.advance(4 * time.Second) // past the 3 s between a token's warm-ups
+				if pc := b.prepareTranscode(t, bo, long.ID, map[string]any{"mode": "transcode", "v": "h264", "start_ms": 20000}); pc.status != 200 {
+					t.Errorf("Bo's next warm-up: %+v", pc)
+				}
+			}
+			if s := b.stats(t); tr.Running() != 2 {
+				t.Errorf("running %d, warm-ups %d", tr.Running(), s.InUse.Warmups)
+			}
+		})
 	}
 }

@@ -30,7 +30,10 @@ type Transcodes interface {
 	Warm(ctx context.Context, src play.Source, t play.Target, limit int) (*play.Warm, error)
 	// StartInPlace is Start for a request that has just ended another
 	// transcode to free its place: the machine is not judged (D76).
+	// WarmInPlace is Warm for a token's warm-up that has just ended its
+	// warm-up before.
 	StartInPlace(ctx context.Context, src play.Source, t play.Target) (*play.Child, error)
+	WarmInPlace(ctx context.Context, src play.Source, t play.Target, limit int) (*play.Warm, error)
 	// Running is how many transcodes hold a place now, warm-ups too.
 	Running() int
 	// Full is why a transcode asked for now would find no place, or ""
@@ -127,6 +130,21 @@ func (ss *transcodeStreams) list() []*transcodeStream {
 	out := make([]*transcodeStream, 0, len(ss.running))
 	for st := range ss.running {
 		if !st.child.Stopped() {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// ofToken copies a token's transcodes that run, those that are being
+// stopped among them: one whose client has just closed it holds its place
+// until its ffmpeg has exited.
+func (ss *transcodeStreams) ofToken(tokenID int64) []*transcodeStream {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	var out []*transcodeStream
+	for st := range ss.running {
+		if st.tokenID == tokenID {
 			out = append(out, st)
 		}
 	}
@@ -328,7 +346,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 			child, warmed = wu.Claim(), true
 		}
 	}
-	s.handOver(c.tokenID, id)
+	handed := s.handOver(c.tokenID, id)
 	if child == nil {
 		child, err = s.transcodes.Start(r.Context(), src, t)
 		// A device's new request, a seek or a change of track, comes
@@ -340,9 +358,13 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		// unjudged: it does what the one ended would have done. A warm-up
 		// or a stalled stream is ended only when it holds what was lacking,
 		// a place, memory or its share of the processors, and never for a
-		// stream that is behind or one that is starting (D76).
-		if errors.Is(err, play.ErrNoSlot) && s.stopStreamsOf(c.tokenID) {
-			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
+		// stream that is behind or one that is starting (D76). The device's
+		// own warm-up of the file, put aside above, counts as its own
+		// stream: the request does what claiming it would have done.
+		if errors.Is(err, play.ErrNoSlot) {
+			if ended := s.stopStreamsOf(c.tokenID); ended || handed {
+				child, err = s.transcodes.StartInPlace(r.Context(), src, t)
+			}
 		}
 		if freedByEnding(err) && s.dropTranscodeWarmups() {
 			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
@@ -492,14 +514,14 @@ func freedByEnding(err error) bool {
 }
 
 // stopStreamsOf ends a token's transcodes, and reports whether there were
-// any. Their slots are free when it returns.
+// any. Their slots are free when it returns. One that is already being
+// stopped counts, and is waited for: a client that closes its stream and
+// asks again at once takes its place as one that asks first does.
 func (s *Server) stopStreamsOf(tokenID int64) bool {
 	stopped := false
-	for _, st := range s.streams.list() {
-		if st.tokenID == tokenID {
-			st.stop(play.EndReplaced)
-			stopped = true
-		}
+	for _, st := range s.streams.ofToken(tokenID) {
+		st.stop(play.EndReplaced)
+		stopped = true
 	}
 	return stopped
 }

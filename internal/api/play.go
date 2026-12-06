@@ -80,12 +80,12 @@ type warmup struct {
 
 // stop ends a warm-up that nothing claimed, once it is out of the list: a
 // transcode's start is put aside, or its ffmpeg killed. Its slot is free
-// when it returns.
-func (w *warmup) stop() {
+// when it returns, and held says whether it held one.
+func (w *warmup) stop() (held bool) {
 	w.cancel()
 	w.release()
 	if !w.transcode {
-		return
+		return false
 	}
 	<-w.started
 	if w.warm != nil {
@@ -93,7 +93,9 @@ func (w *warmup) stop() {
 		// Its buffer was megabytes: give them back (docs/02-architecture.md,
 		// section 8).
 		go db.FreeMemory()
+		return true
 	}
+	return false
 }
 
 type warmups struct {
@@ -159,17 +161,19 @@ func (s *Server) startWarmup(tokenID, fileID int64, path string) {
 
 // handOver ends a token's warm-up of a file whose playback has started,
 // which holds the gate itself from here. A transcode's warm-up that the
-// playback did not claim is of no more use, and goes too.
-func (s *Server) handOver(tokenID, fileID int64) {
+// playback did not claim is of no more use, and goes too: it reports
+// whether that freed a transcode's place, which the playback may take
+// (D76).
+func (s *Server) handOver(tokenID, fileID int64) bool {
 	s.warm.mu.Lock()
 	w := s.warm.by[tokenID]
 	if w == nil || w.file != fileID {
 		s.warm.mu.Unlock()
-		return
+		return false
 	}
 	delete(s.warm.by, tokenID)
 	s.warm.mu.Unlock()
-	w.stop()
+	return w.stop()
 }
 
 // claim hands a transcode its token's warm-up when the ticket, the file
@@ -396,9 +400,9 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	old := s.warm.by[token]
 	s.warm.by[token] = wu
 	s.warm.mu.Unlock()
-	if old != nil {
-		old.stop()
-	}
+	// The token's warm-up before this one gives way, and this one takes
+	// its place, unjudged, as a device's own stream does (D76).
+	inPlace := old != nil && old.stop()
 
 	// The start ends early when the warm-up is put aside, or its request
 	// goes. It holds the header and media up to play.WarmBuffer, whatever
@@ -408,7 +412,11 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	defer context.AfterFunc(ctx, stop)()
 	var warm *play.Warm
 	err := ctx.Err()
-	if err == nil {
+	switch {
+	case err != nil:
+	case inPlace:
+		warm, err = s.transcodes.WarmInPlace(start, src, t, play.WarmBuffer)
+	default:
 		warm, err = s.transcodes.Warm(start, src, t, play.WarmBuffer)
 	}
 	s.warm.mu.Lock()

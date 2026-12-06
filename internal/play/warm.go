@@ -33,9 +33,20 @@ type Warm struct {
 // than WarmBuffer. Its place streams nothing, and is not judged, until it
 // is claimed (D76).
 func (t *Transcoder) Warm(ctx context.Context, src Source, tg Target, limit int) (*Warm, error) {
+	return t.warm(ctx, src, tg, limit, false)
+}
+
+// WarmInPlace is Warm for a device's warm-up that has just ended its own
+// warm-up before to take its place: the machine is not judged, and only the
+// number of places holds (D76).
+func (t *Transcoder) WarmInPlace(ctx context.Context, src Source, tg Target, limit int) (*Warm, error) {
+	return t.warm(ctx, src, tg, limit, true)
+}
+
+func (t *Transcoder) warm(ctx context.Context, src Source, tg Target, limit int, inPlace bool) (*Warm, error) {
 	tg.Fonts = false
 	limit = min(limit, WarmBuffer)
-	c, err := t.begin(ctx, src, tg, false, true)
+	c, err := t.begin(ctx, src, tg, inPlace, true)
 	if err != nil {
 		return nil, err
 	}
