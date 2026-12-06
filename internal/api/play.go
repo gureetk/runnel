@@ -34,11 +34,6 @@ type noGate struct{}
 func (noGate) Hold() func() { return func() {} }
 func (noGate) Open() bool   { return true }
 
-// warmupHeld is the reason of a transcode's prepare refused because
-// another device's warm-up is held: one is held at a time (P2;
-// docs/04-api.md, section 7.5).
-const warmupHeld = "warmup"
-
 const (
 	// firstByteHold is how long after a response's first byte its
 	// playback still counts as starting.
@@ -387,7 +382,7 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 		if other != token && o.transcode {
 			s.warm.mu.Unlock()
 			cancel()
-			s.busy(w, r, &play.BusyError{Reason: warmupHeld})
+			s.busy(w, r, &play.BusyError{Reason: play.FullWarmup})
 			return
 		}
 	}

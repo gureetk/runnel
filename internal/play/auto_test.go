@@ -505,6 +505,27 @@ func TestTheMachineDecides(t *testing.T) {
 	}
 }
 
+// TestABusyRefusalSaysWhy: each reason has its own message. Every slot
+// taken says so as before D76, and neither it nor another device's warm-up
+// says that the machine is full, which a number set never judges.
+func TestABusyRefusalSaysWhy(t *testing.T) {
+	seen := map[string]bool{}
+	for _, why := range []string{FullSlots, FullMemory, FullStarting, FullBehind, FullCPU, FullWarmup, "a reason to come"} {
+		e := &BusyError{Reason: why}
+		msg := e.Error()
+		if seen[msg] || !errors.Is(e, ErrNoSlot) {
+			t.Errorf("%s: %q, said before or not ErrNoSlot", why, msg)
+		}
+		seen[msg] = true
+		if (why == FullSlots || why == FullWarmup) && strings.Contains(msg, "machine") {
+			t.Errorf("%s: %q", why, msg)
+		}
+	}
+	if msg := (&BusyError{Reason: FullSlots}).Error(); msg != ErrNoSlot.Error() {
+		t.Errorf("every slot taken: %q", msg)
+	}
+}
+
 // relayTo reads a child's stream to its end into w, and says how it ended.
 func relayTo(c *Child, w io.Writer) chan error {
 	done := make(chan error, 1)

@@ -570,7 +570,7 @@ func (s *Server) busy(w http.ResponseWriter, r *http.Request, why *play.BusyErro
 	}
 	w.Header().Set("Retry-After", strconv.FormatInt(int64((retry+time.Second-1)/time.Second), 10))
 	writeJSON(w, http.StatusServiceUnavailable, b)
-	if why.Reason != play.FullSlots && why.Reason != warmupHeld {
+	if why.Reason != play.FullSlots && why.Reason != play.FullWarmup {
 		s.log.Info("a transcode was refused: the machine is full", "reason", why.Reason, "running", len(streams),
 			"retry_after", retry)
 	}

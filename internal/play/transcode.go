@@ -67,6 +67,9 @@ const (
 	// FullCPU: the processors were idle for less time than one running
 	// transcode took.
 	FullCPU = "cpu"
+	// FullWarmup: another device's transcode warm-up is held, and one is
+	// held at a time (P2). Only a warm-up's prepare is refused for it.
+	FullWarmup = "warmup"
 )
 
 // BusyError is a transcode refused because no place is free: every slot
@@ -92,8 +95,10 @@ func (e *BusyError) Error() string {
 		return "a transcode runs slower than real time: the machine is full"
 	case FullCPU:
 		return "the processors have no time for another transcode"
+	case FullWarmup:
+		return "another device's transcode warm-up is held, and one is held at a time"
 	}
-	return "the machine is full"
+	return "no transcode can start now"
 }
 
 // Is makes a BusyError ErrNoSlot.

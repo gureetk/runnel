@@ -349,7 +349,7 @@ func TestAStreamBehindFillsTheMachine(t *testing.T) {
 func TestWhatEndingAStreamFrees(t *testing.T) {
 	for reason, frees := range map[string]bool{
 		play.FullSlots: true, play.FullMemory: true, play.FullCPU: true,
-		play.FullBehind: false, play.FullStarting: false, warmupHeld: false,
+		play.FullBehind: false, play.FullStarting: false, play.FullWarmup: false,
 	} {
 		if got := freedByEnding(&play.BusyError{Reason: reason}); got != frees {
 			t.Errorf("%s: %v, want %v", reason, got, frees)
