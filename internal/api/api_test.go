@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -197,7 +198,7 @@ func TestServerInfo(t *testing.T) {
 		"setup_done":  false,
 		"api": map[string]any{"version": 1.0, "revision": float64(len(features)), "features": names, "min_client": map[string]any{
 			"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}},
-		"transcode": map[string]any{"hw": "none", "video": []any{}, "depth10": []any{}, "slots": 0.0},
+		"transcode": map[string]any{"hw": "none", "video": []any{}, "depth10": []any{}, "slots": 0.0, "slots_auto": false},
 	}
 	gotJSON, _ := json.Marshal(got)
 	wantJSON, _ := json.Marshal(want)
@@ -209,18 +210,25 @@ func TestServerInfo(t *testing.T) {
 	row := func(v string, depth int, how string, works bool) play.Row {
 		return play.Row{V: v, Depth: depth, How: how, Works: works}
 	}
+	// A number set is what it says; auto is the most the machine is let
+	// run, 16, with slots_auto (D76).
 	for _, c := range []struct {
 		rows []play.Row
+		auto bool
 		want string
 	}{
 		{[]play.Row{row("hevc", 10, "hardware", true), row("hevc", 8, "hardware", true), row("h264", 8, "hardware", true), row("h264", 8, "software", true)},
-			`{"hw":"vaapi","video":["hevc","h264"],"depth10":["hevc"],"slots":2}`},
+			false, `{"hw":"vaapi","video":["hevc","h264"],"depth10":["hevc"],"slots":2,"slots_auto":false}`},
 		{[]play.Row{row("hevc", 10, "hardware", false), row("hevc", 8, "hardware", false), row("h264", 8, "hardware", false), row("h264", 8, "software", true)},
-			`{"hw":"none","video":["h264"],"depth10":[],"slots":2}`},
+			false, `{"hw":"none","video":["h264"],"depth10":[],"slots":2,"slots_auto":false}`},
 		{[]play.Row{row("hevc", 10, "hardware", false), row("h264", 8, "software", false)},
-			`{"hw":"none","video":[],"depth10":[],"slots":0}`},
+			false, `{"hw":"none","video":[],"depth10":[],"slots":0,"slots_auto":false}`},
+		{[]play.Row{row("hevc", 10, "hardware", true), row("hevc", 8, "hardware", true), row("h264", 8, "hardware", true), row("h264", 8, "software", true)},
+			true, `{"hw":"vaapi","video":["hevc","h264"],"depth10":["hevc"],"slots":16,"slots_auto":true}`},
+		{[]play.Row{row("hevc", 10, "hardware", false), row("h264", 8, "software", false)},
+			true, `{"hw":"none","video":[],"depth10":[],"slots":0,"slots_auto":false}`},
 	} {
-		ts.encoders, ts.slots = &fakeEncoders{res: play.Result{CheckedAt: time.Now(), Rows: c.rows}}, 2
+		ts.encoders, ts.slots, ts.autoSlots = &fakeEncoders{res: play.Result{CheckedAt: time.Now(), Rows: c.rows}}, 2, c.auto
 		var got struct {
 			Transcode json.RawMessage `json:"transcode"`
 		}
@@ -265,6 +273,25 @@ func TestPanicIsRecoveredAndLogged(t *testing.T) {
 	}
 	if !strings.Contains(logs, "msg=request id="+id) || !strings.Contains(logs, "status=500") {
 		t.Fatalf("no request line with status 500:\n%s", logs)
+	}
+}
+
+// TestAnAnswerThatCannotBeWritten: an answer that JSON cannot write, as a
+// number that is not one, is a bug: the request is answered 500 internal
+// with the id of its log line, and not its own status with an empty body.
+func TestAnAnswerThatCannotBeWritten(t *testing.T) {
+	ts := newTestServer(t)
+	ts.mux.Handle("GET /api/v1/nan", ts.json(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]float64{"speed": math.NaN()})
+	}))
+	var e apiError
+	rec := ts.do(t, "GET", "/api/v1/nan", nil, &e)
+	if rec.Code != 500 || e.Error.Code != "internal" {
+		t.Fatalf("%d %q", rec.Code, rec.Body.String())
+	}
+	id := strings.TrimPrefix(e.Error.Message, "internal error, logged as ")
+	if logs := ts.log.String(); !strings.Contains(logs, "msg=panic id="+id) || !strings.Contains(logs, "NaN") {
+		t.Fatalf("not in the log under id %s:\n%s", id, logs)
 	}
 }
 

@@ -4,6 +4,7 @@ package api
 
 import (
 	"cmp"
+	"math"
 	"net/http"
 	"slices"
 
@@ -37,6 +38,12 @@ type transcodeBodyOfSession struct {
 	Warmed      bool   `json:"warmed"`
 	FirstByteMS *int64 `json:"first_byte_ms"`
 	Since       int64  `json:"since"`
+	// Speed is how many seconds of media its stream moved a second over
+	// the last 10 seconds, null until it has streamed that long; Behind is
+	// a stream slower than real time that its client does not hold back
+	// (D76).
+	Speed  *float64 `json:"speed"`
+	Behind bool     `json:"behind"`
 }
 
 // transcodeEndBody is why a session's last transcode ended, and when
@@ -89,6 +96,10 @@ func (s *Server) sessionRows() []*sessionBody {
 			Memory: st.child.RSS(), Warmed: st.warmed, Since: st.started.UnixMilli()}
 		if ms := st.firstByteMS.Load(); ms >= 0 {
 			t.FirstByteMS = &ms
+		}
+		if p := st.child.Pace(); p.Judged {
+			speed := math.Round(p.Speed*100) / 100
+			t.Speed, t.Behind = &speed, p.Behind
 		}
 		row := byKey[st.key]
 		if st.key.id == "" || row == nil {

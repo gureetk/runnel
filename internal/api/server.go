@@ -2,7 +2,11 @@
 
 package api
 
-import "net/http"
+import (
+	"net/http"
+
+	"github.com/gureetk/runnel/internal/play"
+)
 
 // serverBody is GET /server (docs/04-api.md, section 3.1).
 type serverBody struct {
@@ -56,6 +60,7 @@ var features = []string{
 	"body_limit",      // a request's body has a limit, and a larger one is 413 too_large
 	"if_seq",          // seq in the answer of a mark, and if_seq in PUT /items/state: Undo leaves what changed since
 	"idempotency",     // the marking calls take an Idempotency-Key, and answer a retry with the first answer
+	"auto_slots",      // as many transcodes as the machine keeps up with: slots_auto, reason in 503 busy, in_use.full, a stream's speed and behind (D76)
 }
 
 // revision is api.revision: it rises by one with each name in features, so
@@ -66,7 +71,10 @@ type transcodeBody struct {
 	HW      string   `json:"hw"`
 	Video   []string `json:"video"`
 	Depth10 []string `json:"depth10"`
-	Slots   int      `json:"slots"`
+	// Slots is the most transcodes that run at once: the number set, or
+	// play.MaxSlots when SlotsAuto, where the machine decides (D76).
+	Slots     int  `json:"slots"`
+	SlotsAuto bool `json:"slots_auto"`
 }
 
 // handleServer needs no token: it is what a client reads first, to check
@@ -106,9 +114,18 @@ func (s *Server) transcodeInfo() transcodeBody {
 	video, depth10 := res.Video()
 	b := transcodeBody{HW: res.HW(), Video: video, Depth10: depth10}
 	if len(video) > 0 {
-		b.Slots = s.slots
+		b.Slots, b.SlotsAuto = s.slotLimit()
 	}
 	return b
+}
+
+// slotLimit is the most transcodes that run at once, and whether the
+// machine decides how many up to it (D76).
+func (s *Server) slotLimit() (int, bool) {
+	if s.autoSlots {
+		return play.MaxSlots, true
+	}
+	return s.slots, false
 }
 
 // healthPath is outside the API, for a supervisor's health check

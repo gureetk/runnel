@@ -124,6 +124,9 @@ const (
 	SoftwareH264
 )
 
+// OnGPU reports whether the rung encodes on the GPU.
+func (r Rung) OnGPU() bool { return r == HardwareBoth || r == HardwareEncode }
+
 func (r Rung) String() string {
 	switch r {
 	case HardwareBoth:

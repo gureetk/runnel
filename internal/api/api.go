@@ -7,6 +7,7 @@ package api
 import (
 	"cmp"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -74,8 +75,10 @@ type Config struct {
 	// nothing.
 	Encoders Encoders
 	// Slots is how many transcodes run at once (RUNNEL_TRANSCODE_SLOTS);
-	// one when zero.
-	Slots int
+	// one when zero. AutoSlots lets in as many as the machine keeps up
+	// with instead, at most play.MaxSlots (D76).
+	Slots     int
+	AutoSlots bool
 	// Transcodes runs the ffmpeg children of transcodes. Nil transcodes
 	// nothing.
 	Transcodes Transcodes
@@ -133,6 +136,7 @@ type Server struct {
 	backups    Backups
 	install    string
 	slots      int
+	autoSlots  bool
 	transcodes Transcodes
 	extracts   Extracts
 	metadata   Metadata
@@ -201,6 +205,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		backups:       d,
 		install:       cmp.Or(c.Install, "service"),
 		slots:         max(c.Slots, 1),
+		autoSlots:     c.AutoSlots,
 		transcodes:    c.Transcodes,
 		extracts:      c.Extracts,
 		metadata:      c.Metadata,
@@ -357,14 +362,36 @@ func (s *Server) Handler() http.Handler {
 }
 
 // writeJSON sends v with the given status. It is not to be stored by a
-// cache, unless the handler said otherwise.
+// cache, unless the handler said otherwise. The status goes out with the
+// body, once v is encoded: json's Encoder writes nothing until the whole
+// value is (encoding/json, Go 1.24). A value that cannot be encoded is a
+// bug, and panics with nothing sent, so that the request is answered 500
+// internal with the id of its log line (base), and not the status with an
+// empty body.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	if w.Header().Get("Cache-Control") == "" {
 		w.Header().Set("Cache-Control", "no-store")
 	}
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
+	hw := &headerOnWrite{w: w, status: status}
+	if err := json.NewEncoder(hw).Encode(v); err != nil && !hw.sent {
+		panic(fmt.Errorf("an answer could not be written as JSON: %w", err))
+	}
+}
+
+// headerOnWrite sends its status at its first write.
+type headerOnWrite struct {
+	w      http.ResponseWriter
+	status int
+	sent   bool
+}
+
+func (h *headerOnWrite) Write(p []byte) (int, error) {
+	if !h.sent {
+		h.sent = true
+		h.w.WriteHeader(h.status)
+	}
+	return h.w.Write(p)
 }
 
 // flag reads a boolean parameter of a query, written as JSON writes one:

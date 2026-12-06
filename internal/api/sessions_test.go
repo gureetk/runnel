@@ -113,11 +113,15 @@ func TestSessionsForAdmins(t *testing.T) {
 		t.Errorf("the warm-up's row %+v %+v", wu, wu.Transcode)
 	}
 	var stats struct {
-		InUse map[string]int `json:"in_use"`
+		InUse struct {
+			Slots   int     `json:"slots"`
+			Warmups int     `json:"warmups"`
+			Full    *string `json:"full"`
+		} `json:"in_use"`
 	}
 	b.call(t, "GET", "/api/v1/admin/stats", b.adminToken, local, nil, &stats)
-	if stats.InUse["slots"] != 2 || stats.InUse["warmups"] != 1 {
-		t.Errorf("in use %v", stats.InUse)
+	if stats.InUse.Slots != 2 || stats.InUse.Warmups != 1 || stats.InUse.Full == nil || *stats.InUse.Full != "slots" {
+		t.Errorf("in use %+v", stats.InUse)
 	}
 
 	// Stopping the transcode ends its stream, and its ffmpeg. Its row goes

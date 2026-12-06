@@ -54,6 +54,14 @@ const (
 // software, as this machine's check found.
 func newTranscodes(t *testing.T, slots int) (*browse, *play.Transcoder) {
 	t.Helper()
+	return newTranscodesWith(t, play.TranscoderConfig{Slots: slots})
+}
+
+// newTranscodesWith is newTranscodes with the transcoder's configuration
+// given: its ffmpeg is this one when c names none, and Slots 0 lets the
+// machine decide, at the server too (D76).
+func newTranscodesWith(t *testing.T, c play.TranscoderConfig) (*browse, *play.Transcoder) {
+	t.Helper()
 	b := newBrowse(t)
 	ffmpeg, ffprobe := tm.Tools(t)
 	if !tm.HasEncoder(t, "libx264") {
@@ -91,9 +99,16 @@ func newTranscodes(t *testing.T, slots int) (*browse, *play.Transcoder) {
 	}
 	f := &fakeEncoders{res: softwareH264}
 	b.encoders = f
-	tr := play.NewTranscoder(play.TranscoderConfig{FFmpeg: ffmpeg, Slots: slots, Log: logger}, f)
+	if c.FFmpeg == "" {
+		c.FFmpeg = ffmpeg
+	}
+	if c.Log == nil {
+		c.Log = logger
+	}
+	tr := play.NewTranscoder(c, f)
 	t.Cleanup(tr.Close)
 	b.transcodes = tr
+	b.slots, b.autoSlots = max(c.Slots, 1), c.Slots == 0
 	return b, tr
 }
 

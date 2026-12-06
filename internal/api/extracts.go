@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/model"
@@ -209,7 +210,7 @@ func (s *Server) extractFailed(w http.ResponseWriter, r *http.Request, id int64,
 	case err == nil:
 		return false
 	case errors.Is(err, play.ErrWaited):
-		w.Header().Set("Retry-After", busyRetry)
+		w.Header().Set("Retry-After", strconv.Itoa(int(busyRetry/time.Second)))
 		s.fail(w, r, http.StatusServiceUnavailable, "busy", "playbacks are starting, or other files are being extracted: ask again")
 	case errors.Is(err, play.ErrChanged):
 		s.fail(w, r, http.StatusNotFound, "not_found", "the file on disk is not the one that was scanned: the next scan reads it again")

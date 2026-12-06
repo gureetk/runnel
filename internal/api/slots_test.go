@@ -24,6 +24,7 @@ type busyBody struct {
 		Code    string `json:"code"`
 		Message string `json:"message"`
 	} `json:"error"`
+	Reason  string `json:"reason"`
 	Holders []struct {
 		User      *string `json:"user"`
 		Device    *string `json:"device"`
@@ -84,7 +85,7 @@ func (b *browse) busyFor(t *testing.T, target string) busyBody {
 	var got busyBody
 	rec := b.call(t, "GET", target, "", "", nil, nil)
 	_ = json.Unmarshal(rec.Body.Bytes(), &got)
-	if rec.Code != 503 || got.Error.Code != "busy" || rec.Header().Get("Retry-After") != "5" {
+	if rec.Code != 503 || got.Error.Code != "busy" || got.Reason != "slots" || rec.Header().Get("Retry-After") != "5" {
 		t.Fatalf("%d %.200q %v", rec.Code, rec.Body.String(), rec.Header())
 	}
 	if strings.Contains(rec.Body.String(), "Long Water") {

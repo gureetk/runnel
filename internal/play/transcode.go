@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -30,10 +31,15 @@ const (
 	rssEvery = 2 * time.Second
 	// readSize is how much of ffmpeg's output is read at once.
 	readSize = 64 << 10
+	// MaxSlots is the most transcodes that run at once: the highest
+	// number RUNNEL_TRANSCODE_SLOTS takes, and the ceiling of those let in
+	// by measure (D76).
+	MaxSlots = 16
 )
 
 var (
-	// ErrNoSlot is a transcode asked for while every slot is in use.
+	// ErrNoSlot is a transcode asked for while every slot is in use, or
+	// while the machine is full (*BusyError).
 	ErrNoSlot = errors.New("every transcode slot is in use")
 	// ErrUnsupported is a target that nothing here encodes.
 	ErrUnsupported = errors.New("this server cannot encode that")
@@ -42,6 +48,61 @@ var (
 
 	errOverRSS = errors.New("ffmpeg went past its memory limit")
 )
+
+// Why the server takes no more transcodes now (D76;
+// docs/05-playback.md, section 4.4): the first of these that holds.
+const (
+	// FullSlots: the number set in RUNNEL_TRANSCODE_SLOTS, or MaxSlots,
+	// hold a place.
+	FullSlots = "slots"
+	// FullMemory: the machine has less memory available than one ffmpeg
+	// child may hold.
+	FullMemory = "memory"
+	// FullStarting: a transcode began to stream less than the time judged
+	// ago, and the machine has not shown yet that it keeps up with it.
+	FullStarting = "starting"
+	// FullBehind: a transcode moves slower than real time, and its client
+	// is not what holds it back.
+	FullBehind = "behind"
+	// FullCPU: the processors were idle for less time than one running
+	// transcode took.
+	FullCPU = "cpu"
+	// FullWarmup: another device's transcode warm-up is held, and one is
+	// held at a time (P2). Only a warm-up's prepare is refused for it.
+	FullWarmup = "warmup"
+)
+
+// BusyError is a transcode refused because no place is free: every slot
+// of a number set is held, or the machine is full (D76). It is ErrNoSlot
+// to errors.Is.
+type BusyError struct {
+	// Reason is one of the Full… values.
+	Reason string
+	// RetryAfter is when the next try may be let in, for FullStarting;
+	// zero otherwise.
+	RetryAfter time.Duration
+}
+
+func (e *BusyError) Error() string {
+	switch e.Reason {
+	case FullSlots:
+		return "every transcode slot is in use"
+	case FullMemory:
+		return "the machine has not the memory for another transcode"
+	case FullStarting:
+		return "a transcode has just started, and the machine has not shown yet that it keeps up with it"
+	case FullBehind:
+		return "a transcode runs slower than real time: the machine is full"
+	case FullCPU:
+		return "the processors have no time for another transcode"
+	case FullWarmup:
+		return "another device's transcode warm-up is held, and one is held at a time"
+	}
+	return "no transcode can start now"
+}
+
+// Is makes a BusyError ErrNoSlot.
+func (e *BusyError) Is(target error) bool { return target == ErrNoSlot }
 
 // FailedError is a transcode that stopped before its first output on
 // every rung of the ladder left to try.
@@ -127,37 +188,87 @@ type Capabilities interface {
 	Hardware() Hardware
 }
 
-// Transcoder runs ffmpeg children for transcodes: one slot each, down the
-// fallback ladder until one produces output, killed above the memory
-// limit (docs/05-playback.md, section 4).
+// Transcoder runs ffmpeg children for transcodes: one place each, down
+// the fallback ladder until one produces output, killed above the memory
+// limit (docs/05-playback.md, section 4). It lets in a fixed number at
+// once, or, by default, as many as the machine keeps up with (D76).
 type Transcoder struct {
 	ffmpeg string
 	caps   Capabilities
 	log    *slog.Logger
 	maxRSS atomic.Int64
-	slots  chan struct{}
+	// limit is the most that hold a place at once: the number set, or
+	// MaxSlots when auto.
+	limit int
+	// auto lets in a transcode beyond the first only while the machine
+	// keeps up (D76).
+	auto bool
 	// rssEvery is how often a child's memory is read: rssEvery outside
 	// tests.
 	rssEvery time.Duration
 	// firstOutput is how long each rung has to give its first output.
 	firstOutput time.Duration
+	// judging is how long a stream is watched before it is judged
+	// (DefaultJudging).
+	judging time.Duration
+
+	// The clock and the machine, replaced in tests.
+	now        func() time.Time
+	readIdle   func() (int64, bool)
+	readCPU    func(pid int) (int64, bool)
+	readMemory func() (int64, bool)
+	// idle is the time the processors were idle, read as children run.
+	idle ticks
 
 	failures Failures
 
 	mu       sync.Mutex
+	places   map[*place]bool
 	children map[*Child]bool
 	closed   bool
+}
+
+// place is what one transcode, or one transcode's warm-up, holds while it
+// runs: a slot of a number set, or a place among those let in by measure.
+type place struct {
+	// since is when it began to stream: when its first byte was relayed.
+	// Before that, when it was taken, or for a warm-up when it was
+	// claimed; zero while a warm-up is held, which streams nothing.
+	since time.Time
+	// child is the ffmpeg child that holds it now: nil between rungs.
+	child *Child
 }
 
 // TranscoderConfig is what a Transcoder is made with.
 type TranscoderConfig struct {
 	FFmpeg string
-	Slots  int   // at least 1
+	// Slots is how many transcodes run at once, 1 to MaxSlots; 0 lets in
+	// as many as the machine keeps up with, at most MaxSlots (D76).
+	Slots  int
 	MaxRSS int64 // bytes; DefaultMaxRSS when zero
 	// FirstOutput is how long a rung has to give its first output:
 	// DefaultFirstOutput when zero.
 	FirstOutput time.Duration
-	Log         *slog.Logger
+	// Judging is how long a stream is watched before it is judged:
+	// DefaultJudging when zero.
+	Judging time.Duration
+	// Machine is what the machine has to spare: read from /proc when nil.
+	Machine Machine
+	Log     *slog.Logger
+}
+
+// Machine is what the machine has to spare, for the transcodes let in by
+// measure (D76). Each reading answers false where it cannot be read, and
+// nothing is refused for it.
+type Machine interface {
+	// IdleTicks is the time the processors the server may run on have
+	// been idle, in clock ticks, as /proc/stat counts it.
+	IdleTicks() (int64, bool)
+	// CPUTicks is the time a process has run, in the same ticks.
+	CPUTicks(pid int) (int64, bool)
+	// MemAvailable is the memory that can be had without swapping, in
+	// bytes.
+	MemAvailable() (int64, bool)
 }
 
 // NewTranscoder makes a transcoder that encodes what caps says works.
@@ -168,54 +279,294 @@ func NewTranscoder(c TranscoderConfig, caps Capabilities) *Transcoder {
 	if c.FirstOutput <= 0 {
 		c.FirstOutput = DefaultFirstOutput
 	}
+	if c.Judging <= 0 {
+		c.Judging = DefaultJudging
+	}
 	if c.Log == nil {
 		c.Log = slog.New(slog.NewTextHandler(io.Discard, nil))
+	}
+	var set map[int]bool
+	if c.Machine == nil {
+		set = cpus()
 	}
 	t := &Transcoder{
 		ffmpeg:      c.FFmpeg,
 		caps:        caps,
 		log:         c.Log,
-		slots:       make(chan struct{}, max(c.Slots, 1)),
+		limit:       min(max(c.Slots, 1), MaxSlots),
+		auto:        c.Slots <= 0,
 		rssEvery:    rssEvery,
 		firstOutput: c.FirstOutput,
+		judging:     c.Judging,
+		now:         time.Now,
+		readIdle:    func() (int64, bool) { return idleTicks(set) },
+		readCPU:     cpuTicks,
+		readMemory:  memAvailable,
+		places:      map[*place]bool{},
 		children:    map[*Child]bool{},
+	}
+	if t.auto {
+		t.limit = MaxSlots
+	}
+	if m := c.Machine; m != nil {
+		t.readIdle, t.readCPU, t.readMemory = m.IdleTicks, m.CPUTicks, m.MemAvailable
 	}
 	t.maxRSS.Store(c.MaxRSS)
 	return t
 }
 
-// Slots is how many transcodes may run at once.
-func (t *Transcoder) Slots() int { return cap(t.slots) }
+// Slots is the most transcodes that run at once: the number set, or
+// MaxSlots when the machine decides (Auto).
+func (t *Transcoder) Slots() int { return t.limit }
 
-// Running is how many transcodes hold a slot now.
-func (t *Transcoder) Running() int { return len(t.slots) }
+// Auto reports whether a transcode beyond the first is let in by measure,
+// while the machine keeps up, and not by a number set (D76).
+func (t *Transcoder) Auto() bool { return t.auto }
+
+// Running is how many transcodes hold a place now, warm-ups among them.
+func (t *Transcoder) Running() int {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.places)
+}
+
+// Full is why a transcode asked for now would find no place: one of the
+// Full… values, or "" when it would be let in. A request that ends another
+// takes its place all the same (StartInPlace).
+func (t *Transcoder) Full() string {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.full(t.now()).why
+}
+
+// headroom is how many average streams the processors must have room for
+// to let one more in: the one, and one more for what the others do while
+// it fills its player's buffer as fast as it can. In a development sandbox
+// four processors held eleven software encodes at 1080p, and twelve at the
+// edge: with room for one or for one and a half, twelve were let in, and
+// the streams fell behind in two runs of three; with two, eleven, and
+// twelve once, and none fell behind (D76). A proposal, to confirm on real
+// hardware.
+const headroom = 2.0
+
+// streamsWithin is how lately a stream's last Cluster passed for it to be
+// streaming now, and what it takes to be measured. ffmpeg writes a Cluster
+// a frame at 1080p, and one a second at a low bitrate (meter.go).
+const streamsWithin = 2 * time.Second
+
+// minMoved is the least media, in milliseconds, that a stream must have
+// moved over the span its processor time was read for, for what it takes
+// at real time to be worked out from them.
+const minMoved = 1000
+
+// verdict is what the machine was judged to have room for, and why it had
+// none. The processors' figures are in processors, over the time judged:
+// idle is what was idle, need what the streams that were judged take at
+// real time, spare what the faster of them would give up, and kept what
+// paused streams and warm-ups keep for when they stream; judged is how
+// many streams were judged.
+type verdict struct {
+	why                     string
+	after                   time.Duration
+	idle, need, spare, kept float64
+	judged                  int
+}
+
+// full judges whether a transcode can be let in now. t.mu is held.
+func (t *Transcoder) full(now time.Time) verdict {
+	if len(t.places) >= t.limit {
+		return verdict{why: FullSlots}
+	}
+	if !t.auto || len(t.places) == 0 {
+		return verdict{}
+	}
+	if avail, ok := t.readMemory(); ok && avail < t.maxRSS.Load() {
+		return verdict{why: FullMemory}
+	}
+	// A stream that began less than the time judged ago is still filling
+	// its player's buffer as fast as it can, and what the others did
+	// meanwhile is not yet seen: one is let in at a time.
+	var youngest time.Time
+	for p := range t.places {
+		if !p.since.IsZero() && now.Sub(p.since) < t.judging && p.since.After(youngest) {
+			youngest = p.since
+		}
+	}
+	if !youngest.IsZero() {
+		return verdict{why: FullStarting, after: t.judging - now.Sub(youngest)}
+	}
+	// The processors. What a stream takes at real time is what it took,
+	// divided by the media it moved over the same span: one that fills
+	// its player's buffer faster would give the rest up to a newcomer, as
+	// the scheduler shares the processors out. It is measured only while
+	// the stream streams. A paused stream takes nothing now, and keeps
+	// what it took when it last streamed, for when its player plays on;
+	// so does a warm-up, which streams once it is claimed, at what the
+	// others take on average.
+	var v verdict
+	var kept float64
+	paused, unknown := 0, 0
+	for p := range t.places {
+		c := p.child
+		if p.since.IsZero() {
+			unknown++
+			continue
+		}
+		if c == nil {
+			continue
+		}
+		pace := c.meter.pace(now, t.judging)
+		if pace.Behind {
+			return verdict{why: FullBehind}
+		}
+		var r, at float64
+		ok := pace.Judged && now.Sub(pace.Last) < streamsWithin
+		if ok {
+			r, at, ok = c.takes(now, t.judging)
+		}
+		switch {
+		case ok:
+			c.need = at
+			v.need += at / ticksPerSecond
+			v.spare += (r - at) / ticksPerSecond
+			v.judged++
+		case c.need > 0:
+			kept += c.need / ticksPerSecond
+			paused++
+		default:
+			unknown++
+		}
+	}
+	if n := v.judged + paused; n > 0 {
+		idle, ok := t.idle.rate(now, t.judging)
+		v.idle = idle / ticksPerSecond
+		each := (v.need + kept) / float64(n)
+		v.kept = kept + float64(unknown)*each
+		if ok && v.idle+v.spare-v.kept < headroom*each {
+			v.why = FullCPU
+		}
+	}
+	return v
+}
+
+// admit takes a place for a transcode, or answers a *BusyError. A place
+// taken inPlace is one that a request has just freed by ending another,
+// and the machine is not judged for it: it does what the one ended would
+// have done. A warm-up's place streams nothing until it is claimed.
+func (t *Transcoder) admit(inPlace, warm bool) (*place, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	now := t.now()
+	if inPlace {
+		if len(t.places) >= t.limit {
+			return nil, &BusyError{Reason: FullSlots}
+		}
+	} else if v := t.full(now); v.why != "" {
+		if v.why == FullCPU {
+			t.log.Info("a transcode was refused: the processors have no room for another", "running", len(t.places),
+				"idle_cpus", round2(v.idle), "spare_cpus", round2(v.spare), "kept_cpus", round2(v.kept),
+				"need_cpus", round2(v.need), "judged", v.judged)
+		}
+		return nil, &BusyError{Reason: v.why, RetryAfter: v.after}
+	} else if t.auto && (v.judged > 0 || v.kept > 0) {
+		t.log.Info("a transcode was let in", "running", len(t.places),
+			"idle_cpus", round2(v.idle), "spare_cpus", round2(v.spare), "kept_cpus", round2(v.kept),
+			"need_cpus", round2(v.need), "judged", v.judged)
+	}
+	p := &place{}
+	if !warm {
+		p.since = now
+	}
+	t.places[p] = true
+	return p, nil
+}
+
+func round2(f float64) float64 { return math.Round(f*100) / 100 }
+
+// leave frees a place.
+func (t *Transcoder) leave(p *place) {
+	t.mu.Lock()
+	delete(t.places, p)
+	t.mu.Unlock()
+}
+
+// others reports whether another transcode than p holds a place.
+func (t *Transcoder) others(p *place) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.places) > 1 || len(t.places) == 1 && !t.places[p]
+}
+
+// othersOnGPU reports whether another transcode than p runs on a rung of
+// the GPU, warm-ups among them.
+func (t *Transcoder) othersOnGPU(p *place) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for q := range t.places {
+		if q != p && q.child != nil && q.child.Rung.OnGPU() {
+			return true
+		}
+	}
+	return false
+}
+
+// excused reports whether rung r, which failed before its first output in
+// place p, is not to be blamed for it, since what another transcode held
+// may be what failed (D76; docs/05-playback.md, section 4.3): a rung that
+// gave no output in its time while another transcode ran, as on a machine
+// too full to give one; or a rung on the GPU that stopped while another
+// transcode was on the GPU, as one whose encoder takes no more sessions,
+// or whose memory is taken, makes it stop. A rung that stopped beside
+// streams that are not on the GPU is blamed as when it is alone. crowded
+// and onGPU are what others and othersOnGPU said as the rung started.
+func (t *Transcoder) excused(p *place, r Rung, err error, crowded, onGPU bool) bool {
+	var slow errNoOutput
+	if errors.As(err, &slow) {
+		return crowded || t.others(p)
+	}
+	return r.OnGPU() && (onGPU || t.othersOnGPU(p))
+}
 
 // MaxRSS is the memory limit of one child, in bytes.
 func (t *Transcoder) MaxRSS() int64 { return t.maxRSS.Load() }
 
-// Start takes a slot and starts ffmpeg on the first rung of the ladder
+// Start takes a place and starts ffmpeg on the first rung of the ladder
 // that produces output, skipping the rungs that failed lately for this
 // kind of source and target (docs/05-playback.md, section 4.3). A rung
 // fails when its ffmpeg stops before its first output, or gives none in
 // firstOutput; the next is then tried. The first output is the first that
-// holds media (readStart), not the start of a header alone. A failure is remembered only when
-// a rung below it then works, so the last rung is never remembered, and
-// nothing is when every rung fails or when ffmpeg cannot open the file:
-// the file is to blame then, not the rungs. It answers ErrNoSlot,
-// ErrUnsupported, ErrClosed, a *FailedError, an *InputError, or ctx's
-// error when ctx ends first.
+// holds media (readStart), not the start of a header alone. A failure is
+// remembered only when a rung below it then works, so the last rung is
+// never remembered, and nothing is when every rung fails or when ffmpeg
+// cannot open the file: the file is to blame then, not the rungs. Nor is
+// it when another transcode held what may be what failed (excused): the
+// machine, for a rung that gave no output in its time, or the GPU, for a
+// rung on it that stopped (D76). It answers a *BusyError
+// (ErrNoSlot), ErrUnsupported, ErrClosed, a *FailedError, an *InputError,
+// or ctx's error when ctx ends first.
 func (t *Transcoder) Start(ctx context.Context, src Source, tg Target) (*Child, error) {
+	return t.begin(ctx, src, tg, false, false)
+}
+
+// StartInPlace is Start for a request that has just ended another
+// transcode to free its place (D63): the machine is not judged, since the
+// new one does what the one ended would have done, and only the number of
+// places holds (D76).
+func (t *Transcoder) StartInPlace(ctx context.Context, src Source, tg Target) (*Child, error) {
+	return t.begin(ctx, src, tg, true, false)
+}
+
+func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, warm bool) (*Child, error) {
 	hw, sw := t.caps.Last().Can(tg.V, tg.Depth)
 	ladder := Ladder(tg, hw, sw)
 	if len(ladder) == 0 || t.ffmpeg == "" {
 		return nil, ErrUnsupported
 	}
-	select {
-	case t.slots <- struct{}{}:
-	default:
-		return nil, ErrNoSlot
+	p, err := t.admit(inPlace, warm)
+	if err != nil {
+		return nil, err
 	}
-	release := func() { <-t.slots }
+	release := func() { t.leave(p) }
 	type blamed struct {
 		r       Rung
 		message string
@@ -231,7 +582,8 @@ func (t *Transcoder) Start(ctx context.Context, src Source, tg Target) (*Child, 
 	var last error
 	// The last rung is never skipped, so something is always tried.
 	for _, r := range t.failures.Skip(src, tg, ladder) {
-		c, err := t.start(ctx, src, tg, r, release)
+		crowded, onGPU := t.others(p), t.othersOnGPU(p)
+		c, err := t.start(ctx, src, tg, r, release, p)
 		if err == nil {
 			remember()
 			return c, nil
@@ -254,10 +606,17 @@ func (t *Transcoder) Start(ctx context.Context, src Source, tg Target) (*Child, 
 				"missing", input.Missing, "err", input.Message)
 			return nil, input
 		}
+		last = err
+		if t.excused(p, r, err, crowded, onGPU) {
+			// What another transcode held may be what failed, and not the
+			// rung (D76).
+			t.log.Warn("a transcode failed before its first output while another held what it needed; the rung is not blamed, and the next is tried",
+				"rung", r.String(), "encoder", Encoder(tg, r), "codec", src.Codec, "profile", src.Profile, "depth", src.Depth, "err", err)
+			continue
+		}
 		t.log.Warn("a transcode failed before its first output; the next is tried", "rung", r.String(),
 			"encoder", Encoder(tg, r), "codec", src.Codec, "profile", src.Profile, "depth", src.Depth, "err", err)
 		failed = append(failed, blamed{r, err.Error()})
-		last = err
 	}
 	release()
 	if len(failed) > 1 {
@@ -282,9 +641,9 @@ func (e errNoOutput) Error() string {
 	return "ffmpeg wrote no media in " + time.Duration(e).String() + ", and was killed"
 }
 
-// start runs ffmpeg for one rung and reads its first output, for at most
-// t.firstOutput.
-func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, release func()) (*Child, error) {
+// start runs ffmpeg for one rung in place p and reads its first output,
+// for at most t.firstOutput.
+func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, release func(), p *place) (*Child, error) {
 	// A pipe of our own, not StdoutPipe: Wait closes that one, and a
 	// child is waited for while its output is still being read.
 	out, in, err := os.Pipe()
@@ -298,7 +657,7 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 	c := &Child{
 		t: t, Rung: r, Encoder: Encoder(tg, r), Target: tg,
 		cmd: cmd, out: out, stderr: stderr, release: release, exited: make(chan struct{}),
-		started: time.Now(),
+		started: time.Now(), place: p,
 	}
 	t.mu.Lock()
 	if t.closed {
@@ -310,6 +669,7 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 	err = cmd.Start()
 	if err == nil {
 		t.children[c] = true
+		p.child = c
 	}
 	t.mu.Unlock()
 	in.Close()
@@ -432,6 +792,15 @@ type Child struct {
 	stderr  *tail
 	release func()
 	started time.Time
+	place   *place
+
+	// meter is how its stream moves, and cpu the time it has run, read
+	// with its memory. need is what it took at real time when it last
+	// streamed, in ticks a second, kept for while it is paused; t.mu
+	// guards it (D76).
+	meter meter
+	cpu   ticks
+	need  float64
 
 	exited  chan struct{}
 	waitErr error
@@ -454,6 +823,34 @@ func (c *Child) PID() int { return c.cmd.Process.Pid }
 // RSS is ffmpeg's resident memory when it was last read, in bytes.
 func (c *Child) RSS() int64 { return c.rss.Load() }
 
+// Pace is how its stream moved over the time judged, up to now (D76).
+func (c *Child) Pace() Pace { return c.meter.pace(c.t.now(), c.t.judging) }
+
+// takes is what its ffmpeg took over the last w, and what it takes at real
+// time, in ticks a second: its processor time over the span its readings
+// cover, divided by the span, and by the seconds of media its stream moved
+// over that same span. false when the readings do not cover w, or the
+// stream moved too little over it to tell.
+func (c *Child) takes(now time.Time, w time.Duration) (r, at float64, ok bool) {
+	from, to, rise, ok := c.cpu.span(now, w)
+	if !ok {
+		return 0, 0, false
+	}
+	ms, ok := c.meter.moved(from, to)
+	if !ok || ms < minMoved {
+		return 0, 0, false
+	}
+	return float64(rise) / to.Sub(from).Seconds(), float64(rise) * 1000 / ms, true
+}
+
+// streaming marks its place as streaming from now: a warm-up that is
+// claimed, and any transcode as its first byte is relayed (D76).
+func (c *Child) streaming() {
+	c.t.mu.Lock()
+	c.place.since = c.t.now()
+	c.t.mu.Unlock()
+}
+
 // Relay writes ffmpeg's output to w as it comes, and calls flush after
 // every write. It returns nil only when ffmpeg exited with status 0 and
 // everything it wrote was relayed: the stream reached the file's end.
@@ -461,7 +858,19 @@ func (c *Child) RSS() int64 { return c.rss.Load() }
 // reason given when ffmpeg was killed, EndClient for a write that failed,
 // or EndFailed.
 func (c *Child) Relay(w io.Writer, flush func()) error {
+	keep := c.t.judging + 2*time.Second
+	began := false
 	write := func(p []byte) error {
+		if !began {
+			// It begins to stream now: the others are judged with it
+			// from here (D76).
+			began = true
+			c.streaming()
+		}
+		now := c.t.now()
+		c.meter.relayed(now, p, keep)
+		c.meter.waits(now)
+		defer func() { c.meter.done(c.t.now()) }()
 		if _, err := w.Write(p); err != nil {
 			// The client went, or the write was cut off because the
 			// stream was stopped: the reason given first stands.
@@ -565,6 +974,9 @@ func (c *Child) kill(why End) {
 func (c *Child) forget() {
 	c.t.mu.Lock()
 	delete(c.t.children, c)
+	if c.place.child == c {
+		c.place.child = nil
+	}
 	c.t.mu.Unlock()
 }
 
@@ -624,11 +1036,23 @@ func (c *Child) lines() []string {
 
 // watch reads the child's resident memory every rssEvery, and kills it
 // above the limit. GPU memory is not seen (docs/05-playback.md, section
-// 4.4).
+// 4.4). With the memory it reads the time the child has run, and the time
+// the processors were idle, for the transcodes let in by measure (D76).
 func (c *Child) watch() {
 	tick := time.NewTicker(c.t.rssEvery)
 	defer tick.Stop()
+	t := c.t
+	keep := t.judging + 2*t.rssEvery
 	for {
+		now := t.now()
+		if v, ok := t.readCPU(c.cmd.Process.Pid); ok {
+			c.cpu.add(now, v, 0, keep)
+		}
+		if t.idle.due(now, t.rssEvery/2) {
+			if v, ok := t.readIdle(); ok {
+				t.idle.add(now, v, t.rssEvery/2, keep)
+			}
+		}
 		rss, ok := residentOf(c.cmd.Process.Pid)
 		if ok {
 			c.rss.Store(rss)

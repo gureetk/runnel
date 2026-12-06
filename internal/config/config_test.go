@@ -19,7 +19,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Listen != ":8610" || c.DataDir != "/var/lib/runnel" || c.Name != "" || c.LogLevel != slog.LevelInfo ||
-		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 1 || c.FFmpegMaxRSSMB != 1024 || c.SidecarCacheMB != 4096 || !c.UpdateCheck || !c.NightlyBackup {
+		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 0 || c.FFmpegMaxRSSMB != 1024 || c.SidecarCacheMB != 4096 || !c.UpdateCheck || !c.NightlyBackup {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -72,6 +72,17 @@ func TestValues(t *testing.T) {
 	}
 }
 
+// TestTranscodeSlots: auto, the default, lets the machine decide (0); a
+// number set keeps its meaning, from 1 to 16 (D76).
+func TestTranscodeSlots(t *testing.T) {
+	for v, want := range map[string]int{"": 0, "auto": 0, "Auto": 0, "1": 1, "16": 16} {
+		c, err := FromEnv(env(map[string]string{"RUNNEL_TRANSCODE_SLOTS": v}))
+		if err != nil || c.TranscodeSlots != want {
+			t.Errorf("RUNNEL_TRANSCODE_SLOTS=%q: %d, %v; want %d", v, c.TranscodeSlots, err, want)
+		}
+	}
+}
+
 func TestRejects(t *testing.T) {
 	for _, m := range []map[string]string{
 		{"RUNNEL_LISTEN": "8610"},
@@ -81,6 +92,8 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_VAAPI_DEVICE": "renderD128"},
 		{"RUNNEL_TRANSCODE_SLOTS": "0"},
 		{"RUNNEL_TRANSCODE_SLOTS": "two"},
+		{"RUNNEL_TRANSCODE_SLOTS": "17"},
+		{"RUNNEL_TRANSCODE_SLOTS": "automatic"},
 		{"RUNNEL_FFMPEG_MAX_RSS_MB": "10"},
 		{"RUNNEL_SIDECAR_CACHE_MB": "1"},
 		{"RUNNEL_TMDB_KEY": "an invented key"},

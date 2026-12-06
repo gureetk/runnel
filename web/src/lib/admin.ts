@@ -103,16 +103,61 @@ export interface Session {
   position_ms: number | null
   mode: string
   started_in_ms: number | null
-  transcode: { state: 'warming' | 'held' | 'streaming'; v: string; depth: number; encoder: string; memory: number } | null
+  transcode: {
+    state: 'warming' | 'held' | 'streaming'
+    v: string
+    depth: number
+    encoder: string
+    memory: number
+    // speed is the media it moved a second over 10 s, null until then;
+    // behind is a stream the machine does not keep up with (D76).
+    speed?: number | null
+    behind?: boolean
+  } | null
 }
 
 // how says how a playback is played: "Played as it is", "Re-encoded ·
-// HEVC 10-bit", "Getting ready · HEVC 10-bit" while it warms up.
-export function how(s: Pick<Session, 'transcode'>): { label: string; tone: 'ok' | 'warn' } {
+// HEVC 10-bit", "Getting ready · HEVC 10-bit" while it warms up. A stream
+// falling behind has the error's tone, apart from every other re-encoding.
+export function how(s: Pick<Session, 'transcode'>): { label: string; tone: 'ok' | 'warn' | 'error' } {
   const t = s.transcode
   if (!t) return { label: 'Played as it is', tone: 'ok' }
   const codec = `${t.v === 'hevc' ? 'HEVC' : t.v === 'h264' ? 'H.264' : t.v.toUpperCase()} ${t.depth}-bit`
-  return { label: t.state === 'streaming' ? `Re-encoded · ${codec}` : `Getting ready · ${codec}`, tone: 'warn' }
+  if (t.state !== 'streaming') return { label: `Getting ready · ${codec}`, tone: 'warn' }
+  if (t.behind) return { label: `Re-encoded · ${codec} · falling behind`, tone: 'error' }
+  return { label: `Re-encoded · ${codec}`, tone: 'warn' }
+}
+
+// encoders names the encoders at work, each once, with how many streams it
+// encodes when more than one, in the order they first come: "libx264 ×7,
+// hevc_vaapi".
+export function encoders(names: string[]): string {
+  const count = new Map<string, number>()
+  for (const e of names) count.set(e, (count.get(e) ?? 0) + 1)
+  return [...count].map(([e, k]) => (k > 1 ? `${e} ×${k}` : e)).join(', ')
+}
+
+// full says why the server would refuse another re-encoding now, from
+// in_use.full of GET /admin/stats (04-api.md, section 7.3): "" while it
+// would take one.
+export function full(reason: string | null): string {
+  switch (reason) {
+    case null:
+    case '':
+      return ''
+    case 'slots':
+      return 'No room for another'
+    case 'memory':
+      return 'No memory for another'
+    case 'starting':
+      return 'One is starting'
+    case 'behind':
+      return 'A stream is falling behind'
+    case 'cpu':
+      return 'No processor time for another'
+    default:
+      return 'No room for another'
+  }
 }
 
 // count with a thousands separator.

@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -394,6 +395,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Imports:        importer,
 		Encoders:       encoders,
 		Slots:          cfg.TranscodeSlots,
+		AutoSlots:      cfg.TranscodeSlots == 0,
 		Transcodes:     transcoder,
 		Extracts:       extracts,
 		Metadata:       metadata,
@@ -525,6 +527,12 @@ func encoderCheck(cfg config.Config, ffmpeg string) play.Check {
 // logEncoders says what the check found. A GPU that was asked for and does
 // not work is a warning; one that is simply not there is not.
 func logEncoders(log *slog.Logger, cfg config.Config, res play.Result, took time.Duration) {
+	// Transcodes at once: a number set, or auto, as many as the machine
+	// keeps up with (D76).
+	slots := "auto"
+	if cfg.TranscodeSlots > 0 {
+		slots = strconv.Itoa(cfg.TranscodeSlots)
+	}
 	attrs := []any{"hw", res.HW(), "ms", took.Milliseconds()}
 	for _, r := range res.Rows {
 		if r.Works {
@@ -533,7 +541,7 @@ func logEncoders(log *slog.Logger, cfg config.Config, res play.Result, took time
 			attrs = append(attrs, play.RowName(r), r.Error)
 		}
 	}
-	log.Info("encoders checked", attrs...)
+	log.Info("encoders checked", append(attrs, "slots", slots)...)
 	video, _ := res.Video()
 	switch {
 	case len(video) == 0:

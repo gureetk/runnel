@@ -28,8 +28,17 @@ type Transcodes interface {
 	// Warm starts one as Start does, and holds up to limit bytes of its
 	// output for the request that claims it.
 	Warm(ctx context.Context, src play.Source, t play.Target, limit int) (*play.Warm, error)
-	// Running is how many transcodes hold a slot now, warm-ups too.
+	// StartInPlace is Start for a request that has just ended another
+	// transcode to free its place: the machine is not judged (D76).
+	// WarmInPlace is Warm for a token's warm-up that has just ended its
+	// warm-up before.
+	StartInPlace(ctx context.Context, src play.Source, t play.Target) (*play.Child, error)
+	WarmInPlace(ctx context.Context, src play.Source, t play.Target, limit int) (*play.Warm, error)
+	// Running is how many transcodes hold a place now, warm-ups too.
 	Running() int
+	// Full is why a transcode asked for now would find no place, or ""
+	// (play.Full…).
+	Full() string
 	// Failures lists the rungs of the ladder that transcodes skip now,
 	// and ClearFailures forgets them (docs/05-playback.md, section 4.3).
 	Failures() []play.Tripped
@@ -38,8 +47,10 @@ type Transcodes interface {
 	MaxRSS() int64
 }
 
-// busyRetry is the Retry-After of a transcode refused for want of a slot.
-const busyRetry = "5"
+// busyRetry is the Retry-After of a transcode refused for want of a
+// place, but for one refused while a stream that has just started is
+// judged, which may try again once it has been (D76).
+const busyRetry = 5 * time.Second
 
 // stallAfter is how long a stream's client takes no byte before the
 // stream counts as stalled. A transcode request that finds every slot
@@ -119,6 +130,21 @@ func (ss *transcodeStreams) list() []*transcodeStream {
 	out := make([]*transcodeStream, 0, len(ss.running))
 	for st := range ss.running {
 		if !st.child.Stopped() {
+			out = append(out, st)
+		}
+	}
+	return out
+}
+
+// ofToken copies a token's transcodes that run, those that are being
+// stopped among them: one whose client has just closed it holds its place
+// until its ffmpeg has exited.
+func (ss *transcodeStreams) ofToken(tokenID int64) []*transcodeStream {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	var out []*transcodeStream
+	for st := range ss.running {
+		if st.tokenID == tokenID {
 			out = append(out, st)
 		}
 	}
@@ -320,7 +346,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 			child, warmed = wu.Claim(), true
 		}
 	}
-	s.handOver(c.tokenID, id)
+	handed := s.handOver(c.tokenID, id)
 	if child == nil {
 		child, err = s.transcodes.Start(r.Context(), src, t)
 		// A device's new request, a seek or a change of track, comes
@@ -328,15 +354,23 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		// noticed yet; a playback comes before a warm-up; and someone who
 		// waits comes before a stream whose client has taken nothing for a
 		// minute (D63). A stream that is being read is never ended for
-		// another's sake.
-		if errors.Is(err, play.ErrNoSlot) && s.stopStreamsOf(c.tokenID) {
-			child, err = s.transcodes.Start(r.Context(), src, t)
+		// another's sake. What is ended, the request takes the place of,
+		// unjudged: it does what the one ended would have done. A warm-up
+		// or a stalled stream is ended only when it holds what was lacking,
+		// a place, memory or its share of the processors, and never for a
+		// stream that is behind or one that is starting (D76). The device's
+		// own warm-up of the file, put aside above, counts as its own
+		// stream: the request does what claiming it would have done.
+		if errors.Is(err, play.ErrNoSlot) {
+			if ended := s.stopStreamsOf(c.tokenID); ended || handed {
+				child, err = s.transcodes.StartInPlace(r.Context(), src, t)
+			}
 		}
-		if errors.Is(err, play.ErrNoSlot) && s.dropTranscodeWarmups() {
-			child, err = s.transcodes.Start(r.Context(), src, t)
+		if freedByEnding(err) && s.dropTranscodeWarmups() {
+			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
 		}
-		if errors.Is(err, play.ErrNoSlot) && s.evictStalled() {
-			child, err = s.transcodes.Start(r.Context(), src, t)
+		if freedByEnding(err) && s.evictStalled() {
+			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
 		}
 	}
 	if s.startFailed(w, r, id, t, err) {
@@ -464,15 +498,30 @@ func (s *Server) EndStreams() {
 	}
 }
 
+// freedByEnding reports whether err is a refusal for something that a
+// warm-up or a stalled stream holds, and that ending it gives back: a
+// place, memory, or the share of the processors it keeps (D76).
+func freedByEnding(err error) bool {
+	var b *play.BusyError
+	if !errors.As(err, &b) {
+		return false
+	}
+	switch b.Reason {
+	case play.FullSlots, play.FullMemory, play.FullCPU:
+		return true
+	}
+	return false
+}
+
 // stopStreamsOf ends a token's transcodes, and reports whether there were
-// any. Their slots are free when it returns.
+// any. Their slots are free when it returns. One that is already being
+// stopped counts, and is waited for: a client that closes its stream and
+// asks again at once takes its place as one that asks first does.
 func (s *Server) stopStreamsOf(tokenID int64) bool {
 	stopped := false
-	for _, st := range s.streams.list() {
-		if st.tokenID == tokenID {
-			st.stop(play.EndReplaced)
-			stopped = true
-		}
+	for _, st := range s.streams.ofToken(tokenID) {
+		st.stop(play.EndReplaced)
+		stopped = true
 	}
 	return stopped
 }
@@ -507,9 +556,10 @@ type holderBody struct {
 	StalledMS int64   `json:"stalled_ms"`
 }
 
-// busy answers 503 busy for a transcode that found every slot taken, with
-// who holds them, so that a client can say who is watching where.
-func (s *Server) busy(w http.ResponseWriter, r *http.Request) {
+// busy answers 503 busy for a transcode that found no place, with why and
+// who holds the places, so that a client can say who is watching where
+// (docs/04-api.md, section 7.3).
+func (s *Server) busy(w http.ResponseWriter, r *http.Request, why *play.BusyError) {
 	now := s.now().UnixMilli()
 	streams := s.streams.list()
 	slices.SortFunc(streams, func(a, b *transcodeStream) int { return a.started.Compare(b.started) })
@@ -531,12 +581,21 @@ func (s *Server) busy(w http.ResponseWriter, r *http.Request) {
 	}
 	var b struct {
 		errorBody
+		Reason  string       `json:"reason"`
 		Holders []holderBody `json:"holders"`
 	}
-	b.Error.Code, b.Error.Message = "busy", "every transcode slot is in use"
-	b.Holders = holders
-	w.Header().Set("Retry-After", busyRetry)
+	b.Error.Code, b.Error.Message = "busy", why.Error()
+	b.Reason, b.Holders = why.Reason, holders
+	retry := busyRetry
+	if why.Reason == play.FullStarting && why.RetryAfter > 0 {
+		retry = why.RetryAfter
+	}
+	w.Header().Set("Retry-After", strconv.FormatInt(int64((retry+time.Second-1)/time.Second), 10))
 	writeJSON(w, http.StatusServiceUnavailable, b)
+	if why.Reason != play.FullSlots && why.Reason != play.FullWarmup {
+		s.log.Info("a transcode was refused: the machine is full", "reason", why.Reason, "running", len(streams),
+			"retry_after", retry)
+	}
 }
 
 // transcodeRequest finds a transcode's file and reads its parameters,
@@ -604,7 +663,9 @@ func (s *Server) startFailed(w http.ResponseWriter, r *http.Request, id int64, t
 	case err == nil:
 		return false
 	case errors.Is(err, play.ErrNoSlot):
-		s.busy(w, r)
+		why := &play.BusyError{Reason: play.FullSlots}
+		errors.As(err, &why)
+		s.busy(w, r, why)
 	case errors.Is(err, play.ErrUnsupported):
 		s.unsupported(w, "this server cannot encode "+t.V+" at "+strconv.Itoa(t.Depth)+" bits")
 	case errors.Is(err, play.ErrClosed):

@@ -115,6 +115,13 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	slots, warmups, childMemory := s.transcoding()
+	limit, auto := s.slotLimit()
+	var full *string
+	if s.transcodes != nil {
+		if why := s.transcodes.Full(); why != "" {
+			full = &why
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"version":    s.info.Version,
 		"started_at": s.startedAt.UnixMilli(),
@@ -122,8 +129,8 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 		"database":   map[string]int64{"size": st.Size, "seq": st.Seq},
 		"counts": map[string]int{"libraries": st.Libraries, "movies": st.Movies, "series": st.Series, "episodes": st.Episodes, "videos": st.Videos,
 			"files": st.Files, "users": st.Users},
-		"limits": map[string]int64{"slots": int64(s.slots), "warmups": 1, "child_memory": childMemory},
-		"in_use": map[string]int{"slots": slots, "warmups": warmups},
+		"limits": map[string]any{"slots": limit, "slots_auto": auto, "warmups": 1, "child_memory": childMemory},
+		"in_use": map[string]any{"slots": slots, "warmups": warmups, "full": full},
 	})
 }
 
