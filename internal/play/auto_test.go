@@ -5,9 +5,12 @@ package play
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"math"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -222,6 +225,30 @@ func TestTheWindowWithAClusterAFrame(t *testing.T) {
 		if p := f.pace(at, DefaultJudging); !p.Judged || p.Speed < 0.89 || p.Speed > 1.01 || p.Held < 0.85 || p.Behind {
 			t.Errorf("a Cluster every %v, ten seconds at nine times real time then two minutes at real time: %+v", step, p)
 		}
+	}
+}
+
+// TestPaceAfterALateFirstCluster: a stream whose first Cluster passes more
+// than the time judged after its first byte, as a large header to a slow
+// client may make it, is judged only once a Cluster has passed the time
+// judged ago: never from one sample, never as a speed JSON cannot write,
+// and never behind for the time its first Cluster took (D76).
+func TestPaceAfterALateFirstCluster(t *testing.T) {
+	t0 := time.Unix(1_800_000_000, 0)
+	var m meter
+	m.relayed(t0, streamHead(), 12*time.Second)
+	m.waits(t0)
+	late := t0.Add(11 * time.Second)
+	m.done(late)
+	steady(&m, late, 0, 12*time.Second, sampleEvery, 1, 0.9)
+	for _, d := range []time.Duration{0, 300 * time.Microsecond, time.Millisecond, 5 * time.Second, 9900 * time.Millisecond} {
+		if p := m.pace(late.Add(d), DefaultJudging); p.Judged || p.Behind || p.Speed != 0 {
+			t.Errorf("%v after its first Cluster: %+v", d, p)
+		}
+	}
+	p := m.pace(late.Add(12*time.Second), DefaultJudging)
+	if _, err := json.Marshal(p.Speed); err != nil || !p.Judged || p.Behind || p.Speed < 0.95 || p.Speed > 1.05 {
+		t.Errorf("12 s after its first Cluster: %+v, %v", p, err)
 	}
 }
 
@@ -657,33 +684,89 @@ func TestAStreamBelowRealTimeFillsTheMachine(t *testing.T) {
 	<-end
 }
 
-// TestARungIsNotBlamedWhileAnotherRuns: a rung that fails while another
-// transcode holds a place is not remembered, since a full machine, or a
-// GPU whose memory or sessions are taken, may be what failed; the next
-// rung plays all the same. Alone, it is remembered as before (D63, D76).
-func TestARungIsNotBlamedWhileAnotherRuns(t *testing.T) {
+// TestARungIsBlamedUnlessAnotherHeldWhatFailed: a rung on the GPU that
+// stops before its first output while another transcode is on the GPU is
+// not remembered, since a GPU whose encoder takes no more sessions, or
+// whose memory is taken, fails a start that way; beside streams that are
+// not on the GPU it is blamed as when it is alone, so a rung broken for a
+// kind of source is tried once and not at every start. A rung that gives
+// no output in its time while another runs is not remembered either: the
+// machine may be what was full. The next rung plays all the same (D63,
+// D76).
+func TestARungIsBlamedUnlessAnotherHeldWhatFailed(t *testing.T) {
 	src := film(t)
-	tr, logs := newTranscoder(t, gpuThatFails, 2)
+	tr, logs := newTranscoder(t, gpuThatFails, 4)
+	tries := func() int { return strings.Count(logs.String(), "failed before its first output") }
+	excused := func() int { return strings.Count(logs.String(), "the rung is not blamed") }
 	first, err := tr.Start(context.Background(), src, h264)
-	if err != nil {
+	if err != nil || first.Rung != SoftwareH264 {
 		t.Fatal(err)
 	}
+	defer first.Stop()
 	if len(tr.Failures()) != 2 {
 		t.Fatalf("alone, remembered %+v", tr.Failures())
 	}
+
+	// Beside a stream on the software rung: blamed, once.
 	tr.ClearFailures()
-	second, err := tr.Start(context.Background(), src, h264)
-	if err != nil || second.Rung != SoftwareH264 {
-		t.Fatalf("beside another: %v", err)
+	before := tries()
+	for i := 0; i < 5; i++ {
+		c, err := tr.Start(context.Background(), src, h264)
+		if err != nil || c.Rung != SoftwareH264 {
+			t.Fatalf("start %d beside a software stream: %v", i+1, err)
+		}
+		c.Stop()
 	}
-	if got := tr.Failures(); len(got) != 0 {
-		t.Errorf("beside another, remembered %+v", got)
+	if n := tries() - before; n != 2 || len(tr.Failures()) != 2 || excused() != 0 {
+		t.Errorf("five starts beside a software stream: %d tries of the GPU's rungs, remembered %+v, %d excused",
+			n, tr.Failures(), excused())
 	}
-	if n := strings.Count(logs.String(), "while another ran; the rung is not blamed"); n != 2 {
-		t.Errorf("%d rungs said not to be blamed:\n%s", n, logs.String())
+
+	// Beside a stream on the GPU: not blamed.
+	tr.ClearFailures()
+	onGPU := tr.stand(time.Now())
+	onGPU.Rung = HardwareEncode
+	c, err := tr.Start(context.Background(), src, h264)
+	if err != nil || c.Rung != SoftwareH264 {
+		t.Fatalf("beside a stream on the GPU: %v", err)
 	}
+	c.Stop()
+	if got := tr.Failures(); len(got) != 0 || excused() != 2 {
+		t.Errorf("beside a stream on the GPU: remembered %+v, %d excused\n%s", got, excused(), logs.String())
+	}
+	tr.leave(onGPU.place)
+
+	// A rung that gives no output in its time beside another: not blamed;
+	// the next, which stops, is.
+	var mu sync.Mutex
+	requests := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		requests++
+		n := requests
+		mu.Unlock()
+		if n == 1 {
+			<-r.Context().Done() // until ffmpeg is gone
+			return
+		}
+		http.ServeFile(w, r, src.Path)
+	}))
+	defer srv.Close()
+	remote := src
+	remote.Path = srv.URL + "/film.mkv"
+	tr.firstOutput = time.Second
+	c, err = tr.Start(context.Background(), remote, h264)
+	if err != nil || c.Rung != SoftwareH264 {
+		t.Fatalf("a rung that hangs beside another: %v", err)
+	}
+	c.Stop()
+	if got := tr.Failures(); len(got) != 1 || got[0].Rung != HardwareEncode {
+		t.Errorf("a rung that hangs beside another, then one that stops: remembered %+v", got)
+	}
+
+	// Alone again, both are remembered.
 	first.Stop()
-	second.Stop()
+	tr.ClearFailures()
 	third, err := tr.Start(context.Background(), src, h264)
 	if err != nil {
 		t.Fatal(err)

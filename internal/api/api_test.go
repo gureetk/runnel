@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -272,6 +273,25 @@ func TestPanicIsRecoveredAndLogged(t *testing.T) {
 	}
 	if !strings.Contains(logs, "msg=request id="+id) || !strings.Contains(logs, "status=500") {
 		t.Fatalf("no request line with status 500:\n%s", logs)
+	}
+}
+
+// TestAnAnswerThatCannotBeWritten: an answer that JSON cannot write, as a
+// number that is not one, is a bug: the request is answered 500 internal
+// with the id of its log line, and not its own status with an empty body.
+func TestAnAnswerThatCannotBeWritten(t *testing.T) {
+	ts := newTestServer(t)
+	ts.mux.Handle("GET /api/v1/nan", ts.json(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, http.StatusOK, map[string]float64{"speed": math.NaN()})
+	}))
+	var e apiError
+	rec := ts.do(t, "GET", "/api/v1/nan", nil, &e)
+	if rec.Code != 500 || e.Error.Code != "internal" {
+		t.Fatalf("%d %q", rec.Code, rec.Body.String())
+	}
+	id := strings.TrimPrefix(e.Error.Message, "internal error, logged as ")
+	if logs := ts.log.String(); !strings.Contains(logs, "msg=panic id="+id) || !strings.Contains(logs, "NaN") {
+		t.Fatalf("not in the log under id %s:\n%s", id, logs)
 	}
 }
 

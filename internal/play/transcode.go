@@ -494,6 +494,36 @@ func (t *Transcoder) others(p *place) bool {
 	return len(t.places) > 1 || len(t.places) == 1 && !t.places[p]
 }
 
+// othersOnGPU reports whether another transcode than p runs on a rung of
+// the GPU, warm-ups among them.
+func (t *Transcoder) othersOnGPU(p *place) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	for q := range t.places {
+		if q != p && q.child != nil && q.child.Rung.OnGPU() {
+			return true
+		}
+	}
+	return false
+}
+
+// excused reports whether rung r, which failed before its first output in
+// place p, is not to be blamed for it, since what another transcode held
+// may be what failed (D76; docs/05-playback.md, section 4.3): a rung that
+// gave no output in its time while another transcode ran, as on a machine
+// too full to give one; or a rung on the GPU that stopped while another
+// transcode was on the GPU, as one whose encoder takes no more sessions,
+// or whose memory is taken, makes it stop. A rung that stopped beside
+// streams that are not on the GPU is blamed as when it is alone. crowded
+// and onGPU are what others and othersOnGPU said as the rung started.
+func (t *Transcoder) excused(p *place, r Rung, err error, crowded, onGPU bool) bool {
+	var slow errNoOutput
+	if errors.As(err, &slow) {
+		return crowded || t.others(p)
+	}
+	return r.OnGPU() && (onGPU || t.othersOnGPU(p))
+}
+
 // MaxRSS is the memory limit of one child, in bytes.
 func (t *Transcoder) MaxRSS() int64 { return t.maxRSS.Load() }
 
@@ -506,8 +536,9 @@ func (t *Transcoder) MaxRSS() int64 { return t.maxRSS.Load() }
 // remembered only when a rung below it then works, so the last rung is
 // never remembered, and nothing is when every rung fails or when ffmpeg
 // cannot open the file: the file is to blame then, not the rungs. Nor is
-// it when another transcode held a place as the rung started or failed:
-// the machine may be what was full (D76). It answers a *BusyError
+// it when another transcode held what may be what failed (excused): the
+// machine, for a rung that gave no output in its time, or the GPU, for a
+// rung on it that stopped (D76). It answers a *BusyError
 // (ErrNoSlot), ErrUnsupported, ErrClosed, a *FailedError, an *InputError,
 // or ctx's error when ctx ends first.
 func (t *Transcoder) Start(ctx context.Context, src Source, tg Target) (*Child, error) {
@@ -548,7 +579,7 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 	var last error
 	// The last rung is never skipped, so something is always tried.
 	for _, r := range t.failures.Skip(src, tg, ladder) {
-		crowded := t.others(p)
+		crowded, onGPU := t.others(p), t.othersOnGPU(p)
 		c, err := t.start(ctx, src, tg, r, release, p)
 		if err == nil {
 			remember()
@@ -573,10 +604,10 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 			return nil, input
 		}
 		last = err
-		if crowded || t.others(p) {
-			// Another transcode ran: the machine, the GPU's memory or its
-			// sessions may be what failed, and not the rung (D76).
-			t.log.Warn("a transcode failed before its first output while another ran; the rung is not blamed, and the next is tried",
+		if t.excused(p, r, err, crowded, onGPU) {
+			// What another transcode held may be what failed, and not the
+			// rung (D76).
+			t.log.Warn("a transcode failed before its first output while another held what it needed; the rung is not blamed, and the next is tried",
 				"rung", r.String(), "encoder", Encoder(tg, r), "codec", src.Codec, "profile", src.Profile, "depth", src.Depth, "err", err)
 			continue
 		}
