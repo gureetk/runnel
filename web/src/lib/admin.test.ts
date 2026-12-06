@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, full, how, mb, position, progress, taskLine, taskName, uptime } from './admin.ts'
+import { ago, encoders, full, how, mb, position, progress, taskLine, taskName, uptime } from './admin.ts'
 
 test('uptime, memory, a position', () => {
   const now = 1_800_000_000_000
@@ -33,6 +33,13 @@ test('how a playback is played', () => {
     how({ transcode: { state: 'streaming', v: 'h264', depth: 8, encoder: 'libx264', memory: 1, speed: 0.96, behind: true } }).label,
     'Re-encoded · H.264 8-bit · falling behind',
   )
+  assert.equal(
+    how({ transcode: { state: 'streaming', v: 'h264', depth: 8, encoder: 'libx264', memory: 1, speed: 0.96, behind: true } }).tone,
+    'error',
+  )
+  assert.equal(how({ transcode: { state: 'streaming', v: 'h264', depth: 8, encoder: 'libx264', memory: 1, speed: 1, behind: false } }).tone, 'warn')
+  assert.equal(encoders(['libx264', 'hevc_vaapi', 'libx264', 'libx264']), 'libx264 ×3, hevc_vaapi')
+  assert.equal(encoders(['hevc_vaapi']), 'hevc_vaapi')
   assert.equal(full(null), '')
   assert.equal(full('starting'), 'One is starting')
   assert.equal(full('cpu'), 'No processor time for another')
@@ -177,6 +184,8 @@ test('playback and about as an admin reads them', async () => {
   const auto = s.limits({ slots: 16, slots_auto: true, warmups: 1, child_memory: 1_073_741_824 })
   assert.equal(auto[0].value, 'Up to 16')
   assert.match(auto[0].line, /keeps up with/)
+  assert.match(auto[0].line, /a proposal/)
+  assert.match(auto[0].line, /10 seconds of one starting/)
   assert.equal(s.howPlayed({ mode: 'direct', warmed: false }), 'As it is')
   assert.equal(s.howPlayed({ mode: 'transcode', warmed: true }), 'Re-encoded, warm')
   assert.equal(s.howPlayed({ mode: 'transcode', warmed: false }), 'Re-encoded, cold')

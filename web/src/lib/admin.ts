@@ -117,13 +117,24 @@ export interface Session {
 }
 
 // how says how a playback is played: "Played as it is", "Re-encoded ·
-// HEVC 10-bit", "Getting ready · HEVC 10-bit" while it warms up.
-export function how(s: Pick<Session, 'transcode'>): { label: string; tone: 'ok' | 'warn' } {
+// HEVC 10-bit", "Getting ready · HEVC 10-bit" while it warms up. A stream
+// falling behind has the error's tone, apart from every other re-encoding.
+export function how(s: Pick<Session, 'transcode'>): { label: string; tone: 'ok' | 'warn' | 'error' } {
   const t = s.transcode
   if (!t) return { label: 'Played as it is', tone: 'ok' }
   const codec = `${t.v === 'hevc' ? 'HEVC' : t.v === 'h264' ? 'H.264' : t.v.toUpperCase()} ${t.depth}-bit`
   if (t.state !== 'streaming') return { label: `Getting ready · ${codec}`, tone: 'warn' }
-  return { label: t.behind ? `Re-encoded · ${codec} · falling behind` : `Re-encoded · ${codec}`, tone: 'warn' }
+  if (t.behind) return { label: `Re-encoded · ${codec} · falling behind`, tone: 'error' }
+  return { label: `Re-encoded · ${codec}`, tone: 'warn' }
+}
+
+// encoders names the encoders at work, each once, with how many streams it
+// encodes when more than one, in the order they first come: "libx264 ×7,
+// hevc_vaapi".
+export function encoders(names: string[]): string {
+  const count = new Map<string, number>()
+  for (const e of names) count.set(e, (count.get(e) ?? 0) + 1)
+  return [...count].map(([e, k]) => (k > 1 ? `${e} ×${k}` : e)).join(', ')
 }
 
 // full says why the server would refuse another re-encoding now, from

@@ -16,7 +16,7 @@
   import { heldLine } from '../../lib/libraryadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
   import HowToUpdate from './HowToUpdate.svelte'
-  import { full, how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
+  import { encoders, full, how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
   import { session as signedIn } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
   import { refresh } from '../../lib/icons.ts'
@@ -169,7 +169,7 @@
       ? ''
       : !stats.limits.slots
         ? 'This server cannot re-encode'
-        : [transcoding.length ? `${transcoding.map((s) => s.transcode?.encoder).join(', ')} · ${mb(childMemory)} MB` : 'Nothing is being re-encoded', full(stats.in_use.full)]
+        : [transcoding.length ? `${encoders(transcoding.map((s) => s.transcode?.encoder ?? ''))} · ${mb(childMemory)} MB` : 'Nothing is being re-encoded', full(stats.in_use.full)]
             .filter(Boolean)
             .join(' · ')}
   />

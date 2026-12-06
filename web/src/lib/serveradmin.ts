@@ -25,7 +25,7 @@ export function limits(l: Stats['limits']): { label: string; value: string; line
       ? {
           label: 'Streams re-encoded at once',
           value: `Up to ${n(l.slots)}`,
-          line: 'As many as the machine keeps up with. Another is refused as busy while a stream falls behind, or memory or the processors have no room, unless the device asking has a stream running, which it then replaces. A number set by RUNNEL_TRANSCODE_SLOTS fixes it.',
+          line: 'As many as the machine keeps up with, by figures that are a proposal, to be confirmed on real hardware. Another is refused as busy within 10 seconds of one starting, while a stream falls behind, or while memory or the processors have no room, unless the device asking has a stream running, which it then replaces. A number set by RUNNEL_TRANSCODE_SLOTS fixes it.',
         }
       : {
           label: 'Streams re-encoded at once',
