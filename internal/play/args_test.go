@@ -63,18 +63,18 @@ func TestArgs(t *testing.T) {
 			head + "-vaapi_device /dev/dri/renderD128 -ss 65.000 -noaccurate_seek " + in +
 				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf format=p010,hwupload -c:v hevc_vaapi -profile:v main10 -rc_mode CQP -qp 24 -bf 0" + tail},
 		{"software H.264, the tested form", av1,
-			all(Target{V: "h264", Depth: 8, StartMS: 65000}), vaapi, SoftwareH264,
+			all(Target{V: "h264", Depth: 8, StartMS: 65000}), vaapi, Software,
 			head + "-ss 65.000 -noaccurate_seek " + in +
 				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"an exact seek has no -noaccurate_seek", av1,
-			all(Target{V: "h264", Depth: 8, StartMS: 1234567, Exact: true}), vaapi, SoftwareH264,
+			all(Target{V: "h264", Depth: 8, StartMS: 1234567, Exact: true}), vaapi, Software,
 			head + "-ss 1234.567 " + in +
 				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"one audio stream, no subtitles, no fonts", av1,
-			Target{V: "h264", Depth: 8, Audio: 3}, vaapi, SoftwareH264,
+			Target{V: "h264", Depth: 8, Audio: 3}, vaapi, Software,
 			head + in + "-map 0:3 -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"no audio, for the sidecar", av1,
-			Target{V: "h264", Depth: 8, Audio: NoAudio, Subs: false, Fonts: false}, vaapi, SoftwareH264,
+			Target{V: "h264", Depth: 8, Audio: NoAudio, Subs: false, Fonts: false}, vaapi, Software,
 			head + in + "-c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"max_h on the GPU", av1,
 			all(Target{V: "hevc", Depth: 10, MaxH: 720}), vaapi, HardwareBoth,
@@ -85,11 +85,40 @@ func TestArgs(t *testing.T) {
 			head + "-vaapi_device /dev/dri/renderD128 " + in +
 				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale=-2:720,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
 		{"max_h in software", av1,
-			all(Target{V: "h264", Depth: 8, MaxH: 720}), vaapi, SoftwareH264,
+			all(Target{V: "h264", Depth: 8, MaxH: 720}), vaapi, Software,
 			head + in + "-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale=-2:720 -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"max_h at or above the source's height scales nothing", av1,
-			all(Target{V: "h264", Depth: 8, MaxH: 1080}), vaapi, SoftwareH264,
+			all(Target{V: "h264", Depth: 8, MaxH: 1080}), vaapi, Software,
 			head + in + "-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
+		{"VP9 10-bit on the GPU", av1,
+			all(Target{V: "vp9", Depth: 10, StartMS: 65000}), vaapi, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -ss 65.000 -noaccurate_seek " + in +
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale_vaapi=format=p010 -c:v vp9_vaapi -rc_mode CQP -global_quality 128 -bf 0" + tail},
+		{"VP9 8-bit on the GPU", av1,
+			all(Target{V: "vp9", Depth: 8}), vaapi, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate " + in +
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale_vaapi=format=nv12 -c:v vp9_vaapi -rc_mode CQP -global_quality 128 -bf 0" + tail},
+		{"AV1 10-bit on the GPU", av1,
+			all(Target{V: "av1", Depth: 10}), vaapi, HardwareBoth,
+			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate " + in +
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale_vaapi=format=p010 -c:v av1_vaapi -rc_mode CQP -global_quality 128 -bf 0" + tail},
+		{"AV1 8-bit, software decode, hardware encode, scaled", av1,
+			all(Target{V: "av1", Depth: 8, MaxH: 720}), vaapi, HardwareEncode,
+			head + "-vaapi_device /dev/dri/renderD128 " + in +
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale=-2:720,format=nv12,hwupload -c:v av1_vaapi -rc_mode CQP -global_quality 128 -bf 0" + tail},
+		{"software VP9 at 10 bits", av1,
+			all(Target{V: "vp9", Depth: 10, StartMS: 65000}), vaapi, Software,
+			head + "-ss 65.000 -noaccurate_seek " + in +
+				"-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -row-mt 1 -tile-columns 2 -lag-in-frames 0 -crf 32 -b:v 0 -pix_fmt yuv420p10le" + tail},
+		{"software VP9 at 8 bits, scaled", av1,
+			all(Target{V: "vp9", Depth: 8, MaxH: 720}), vaapi, Software,
+			head + in + "-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale=-2:720 -c:v libvpx-vp9 -deadline realtime -cpu-used 8 -row-mt 1 -tile-columns 2 -lag-in-frames 0 -crf 32 -b:v 0 -pix_fmt yuv420p" + tail},
+		{"software AV1 at 10 bits", av1,
+			all(Target{V: "av1", Depth: 10}), vaapi, Software,
+			head + in + "-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -c:v libsvtav1 -preset 12 -crf 35 -svtav1-params pred-struct=1 -pix_fmt yuv420p10le" + tail},
+		{"software AV1 at 8 bits, scaled", av1,
+			all(Target{V: "av1", Depth: 8, MaxH: 720}), vaapi, Software,
+			head + in + "-map 0:a? -map 0:3? -map 0:4? -map 0:t? -c copy -vf scale=-2:720 -c:v libsvtav1 -preset 12 -crf 35 -svtav1-params pred-struct=1 -pix_fmt yuv420p" + tail},
 	}
 	for _, c := range cases {
 		got := Args(c.src, c.t, c.hw, c.r)
@@ -128,22 +157,22 @@ func TestArgsForFilesThatAreNotMatroska(t *testing.T) {
 		{"the same, software decode, hardware encode", phone, h264, HardwareEncode,
 			head + "-vaapi_device /dev/dri/renderD128 -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
 				"-vf transpose=clock,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
-		{"the same in software", phone, h264, SoftwareH264,
+		{"the same in software", phone, h264, Software,
 			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
 				"-vf transpose=clock -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"a half turn on the GPU", turned(phone, 180), h264, HardwareBoth,
 			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
 				"-vf transpose_vaapi=dir=reversal,scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
-		{"a half turn in software", turned(phone, 180), h264, SoftwareH264,
+		{"a half turn in software", turned(phone, 180), h264, Software,
 			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
 				"-vf hflip,vflip -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"a quarter turn the other way on the GPU", turned(phone, 270), h264, HardwareBoth,
 			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
 				"-vf transpose_vaapi=dir=cclock,scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
-		{"a quarter turn the other way in software", turned(phone, 270), h264, SoftwareH264,
+		{"a quarter turn the other way in software", turned(phone, 270), h264, Software,
 			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
 				"-vf transpose=cclock -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
-		{"a turn that is not a quarter is set aside and not made", turned(phone, 315), h264, SoftwareH264,
+		{"a turn that is not a quarter is set aside and not made", turned(phone, 315), h264, Software,
 			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -map 0:a? -c copy " +
 				"-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"max_h counts the height as shown, on the GPU", phone, Target{V: "hevc", Depth: 8, MaxH: 720, Audio: NoAudio}, HardwareBoth,
@@ -152,10 +181,10 @@ func TestArgsForFilesThatAreNotMatroska(t *testing.T) {
 		{"max_h counts the height as shown, software decode", phone, Target{V: "h264", Depth: 8, MaxH: 720, Audio: NoAudio}, HardwareEncode,
 			head + "-vaapi_device /dev/dri/renderD128 -display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -c copy " +
 				"-vf transpose=clock,scale=-2:720,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
-		{"max_h counts the height as shown, in software", phone, Target{V: "h264", Depth: 8, MaxH: 1280, Audio: NoAudio}, SoftwareH264,
+		{"max_h counts the height as shown, in software", phone, Target{V: "h264", Depth: 8, MaxH: 1280, Audio: NoAudio}, Software,
 			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -c copy " +
 				"-vf transpose=clock,scale=-2:1280 -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
-		{"max_h above the height as shown scales nothing", phone, Target{V: "h264", Depth: 8, MaxH: 1920, Audio: NoAudio}, SoftwareH264,
+		{"max_h above the height as shown scales nothing", phone, Target{V: "h264", Depth: 8, MaxH: 1920, Audio: NoAudio}, Software,
 			head + "-display_rotation:0 0 -i /media/videos/Clip.mov -map 0:0 -c copy " +
 				"-vf transpose=clock -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"an interlaced broadcast on the GPU, its teletext left out", field, h264, HardwareBoth,
@@ -164,19 +193,19 @@ func TestArgsForFilesThatAreNotMatroska(t *testing.T) {
 		{"the same, software decode, hardware encode", field, h264, HardwareEncode,
 			head + "-vaapi_device /dev/dri/renderD128 -i /media/recordings/Night.ts -map 0:1 -map 0:a? -map 0:3? -c copy " +
 				"-vf yadif,format=nv12,hwupload -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0" + tail},
-		{"the same in software, from 10 s in", field, Target{V: "h264", Depth: 8, StartMS: 10000, Audio: AllAudio, Subs: true}, SoftwareH264,
+		{"the same in software, from 10 s in", field, Target{V: "h264", Depth: 8, StartMS: 10000, Audio: AllAudio, Subs: true}, Software,
 			head + "-ss 10.000 -noaccurate_seek -i /media/recordings/Night.ts -map 0:1 -map 0:a? -map 0:3? -c copy " +
 				"-vf yadif -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 		{"interlaced and turned: the fields first, then the turn, then the scale", turned(field, 90), Target{V: "hevc", Depth: 8, MaxH: 480, Audio: NoAudio}, HardwareBoth,
 			head + "-hwaccel vaapi -hwaccel_output_format vaapi -noautorotate -display_rotation:1 0 -i /media/recordings/Night.ts -map 0:1 -c copy " +
 				"-vf deinterlace_vaapi,transpose_vaapi=dir=clock,scale_vaapi=w=-2:h=480:format=nv12 -c:v hevc_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0" + tail},
-		{"the same in software", turned(field, 90), Target{V: "h264", Depth: 8, MaxH: 480, Audio: NoAudio}, SoftwareH264,
+		{"the same in software", turned(field, 90), Target{V: "h264", Depth: 8, MaxH: 480, Audio: NoAudio}, Software,
 			head + "-display_rotation:1 0 -i /media/recordings/Night.ts -map 0:1 -c copy " +
 				"-vf yadif,transpose=clock,scale=-2:480 -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
-		{"an MP4's timed text converted, by its place among the subtitles kept", captions, h264, SoftwareH264,
+		{"an MP4's timed text converted, by its place among the subtitles kept", captions, h264, Software,
 			head + "-i /media/videos/Harbor.mp4 -map 0:1 -map 0:a? -map 0:4? -map 0:6? -c copy -c:s:0 srt -c:s:1 srt " +
 				"-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
-		{"no subtitles asked for", captions, Target{V: "h264", Depth: 8, Audio: AllAudio}, SoftwareH264,
+		{"no subtitles asked for", captions, Target{V: "h264", Depth: 8, Audio: AllAudio}, Software,
 			head + "-i /media/videos/Harbor.mp4 -map 0:1 -map 0:a? -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p" + tail},
 	}
 	for _, c := range cases {
@@ -211,7 +240,7 @@ func TestSubtitlesByCodec(t *testing.T) {
 func TestAPathIsOneArgument(t *testing.T) {
 	src := av1
 	src.Path = `/media/films/-it's "odd" (2020)/a b.mkv`
-	a := Args(src, all(Target{V: "h264", Depth: 8}), Hardware{}, SoftwareH264)
+	a := Args(src, all(Target{V: "h264", Depth: 8}), Hardware{}, Software)
 	for i, s := range a {
 		if s == "-i" {
 			if a[i+1] != src.Path {
@@ -230,20 +259,73 @@ func TestLadder(t *testing.T) {
 		want               []Rung
 	}{
 		{Target{V: "hevc", Depth: 10}, true, true, []Rung{HardwareBoth, HardwareEncode}},
-		{Target{V: "h264", Depth: 8}, true, true, []Rung{HardwareBoth, HardwareEncode, SoftwareH264}},
-		{Target{V: "h264", Depth: 8}, false, true, []Rung{SoftwareH264}},
+		{Target{V: "h264", Depth: 8}, true, true, []Rung{HardwareBoth, HardwareEncode, Software}},
+		{Target{V: "h264", Depth: 8}, false, true, []Rung{Software}},
 		{Target{V: "hevc", Depth: 8}, false, true, nil},
 		{Target{V: "h264", Depth: 8}, true, false, []Rung{HardwareBoth, HardwareEncode}},
 		{Target{V: "h264", Depth: 8}, false, false, nil},
+		// VP9 and AV1 have a software encoder at both depths, and a GPU's
+		// first when it has one.
+		{Target{V: "vp9", Depth: 10}, false, true, []Rung{Software}},
+		{Target{V: "vp9", Depth: 8}, true, true, []Rung{HardwareBoth, HardwareEncode, Software}},
+		{Target{V: "av1", Depth: 10}, true, false, []Rung{HardwareBoth, HardwareEncode}},
+		{Target{V: "av1", Depth: 8}, false, true, []Rung{Software}},
+		{Target{V: "av1", Depth: 8}, false, false, nil},
 	}
 	for _, c := range cases {
 		if got := Ladder(c.t, c.hardware, c.software); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("Ladder(%+v, %v, %v) = %v, want %v", c.t, c.hardware, c.software, got, c.want)
 		}
 	}
-	if Encoder(Target{V: "hevc"}, HardwareEncode) != "hevc_vaapi" || Encoder(Target{V: "h264"}, HardwareBoth) != "h264_vaapi" ||
-		Encoder(Target{V: "h264"}, SoftwareH264) != "libx264" {
-		t.Error("Encoder names the wrong encoder")
+	for _, c := range []struct {
+		t    Target
+		r    Rung
+		want string
+	}{
+		{Target{V: "hevc", Depth: 10}, HardwareEncode, "hevc_vaapi"},
+		{Target{V: "h264", Depth: 8}, HardwareBoth, "h264_vaapi"},
+		{Target{V: "h264", Depth: 8}, Software, "libx264"},
+		{Target{V: "vp9", Depth: 10}, HardwareBoth, "vp9_vaapi"},
+		{Target{V: "vp9", Depth: 8}, Software, "libvpx-vp9"},
+		{Target{V: "av1", Depth: 10}, HardwareEncode, "av1_vaapi"},
+		{Target{V: "av1", Depth: 8}, Software, "libsvtav1"},
+		// No software encoder: HEVC, and H.264 above 8 bits.
+		{Target{V: "hevc", Depth: 8}, Software, ""},
+		{Target{V: "h264", Depth: 10}, Software, ""},
+	} {
+		if got := Encoder(c.t, c.r); got != c.want {
+			t.Errorf("Encoder(%+v, %v) = %q, want %q", c.t, c.r, got, c.want)
+		}
+	}
+}
+
+// TestCodecs: the codecs a transcode can be asked for, and which of them
+// can be asked for at 10 bits.
+func TestCodecs(t *testing.T) {
+	if !reflect.DeepEqual(Codecs, []string{"hevc", "h264", "vp9", "av1"}) {
+		t.Errorf("Codecs %v", Codecs)
+	}
+	for v, want := range map[string]bool{"hevc": true, "h264": false, "vp9": true, "av1": true, "": false} {
+		if TenBit(v) != want {
+			t.Errorf("TenBit(%q) = %v", v, !want)
+		}
+	}
+}
+
+// TestSVTAV1IsToldToBeQuiet: SVT-AV1 prints its settings on standard
+// error whatever ffmpeg's log level is, and the server reads that stream
+// for what went wrong, so its child is started with SVT_LOG set. No other
+// encoder's child is given an environment of its own.
+func TestSVTAV1IsToldToBeQuiet(t *testing.T) {
+	if Environ("libx264") != nil || Environ("av1_vaapi") != nil || Environ("libvpx-vp9") != nil {
+		t.Error("an encoder that needs nothing got an environment")
+	}
+	env := Environ("libsvtav1")
+	if len(env) == 0 || env[len(env)-1] != "SVT_LOG=1" {
+		t.Errorf("libsvtav1's environment ends with %q", env)
+	}
+	if len(env) != len(os.Environ())+1 {
+		t.Errorf("libsvtav1's environment is the server's and one more: %d, the server's %d", len(env), len(os.Environ()))
 	}
 }
 
@@ -254,13 +336,13 @@ func TestFailuresAreRemembered(t *testing.T) {
 	h264 := Target{V: "h264", Depth: 8}
 	rungs := Ladder(h264, true, true)
 	f.Failed(av1, h264, HardwareBoth, "said")
-	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{HardwareEncode, SoftwareH264}) {
+	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{HardwareEncode, Software}) {
 		t.Errorf("after rung 1 failed: %v", got)
 	}
 	other := av1
 	other.Path = "/media/another.mkv" // the same kind of source
 	f.Failed(other, h264, HardwareEncode, "said")
-	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{SoftwareH264}) {
+	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{Software}) {
 		t.Errorf("after rung 2 failed too: %v", got)
 	}
 	eightBit := av1
@@ -290,11 +372,11 @@ func TestAFailureIsForgotten(t *testing.T) {
 		t.Fatalf("tripped %+v", got)
 	}
 	now = now.Add(6*time.Minute - time.Millisecond)
-	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{SoftwareH264}) {
+	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{Software}) {
 		t.Errorf("a moment before ten minutes: %v", got)
 	}
 	now = now.Add(time.Millisecond)
-	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{HardwareBoth, SoftwareH264}) {
+	if got := f.Skip(av1, h264, rungs); !reflect.DeepEqual(got, []Rung{HardwareBoth, Software}) {
 		t.Errorf("ten minutes after the first failed: %v", got)
 	}
 	if got := f.Tripped(); len(got) != 1 || got[0].Rung != HardwareEncode {
@@ -335,7 +417,7 @@ func TestTheSoftwareRungStreams(t *testing.T) {
 		out := filepath.Join(dir, "out.mkv")
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, ffmpeg, Args(Source{Path: src, Width: 320, Height: 180, Subs: []Sub{{Index: 3, Codec: "ass"}}}, tg, Hardware{}, SoftwareH264)...)
+		cmd := exec.CommandContext(ctx, ffmpeg, Args(Source{Path: src, Width: 320, Height: 180, Subs: []Sub{{Index: 3, Codec: "ass"}}}, tg, Hardware{}, Software)...)
 		var stdout, stderr bytes.Buffer
 		cmd.Stdout, cmd.Stderr = &stdout, &stderr
 		if err := cmd.Run(); err != nil {

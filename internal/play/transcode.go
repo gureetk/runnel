@@ -651,6 +651,7 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 		return nil, err
 	}
 	cmd := exec.Command(t.ffmpeg, Args(src, tg, t.caps.Hardware(), r)...)
+	cmd.Env = Environ(Encoder(tg, r))
 	cmd.Stdout = in
 	stderr := &tail{}
 	cmd.Stderr = stderr

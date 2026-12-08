@@ -5,14 +5,17 @@ package play
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -87,7 +90,7 @@ func TestATranscodeStreamsToTheEnd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.Encoder != "libx264" || c.Rung != SoftwareH264 || tr.Running() != 1 {
+	if c.Encoder != "libx264" || c.Rung != Software || tr.Running() != 1 {
 		t.Fatalf("encoder %s, rung %v, running %d", c.Encoder, c.Rung, tr.Running())
 	}
 	var out bytes.Buffer
@@ -156,7 +159,7 @@ func TestTheLadder(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Stop()
-	if c.Rung != SoftwareH264 {
+	if c.Rung != Software {
 		t.Fatalf("rung %v", c.Rung)
 	}
 	if n := strings.Count(logs.String(), "a transcode failed before its first output"); n != 2 {
@@ -167,7 +170,7 @@ func TestTheLadder(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Stop()
-	if n := strings.Count(logs.String(), "a transcode failed before its first output"); n != 2 || c.Rung != SoftwareH264 {
+	if n := strings.Count(logs.String(), "a transcode failed before its first output"); n != 2 || c.Rung != Software {
 		t.Errorf("the second transcode tried again: %d failures, rung %v", n, c.Rung)
 	}
 	// Another target keeps its own ladder: HEVC has no software rung, and
@@ -213,7 +216,7 @@ func TestAFileThatIsNotThereBlamesNoRung(t *testing.T) {
 		name string
 		caps caps
 		rung Rung
-	}{{"software only", softwareOnly, SoftwareH264}, {"a GPU", gpuThatFails, SoftwareH264}} {
+	}{{"software only", softwareOnly, Software}, {"a GPU", gpuThatFails, Software}} {
 		tr, logs := newTranscoder(t, c.caps, 1)
 		var input *InputError
 		if _, err := tr.Start(context.Background(), gone, h264); !errors.As(err, &input) || !input.Missing ||
@@ -351,7 +354,7 @@ func TestARungThatGivesNoOutputIsKilled(t *testing.T) {
 		t.Fatalf("%v\n%s", err, logs)
 	}
 	defer c.Stop()
-	if c.Rung != SoftwareH264 || took < time.Second || took > 8*time.Second || tr.Running() != 1 {
+	if c.Rung != Software || took < time.Second || took > 8*time.Second || tr.Running() != 1 {
 		t.Fatalf("rung %v after %v, running %d", c.Rung, took, tr.Running())
 	}
 	select {
@@ -685,4 +688,77 @@ func TestRelaySaysWhyAStreamEnded(t *testing.T) {
 		t.Errorf("the file's end: %v", err)
 	}
 	child.Stop()
+}
+
+// probeVideo is what ffprobe says of a file's first video stream: its
+// codec, its profile and its pixel format.
+func probeVideo(t *testing.T, ffprobe, path string) (codec, profile, pixFmt string) {
+	t.Helper()
+	b, err := exec.Command(ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,pix_fmt", "-of", "json", path).Output()
+	if err != nil {
+		t.Fatalf("ffprobe: %v", err)
+	}
+	var v struct {
+		Streams []struct {
+			Codec   string `json:"codec_name"`
+			Profile string `json:"profile"`
+			PixFmt  string `json:"pix_fmt"`
+		} `json:"streams"`
+	}
+	if err := json.Unmarshal(b, &v); err != nil || len(v.Streams) != 1 {
+		t.Fatalf("ffprobe said %s (%v)", b, err)
+	}
+	return v.Streams[0].Codec, v.Streams[0].Profile, v.Streams[0].PixFmt
+}
+
+// TestVP9AndAV1Stream: a transcode to VP9 and to AV1 in software, at each
+// depth this ffmpeg encodes, streams a Matroska file whose video is that
+// codec at that depth with the audio copied as it was, and leaves nothing on
+// the child's standard error, which SVT-AV1 would fill with its settings
+// where it is not told to be quiet (docs/05-playback.md, section 4.2).
+func TestVP9AndAV1Stream(t *testing.T) {
+	src := film(t)
+	ffmpeg, ffprobe := testmedia.Tools(t)
+	res := Check{FFmpeg: ffmpeg, HWAccel: HWNone}.Run(context.Background())
+	for _, row := range res.Rows {
+		if row.How != "software" || (row.V != "vp9" && row.V != "av1") {
+			continue
+		}
+		t.Run(RowName(row), func(t *testing.T) {
+			if !row.Works {
+				t.Skip(row.Error)
+			}
+			tr, _ := newTranscoder(t, caps{rows: res.Rows}, 1)
+			tg := Target{V: row.V, Depth: row.Depth, Audio: AllAudio, Subs: true, Fonts: true}
+			c, err := tr.Start(context.Background(), src, tg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Stop()
+			if c.Encoder != row.Encoder || c.Rung != Software {
+				t.Errorf("encoder %s, rung %v", c.Encoder, c.Rung)
+			}
+			out := filepath.Join(t.TempDir(), "out.mkv")
+			f, err := os.Create(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Relay(f, func() {}); err != nil {
+				t.Fatal(err)
+			}
+			f.Close()
+			c.Stop()
+			if said := c.stderr.String(); said != "" {
+				t.Errorf("ffmpeg said %q", said)
+			}
+			pix := map[int]string{8: "yuv420p", 10: "yuv420p10le"}[row.Depth]
+			profile := map[string]string{"vp9/8": "Profile 0", "vp9/10": "Profile 2", "av1/8": "Main", "av1/10": "Main"}[row.V+"/"+strconv.Itoa(row.Depth)]
+			if codec, prof, got := probeVideo(t, ffprobe, out); codec != row.V || prof != profile || got != pix {
+				t.Errorf("video is %s %q %s, want %s %q %s", codec, prof, got, row.V, profile, pix)
+			}
+			if got := strings.Join(probeStreams(t, ffprobe, out), ","); got != "video:"+row.V+",audio:aac" {
+				t.Errorf("streams %s", got)
+			}
+		})
+	}
 }

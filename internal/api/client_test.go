@@ -215,7 +215,7 @@ func TestFeatureNames(t *testing.T) {
 		t.Fatal("section 3.1 has no example of api.revision and api.features")
 	}
 	var inDoc []string
-	for _, f := range regexp.MustCompile(`"([a-z_]+)"`).FindAllStringSubmatch(m[2], -1) {
+	for _, f := range regexp.MustCompile(`"([a-z0-9_]+)"`).FindAllStringSubmatch(m[2], -1) {
 		inDoc = append(inDoc, f[1])
 	}
 	want := slices.Clone(features)

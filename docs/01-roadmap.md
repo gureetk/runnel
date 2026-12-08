@@ -154,6 +154,8 @@ Build: the argument builder with its fallback ladder, sessions, relaying, killin
 
 State on 27 November 2026: built (D48). Everything on the list is merged, and the six criteria pass in a development sandbox with software encoding, mpv 0.37 standing in for a client, and generated 1080p 10-bit files with the hazards of criterion 5. There is one known exception: a warm-up of the file with 30 MB of fonts holds them in the server's memory, which reached 50 MiB (`05-playback.md`, section 6). The hardening pass removed it: a warm-up carries no fonts and holds 4 MiB at most (D67). None of the criteria has run on real hardware yet. That check is an open issue of the stage's milestone, and the milestone stays open until it is met.
 
+**Added on 8 December 2026 (D77): VP9 and AV1 as targets.** The ladder made HEVC and H.264. It now makes VP9 and AV1 too, in software with libvpx-vp9 and SVT-AV1 and on the GPU with `vp9_vaapi` and `av1_vaapi`, at 8 and 10 bits, and a client asks for them as it asks for HEVC (`04-api.md`, sections 3.1 and 7.3; `10-clients.md`, section 3, rule 16). It is outside the hardening pass, which is fixes and nothing new, and does not wait for it or for the checks on real hardware. Its proof, in a development sandbox, each a test in the repository: a transcode to each codec at each depth that the ffmpeg of the test has the encoder for streams a Matroska file in that codec, profile and pixel format, with the audio copied and nothing on the child's standard error; the check has twelve rows in order, and a hung encode keeps the others of its encoder from being tried; the target's default depth and its refusals are as `04-api.md`, section 7.3, says. What is left for real hardware is item 13 of `05-playback.md`, section 12: the GPU's encoders, the speed of the software ones on the server's own processors, and what real players make of the streams.
+
 ## 6. Stage 4: metadata
 
 About 2 to 4 weekends, then a long tail of odd cases, and perhaps one more weekend for the third part (an estimate). In three parts. The first two are split because the Jellyfin import already supplies provider ids for most of the library:
@@ -282,6 +284,7 @@ The pass is built when the twenty-one are merged with their tests. What it chang
 - the upgrade of a database made by the stage 2 pre-release, with its copy in `backup/`: stage 4's criterion 13, on a real database;
 - an ffmpeg child killed for its memory, with a player attached;
 - a playback's start timed while a library's first fetch is under way, beside one with nothing in the background (D72).
+- VP9 and AV1, on the GPU where its encoders exist and in software: `runnel doctor` for which rows work, a transcode of each with its speed, its time to the first output and its child's memory, and a real player on each (`05-playback.md`, section 12, item 13; D77).
 
 State on 4 December 2026: the decisions are written (D59 to D71), and the milestone holds an issue for each line.
 

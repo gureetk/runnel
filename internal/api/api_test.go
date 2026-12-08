@@ -221,6 +221,14 @@ func TestServerInfo(t *testing.T) {
 			false, `{"hw":"vaapi","video":["hevc","h264"],"depth10":["hevc"],"slots":2,"slots_auto":false}`},
 		{[]play.Row{row("hevc", 10, "hardware", false), row("hevc", 8, "hardware", false), row("h264", 8, "hardware", false), row("h264", 8, "software", true)},
 			false, `{"hw":"none","video":["h264"],"depth10":[],"slots":2,"slots_auto":false}`},
+		// VP9 and AV1 follow, each listed once, and at 10 bits where a row
+		// of 10 bits works, in the order of play.Codecs.
+		{[]play.Row{row("h264", 8, "software", true), row("vp9", 10, "software", true), row("vp9", 8, "software", true),
+			row("av1", 10, "software", false), row("av1", 8, "software", true)},
+			false, `{"hw":"none","video":["h264","vp9","av1"],"depth10":["vp9"],"slots":2,"slots_auto":false}`},
+		{[]play.Row{row("hevc", 8, "hardware", true), row("h264", 8, "software", true), row("vp9", 8, "hardware", false), row("vp9", 8, "software", true),
+			row("av1", 10, "hardware", true), row("av1", 8, "hardware", true)},
+			false, `{"hw":"vaapi","video":["hevc","h264","vp9","av1"],"depth10":["av1"],"slots":2,"slots_auto":false}`},
 		{[]play.Row{row("hevc", 10, "hardware", false), row("h264", 8, "software", false)},
 			false, `{"hw":"none","video":[],"depth10":[],"slots":0,"slots_auto":false}`},
 		{[]play.Row{row("hevc", 10, "hardware", true), row("hevc", 8, "hardware", true), row("h264", 8, "hardware", true), row("h264", 8, "software", true)},

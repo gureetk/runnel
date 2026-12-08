@@ -355,7 +355,7 @@ export interface SettingsChange {
 export interface Encoders {
   checked_at: number
   hw: string
-  encoders: { v: 'hevc' | 'h264'; depth: number; how: 'hardware' | 'software'; encoder: string; works: boolean; error: string | null }[]
+  encoders: { v: 'hevc' | 'h264' | 'vp9' | 'av1'; depth: number; how: 'hardware' | 'software'; encoder: string; works: boolean; error: string | null }[]
 }
 
 // Image is one picture of an item or a person, at the widths the server

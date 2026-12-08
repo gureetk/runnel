@@ -218,17 +218,16 @@ func (ss *transcodeStreams) of(key sessionKey) *transcodeStream {
 // 7.3) and gives them their defaults. A message means a bad parameter.
 func transcodeTarget(q url.Values, video play.Source, audio map[int]bool) (play.Target, string) {
 	t := play.Target{Audio: play.AllAudio, Subs: true, Fonts: true}
-	switch t.V = q.Get("v"); t.V {
-	case "hevc", "h264":
-	case "":
-		return t, "v is needed: hevc or h264"
-	default:
-		return t, "v is hevc or h264"
+	switch t.V = q.Get("v"); {
+	case t.V == "":
+		return t, "v is needed: hevc, h264, vp9 or av1"
+	case !slices.Contains(play.Codecs, t.V):
+		return t, "v is hevc, h264, vp9 or av1"
 	}
 	switch q.Get("depth") {
 	case "":
 		t.Depth = 8
-		if t.V == "hevc" && video.Depth >= 10 {
+		if play.TenBit(t.V) && video.Depth >= 10 {
 			t.Depth = 10
 		}
 	case "8":
