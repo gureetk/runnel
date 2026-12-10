@@ -57,6 +57,8 @@ func TestEncodersAPI(t *testing.T) {
 	f := &fakeEncoders{res: play.Result{CheckedAt: at, Rows: []play.Row{
 		{V: "hevc", Depth: 10, How: "hardware", Encoder: "hevc_vaapi", Error: "no render device at /dev/dri/renderD128"},
 		{V: "h264", Depth: 8, How: "software", Encoder: "libx264", Works: true},
+		{V: "vp9", Depth: 10, How: "software", Encoder: "libvpx-vp9", Error: "this ffmpeg has no libvpx-vp9"},
+		{V: "av1", Depth: 8, How: "software", Encoder: "libsvtav1", Works: true},
 	}}}
 	ts.encoders = f
 	for _, call := range []struct{ method, path string }{{"GET", "/api/v1/admin/encoders"}, {"POST", "/api/v1/admin/encoders/check"}} {
@@ -64,7 +66,7 @@ func TestEncodersAPI(t *testing.T) {
 		if rec := ts.call(t, call.method, call.path, ts.adminToken, local, nil, &b); rec.Code != 200 {
 			t.Fatalf("%s %s: %d", call.method, call.path, rec.Code)
 		}
-		if b.CheckedAt == nil || *b.CheckedAt != 1795000001000 || b.HW != "none" || len(b.Encoders) != 2 || b.Tripped == nil {
+		if b.CheckedAt == nil || *b.CheckedAt != 1795000001000 || b.HW != "none" || len(b.Encoders) != 4 || b.Tripped == nil {
 			t.Fatalf("%s: %+v", call.path, b)
 		}
 		e := b.Encoders
@@ -75,11 +77,15 @@ func TestEncodersAPI(t *testing.T) {
 		if !e[1].Works || e[1].Error != nil {
 			t.Errorf("%s: the software row %+v", call.path, e[1])
 		}
+		if e[2].V != "vp9" || e[2].Depth != 10 || e[2].Encoder != "libvpx-vp9" || e[2].Works || e[2].Error == nil || *e[2].Error != "this ffmpeg has no libvpx-vp9" ||
+			e[3].V != "av1" || e[3].Depth != 8 || e[3].Encoder != "libsvtav1" || !e[3].Works || e[3].Error != nil {
+			t.Errorf("%s: the VP9 and AV1 rows %+v, %+v", call.path, e[2], e[3])
+		}
 	}
 	if f.checks != 1 {
 		t.Errorf("%d checks", f.checks)
 	}
-	for _, want := range []string{`msg="encoders checked"`, "hw=none", `hevc10="no render device at /dev/dri/renderD128"`, "h264_software=works"} {
+	for _, want := range []string{`msg="encoders checked"`, "hw=none", `hevc10="no render device at /dev/dri/renderD128"`, "h264_software=works", `vp9_10_software="this ffmpeg has no libvpx-vp9"`, "av1_8_software=works"} {
 		if !strings.Contains(ts.log.String(), want) {
 			t.Errorf("the log has no %s: %s", want, ts.log.String())
 		}

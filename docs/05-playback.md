@@ -19,7 +19,7 @@ For comparison, the same slow encoder cut into 3-second HLS segments took 2.3 s 
 
 Each rule comes from a measurement.
 
-1. Play the original file whenever the device can decode it.
+1. Play the original file whenever the device can decode it. The one exception is a client's own setting that always converts to a codec (`10-clients.md`, section 3, rule 16; D77).
 2. The client decides. The item detail carries every fact it needs, so there is no negotiation call before playback.
 3. Resume with a keyframe seek, on the server and in the player. An exact seek decodes and discards everything from the previous keyframe: 916 ms against 123 ms in the test.
 4. Pipe the transcode. Do not cut it into segments: a segment is only usable when complete, so its length divided by the encode speed is dead time.
@@ -116,6 +116,10 @@ The GPU's filter takes the same three directions, in both builds, and turns by V
 | `v=hevc`, `depth=8`, VAAPI | `-vf scale_vaapi=format=nv12 -c:v hevc_vaapi -profile:v main -rc_mode CQP -qp 24 -bf 0` | Ran on real hardware (section 12). Jellyfin uses the same filter and encoder, with a bitrate target. |
 | `v=h264`, VAAPI | `-vf scale_vaapi=format=nv12 -c:v h264_vaapi -profile:v high -rc_mode CQP -qp 23 -bf 0` | Untested. |
 | `v=h264`, software | `-c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p` | Tested. 220 MB of memory at 1080p. |
+| `v=vp9`, `depth=10` or `8`, VAAPI | `-vf scale_vaapi=format=p010` (`nv12` at 8 bits) `-c:v vp9_vaapi -rc_mode CQP -global_quality 128 -bf 0` | Untested on a GPU. Arguments read from ffmpeg's source (below). |
+| `v=vp9`, software | `-c:v libvpx-vp9 -deadline realtime -cpu-used 8 -row-mt 1 -tile-columns 2 -lag-in-frames 0 -crf 32 -b:v 0 -pix_fmt yuv420p10le` (`yuv420p` at 8 bits) | Tested in a development sandbox (below). |
+| `v=av1`, `depth=10` or `8`, VAAPI | `-vf scale_vaapi=format=p010` (`nv12` at 8 bits) `-c:v av1_vaapi -rc_mode CQP -global_quality 128 -bf 0` | Untested on a GPU. Arguments read from ffmpeg's source (below). |
+| `v=av1`, software | `-c:v libsvtav1 -preset 12 -crf 35 -svtav1-params pred-struct=1 -pix_fmt yuv420p10le` (`yuv420p` at 8 bits), with `SVT_LOG=1` in the child's environment | Tested in a development sandbox (below). |
 | `max_h` set | Add `w=-2:h=<max_h>` to `scale_vaapi`, put `scale=-2:<max_h>` before `hwupload` on the second rung, or `-vf scale=-2:<max_h>` in software. Only when the source is taller as it is shown, turned (4.1). | Software tested: a phone's 640×360 picture, turned a quarter, came out 270×480 for `max_h=480`. The hardware rungs untested. |
 | Interlaced, or turned (4.1) | Ahead of the rest of the filters: `deinterlace_vaapi`, then `transpose_vaapi=dir=<dir>`, on the first rung; `yadif`, then `transpose=<dir>` or `hflip,vflip`, on the second, before `format` and `hwupload`, and in software. | Software tested (4.1). The GPU's filters untested. |
 
@@ -124,7 +128,24 @@ Choices behind these:
 - **Quality-based rate control.** On a home network bandwidth is not the limit, so the encoder is told a quality, not a bitrate.
 - **No B-frames.** Fewer frames wait inside the encoder before the first packet leaves.
 - **10-bit stays 10-bit** when the client can decode HEVC Main 10.
-- **Software fallback is H.264 only.** Software HEVC ran below real time in the tests.
+- **Software has H.264, VP9 and AV1, and not HEVC.** Software HEVC ran below real time in the tests. VP9 and AV1 each have an encoder with a real-time mode, and ran faster than real time at 1080p (below).
+
+**VP9 and AV1** (D77). The same two rungs on the GPU, with the same filters as for HEVC, and a software rung of their own.
+
+- **On the GPU,** `vp9_vaapi` and `av1_vaapi`. Read in ffmpeg 8.0.1's source (`libavcodec/vaapi_encode_vp9.c` and `vaapi_encode_av1.c`) and in the options of 6.1.1's own help: they have no `-qp`. With `-rc_mode CQP` the quality is `-global_quality`, a quantizer index from 0 to 255, and when none is given, 100 for VP9 and 25 for AV1. The index here is 128, the middle of its range, a guess. The profile follows from the pixel format (VP9 profile 0 for `nv12` and 2 for `p010`, AV1 Main for both), so no `-profile:v` is given. `-bf 0` sets `max_b_frames`, which the code shared by the GPU's encoders reads (`libavcodec/hw_base_encode.c`), so it holds for these two as for the others. Untested on a GPU: whether the encoders exist, take these arguments, and how they fail. Which GPUs have them is not known here, and the check of section 8 finds it out for each machine.
+- **In software,** VP9 with libvpx-vp9 in its real-time mode at `-cpu-used 8`, tiled and row-threaded, with no look-ahead so that the first packet comes at once. AV1 with SVT-AV1 at preset 12 and its low-delay prediction structure. At preset 10 with the default structure SVT-AV1 took 0.9 to 1.3 s to the first Cluster and peaked at 770 to 1000 MiB, near the child's limit (4.4), against 0.35 s and 530 MiB with the low-delay one, at 7.0 Mbps for the same CRF where it made 4.3 (preset 10, 10-bit, two processors). SVT-AV1 prints its settings to standard error as it starts, whatever ffmpeg's `-loglevel` says, and the server reads that stream for what went wrong (4.3), so its child has `SVT_LOG=1`, which with SVT-AV1 1.7.0 left it empty; where a version ignores it, the first line the server reports for a failure is a line of settings. 10-bit VP9 needs a libvpx that reports high bit depth support: ffmpeg's wrapper takes a 10-bit pixel format only then (`libavcodec/libvpxenc.c`, in 8.0.1). Where there is none, the encode of the row at 10 bits fails and the row says what ffmpeg said; untested, since the libvpx of the sandbox has it. The CRF values are guesses from the encoders' ranges, not judged by eye (P1).
+- **What was measured,** in a development sandbox on 8 December 2026 with ffmpeg 6.1.1, libvpx 1.14.0 and SVT-AV1 1.7.0: a generated 30-second 1080p film at 24 frames a second, a test pattern with noise, 10-bit AV1 at 6.9 Mbps, run with the server's own command and its output read as fast as it came, on two processors and on four (the processors the shell was held to). It is not a film, and its processors are probably faster than a home server's.
+
+  | Encoder, depth | Speed, 2 processors | Speed, 4 processors | First Cluster | Child's peak memory |
+  |---|---|---|---|---|
+  | libx264 `ultrafast`, 8-bit | 3.4 × real time | 5.3 | 0.18 to 0.19 s | 215 to 254 MiB |
+  | libvpx-vp9, 8-bit | 1.9 | 3.1 | 0.20 to 0.24 s | 327 to 340 MiB |
+  | libvpx-vp9, 10-bit | 1.7 | 2.6 | 0.21 to 0.23 s | 368 to 381 MiB |
+  | SVT-AV1, 8-bit | 1.5 | 2.4 | 0.23 to 0.27 s | 339 to 340 MiB |
+  | SVT-AV1, 10-bit | 1.25 | 1.9 | 0.27 to 0.34 s | 519 to 521 MiB |
+
+  At 480 tall (`max_h=480`) on two processors, VP9 at 10 bits ran at 3.7 times real time and AV1 at 10 bits at 3.1. Both software encoders keep up at 1080p where the processors have room, and a machine that does not keep up shows it as `behind` (4.4). The check does not time them.
+- **In the stream.** Matroska holds both. Each was read back by ffprobe as VP9 profile 0 and 2 and AV1 Main, at 8 and 10 bits, and nothing was played: what mpv, ExoPlayer and a browser make of them is untested. The same sandbox's ffmpeg wrote each into a fragmented MP4, which browser delivery needs (section 13), and ffprobe read back `vp09` and `av01`.
 
 ### 4.3 The fallback ladder
 
@@ -132,7 +153,7 @@ For each request the server tries, in order, and moves down when a rung fails: i
 
 1. Hardware decode and hardware encode.
 2. Software decode and hardware encode (`-vf format=nv12,hwupload`, or `format=p010,hwupload` for 10-bit output, in place of `scale_vaapi`). Ran on real hardware for HEVC 10-bit (section 12).
-3. Software decode and software H.264, if the client asked for `h264`. A request names one codec (`04-api.md`, section 7.3), so a request for HEVC never gets H.264.
+3. Software decode and software encode, for a target that has a software encoder: H.264 at 8 bits, and VP9 and AV1 at either depth (D77). A request names one codec (`04-api.md`, section 7.3), so a request for HEVC never gets H.264, and one for VP9 never gets AV1.
 
 **What is remembered** (D63). A rung's failure is remembered for 10 minutes, by the source's codec, profile and bit depth and the target asked for, so that the next requests of that kind start on a rung that works and do not wait on one that hangs. Then it is tried again. The rule is to blame a rung only when the rung is the cause:
 
@@ -177,6 +198,8 @@ What one ffmpeg held in the tests, same 1080p 10-bit input, software codecs:
 | Decode, x265 `veryfast` | 496 MB |
 
 Launch style made no difference (387 MB as a stock-server-style HLS command, 382 MB piped).
+
+VP9 and AV1 are in section 4.2's table, from another film and in the same kind of sandbox: libvpx-vp9 327 to 381 MiB and SVT-AV1 339 to 521 MiB at 1080p, below the child's limit of 1024 MB. SVT-AV1's default prediction structure peaked at 1000 MiB at 10 bits, which is why the server asks for its low-delay one.
 
 Measured again with the server's own command in a development sandbox on 27 November 2026, for stage 3's exit criterion 6 (ffmpeg 6.1, 2 vCPUs, generated 1080p H.264 High 10 files with two AAC tracks, sampled every 50 ms): software decode and x264 `ultrafast`, 159 to 168 MiB at its peak. The same with 30 MB of fonts copied in, 419 MiB. With hardware codecs the frames live in GPU memory, which on an integrated GPU is system RAM that `ps` does not show. It was measured by hand on real hardware (section 12), and the figures are kept outside the repository (D28).
 
@@ -266,8 +289,8 @@ An exact seek costs decode time in proportion to the distance from the previous 
 
 At start, before the server listens, and when an admin asks (`POST /admin/encoders/check`, `04-api.md`, section 8.7), the server finds out what works here and reports it in `GET /server`. `runnel doctor` runs the same check and prints it:
 
-1. Does the configured ffmpeg list `hevc_vaapi`, `h264_vaapi` and `libx264`?
-2. Does a one-second encode of a test pattern succeed for each of: HEVC 10-bit, HEVC 8-bit and H.264 on the GPU, and H.264 in software? Each encode uses the encoder arguments of section 4.2, and has 3 seconds.
+1. Does the configured ffmpeg list `hevc_vaapi`, `h264_vaapi`, `vp9_vaapi`, `av1_vaapi`, `libx264`, `libvpx-vp9` and `libsvtav1`?
+2. Does a one-second encode of a test pattern succeed for each of twelve targets (D77), in this order: HEVC 10-bit, HEVC 8-bit and H.264 on the GPU; H.264 in software; then VP9 and AV1, each on the GPU at 10 bits and at 8, and in software at 10 bits and at 8? Each encode uses the encoder arguments of section 4.2, from the same code as a transcode's, and has 3 seconds. An encode that takes the 3 seconds keeps the others of its encoder from being tried, and the GPU's others too when it was a GPU's: each says that the test encode took too long, with no encode of its own. So a check that hangs ends after four timeouts at most, inside a JSON route's 15 seconds.
 
    ```
    ffmpeg -hide_banner -loglevel error -nostdin -vaapi_device /dev/dri/renderD128 \
@@ -277,7 +300,7 @@ At start, before the server listens, and when an admin asks (`POST /admin/encode
 
 3. Hardware decoding is not probed. It is discovered per file through the fallback ladder.
 
-The result is cached in memory, with the time of the check. A check on request also clears the rungs that failed lately (section 4.3). A target that does not work says why: ffmpeg's first line of error, an encoder this ffmpeg lacks, a render device that is not there, or `RUNNEL_HWACCEL=none`, which skips the GPU and offers software H.264 only. `auto` and `vaapi` differ only in the log: with `vaapi`, a GPU that encodes nothing is a warning. A check on request is refused while a transcode runs. `runnel doctor` asks no running server, and also says whether its user can open the render device.
+The result is cached in memory, with the time of the check. A check on request also clears the rungs that failed lately (section 4.3). A target that does not work says why: ffmpeg's first line of error, an encoder this ffmpeg lacks, a render device that is not there, or `RUNNEL_HWACCEL=none`, which skips the GPU and offers software H.264, VP9 and AV1 only (D77). `auto` and `vaapi` differ only in the log: with `vaapi`, a GPU that encodes nothing is a warning. A check on request is refused while a transcode runs. `runnel doctor` asks no running server, and also says whether its user can open the render device.
 
 On Intel GPUs both VAAPI and QSV are available. Jellyfin's guide prefers QSV on recent generations. One FFmpeg bug report measured QSV holding more than twice the GPU memory of VAAPI for the same 4K transcode. Run by hand on real hardware, QSV was the slower of the two and held more memory (section 12). The server uses VAAPI, and QSV is not built (D50).
 
@@ -367,6 +390,8 @@ In this order, before building on any number in this document:
 11. **A turned picture and an interlaced one on the GPU** (4.1). A phone's portrait video, and a broadcast's interlaced recording, each through a transcode that runs on the first rung: `X-Runnel-Encoder` names a VAAPI encoder, the phone's picture is upright and taller than it is wide, and ffprobe finds no display matrix in the stream; the recording's is progressive, at the file's frame rate. A driver that cannot turn or deinterlace fails the first rung before any output, the second rung plays, and `GET /admin/encoders` remembers the first for that codec.
 
 12. **Transcodes at once** (D76). With no number set, start transcodes from devices one after another, each some 15 seconds after the last, on the GPU's first rung and then on the software rung (`RUNNEL_HWACCEL=none`), until one is refused. Note its `reason`, the server's log of what the processors had, `speed` and `behind` in `GET /admin/sessions`, and whether every player that was let in played on without a stall. Whether the GPU's encoder refuses a session past some count, and how: a hardware rung that fails while another runs is not blamed (4.3). Whether `MemAvailable` falls as streams are added on an integrated GPU. Then the same with `RUNNEL_TRANSCODE_SLOTS=2`.
+
+13. **VP9 and AV1 on the GPU and in software** (D77). `runnel doctor` says which of the twelve rows work. For each that does, a transcode from the AV1 10-bit file: `X-Runnel-Encoder` names the encoder, `ffprobe` reads the stream back as the profile and pixel format asked for, and the speed it reaches, the time to its first output and the child's memory are noted, on the GPU's first and second rungs and in software. What a real player makes of each: mpv with its hardware decoder, and a browser. Whether the quantizer index of 128 and the CRF values give a picture that is worth the bitrate, judged by eye against HEVC and H.264.
 
 **Items 1, 2 and 9 ran on 27 November 2026**, by hand on real hardware: VAAPI on an Intel GPU, ffmpeg 8.1, an AV1 10-bit file. Their figures are kept outside the repository (D28). What they settled:
 

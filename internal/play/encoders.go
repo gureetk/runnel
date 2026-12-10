@@ -15,8 +15,10 @@ import (
 	"time"
 )
 
-// encodeTimeout bounds each one-second encode of the check. Four of them
-// stay inside a JSON route's deadline.
+// encodeTimeout bounds each one-second encode of the check. A target that
+// times out is not tried again by another row of its encoder, or by another
+// row on the GPU, so that the check stays inside a JSON route's deadline:
+// at most four timeouts, one for the GPU and one for each software encoder.
 const encodeTimeout = 3 * time.Second
 
 // Row is one target of the check: whether it encodes here, and how
@@ -62,12 +64,12 @@ func (r Result) Can(v string, depth int) (hardware, software bool) {
 	return hardware, software
 }
 
-// Video is the codecs that encode here, in any way, HEVC first; Depth10
-// those that encode at 10 bits. GET /server lists them (docs/04-api.md,
-// section 3.1).
+// Video is the codecs that encode here, in any way, in the order of
+// Codecs; Depth10 those that encode at 10 bits. GET /server lists them
+// (docs/04-api.md, section 3.1).
 func (r Result) Video() (video, depth10 []string) {
 	video, depth10 = []string{}, []string{}
-	for _, v := range []string{"hevc", "h264"} {
+	for _, v := range Codecs {
 		h8, s8 := r.Can(v, 8)
 		h10, s10 := r.Can(v, 10)
 		if h8 || s8 || h10 || s10 {
@@ -116,17 +118,23 @@ type target struct {
 	args    []string // the encode's arguments after the test pattern
 }
 
-// targets are the rows of the check, in the order the API lists them.
-// Each encodes with the arguments a transcode uses (section 4.2 there).
+// targets are the rows of the check, in the order the API lists them. Each
+// encodes with the arguments a transcode uses (section 4.2 there), taken
+// from the same functions.
 func (c Check) targets() []target {
-	hw := func(format string, enc ...string) []string {
-		return append([]string{"-vf", "format=" + format + ",hwupload"}, enc...)
+	hw := func(v string, depth int) target {
+		t := Target{V: v, Depth: depth}
+		return target{v, depth, "hardware", v + "_vaapi",
+			append([]string{"-vf", "format=" + hardwareFormat(t) + ",hwupload"}, hardwareArgs(t)...)}
+	}
+	sw := func(v string, depth int) target {
+		t := Target{V: v, Depth: depth}
+		return target{v, depth, "software", SoftwareEncoder(t), softwareArgs(t)}
 	}
 	return []target{
-		{"hevc", 10, "hardware", "hevc_vaapi", hw("p010", "-c:v", "hevc_vaapi", "-profile:v", "main10", "-rc_mode", "CQP", "-qp", "24", "-bf", "0")},
-		{"hevc", 8, "hardware", "hevc_vaapi", hw("nv12", "-c:v", "hevc_vaapi", "-profile:v", "main", "-rc_mode", "CQP", "-qp", "24", "-bf", "0")},
-		{"h264", 8, "hardware", "h264_vaapi", hw("nv12", "-c:v", "h264_vaapi", "-profile:v", "high", "-rc_mode", "CQP", "-qp", "23", "-bf", "0")},
-		{"h264", 8, "software", "libx264", []string{"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"}},
+		hw("hevc", 10), hw("hevc", 8), hw("h264", 8), sw("h264", 8),
+		hw("vp9", 10), hw("vp9", 8), sw("vp9", 10), sw("vp9", 8),
+		hw("av1", 10), hw("av1", 8), sw("av1", 10), sw("av1", 8),
 	}
 }
 
@@ -151,8 +159,16 @@ func (c Check) Run(ctx context.Context) Result {
 			hwReason = c.Device + " is not a device"
 		}
 	}
+	// What timed out: "hardware", or a software encoder. A GPU that hangs
+	// on one target hangs on the next, and an encoder that hangs at 10 bits
+	// is not asked again at 8.
+	slow := map[string]bool{}
 	for _, t := range c.targets() {
 		row := Row{V: t.v, Depth: t.depth, How: t.how, Encoder: t.encoder}
+		group := t.encoder
+		if t.how == "hardware" {
+			group = "hardware"
+		}
 		switch {
 		case c.FFmpeg == "":
 			row.Error = "ffmpeg is not on PATH"
@@ -162,9 +178,14 @@ func (c Check) Run(ctx context.Context) Result {
 			row.Error = hwReason
 		case !listed[t.encoder]:
 			row.Error = "this ffmpeg has no " + t.encoder
+		case slow[group]:
+			row.Error = errSlow(c.timeout()).Error()
 		default:
 			if err := c.encode(ctx, t); err != nil {
 				row.Error = err.Error()
+				if _, ok := err.(errSlow); ok {
+					slow[group] = true
+				}
 			} else {
 				row.Works = true
 			}
@@ -197,6 +218,13 @@ func (c Check) encoders(ctx context.Context) (map[string]bool, error) {
 	return listed, nil
 }
 
+// errSlow is an encode that did not end in its time.
+type errSlow time.Duration
+
+func (e errSlow) Error() string {
+	return "the test encode took longer than " + time.Duration(e).String()
+}
+
 // encode makes one second of a 720p test pattern with a target's encoder,
 // as docs/05-playback.md, section 8, gives it.
 func (c Check) encode(ctx context.Context, t target) error {
@@ -209,6 +237,7 @@ func (c Check) encode(ctx context.Context, t target) error {
 	args = append(args, "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24", "-t", "1")
 	args = append(append(args, t.args...), "-f", "null", "-")
 	cmd := exec.CommandContext(ctx, c.FFmpeg, args...)
+	cmd.Env = Environ(t.encoder)
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	// Killed, ffmpeg has nothing left that holds its pipe; this bounds the
@@ -219,7 +248,7 @@ func (c Check) encode(ctx context.Context, t target) error {
 		return nil
 	}
 	if ctx.Err() != nil {
-		return errors.New("the test encode took longer than " + c.timeout().String())
+		return errSlow(c.timeout())
 	}
 	if line, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n"); line != "" {
 		return errors.New(line)
@@ -276,11 +305,14 @@ func (e *Encoders) Hardware() Hardware {
 }
 
 // RowName names a row as the log prints it: "hevc10", "hevc8", "h264",
-// and "h264_software".
+// "h264_software", "vp9_10", "vp9_8_software" and "av1_10".
 func RowName(r Row) string {
 	name := r.V
-	if r.V == "hevc" {
+	switch r.V {
+	case "hevc":
 		name += strconv.Itoa(r.Depth)
+	case "vp9", "av1":
+		name += "_" + strconv.Itoa(r.Depth)
 	}
 	if r.How == "software" {
 		name += "_software"

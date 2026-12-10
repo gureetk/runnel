@@ -14,7 +14,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -137,7 +139,8 @@ func TestTranscodeParameters(t *testing.T) {
 		code   string
 	}{
 		{long.ID, "", 400, "bad_request"},
-		{long.ID, "v=av1", 400, "bad_request"},
+		{long.ID, "v=mpeg2", 400, "bad_request"},
+		{long.ID, "v=AV1", 400, "bad_request"}, // the names are lower case
 		{long.ID, "v=h264&depth=12", 400, "bad_request"},
 		{long.ID, "v=h264&max_h=0", 400, "bad_request"},
 		{long.ID, "v=h264&max_h=tall", 400, "bad_request"},
@@ -149,6 +152,10 @@ func TestTranscodeParameters(t *testing.T) {
 		{long.ID, "v=h264&fonts=yes", 400, "bad_request"},
 		{long.ID, "v=h264&session=" + strings.Repeat("s", 65), 400, "bad_request"},
 		{long.ID, "v=hevc", 409, "unsupported"},
+		// This server has libx264 only, so VP9 and AV1 are asked for and
+		// refused, as HEVC is.
+		{long.ID, "v=vp9", 409, "unsupported"},
+		{long.ID, "v=av1&depth=10", 409, "unsupported"},
 		{long.ID, "v=h264&depth=10", 409, "unsupported"},
 		{99999, "v=h264", 404, "not_found"},
 		{short.ID, "v=h264&audio=2", 400, "bad_request"}, // it has one audio stream
@@ -172,6 +179,76 @@ func TestTranscodeParameters(t *testing.T) {
 	}
 	if rec := b.call(t, "GET", "/api/v1/files/1/transcode.mkv", "", "", nil, nil); rec.Code != 401 {
 		t.Errorf("without a token: %d", rec.Code)
+	}
+}
+
+// TestWhatAnUnknownCodecIsToldAndTheDefaultDepth: a bad v lists the codecs
+// that can be asked for, and the depth of a request that names none is 10
+// for a 10-bit source in a codec that has 10 bits, and 8 for the rest
+// (docs/04-api.md, section 7.3).
+func TestWhatAnUnknownCodecIsToldAndTheDefaultDepth(t *testing.T) {
+	q := func(s string) url.Values { v, _ := url.ParseQuery(s); return v }
+	if _, msg := transcodeTarget(q("v=vp8"), play.Source{}, nil); msg != "v is hevc, h264, vp9 or av1" {
+		t.Errorf("an unknown v: %q", msg)
+	}
+	if _, msg := transcodeTarget(q(""), play.Source{}, nil); msg != "v is needed: hevc, h264, vp9 or av1" {
+		t.Errorf("no v: %q", msg)
+	}
+	for _, c := range []struct {
+		query string
+		src   int // the source's bit depth
+		want  int
+	}{
+		{"v=hevc", 10, 10}, {"v=vp9", 10, 10}, {"v=av1", 10, 10},
+		{"v=h264", 10, 8}, // H.264 is 8-bit only here
+		{"v=hevc", 8, 8}, {"v=vp9", 8, 8}, {"v=av1", 8, 8},
+		{"v=vp9&depth=8", 10, 8}, {"v=av1&depth=8", 12, 8}, {"v=vp9&depth=10", 8, 10},
+	} {
+		got, msg := transcodeTarget(q(c.query), play.Source{Depth: c.src}, nil)
+		if msg != "" || got.Depth != c.want {
+			t.Errorf("%s from %d bits: depth %d (%q), want %d", c.query, c.src, got.Depth, msg, c.want)
+		}
+	}
+}
+
+// TestATranscodeToVP9AndAV1: a request for VP9 or AV1, which this machine's
+// check found it encodes in software, streams a Matroska file in that codec
+// with the audio copied, and says which encoder made it.
+func TestATranscodeToVP9AndAV1(t *testing.T) {
+	b, _ := newTranscodes(t, 2)
+	ffmpeg, ffprobe := tm.Tools(t)
+	res := play.Check{FFmpeg: ffmpeg, HWAccel: play.HWNone}.Run(context.Background())
+	b.encoders.(*fakeEncoders).res = res
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	long := b.fileOf(t, "Long Water")
+	for _, c := range []struct{ v, encoder string }{{"vp9", "libvpx-vp9"}, {"av1", "libsvtav1"}} {
+		if h, s := res.Can(c.v, 8); h || !s {
+			t.Logf("this ffmpeg does not encode %s in software: %+v", c.v, res.Rows)
+			continue
+		}
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=" + c.v + "&start_ms=50000&max_h=180&t=" + b.mediaToken(t, b.token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || resp.Header.Get("X-Runnel-Encoder") != c.encoder {
+			t.Fatalf("%s: %d, encoder %q, %v", c.v, resp.StatusCode, resp.Header.Get("X-Runnel-Encoder"), err)
+		}
+		out := filepath.Join(t.TempDir(), c.v+".mkv")
+		if err := os.WriteFile(out, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pr, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "stream=codec_name,codec_type,height", "-of", "csv=p=0", out).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The video is made again, at the height asked for, and both
+		// audio streams are copied.
+		if got := strings.Join(strings.Fields(string(pr)), " "); got != c.v+",video,180 aac,audio aac,audio" {
+			t.Errorf("%s: streams %q", c.v, got)
+		}
 	}
 }
 

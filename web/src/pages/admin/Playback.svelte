@@ -14,7 +14,7 @@
   import Status from '../../components/Status.svelte'
   import { api, ApiError, type Encoders, type PlayRow, type Stats } from '../../lib/api.ts'
   import { n } from '../../lib/admin.ts'
-  import { encoderHow, howPlayed, limits, medians, ms, who } from '../../lib/serveradmin.ts'
+  import { codecName, encoderHow, howPlayed, limits, medians, ms, who } from '../../lib/serveradmin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { refresh } from '../../lib/icons.ts'
   import { clock, day } from '../../lib/words.ts'
@@ -133,7 +133,7 @@
     {/if}
     <DataTable label="What the server can encode" columns={encoderColumns} rows={encoders.encoders}>
       {#snippet cell(r: Enc, k: string)}
-        {#if k === 'target'}{r.v === 'hevc' ? 'HEVC' : 'H.264'}
+        {#if k === 'target'}{codecName(r.v)}
         {:else if k === 'depth'}{r.depth}-bit
         {:else if k === 'how'}{encoderHow(r)}
         {:else if r.works}<Status kind="ok">Works</Status>

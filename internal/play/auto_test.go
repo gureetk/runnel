@@ -699,7 +699,7 @@ func TestARungIsBlamedUnlessAnotherHeldWhatFailed(t *testing.T) {
 	tries := func() int { return strings.Count(logs.String(), "failed before its first output") }
 	excused := func() int { return strings.Count(logs.String(), "the rung is not blamed") }
 	first, err := tr.Start(context.Background(), src, h264)
-	if err != nil || first.Rung != SoftwareH264 {
+	if err != nil || first.Rung != Software {
 		t.Fatal(err)
 	}
 	defer first.Stop()
@@ -712,7 +712,7 @@ func TestARungIsBlamedUnlessAnotherHeldWhatFailed(t *testing.T) {
 	before := tries()
 	for i := 0; i < 5; i++ {
 		c, err := tr.Start(context.Background(), src, h264)
-		if err != nil || c.Rung != SoftwareH264 {
+		if err != nil || c.Rung != Software {
 			t.Fatalf("start %d beside a software stream: %v", i+1, err)
 		}
 		c.Stop()
@@ -727,7 +727,7 @@ func TestARungIsBlamedUnlessAnotherHeldWhatFailed(t *testing.T) {
 	onGPU := tr.stand(time.Now())
 	onGPU.Rung = HardwareEncode
 	c, err := tr.Start(context.Background(), src, h264)
-	if err != nil || c.Rung != SoftwareH264 {
+	if err != nil || c.Rung != Software {
 		t.Fatalf("beside a stream on the GPU: %v", err)
 	}
 	c.Stop()
@@ -756,7 +756,7 @@ func TestARungIsBlamedUnlessAnotherHeldWhatFailed(t *testing.T) {
 	remote.Path = srv.URL + "/film.mkv"
 	tr.firstOutput = time.Second
 	c, err = tr.Start(context.Background(), remote, h264)
-	if err != nil || c.Rung != SoftwareH264 {
+	if err != nil || c.Rung != Software {
 		t.Fatalf("a rung that hangs beside another: %v", err)
 	}
 	c.Stop()

@@ -341,11 +341,11 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 33,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots"],
+    "revision": 34,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
-  "transcode": {"hw": "vaapi", "video": ["hevc", "h264"], "depth10": ["hevc"], "slots": 16, "slots_auto": true}
+  "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
 }
 ```
 
@@ -357,7 +357,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
 - **A client's copy belongs to one `instance_id` and one person, and is of one `epoch`: the one that the last page of `/changes` it applied carried.** What it keeps by id (the copy of section 5, the details it fetched, and anything it has still to send that names an id) it keeps with the three. It drops all of it when the `instance_id` here is another, when another person signs in, and when a page of `/changes` says `reset` (section 5). Images stay: their key is made from where an image came from, never from an id (section 6).
 - **Another `epoch` here than the copy's is not a reason to drop the copy.** It says that the server has started since the copy last synced, and no more. Whether the copy carries on is the answer of `GET /changes` to the copy's own `epoch` and `since`. So a client that reads another `epoch` here syncs before it draws on what it keeps by id for anything it sends: it sends nothing that names an id of its copy until a page has carried the copy on, and drops what it had still to send if the page says `reset`. With the same `epoch` here, the server has not started since, and every id of the copy names what it named, but for a machine set back with its memory, which the epoch does not catch (section 5). When an app reads this call for that, and what is still open in it, is in `10-clients.md`, section 3 (#204).
 - `setup_done` is false while no person exists. The web interface then opens the first run (3.4).
-- `transcode` is what the server found it can encode when it last checked (see `05-playback.md`, section 8). A client asks only for what is listed. A server that can encode nothing answers `{"hw": "none", "video": [], "depth10": [], "slots": 0, "slots_auto": false}`. `slots` is the most transcodes that run at once. With `slots_auto` true no number is set, and the machine decides how many run, up to the 16 that `slots` says (D76; `05-playback.md`, section 4.4). With it false, `slots` is the number an admin set.
+- `transcode` is what the server found it can encode when it last checked (see `05-playback.md`, section 8). A client asks only for what is listed. `video` lists the codecs that encode here in any way, in the order `hevc`, `h264`, `vp9`, `av1`, which says nothing of which to prefer: a client picks by what its device decodes (`10-clients.md`, section 3, rule 16). `depth10` lists those that encode at 10 bits, among them. A client takes a codec it does not know as `other` (D61), so a client written before `vp9_av1` reads a server's list that holds them without failing. A server that can encode nothing answers `{"hw": "none", "video": [], "depth10": [], "slots": 0, "slots_auto": false}`. `slots` is the most transcodes that run at once. With `slots_auto` true no number is set, and the machine decides how many run, up to the 16 that `slots` says (D76; `05-playback.md`, section 4.4). With it false, `slots` is the number an admin set.
 - `api.features` lists only what this server has built, so a client can tell an older server from a newer one. Each addition to the API has one name, added in the change that builds it. The names so far:
   - `changes`: the change feed (5).
   - `collections`: collections as items (2.3).
@@ -392,6 +392,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `if_seq`: `seq` in the answer of a mark with `?return=previous`, and `if_seq` in `PUT /items/state`, which leaves the items whose state was written after it and answers `skipped` (7.7).
   - `idempotency`: the `Idempotency-Key` header of the calls that mark items played or unplayed, and `Idempotent-Replayed` in the answer to a retry (7.7).
   - `auto_slots`: with no number set, as many transcodes at once as the machine keeps up with: `slots_auto` here and in `GET /admin/stats`, `reason` in a transcode's `503 busy`, `full` in `in_use`, and `speed` and `behind` of a session's transcode (7.3, 8.7; D76).
+  - `vp9_av1`: `v=vp9` and `v=av1` in a transcode and in its `prepare`, `vp9` and `av1` in `transcode.video` and `transcode.depth10`, and twelve rows in `GET /admin/encoders` (7.3, 8.7; D77).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -705,7 +706,9 @@ What the copy does not hold: files with their streams and chapters, credits, and
 The client decides, from the `files[]` entry and what it knows about its device. From a card, `play` gives the same facts of the file Play starts with (2.1), so a client can decide, and warm it up (7.5), before the detail has arrived:
 
 1. If the device can decode the video codec, profile and bit depth, play the original file (7.2). Whether a format the device decodes only in software counts is the client's setting: on by default, off by default on a TV (D37).
-2. If it cannot, ask for a transcode to something it can decode (7.3), and take audio and subtitles from the sidecar when it is ready (7.4).
+2. If it cannot, ask for a transcode to something it can decode (7.3), and take audio and subtitles from the sidecar when it is ready (7.4). Which codec to ask for is `10-clients.md`, section 3, rule 16: one the server lists in `transcode.video`, by the client's own order.
+
+A client may have a setting that always converts to one codec. With it on, step 1 is skipped, except for a file already in that codec at a depth the device decodes, and step 2 asks for that codec (rule 16). The server does not see the setting: the request is a transcode like any other (D77).
 
 Audio never needs a transcode for an mpv-based client: mpv decodes every codec the library uses.
 
@@ -728,8 +731,8 @@ A Matroska stream produced as it is requested. The video is re-encoded. Everythi
 
 | Parameter | Values | Default | Meaning |
 |---|---|---|---|
-| `v` | `hevc`, `h264` | required | Target video codec. Must be listed in `GET /server`. |
-| `depth` | `8`, `10` | 10 for a 10-bit source with `v=hevc`, else 8 | Bit depth of the output. |
+| `v` | `hevc`, `h264`, `vp9`, `av1` | required | Target video codec. Must be listed in `GET /server`. |
+| `depth` | `8`, `10` | 10 for a 10-bit source with `v=hevc`, `v=vp9` or `v=av1`, else 8 | Bit depth of the output. H.264 is 8-bit only: `depth=10` with it is `409 unsupported`. A client that is not sure its device decodes the codec at 10 bits asks for `8`. |
 | `max_h` | pixels, 2 to 8640 | source height | Scale down if the source is taller, as it is shown: a picture turned a quarter, as a phone's portrait video is, is as tall as it is coded wide. An odd height is taken one lower: the encoders need an even one. |
 | `start_ms` | milliseconds | 0 | Where to start, counted from the file's start, as `files[].duration_ms` is. |
 | `seek` | `key`, `exact` | `key` | `key` starts at the keyframe at or before `start_ms`, which is fast. `exact` decodes forward to `start_ms`, which costs time in proportion to the distance from the keyframe. |
@@ -751,8 +754,10 @@ Behaviour:
 - **Who gives way** (D63). A request that finds every slot taken frees one in this order: the device's own stream (above), then a transcode's warm-up (7.5), then the stream that has stalled longest. With no number set the same order holds, and the request takes what it freed without the machine being judged again (D76). The device's own stream gives way whatever made the machine full. A warm-up and a stalled stream give way only when they hold what is lacking, a place (`slots`), memory (`memory`) or the share of the processors that a paused stream or a warm-up keeps (`cpu`), and never for `behind` or `starting`. A stream is stalled when its client has taken no byte for 60 seconds, as a paused player's has once its buffers are full: a write to it has waited that long. That stream ends with its connection reset, as every early end does (below), and its session says `evicted`, so that its player asks again from its position when it is wanted. A stream whose client reads is never ended for another's sake, and with nobody waiting a stalled stream keeps its slot: a viewer who pauses for an hour plays on at once. A `prepare` never ends a stream (7.5).
 - **A client that is gone.** A client that leaves what it was sent unacknowledged for 30 seconds, as a TV that lost its power does, is taken for gone: the server gives its connection up (`TCP_USER_TIMEOUT`), the stream ends as `client`, and its slot is free. A paused client whose system still answers keeps its connection, however long the pause (`05-playback.md`, section 5). On a system without the option, a client that is gone is found by the system's own retries, which take many minutes [not measured].
 - The stream ends cleanly only at the file's end (below). On disconnect the server kills ffmpeg at once.
-- Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`) and `X-Runnel-Warmed` (`true` when a warm-up was claimed, `false` otherwise).
+- Response headers: `X-Runnel-Encoder` (such as `hevc_vaapi`, `libvpx-vp9` or `libsvtav1`) and `X-Runnel-Warmed` (`true` when a warm-up was claimed, `false` otherwise).
 - The answer starts once ffmpeg's output holds the first of the media (a Matroska Cluster), or comes to 64 KiB, as a header with many fonts does, or once ffmpeg has ended well. Until then nothing is sent, so an error is still an ordinary answer. ffmpeg that writes the start of a header and then exits is a failed start, not a short stream: it does that for a stream that Matroska cannot hold, writing 282 bytes with ffmpeg 6.1.1 and 280 with 8.0.1 in a development sandbox, for an MP4's `mov_text` copied as it was. The server converts that codec and leaves out the ones Matroska cannot hold (`05-playback.md`, section 4.1), so this comes of a file replaced since its probe.
+
+VP9 and AV1 (D77) are made like the others: the same ladder, the same Matroska stream, the same limits. The stream holds VP9 profile 0 or 2, or AV1 Main, by `depth`. What a player does with them is untested (`05-playback.md`, section 4.2). A software encode of either takes more of the processors than H.264 does, and a machine that cannot keep up with real time shows it as `behind` (7.3, below).
 
 Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. `503` with code `busy` when no transcode can be let in and nothing gives way (above), with why (`reason`) and who holds each slot (below), and `Retry-After`: 5 seconds, or for `starting` the seconds until another may start. `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error. A file replaced since its probe, an MP4 with `mov_text` subtitles where the probe found SubRip, is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
 
@@ -940,7 +945,7 @@ Stage 7 builds the two stream calls below, `video.mp4` and `audio.mp4`. Until th
 
 **The page decides**, as every client does (7.1), from `files[]` and from what the browser says it can decode (`MediaSource.isTypeSupported`, or `ManagedMediaSource` on an iPhone):
 
-1. Video. If the browser can decode `video.mp4_codecs`, ask for the video as it is: `v=copy`. If not, ask for a codec that `GET /server` lists and the browser decodes, normally `h264`.
+1. Video. If the browser can decode `video.mp4_codecs`, ask for the video as it is: `v=copy`. If not, ask for a codec that `GET /server` lists and the browser decodes: `h264` where the browser has nothing better to say, or `vp9` or `av1` where it decodes that one well (D77). Not built until stage 7.
 2. Audio, one track at a time. If the browser can decode that stream's `mp4_codecs`, ask for it as it is. If not, ask for `a=aac`.
 
 **Two requests**, one stream each, appended to two source buffers:
@@ -950,7 +955,7 @@ Stage 7 builds the two stream calls below, `video.mp4` and `audio.mp4`. Until th
 
 | Parameter | On | Values | Default | Meaning |
 |---|---|---|---|---|
-| `v` | video | `copy`, `h264`, `hevc` | required | Copy the video, or re-encode it. A re-encode takes a transcode slot, and `depth`, `max_h`, `seek` and `ticket` work as in 7.3. |
+| `v` | video | `copy`, `h264`, `hevc`, `vp9`, `av1` | required | Copy the video, or re-encode it. A re-encode takes a transcode slot, and `depth`, `max_h`, `seek` and `ticket` work as in 7.3. |
 | `track` | audio | a stream index | required | Which audio stream. |
 | `a` | audio | `copy`, `aac` | `copy` | Copy the audio, or re-encode it to AAC. |
 | `start_ms` | both | milliseconds | 0 | Where to start. |
@@ -1255,16 +1260,24 @@ The import itself is in `06-library-and-metadata.md`, section 7.
   {"v": "hevc", "depth": 10, "how": "hardware", "encoder": "hevc_vaapi", "works": true, "error": null},
   {"v": "hevc", "depth": 8, "how": "hardware", "encoder": "hevc_vaapi", "works": true, "error": null},
   {"v": "h264", "depth": 8, "how": "hardware", "encoder": "h264_vaapi", "works": true, "error": null},
-  {"v": "h264", "depth": 8, "how": "software", "encoder": "libx264", "works": true, "error": null}
+  {"v": "h264", "depth": 8, "how": "software", "encoder": "libx264", "works": true, "error": null},
+  {"v": "vp9", "depth": 10, "how": "hardware", "encoder": "vp9_vaapi", "works": false, "error": "No usable encoding profile found."},
+  {"v": "vp9", "depth": 8, "how": "hardware", "encoder": "vp9_vaapi", "works": false, "error": "No usable encoding profile found."},
+  {"v": "vp9", "depth": 10, "how": "software", "encoder": "libvpx-vp9", "works": true, "error": null},
+  {"v": "vp9", "depth": 8, "how": "software", "encoder": "libvpx-vp9", "works": true, "error": null},
+  {"v": "av1", "depth": 10, "how": "hardware", "encoder": "av1_vaapi", "works": false, "error": "this ffmpeg has no av1_vaapi"},
+  {"v": "av1", "depth": 8, "how": "hardware", "encoder": "av1_vaapi", "works": false, "error": "this ffmpeg has no av1_vaapi"},
+  {"v": "av1", "depth": 10, "how": "software", "encoder": "libsvtav1", "works": true, "error": null},
+  {"v": "av1", "depth": 8, "how": "software", "encoder": "libsvtav1", "works": true, "error": null}
 ], "tripped": [
   {"source": {"codec": "av1", "profile": "Main", "depth": 10}, "v": "hevc", "depth": 10, "decode": "hardware", "encoder": "hevc_vaapi",
    "failed_at": 1795200000000, "until": 1795200600000, "error": "ffmpeg wrote no media in 10s, and was killed"}
 ]}
 ```
 
-A target that has no row, such as AV1, is one this version of the server does not produce.
+A target that has no row, such as VP8, is one this server does not produce.
 
-- The four rows are always there, in this order. `error` is null for a row that works, and otherwise says why it does not: ffmpeg's first line of error, `this ffmpeg has no hevc_vaapi`, `no render device at /dev/dri/renderD128`, `RUNNEL_HWACCEL is none`, or `ffmpeg is not on PATH` (`05-playback.md`, section 8).
+- The twelve rows are always there, in this order (D77): HEVC at 10 and at 8 bits and H.264 on the GPU, H.264 in software, then VP9 and AV1, each on the GPU and in software, each at 10 and at 8 bits. A client written for four rows takes the rest as it takes any value it does not know. `error` is null for a row that works, and otherwise says why it does not: ffmpeg's first line of error, `this ffmpeg has no hevc_vaapi`, `no render device at /dev/dri/renderD128`, `RUNNEL_HWACCEL is none`, `the test encode took longer than 3s` (for a row that was not tried, because an encode of its encoder, or of the GPU, took that long), or `ffmpeg is not on PATH` (`05-playback.md`, section 8).
 - `hw` is `vaapi` when a hardware row works, and `none` otherwise.
 - The first check runs before the server listens, so `checked_at` is always set.
 - `tripped` lists the rungs of the ladder that transcodes skip now, the oldest first, and is empty when none are (`05-playback.md`, section 4.3): for which kind of source (its video's codec and profile as ffprobe names them, and its bit depth) and which target (`v`, `depth`), the rung by how it decodes (`hardware` for the first rung, `software` for the second) and its encoder, when it failed, when it is tried again (10 minutes later), and what ffmpeg said or why it was killed. The last rung of a ladder is never listed: it is never remembered.

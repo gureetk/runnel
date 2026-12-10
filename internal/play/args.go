@@ -8,6 +8,7 @@ package play
 import (
 	"cmp"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -96,11 +97,20 @@ const (
 	NoAudio  = -2
 )
 
+// Codecs are the video codecs a transcode can be asked for, in the order
+// GET /server lists the ones that work (docs/04-api.md, section 3.1). The
+// order is not a preference: a client picks by what it decodes.
+var Codecs = []string{"hevc", "h264", "vp9", "av1"}
+
+// TenBit reports whether a codec can be asked for at 10 bits. H.264 is
+// 8-bit only: nothing here encodes it at 10.
+func TenBit(v string) bool { return v == "hevc" || v == "vp9" || v == "av1" }
+
 // Target is a transcode request, its parameters already checked and given
 // their defaults (docs/04-api.md, section 7.3). Two requests with equal
 // targets make the same stream, which is what a warm-up's ticket matches.
 type Target struct {
-	V     string // "hevc" or "h264"
+	V     string // one of Codecs
 	Depth int    // 8 or 10
 	MaxH  int    // scale down to this height when the source is taller; 0 keeps it
 	// StartMS is where to start. Exact decodes forward to it; otherwise
@@ -120,8 +130,9 @@ const (
 	HardwareBoth Rung = iota + 1
 	// HardwareEncode decodes in software and encodes on the GPU.
 	HardwareEncode
-	// SoftwareH264 decodes in software and encodes H.264 with libx264.
-	SoftwareH264
+	// Software decodes and encodes in software: libx264, libvpx-vp9 or
+	// libsvtav1, by the target (SoftwareEncoder).
+	Software
 )
 
 // OnGPU reports whether the rung encodes on the GPU.
@@ -133,7 +144,7 @@ func (r Rung) String() string {
 		return "hardware decode and encode"
 	case HardwareEncode:
 		return "software decode, hardware encode"
-	case SoftwareH264:
+	case Software:
 		return "software"
 	}
 	return "rung " + strconv.Itoa(int(r))
@@ -146,30 +157,56 @@ type Hardware struct {
 }
 
 // Ladder is the rungs to try for a target, in order: the hardware ones
-// when the GPU can encode the target, then software H.264 when that is
-// what was asked for and libx264 works. A client that asks for HEVC gets
-// no H.264 in its place: it asks again for what it can take.
+// when the GPU can encode the target, then software when the target has a
+// software encoder and it works. A client that asks for HEVC gets no
+// H.264 in its place, and one that asks for VP9 gets no AV1: it asks again
+// for what it can take.
 func Ladder(t Target, hardware, software bool) []Rung {
 	var rungs []Rung
 	if hardware {
 		rungs = append(rungs, HardwareBoth, HardwareEncode)
 	}
-	if software && t.V == "h264" && t.Depth == 8 {
-		rungs = append(rungs, SoftwareH264)
+	if software && SoftwareEncoder(t) != "" {
+		rungs = append(rungs, Software)
 	}
 	return rungs
 }
 
-// Encoder names the encoder a rung uses for a target.
-func Encoder(t Target, r Rung) string {
+// SoftwareEncoder is the encoder of a target's software rung, or "" for a
+// target that has none: HEVC, which ran below real time in software
+// (docs/05-playback.md, section 4.2), and H.264 at 10 bits, which is not
+// offered at all.
+func SoftwareEncoder(t Target) string {
 	switch {
-	case r == SoftwareH264:
+	case t.V == "h264" && t.Depth == 8:
 		return "libx264"
-	case t.V == "hevc":
-		return "hevc_vaapi"
-	default:
-		return "h264_vaapi"
+	case t.V == "vp9":
+		return "libvpx-vp9"
+	case t.V == "av1":
+		return "libsvtav1"
 	}
+	return ""
+}
+
+// Encoder names the encoder a rung uses for a target: its software
+// encoder, or the GPU's VAAPI encoder of the codec.
+func Encoder(t Target, r Rung) string {
+	if r == Software {
+		return SoftwareEncoder(t)
+	}
+	return t.V + "_vaapi"
+}
+
+// Environ is the environment of an ffmpeg that runs encoder: nil, which is
+// the server's own, or that with what the encoder needs. SVT-AV1 prints its
+// settings on standard error as it starts, whatever ffmpeg's log level is,
+// and the server reads that stream for what went wrong (docs/05-playback.md,
+// section 4.2).
+func Environ(encoder string) []string {
+	if encoder == "libsvtav1" {
+		return append(os.Environ(), "SVT_LOG=1")
+	}
+	return nil
 }
 
 // Args is ffmpeg's arguments for one rung, without the program's name, in
@@ -279,7 +316,7 @@ func video(src Source, t Target, r Rung) []string {
 	if t.MaxH > 0 && src.shownHeight() > t.MaxH {
 		scale = t.MaxH
 	}
-	if r == SoftwareH264 {
+	if r == Software {
 		var a []string
 		f := filters(src, false)
 		if scale > 0 {
@@ -288,12 +325,9 @@ func video(src Source, t Target, r Rung) []string {
 		if len(f) > 0 {
 			a = append(a, "-vf", strings.Join(f, ","))
 		}
-		return append(a, "-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p")
+		return append(a, softwareArgs(t)...)
 	}
-	format := "nv12"
-	if t.V == "hevc" && t.Depth == 10 {
-		format = "p010"
-	}
+	format := hardwareFormat(t)
 	f := filters(src, r == HardwareBoth)
 	switch {
 	case r == HardwareBoth && scale > 0:
@@ -305,16 +339,60 @@ func video(src Source, t Target, r Rung) []string {
 	default:
 		f = append(f, "format="+format, "hwupload")
 	}
-	a := []string{"-vf", strings.Join(f, ",")}
+	return append([]string{"-vf", strings.Join(f, ",")}, hardwareArgs(t)...)
+}
+
+// hardwareFormat is the pixel format the GPU's encoder takes for a target:
+// 10 bits where the target is, 8 otherwise.
+func hardwareFormat(t Target) string {
+	if t.Depth == 10 && TenBit(t.V) {
+		return "p010"
+	}
+	return "nv12"
+}
+
+// hardwareArgs are the GPU's encoder and its settings for a target
+// (docs/05-playback.md, section 4.2), and what the check of the encoders
+// runs, so that the two cannot differ. The profile of VP9 and AV1 is not
+// named: it follows from the pixel format (Profile 0 or 2 for VP9, Main for
+// both depths of AV1), where HEVC names its own.
+func hardwareArgs(t Target) []string {
+	var a []string
 	switch {
 	case t.V == "hevc" && t.Depth == 10:
-		a = append(a, "-c:v", "hevc_vaapi", "-profile:v", "main10", "-rc_mode", "CQP", "-qp", "24")
+		a = []string{"-c:v", "hevc_vaapi", "-profile:v", "main10", "-rc_mode", "CQP", "-qp", "24"}
 	case t.V == "hevc":
-		a = append(a, "-c:v", "hevc_vaapi", "-profile:v", "main", "-rc_mode", "CQP", "-qp", "24")
+		a = []string{"-c:v", "hevc_vaapi", "-profile:v", "main", "-rc_mode", "CQP", "-qp", "24"}
+	case t.V == "vp9" || t.V == "av1":
+		// These two take their quality as a quantizer index from 0 to 255
+		// (-global_quality), not as -qp.
+		a = []string{"-c:v", t.V + "_vaapi", "-rc_mode", "CQP", "-global_quality", hardwareQIndex}
 	default:
-		a = append(a, "-c:v", "h264_vaapi", "-profile:v", "high", "-rc_mode", "CQP", "-qp", "23")
+		a = []string{"-c:v", "h264_vaapi", "-profile:v", "high", "-rc_mode", "CQP", "-qp", "23"}
 	}
 	return append(a, "-bf", "0")
+}
+
+// hardwareQIndex is the quantizer index of VP9 and AV1 on the GPU: the
+// middle of the 0 to 255 range. A proposal, untested on a GPU (P1).
+const hardwareQIndex = "128"
+
+// softwareArgs are the software encoder and its settings for a target, as
+// docs/05-playback.md, section 4.2 gives them, for a target that has one
+// (SoftwareEncoder). The check of the encoders runs them too.
+func softwareArgs(t Target) []string {
+	pix := "yuv420p"
+	if t.Depth == 10 {
+		pix = "yuv420p10le"
+	}
+	switch t.V {
+	case "vp9":
+		return []string{"-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1", "-tile-columns", "2",
+			"-lag-in-frames", "0", "-crf", "32", "-b:v", "0", "-pix_fmt", pix}
+	case "av1":
+		return []string{"-c:v", "libsvtav1", "-preset", "12", "-crf", "35", "-svtav1-params", "pred-struct=1", "-pix_fmt", pix}
+	}
+	return []string{"-c:v", "libx264", "-preset", "ultrafast", "-crf", "23", "-pix_fmt", "yuv420p"}
 }
 
 // seconds writes milliseconds as ffmpeg's -ss reads them.

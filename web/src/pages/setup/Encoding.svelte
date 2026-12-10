@@ -10,6 +10,7 @@
   import { api, ApiError, type Encoders } from '../../lib/api.ts'
   import { refresh } from '../../lib/icons.ts'
   import { here } from '../../lib/location.svelte.ts'
+  import { encoderHow, target } from '../../lib/serveradmin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { setup } from '../../lib/setup.svelte.ts'
   import { clock, day } from '../../lib/words.ts'
@@ -31,8 +32,6 @@
     { key: 'result', label: 'Result' },
   ] as const
 
-  const target = (r: Row) => (r.v === 'hevc' ? `HEVC, ${r.depth}-bit` : 'H.264')
-  const how = (r: Row) => (r.how === 'software' ? 'Software' : /_vaapi$/.test(r.encoder) ? 'Hardware (VAAPI)' : 'Hardware')
 
   async function again() {
     busy = true
@@ -67,7 +66,7 @@
   <DataTable label="What this server can encode" {columns} rows={result.encoders}>
     {#snippet cell(r: Row, k: string)}
       {#if k === 'target'}{target(r)}
-      {:else if k === 'how'}{how(r)}
+      {:else if k === 'how'}{encoderHow(r)}
       {:else if r.works}<Status kind="ok">Works</Status>
       {:else}
         <Status>Not available</Status>

@@ -103,6 +103,22 @@ These come from how the server is built. A design that fights them cannot be mad
    - reads its own token's `scope` at sign-in. A paired device holds a `playback` token: it offers nothing of administration, and takes `403` with the code `playback_only` as "sign in with a password to do this", not as an error of the server. In its list of the person's devices it offers to sign out itself and the other `playback` devices, and not a `full` one;
    - when it approves another device's code, asks for a `full` token only where the person turned that on, and offers the choice only from a `full` token of its own.
 15. **A mark keeps what Undo needs, and a retry carries a key** (D75). A mark that asks for `?return=previous` is answered with the states it replaced and a `seq`. The app keeps both while its Undo is on screen, and sends them back as `states` and `if_seq` of `PUT /items/state`, which leaves an item that another device wrote to since and says which; the app tells the person that some were left. A mark that the app may send again, because its answer was lost, carries an `Idempotency-Key`, a new one for each mark and the same for each retry of it, so that the retry gets the first answer, with its `previous` (`04-api.md`, section 7.7). An episode's card names its season (`season_id`), so a local copy finds a season's episodes and an episode's season from its cards (`04-api.md`, section 2.1).
+16. **Which codec to ask for** (D77). The server makes up to four codecs, and a client says nothing to it of what its device decodes: it asks for one by `v` (`04-api.md`, section 7.3), from `transcode.video` of `GET /server`, and from that list alone. A transcode is the second choice: a client plays the file as it is whenever its device can decode it (`05-playback.md`, section 2, rule 1; `04-api.md`, section 7.1), and asks for a transcode only when it cannot, so the choice below is for a file it cannot play as it is, and a server that makes more codecs does not make a client ask for a transcode sooner. The one exception is the setting below. So every client that asks for a transcode:
+   - keeps its own order of the codecs it decodes on this device, best first, and asks for the first that the server lists. The server's list is in no order of preference. The order is the client's to make, and it has to come from what the device decodes in hardware, which differs by device, and for what it decodes only in software from the decoding test of `00-start-here.md`, section 6. How an app finds out what a device decodes in hardware is for its stage to settle: untested;
+   - asks for `depth=8` when its device decodes the codec only at 8 bits, and leaves `depth` out otherwise, so that a 10-bit source stays 10-bit where the server can (H.264 is 8-bit only). A codec in `transcode.depth10` is one the server encodes at 10 bits;
+   - asks for H.264 at 8 bits where it knows nothing better, as the web player does (`04-api.md`, section 7.9), and where the server lists it;
+   - does not ask for a codec that is not listed, and on `409 unsupported` reads `supported` and asks again once for another it decodes, as it does for any codec;
+   - takes a codec it does not know in the list as `other` and leaves it out of its choice (rule 9).
+
+   **A codec that is always asked for.** A client may have a setting that always converts to one codec, which the person turns on and which is off until then. With it on, the client:
+   - asks for that codec for every file, whether its device could play the file as it is or not, and does not use its own order of codecs. It still asks for `depth=8` where its device decodes the codec only at 8 bits;
+   - plays the file as it is when its video is already in that codec at a depth the device decodes: converting a file to its own codec would only lose quality and use the server's processors;
+   - does not ask for the codec when the server does not list it, whether it has no encoder for it or the check found none working, and on `409 unsupported` takes it as not listed. It then plays as it would with the setting off, and tells the person once that this server cannot convert to it;
+   - on `503 busy` for such a request does as rule 11 says, which offers to play the file as it is where the device can decode it.
+
+   The server does not see the setting: it gets a transcode request like any other, and does not choose between codecs (`05-playback.md`, section 2, rule 2). Untested: no client has the setting yet.
+
+   What a server's software encoders can keep up with is not told: VP9 and AV1 in software take more of the processors than H.264 does, and a stream that cannot keep up with real time is `behind` (`04-api.md`, section 7.3). A client may ask for a smaller picture (`max_h`) where its screen is small. The web player makes the same choice for `video.mp4`, from what `MediaSource.isTypeSupported` says (`04-api.md`, section 7.9).
 
 ## 4. What the server gives a client
 
@@ -154,7 +170,7 @@ All of it is in `04-api.md`. In a designer's terms:
 5. **Film.** The main action, overview, facts about the file, other versions.
 6. **Series.** The main action, seasons, episodes with their progress, mark as played.
 7. **Player.** Transport and seek with chapter marks. Audio and subtitle pickers. A prompt for the next episode near the end. The switching state. The stats overlay. What an error looks like.
-8. **Settings.** This device and who is signed in. Preferred languages and subtitle behaviour. What this device may play as it is. About, with the notice TMDB requires and the licence.
+8. **Settings.** This device and who is signed in. Preferred languages and subtitle behaviour. What this device may play as it is, and, where an app has it, a codec to always convert to (section 3, rule 16). About, with the notice TMDB requires and the licence.
 9. **The states of section 3, item 6**, and an empty library.
 
 **Web interface, administration**
