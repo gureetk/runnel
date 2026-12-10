@@ -706,7 +706,9 @@ What the copy does not hold: files with their streams and chapters, credits, and
 The client decides, from the `files[]` entry and what it knows about its device. From a card, `play` gives the same facts of the file Play starts with (2.1), so a client can decide, and warm it up (7.5), before the detail has arrived:
 
 1. If the device can decode the video codec, profile and bit depth, play the original file (7.2). Whether a format the device decodes only in software counts is the client's setting: on by default, off by default on a TV (D37).
-2. If it cannot, ask for a transcode to something it can decode (7.3), and take audio and subtitles from the sidecar when it is ready (7.4).
+2. If it cannot, ask for a transcode to something it can decode (7.3), and take audio and subtitles from the sidecar when it is ready (7.4). Which codec to ask for is `10-clients.md`, section 3, rule 16: one the server lists in `transcode.video`, by the client's own order.
+
+A client may have a setting that always converts to one codec. With it on, step 1 is skipped, except for a file already in that codec at a depth the device decodes, and step 2 asks for that codec (rule 16). The server does not see the setting: the request is a transcode like any other (D77).
 
 Audio never needs a transcode for an mpv-based client: mpv decodes every codec the library uses.
 

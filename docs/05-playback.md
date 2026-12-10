@@ -19,7 +19,7 @@ For comparison, the same slow encoder cut into 3-second HLS segments took 2.3 s 
 
 Each rule comes from a measurement.
 
-1. Play the original file whenever the device can decode it.
+1. Play the original file whenever the device can decode it. The one exception is a client's own setting that always converts to a codec (`10-clients.md`, section 3, rule 16; D77).
 2. The client decides. The item detail carries every fact it needs, so there is no negotiation call before playback.
 3. Resume with a keyframe seek, on the server and in the player. An exact seek decodes and discards everything from the previous keyframe: 916 ms against 123 ms in the test.
 4. Pipe the transcode. Do not cut it into segments: a segment is only usable when complete, so its length divided by the encode speed is dead time.
