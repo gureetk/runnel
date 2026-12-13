@@ -550,7 +550,7 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 		Removed: len(changes.Missing),
 	}
 	if len(w.failed) > 0 {
-		changes.Result.Error = fmt.Sprintf("%d folders could not be read, the first %s: %v; nothing in them was marked missing",
+		changes.Result.Error = fmt.Sprintf("%d folders or files could not be read, the first %s: %v; nothing at or under them was marked missing",
 			len(w.failed), w.failed[0].rel, w.failed[0].err)
 	}
 	if len(w.links) > 0 {
@@ -618,7 +618,7 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 	}
 	s.log.Info("scan done", attrs...)
 	if len(w.failed) > 0 {
-		s.log.Warn("scan: some folders could not be read", "root", root.Path, "err", changes.Result.Error)
+		s.log.Warn("scan: some folders or files could not be read", "root", root.Path, "err", changes.Result.Error)
 	}
 	if len(w.links) > 0 {
 		s.log.Warn("scan: links were not followed", "root", root.Path, "links", len(w.links), "first", w.links[0].rel, "reason", w.links[0].err)
@@ -741,21 +741,31 @@ func (w *walkResult) expected(rel string) bool {
 // unchanged. A new or changed file modified less than youngFor ago is
 // left alone, and its folder noted for a later scan.
 func (s *Scanner) walk(ctx context.Context, w *walkResult, rootPath, from string, known map[string]db.KnownFile, now time.Time) error {
-	start := rootPath
+	// WalkDir follows no link, not even the one it starts at: given a root
+	// that is a link to a folder, it sees a file that is no video, and
+	// finds nothing. The root is a library's folder all the same
+	// (docs/04-api.md, section 8.2), so it is walked as the folder it is a
+	// link to. Paths are still taken relative to the root as it is named,
+	// so what is known stays known.
+	walkRoot := rootPath
+	if resolved, err := filepath.EvalSymlinks(rootPath); err == nil {
+		walkRoot = resolved
+	}
+	start := walkRoot
 	if from != "" {
-		start = filepath.Join(rootPath, filepath.FromSlash(from))
+		start = filepath.Join(walkRoot, filepath.FromSlash(from))
 	}
 	err := filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		rel, relErr := filepath.Rel(rootPath, p)
+		rel, relErr := filepath.Rel(walkRoot, p)
 		if relErr != nil {
 			return relErr
 		}
 		rel = filepath.ToSlash(rel)
 		if err != nil {
-			if p == rootPath {
+			if p == walkRoot {
 				return err
 			}
 			// A folder that cannot be read: what it holds is not marked
@@ -767,7 +777,7 @@ func (s *Scanner) walk(ctx context.Context, w *walkResult, rootPath, from string
 			return nil
 		}
 		if d.IsDir() {
-			if p != rootPath && ignoredDir(d.Name()) {
+			if p != walkRoot && ignoredDir(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil

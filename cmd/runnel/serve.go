@@ -89,6 +89,16 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if database.Backup != "" {
 		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
 	}
+	for _, l := range database.Loose {
+		log.Warn("a file of the database could be read by others, and could not be made private", "file", l)
+	}
+	// The files that hold secrets are private whatever the directory's mode.
+	// A directory that others can enter is the one an operator made by hand,
+	// or a bind mount: it is left as it is, and said.
+	if fi, err := os.Stat(cfg.DataDir); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		log.Warn("the data directory can be entered by others; its files with secrets are private, but it is best readable by its own user only",
+			"dir", cfg.DataDir, "mode", fmt.Sprintf("%04o", fi.Mode().Perm()))
+	}
 
 	// The change feed's epoch, before anything can take a sequence value:
 	// a new one at every start, which carries on from the epoch before

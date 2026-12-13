@@ -12,6 +12,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/gureetk/runnel/internal/contain"
@@ -50,6 +51,11 @@ type DB struct {
 	Backup string
 	path   string
 
+	// Loose is the files of the database that could not be made readable by
+	// the server's own user only, and what stopped it: empty when they are
+	// all private. The server logs it as a warning.
+	Loose []string
+
 	// epoch is set by StartEpoch, for the server: the change feed's epoch
 	// of this run, whose clean stop Close records. Read and written only
 	// while holding lock.
@@ -67,6 +73,11 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, fmt.Errorf("db: %q: a database path must not contain '?'", path)
 	}
 
+	loose, err := private(path)
+	if err != nil {
+		return nil, err
+	}
+
 	w, err := sql.Open("sqlite3", path+"?"+pragmas+"&_txlock=immediate")
 	if err != nil {
 		return nil, fmt.Errorf("db: open writer: %w", err)
@@ -76,7 +87,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	w.SetConnMaxLifetime(0)
 	w.SetConnMaxIdleTime(0)
 
-	d := &DB{w: w, lock: make(chan struct{}, 1), path: path}
+	d := &DB{w: w, lock: make(chan struct{}, 1), path: path, Loose: loose}
 
 	if err := checkFTS5(ctx, w); err != nil {
 		w.Close()
@@ -101,6 +112,38 @@ func Open(ctx context.Context, path string) (*DB, error) {
 		return nil, fmt.Errorf("db: open readers: %w", err)
 	}
 	return d, nil
+}
+
+// private makes the database's files readable by the server's own user
+// only, before SQLite opens them: the file is made with mode 0600, and one
+// that exists is tightened to it. SQLite gives its -wal and -shm files the
+// mode of the database file, so the one file makes all three private
+// wherever the data directory's own mode came from: a directory made by
+// hand, or a bind mount, is as its maker left it. The -wal and -shm that an
+// older server left, made 0644, are tightened too. A file that cannot be
+// tightened is named in the result, with the reason.
+func private(path string) (loose []string, err error) {
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
+	if err != nil {
+		return nil, fmt.Errorf("db: open %s: %w", path, err)
+	}
+	defer f.Close()
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		fi, err := os.Stat(p)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err == nil && fi.Mode().Perm()&^0o600 == 0 {
+			continue
+		}
+		if err == nil {
+			err = os.Chmod(p, 0o600)
+		}
+		if err != nil {
+			loose = append(loose, p+": "+err.Error())
+		}
+	}
+	return loose, nil
 }
 
 // Close waits for a write in progress to finish, then closes every

@@ -39,6 +39,12 @@ func newWatchEnv(t *testing.T, folders ...string) *watchEnv {
 			t.Fatal(err)
 		}
 	}
+	return newWatchEnvAt(t, dir)
+}
+
+// newWatchEnvAt watches the root at dir, which exists.
+func newWatchEnvAt(t *testing.T, dir string) *watchEnv {
+	t.Helper()
 	e := &watchEnv{t: t, root: model.Root{ID: 7, Path: dir, Available: true}}
 	e.w = &Watcher{log: slog.New(slog.NewTextHandler(io.Discard, nil)), gather: 50 * time.Millisecond, every: time.Hour,
 		mounts: "/proc/self/mountinfo", changed: map[int64]map[string]bool{}, polled: map[int64]polledRoot{}}
