@@ -146,12 +146,19 @@ func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, 
 	final := filepath.Join(dir, name+".db")
 	partial := final + ".partial"
 	os.Remove(partial)
+	// The copy holds what the database does, password hashes and the
+	// metadata key among it: readable by the server's own user only, from
+	// the moment it exists. VACUUM INTO writes into a file that is not there
+	// or is empty, so the file is made empty, with that mode, first.
+	empty, err := os.OpenFile(partial, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
+	}
+	empty.Close()
 	if _, err := d.w.ExecContext(ctx, `VACUUM INTO ?`, partial); err != nil {
 		os.Remove(partial)
 		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
-	// The copy holds what the database does, password hashes and the
-	// metadata key among it: readable by the server's own user only.
 	if err := os.Chmod(partial, 0o600); err != nil {
 		os.Remove(partial)
 		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
