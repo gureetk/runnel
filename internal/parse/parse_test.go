@@ -264,6 +264,10 @@ func TestLeadingNumbers(t *testing.T) {
 		{"the series' year is not a leading number", []string{
 			"Paper Comets (2005)/2005 - Paper Comets.mkv",
 		}, []want{{Guess, 2005}}},
+		{"a number that is a year is not the folder's numbering either", []string{
+			"Chronicles of the Quay/1914 - The First Lantern.mkv",
+			"Chronicles of the Quay/1915 - The Second Lantern.mkv",
+		}, []want{{Guess, 1914}, {Guess, 1915}}},
 		{"each folder by itself", []string{
 			"Paper Comets (2005)/Season 01/001 - The Kite.mkv",
 			"Paper Comets (2005)/Season 02/001 - The Kite Returns.mkv",
