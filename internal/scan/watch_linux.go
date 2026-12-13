@@ -83,13 +83,20 @@ func (s *watchSys) addTree(log *slog.Logger, root int64, rootPath, rel string) e
 		r = &rootWatch{path: rootPath, wds: map[string]int32{}}
 		s.roots[root] = r
 	}
-	start := rootPath
+	// A root that is a link to a folder is watched as that folder, as the
+	// scan walks it (walk in scan.go): WalkDir follows no link, and would
+	// find no folder to watch.
+	walkRoot := rootPath
+	if resolved, err := filepath.EvalSymlinks(rootPath); err == nil {
+		walkRoot = resolved
+	}
+	start := walkRoot
 	if rel != "" {
-		start = filepath.Join(rootPath, filepath.FromSlash(rel))
+		start = filepath.Join(walkRoot, filepath.FromSlash(rel))
 	}
 	return filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			if p == rootPath {
+			if p == walkRoot {
 				return err
 			}
 			if d != nil && d.IsDir() {
@@ -100,10 +107,10 @@ func (s *watchSys) addTree(log *slog.Logger, root int64, rootPath, rel string) e
 		if !d.IsDir() {
 			return nil
 		}
-		if p != rootPath && ignoredDir(d.Name()) {
+		if p != walkRoot && ignoredDir(d.Name()) {
 			return fs.SkipDir
 		}
-		folder, _ := filepath.Rel(rootPath, p)
+		folder, _ := filepath.Rel(walkRoot, p)
 		folder = filepath.ToSlash(folder)
 		if folder == "." {
 			folder = ""
@@ -111,7 +118,7 @@ func (s *watchSys) addTree(log *slog.Logger, root int64, rootPath, rel string) e
 		wd, err := unix.InotifyAddWatch(s.fd, p, watchMask)
 		switch {
 		case err == nil:
-		case errors.Is(err, unix.ENOSPC) || p == rootPath:
+		case errors.Is(err, unix.ENOSPC) || p == walkRoot:
 			return os.NewSyscallError("inotify_add_watch", err)
 		default:
 			log.Debug("a folder cannot be watched", "path", p, "err", err)
