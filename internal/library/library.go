@@ -54,6 +54,13 @@ func BuildIn(ctx context.Context, d *db.DB, libraryID int64, scope db.Scope, now
 // through a build that would be held, where it makes no more items go
 // below a top folder than the admin who asks for it read there.
 func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions, now int64) (db.BuildResult, error) {
+	// The reads below are not in the write's transaction, so no other build
+	// of this library may write between them and it (db.LockBuild).
+	unlock, err := d.LockBuild(ctx, libraryID)
+	if err != nil {
+		return db.BuildResult{}, err
+	}
+	defer unlock()
 	scope := o.Scope
 	lib, err := d.Library(ctx, libraryID)
 	if err != nil {

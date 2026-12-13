@@ -7,8 +7,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"maps"
 	"math"
 	"net/http"
+	"slices"
 	"strconv"
 
 	"github.com/gureetk/runnel/internal/db"
@@ -262,10 +264,24 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
+	// parent and series take type, limit and cursor and nothing else
+	// (docs/04-api.md, section 4.3), and one of them, with an id.
 	if q.Has("parent") || q.Has("series") {
-		for _, k := range []string{"library", "ids", "genre", "list", "played", "sort", "order", "offset"} {
-			if q.Has(k) {
+		for _, k := range slices.Sorted(maps.Keys(q)) {
+			switch k {
+			case "parent", "series", "type", "limit", "cursor":
+			default:
 				s.fail(w, r, http.StatusBadRequest, "bad_request", k+" does not go with parent or series")
+				return
+			}
+		}
+		if q.Has("parent") && q.Has("series") {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "parent does not go with series")
+			return
+		}
+		for _, k := range []string{"parent", "series"} {
+			if q.Has(k) && q.Get(k) == "" {
+				s.fail(w, r, http.StatusBadRequest, "bad_request", k+" is an item's id")
 				return
 			}
 		}

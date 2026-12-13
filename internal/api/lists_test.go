@@ -111,6 +111,11 @@ func TestListSorts(t *testing.T) {
 		"library=1&offset=1&cursor=" + *date.Next, "library=1&cursor=" + *date.Next, "list=true&library=1",
 		"ids=1,x", "ids=" + strings.Join(many, ","), "ids=1&library=1", "parent=" + idStr(series.ID) + "&sort=added",
 		"series=" + idStr(series.ID) + "&played=true", "library=1&type=episode", "parent=" + idStr(series.ID) + "&library=2",
+		// Every other parameter of the list stays out of parent and series,
+		// and each takes an id, and one of them alone.
+		"parent=" + idStr(series.ID) + "&collection=1", "parent=" + idStr(series.ID) + "&person=1",
+		"parent=" + idStr(series.ID) + "&folder=2019", "series=" + idStr(series.ID) + "&collection=1",
+		"parent=", "series=", "parent=&library=1", "parent=" + idStr(series.ID) + "&series=" + idStr(series.ID),
 	} {
 		var e apiError
 		if rec := b.call(t, "GET", "/api/v1/items?"+query, b.token, "", nil, &e); rec.Code != 400 {

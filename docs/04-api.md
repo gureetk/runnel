@@ -585,7 +585,7 @@ The cards are shortened here. They are whole cards, so `recent` carries the `ove
 
 `total` is sent on the first page, and on every page asked for with `offset`.
 
-`parent` and `series` take `type`, `limit` and `cursor` only.
+`parent` and `series` take `type`, `limit` and `cursor` only, and one of them alone, with an id: any other parameter, both together, and one that is empty are `400`.
 
 **Letters.** A client with a local copy jumps to a letter by itself. One without, such as a browser, asks `GET /items/letters`, with the same `library`, `type`, `genre`, `played`, `list` and `folder` as the list it shows. The answer is for that list sorted by title:
 
