@@ -14,6 +14,8 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gureetk/runnel/internal/contain"
+
 	_ "github.com/mattn/go-sqlite3" // registers "sqlite3"; built with -tags sqlite_fts5
 )
 
@@ -36,6 +38,12 @@ type DB struct {
 	lock chan struct{}
 
 	closed bool // set by Close, read and written only while holding lock
+
+	// Links is the rule for a file of a library that is reached through a
+	// link (D78). The server sets it once, before anything else uses the
+	// database. The zero value follows no link out of its folder. The
+	// functions here that hand back a path to open apply it.
+	Links contain.Policy
 
 	// Backup is the copy of the database that opening it made in backup/
 	// before the migrations it applied, or "" when none was made.

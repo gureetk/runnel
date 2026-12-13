@@ -8,7 +8,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"path/filepath"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -272,7 +271,8 @@ func bumpItemsOfFiles(ctx context.Context, tx *Tx, fileIDs []int64) error {
 // ProbeTargetOf is the file a probe task names, as the database has it
 // now, or ErrNotFound when there is nothing to probe: the file is gone,
 // missing, on a root that is away, an extra, or probed with this version
-// already.
+// already. Its path is checked as RawFileOf's is, and ErrOutsideRoot says
+// that it failed the check.
 func (d *DB) ProbeTargetOf(ctx context.Context, fileID int64, version int) (ProbeTarget, error) {
 	var t ProbeTarget
 	var root, rel string
@@ -287,7 +287,9 @@ func (d *DB) ProbeTargetOf(ctx context.Context, fileID int64, version int) (Prob
 	if err != nil {
 		return ProbeTarget{}, fmt.Errorf("db: file to probe: %w", err)
 	}
-	t.Path = filepath.Join(root, filepath.FromSlash(rel))
+	if t.Path, err = d.under(root, rel); err != nil {
+		return ProbeTarget{}, err
+	}
 	return t, nil
 }
 

@@ -664,8 +664,24 @@ func (d *DB) chapters(ctx context.Context, fileID int64) ([]model.Chapter, error
 	return out, rows.Err()
 }
 
-// ErrOutsideRoot is returned for a stored path that would leave its root.
+// ErrOutsideRoot is returned for a stored path that would leave its root,
+// or that is reached through a link the rule for links refuses (D78).
 var ErrOutsideRoot = errors.New("db: the file's path leaves its root")
+
+// under joins a stored path to its root, and checks that it is inside the
+// root, and that the links on the way to it, if any, are ones the rule
+// allows (internal/contain), before anything opens it. A refusal is
+// ErrOutsideRoot, and says which.
+func (d *DB) under(root, rel string) (string, error) {
+	p := filepath.Join(root, filepath.FromSlash(rel))
+	if !strings.HasPrefix(p, strings.TrimSuffix(root, "/")+"/") {
+		return "", ErrOutsideRoot
+	}
+	if err := d.Links.Check(root, p); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrOutsideRoot, err)
+	}
+	return p, nil
+}
 
 // RawFile is what serving a file as it is on disk needs.
 type RawFile struct {
@@ -676,8 +692,9 @@ type RawFile struct {
 }
 
 // RawFileOf finds a file by id, or ErrNotFound. The path from the
-// database is joined to its root and checked to be inside it before
-// anything opens it (docs/02-architecture.md, section 10).
+// database is joined to its root and checked to be inside it, links
+// included, before anything opens it (docs/02-architecture.md, section
+// 10).
 func (d *DB) RawFileOf(ctx context.Context, id int64) (RawFile, error) {
 	var root, rel string
 	var f RawFile
@@ -693,9 +710,8 @@ func (d *DB) RawFileOf(ctx context.Context, id int64) (RawFile, error) {
 		return RawFile{}, fmt.Errorf("db: read file: %w", err)
 	}
 	f.Container, f.Fingerprint = container.String, fp.String
-	f.Path = filepath.Join(root, filepath.FromSlash(rel))
-	if !strings.HasPrefix(f.Path, strings.TrimSuffix(root, "/")+"/") {
-		return RawFile{}, ErrOutsideRoot
+	if f.Path, err = d.under(root, rel); err != nil {
+		return RawFile{}, err
 	}
 	return f, nil
 }

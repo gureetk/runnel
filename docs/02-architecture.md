@@ -71,6 +71,7 @@ The pure-Go SQLite driver would remove cgo. It was not measured, because it coul
 ```
 cmd/runnel/            main: subcommands, wiring, signals
 internal/config/       flags and environment
+internal/contain/      the rule for a library's links: which files reached through a link may be read (D78)
 internal/db/           open, pragmas, migrations, the write lock, the sequence, handing back what SQLite frees
 internal/db/migrations/  0001_init.sql, …
 internal/model/        plain structs shared between packages
@@ -147,6 +148,7 @@ Three settings can also be changed while the server runs, by an admin in the web
 | `RUNNEL_UPDATE_CHECK` | `on` | `off` stops the daily check for a newer release (D47, from stage 5). |
 | `RUNNEL_NIGHTLY_BACKUP` | `on` | `off` stops the copy of the database that the server makes each night, before the walk, and keeps the newest seven (D65; `03-data-model.md`, section 7). The copy before a migration, and the ones an admin asks for with `runnel backup`, do not depend on it. |
 | `RUNNEL_INSTALL` | `service` | How the server was installed, for the notice of a newer release: `service`, the systemd service of `deploy/install.sh`, or `container`, which Runnel's image sets (section 11.2; `04-api.md`, section 8.8). From stage 5. |
+| `RUNNEL_FOLLOW_LINKS` | `off` | `on` (or `1`) lets a link in a library folder lead out of it. Off, such a link is not scanned and its file is not served; a link into the data directory is never followed (D78; `06-library-and-metadata.md`, section 2.3). |
 | `RUNNEL_LOG` | `info` | `debug`, `info`, `warn` or `error`. |
 
 Subcommands of the one binary:
@@ -274,7 +276,7 @@ The web interface is the server's own page (`18-web-interface.md`). `internal/we
 - **Where a token is read.** Three wrappers in `internal/api/auth.go` are the only code that takes a token from a request: `signedIn` for a signed-in person, `media` for the media calls, and `admin` for administration. The two pairing calls that the local admin token also makes go through the first or the third, by the token they are sent. A handler is given who called and never reads a token, except the one that signs a media token over its own. A test walks every route, the ones a later stage builds too, with each kind of token: a route without a line that says who it takes fails it, a route under `/admin` must refuse a `playback` token, and a `GET` call under `/files/{id}/` is a media call or the test fails.
 - **The web interface puts no media address in a page.** Its pictures come from `GET /img`, which takes no token, and every other request is a `fetch` with the header, so it asks for no media token. Playing in a browser asks for its streams the same way (`04-api.md`, section 7.9). A page that one day needs a media address in the page itself, as a link that downloads a file would be, asks for a media token then, keeps it in memory only, and asks again when it has ended.
 - Passwords: PBKDF2 with SHA-256, a 16-byte random salt and an iteration count stored with the hash. New hashes use 600,000 iterations: one took 117 ms in the development sandbox. A wrong name takes as long to refuse as a wrong password.
-- URLs carry ids, never paths. A path from the database is joined to its root and checked to be inside it before any open.
+- URLs carry ids, never paths. A path from the database is joined to its root and checked to be inside it before any open, and the check follows every link on the way (D78). A file reached through a link is read only when where it really is lies inside its library folder, or `RUNNEL_FOLLOW_LINKS` is on; a file whose real place is in the data directory is never read through a library. The same rule is applied by the scan, which does not index such a link, and by each function of `internal/db` that hands back a path to open. Between the check and the open there is a gap that a link put there in between would pass through: the media is meant to be mounted read-only for the server's user, which leaves it to whoever else can write there. Checked in `internal/contain`, `internal/db` and `internal/api`, with links to files outside the folder and into the data directory.
 - The service runs as its own user, with the media mounted read-only and membership of the group that owns the render device.
 
 ## 11. Running it
