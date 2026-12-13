@@ -74,6 +74,16 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer unlock()
+	// The address is taken before anything is changed: a start that cannot
+	// listen, with the port in use or an address that is not the machine's,
+	// stops here and leaves the data directory as it found it, with the
+	// admin token and the change feed's epoch of the run before. A
+	// connection made while the rest starts waits to be accepted.
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	database, err := db.Open(ctx, filepath.Join(cfg.DataDir, "runnel.db"))
 	if err != nil {
 		return err
@@ -436,10 +446,6 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		// No WriteTimeout: a player keeps a file's stream open for as long
 		// as it plays. JSON routes set their own deadline.
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
-	}
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		return err
 	}
 	log.Info("listening", "addr", ln.Addr().String(), "version", version,
 		"data", cfg.DataDir, "schema", db.SchemaVersion())

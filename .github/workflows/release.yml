@@ -64,6 +64,13 @@ jobs:
         run: |
           go build -tags "$TAGS" -trimpath -ldflags "-s -w -X main.version=$VERSION $STATIC" -o runnel-linux-amd64 ./cmd/runnel
           file runnel-linux-amd64
+          # A static binary has no program interpreter. One that was linked
+          # dynamically, as it is when musl is not the compiler, would not
+          # run where the C library is another.
+          if readelf -lW runnel-linux-amd64 | grep -q ' INTERP '; then
+            echo "runnel-linux-amd64 is linked dynamically" >&2
+            exit 1
+          fi
           ./runnel-linux-amd64 version
       - name: Start it once
         run: |
