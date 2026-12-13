@@ -19,7 +19,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Listen != ":8610" || c.DataDir != "/var/lib/runnel" || c.Name != "" || c.LogLevel != slog.LevelInfo ||
-		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 0 || c.FFmpegMaxRSSMB != 1024 || c.SidecarCacheMB != 4096 || !c.UpdateCheck || !c.NightlyBackup {
+		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 0 || c.FFmpegMaxRSSMB != 1024 || c.SidecarCacheMB != 4096 || !c.UpdateCheck || !c.NightlyBackup || c.FollowLinks {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -83,6 +83,17 @@ func TestTranscodeSlots(t *testing.T) {
 	}
 }
 
+// TestFollowLinks: links that leave a library folder are not followed
+// unless the setting says on, or 1 (D78).
+func TestFollowLinks(t *testing.T) {
+	for v, want := range map[string]bool{"": false, "off": false, "Off": false, "0": false, "on": true, "On": true, "1": true} {
+		c, err := FromEnv(env(map[string]string{"RUNNEL_FOLLOW_LINKS": v}))
+		if err != nil || c.FollowLinks != want {
+			t.Errorf("RUNNEL_FOLLOW_LINKS=%q: %v, %v; want %v", v, c.FollowLinks, err, want)
+		}
+	}
+}
+
 func TestRejects(t *testing.T) {
 	for _, m := range []map[string]string{
 		{"RUNNEL_LISTEN": "8610"},
@@ -100,6 +111,7 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_UPDATE_CHECK": "daily"},
 		{"RUNNEL_NIGHTLY_BACKUP": "0"},
 		{"RUNNEL_INSTALL": "docker"},
+		{"RUNNEL_FOLLOW_LINKS": "yes"},
 	} {
 		_, err := FromEnv(env(m))
 		if err == nil {

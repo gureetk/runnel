@@ -21,6 +21,7 @@ import (
 	"github.com/gureetk/runnel/internal/api"
 	"github.com/gureetk/runnel/internal/auth"
 	"github.com/gureetk/runnel/internal/config"
+	"github.com/gureetk/runnel/internal/contain"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
 	"github.com/gureetk/runnel/internal/meta"
@@ -89,6 +90,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer database.Close()
+	// The rule for links in a library, before anything reads a file of one
+	// (D78). The data directory is never read through a library.
+	database.Links = contain.New(cfg.FollowLinks, cfg.DataDir)
+	if cfg.FollowLinks {
+		log.Info("links that lead out of a library folder are followed", "setting", "RUNNEL_FOLLOW_LINKS")
+	}
 	if database.Backup != "" {
 		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
 	}

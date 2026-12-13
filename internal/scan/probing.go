@@ -121,6 +121,12 @@ func (p *Probes) run(ctx context.Context, t db.Task) error {
 	if errors.Is(err, db.ErrNotFound) {
 		return nil
 	}
+	if errors.Is(err, db.ErrOutsideRoot) {
+		// Reached through a link the rule refuses: not read. The next scan
+		// takes the file out of the library.
+		p.log.Warn("probe: the file is not read", "file", fileID, "err", err)
+		return nil
+	}
 	if err != nil {
 		return err
 	}

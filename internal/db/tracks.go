@@ -7,8 +7,6 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"path/filepath"
-	"strings"
 )
 
 // ExternalTrack is a subtitle or audio file beside a video, as its name
@@ -158,13 +156,13 @@ func (d *DB) tracksOf(ctx context.Context, fileID int64) ([]ExternalTrack, error
 
 // TrackFile is what serving a track file needs.
 type TrackFile struct {
-	Path      string // joined to its root, and checked to be inside it
+	Path      string // joined to its root, and checked to be inside it (links too)
 	Available bool   // its video is not missing, and its root is not away
 }
 
 // TrackFileOf finds an external track of a file, or ErrNotFound when the
 // file has no such track. The stored path is joined to its root and
-// checked to be inside it before anything opens it.
+// checked to be inside it, links included, before anything opens it.
 func (d *DB) TrackFileOf(ctx context.Context, fileID, trackID int64) (TrackFile, error) {
 	var root, rel string
 	var t TrackFile
@@ -178,9 +176,8 @@ func (d *DB) TrackFileOf(ctx context.Context, fileID, trackID int64) (TrackFile,
 	if err != nil {
 		return TrackFile{}, fmt.Errorf("db: read track: %w", err)
 	}
-	t.Path = filepath.Join(root, filepath.FromSlash(rel))
-	if !strings.HasPrefix(t.Path, strings.TrimSuffix(root, "/")+"/") {
-		return TrackFile{}, ErrOutsideRoot
+	if t.Path, err = d.under(root, rel); err != nil {
+		return TrackFile{}, err
 	}
 	return t, nil
 }

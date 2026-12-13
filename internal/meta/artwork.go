@@ -312,7 +312,7 @@ func (a *Artwork) runFrame(ctx context.Context, job task) error {
 		return err
 	}
 	file := filepath.Join(root, filepath.FromSlash(w.Path))
-	if !strings.HasPrefix(file, strings.TrimSuffix(root, "/")+"/") {
+	if !strings.HasPrefix(file, strings.TrimSuffix(root, "/")+"/") || a.refused(root, file) {
 		return nil
 	}
 	if err := os.MkdirAll(filepath.Join(a.dir, key[:2]), 0o755); err != nil {
@@ -514,7 +514,7 @@ func (a *Artwork) run(ctx context.Context, t db.Task) error {
 		return err
 	}
 	file := filepath.Join(root, filepath.FromSlash(job.Path))
-	if !strings.HasPrefix(file, strings.TrimSuffix(root, "/")+"/") {
+	if !strings.HasPrefix(file, strings.TrimSuffix(root, "/")+"/") || a.refused(root, file) {
 		return nil
 	}
 	fi, err := os.Stat(file)
@@ -625,6 +625,17 @@ func writeAtMost(file string, r io.Reader, limit int64) error {
 		err = errTooLarge
 	}
 	return err
+}
+
+// refused reports whether the rule for links (D78) keeps a file of a library
+// from being read: it is reached through a link out of the root's folder, or
+// into the data directory. It says so in the log.
+func (a *Artwork) refused(root, file string) bool {
+	err := a.db.Links.Check(root, file)
+	if err != nil {
+		a.log.Warn("image: the file is not read", "path", file, "err", err)
+	}
+	return err != nil
 }
 
 func (a *Artwork) filesThere(set db.ImageSet, kind string) bool {
