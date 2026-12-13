@@ -110,6 +110,7 @@ Rules for the code:
 | HTTP handlers | One goroutine per request | The standard server. |
 | Database writer | One connection, one user at a time | Every write is `BEGIN IMMEDIATE`. Writers queue in the process, not in SQLite. |
 | Database readers | Up to 4 connections | WAL lets them read during a write. |
+| Item builds | One at a time for each library | A build reads a library's files, plans its items, and writes them in a transaction of its own. The reading is not in the transaction, so two builds of one library that overlapped could write one from what the other had made stale. A build waits for the other of its library (`db.LockBuild`); builds of different libraries do not wait for each other. |
 | Scanner | One | One root at a time. Each night, before its walk, it first copies the database (D65; `03-data-model.md`, section 7). |
 | Watcher | One goroutine | Reads inotify's events, and gathers the folders that changed for 5 seconds before it asks for their scan (`06-library-and-metadata.md`, section 2.2). |
 | Task workers | A few, by kind | See `06-library-and-metadata.md`, section 9. |
