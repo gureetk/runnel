@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	_ "github.com/mattn/go-sqlite3" // registers "sqlite3"; built with -tags sqlite_fts5
 )
@@ -46,6 +47,10 @@ type DB struct {
 	// of this run, whose clean stop Close records. Read and written only
 	// while holding lock.
 	epoch string
+
+	// builds holds one lock for each library that was built: a channel of
+	// one place, taken by LockBuild.
+	builds sync.Map
 }
 
 // ErrClosed is returned by a write after Close.

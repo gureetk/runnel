@@ -984,6 +984,31 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		}
 	}
 
+	// An item that takes another key may take one that another item holds
+	// until it is written itself: a folder renamed in the same scan in which
+	// another folder was named as it was, or a film moved into the folder of
+	// a series that was renamed, in a mixed library, where the two are items
+	// of different kinds that this build writes one after the other. A key
+	// is unique in its root, so each item that changes its key lets it go
+	// first, and is given its new one when it is written.
+	park := func(e *existing, rootID int64, key string) error {
+		if e == nil || e.gone || e.key == "" || (e.rootID == rootID && e.key == key) {
+			return nil
+		}
+		_, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET path_key = NULL WHERE id = ?`, e.id)
+		return err
+	}
+	for i, f := range films {
+		if err := park(filmItems[i], f.RootID, f.Key); err != nil {
+			return err
+		}
+	}
+	for i, s := range series {
+		if err := park(seriesItems[i], s.RootID, s.Key); err != nil {
+			return err
+		}
+	}
+
 	for i, f := range films {
 		id, err := b.put(filmItems[i], fields{typ: f.typ(), rootID: f.RootID, key: f.Key, title: f.Title,
 			sort: b.sortTitle(f.Title), year: f.Year, date: f.Date, runtime: f.RuntimeMS, addedAt: b.addedAt(f.Files),
