@@ -441,22 +441,42 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	}
 }
 
-// gateWriter calls first when the response's first byte goes out. It
-// passes ReadFrom through, so that a file still goes from disk to socket
-// in the kernel, and Unwrap, for http.ResponseController.
+// gateWriter calls first when the first byte of a file goes out: of a
+// response that is 200 or 206. What answers a request that is refused, a
+// range past the end of the file (416) or a header that says it is not
+// changed (304), is not a playback starting, and holds the gate no longer
+// than the request. It passes ReadFrom through, so that a file still goes
+// from disk to socket in the kernel, and Unwrap, for
+// http.ResponseController.
 type gateWriter struct {
 	http.ResponseWriter
-	once  sync.Once
-	first func()
+	once   sync.Once
+	first  func()
+	status int
+}
+
+func (w *gateWriter) WriteHeader(code int) {
+	if w.status == 0 && code >= 200 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+// sending notes that bytes are going out, and calls first if they are a
+// file's.
+func (w *gateWriter) sending() {
+	if w.status == 0 || w.status == http.StatusOK || w.status == http.StatusPartialContent {
+		w.once.Do(w.first)
+	}
 }
 
 func (w *gateWriter) Write(p []byte) (int, error) {
-	w.once.Do(w.first)
+	w.sending()
 	return w.ResponseWriter.Write(p)
 }
 
 func (w *gateWriter) ReadFrom(r io.Reader) (int64, error) {
-	w.once.Do(w.first)
+	w.sending()
 	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return rf.ReadFrom(r)
 	}

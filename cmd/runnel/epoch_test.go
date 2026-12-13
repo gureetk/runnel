@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -344,4 +345,47 @@ func TestOneServerToADataDirectory(t *testing.T) {
 	if tv.sync(t); tv.resets != 0 || tv.epoch != second {
 		t.Fatalf("the app after the first server was restarted: %+v", tv)
 	}
+}
+
+// TestAStartThatCannotListenChangesNothing: a server whose address is taken
+// by another program stops before it has opened the database, made an
+// epoch or replaced the local admin token. Before, it did all three and
+// then failed to listen, so a mistake in an address cost every app a full
+// copy of the library, and the running programs that hold the old token
+// lost it.
+func TestAStartThatCannotListenChangesNothing(t *testing.T) {
+	ctx := context.Background()
+	data := filepath.Join(t.TempDir(), "data")
+	srv := startServerIn(t, data)
+	_, first := serverEpoch(t, srv.addr)
+	if err := srv.stop(); err != nil {
+		t.Fatal(err)
+	}
+	token, err := os.ReadFile(filepath.Join(data, "admin.token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	taken, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer taken.Close()
+	logs := &logBuffer{}
+	err = runServer(ctx, config.Config{Listen: taken.Addr().String(), DataDir: data, Name: "Blocked", LogLevel: slog.LevelInfo},
+		slog.New(slog.NewTextHandler(logs, nil)))
+	if err == nil || !strings.Contains(err.Error(), "address already in use") {
+		t.Fatalf("a start on an address that is taken: %v", err)
+	}
+	if now, err := os.ReadFile(filepath.Join(data, "admin.token")); err != nil || !bytes.Equal(now, token) {
+		t.Errorf("the local admin token changed in a start that did not listen: %v", err)
+	}
+	if strings.Contains(logs.String(), "change feed") {
+		t.Errorf("a start that did not listen made an epoch:\n%s", logs.String())
+	}
+
+	// The start after carries on from the epoch of the last server that served.
+	srv = startServerIn(t, data)
+	_, second := serverEpoch(t, srv.addr)
+	srv.waitFor(t, fmt.Sprintf(`msg="the change feed carries on" epoch=%s from=%s `, second, first))
 }

@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -31,6 +32,59 @@ const Version = 2
 // takes seconds; a probe that takes longer than this is stopped, and the
 // queue tries it again later, as it does a failed task.
 const Timeout = time.Minute
+
+// maxOutput is the most of ffprobe's standard output that is kept, and
+// maxComplaint the most of its standard error: the end of it, where it
+// puts the reason. A file's description is a few kilobytes, with its
+// chapters and streams, and a hundred times that is a file ffprobe should
+// not be believed about, which the server's memory could not hold for each
+// of its children (docs/02-architecture.md, section 8).
+const (
+	maxOutput    = 4 << 20
+	maxComplaint = 64 << 10
+)
+
+// errTooMuch is returned by run when ffprobe printed more than maxOutput.
+var errTooMuch = errors.New("probe: ffprobe printed too much")
+
+// capped keeps the first max bytes written to it, and takes the rest
+// without keeping it: ffprobe is not stopped by a full pipe, and the
+// caller learns that something was dropped.
+type capped struct {
+	buf  bytes.Buffer
+	max  int
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	n := len(p)
+	if room := c.max - c.buf.Len(); len(p) > room {
+		c.over, p = true, p[:max(room, 0)]
+	}
+	c.buf.Write(p)
+	return n, nil
+}
+
+// tail keeps the last max bytes written to it.
+type tail struct {
+	buf []byte
+	max int
+}
+
+func (t *tail) Write(p []byte) (int, error) {
+	t.buf = append(t.buf, p...)
+	if len(t.buf) > 2*t.max {
+		t.buf = append(t.buf[:0], t.buf[len(t.buf)-t.max:]...)
+	}
+	return len(p), nil
+}
+
+func (t *tail) Bytes() []byte {
+	if len(t.buf) > t.max {
+		return t.buf[len(t.buf)-t.max:]
+	}
+	return t.buf
+}
 
 // ErrNoFFprobe is returned when ffprobe cannot be run at all. Nothing can
 // be probed until that is fixed, so the caller waits before it tries again.
@@ -64,6 +118,9 @@ func (p *Prober) Probe(ctx context.Context, path string) (model.Probe, error) {
 	p.depthsOnce.Do(func() { p.depths = p.loadDepths(ctx) })
 
 	out, stderr, err := p.run(ctx, Timeout, "-v", "error", "-show_format", "-show_streams", "-show_chapters", "-of", "json", path)
+	if errors.Is(err, errTooMuch) {
+		return model.Probe{}, &UnreadableError{Msg: "ffprobe printed more than " + strconv.Itoa(maxOutput>>20) + " MiB about the file"}
+	}
 	if err != nil {
 		var exit *exec.ExitError
 		if errors.As(err, &exit) && ctx.Err() == nil && !errors.Is(err, context.DeadlineExceeded) {
@@ -110,7 +167,7 @@ func (p *Prober) hdr10Plus(ctx context.Context, path string, idx int) (bool, err
 		"-show_entries", "frame_side_data=side_data_type", "-of", "json", path)
 	var exit *exec.ExitError
 	switch {
-	case errors.As(err, &exit) && ctx.Err() == nil:
+	case errors.As(err, &exit) && ctx.Err() == nil, errors.Is(err, errTooMuch):
 		return false, nil
 	case err != nil:
 		return false, err
@@ -149,14 +206,16 @@ func (p *Prober) run(ctx context.Context, timeout time.Duration, args ...string)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.ffprobe, args...)
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
+	stdout, stderr := &capped{max: maxOutput}, &tail{max: maxComplaint}
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err := cmd.Run()
 	var exit *exec.ExitError
 	switch {
+	case err == nil && stdout.over:
+		return nil, stderr.Bytes(), errTooMuch
 	case err == nil:
-		return stdout.Bytes(), stderr.Bytes(), nil
+		return stdout.buf.Bytes(), stderr.Bytes(), nil
 	case ctx.Err() != nil:
 		// Killed: by the caller, or by the timeout.
 		return nil, nil, fmt.Errorf("probe: stopped: %w", ctx.Err())
@@ -179,8 +238,15 @@ func firstLine(stderr []byte, path string) string {
 	if msg == "" {
 		msg = "ffprobe could not read the file"
 	}
+	// What goes in the database is text: cut at a character, not in the
+	// middle of one, and with what is not UTF-8 replaced.
+	msg = strings.ToValidUTF8(msg, "\uFFFD")
 	if len(msg) > 300 {
-		msg = msg[:300]
+		cut := 300
+		for cut > 0 && !utf8.RuneStart(msg[cut]) {
+			cut--
+		}
+		msg = msg[:cut]
 	}
 	return msg
 }
