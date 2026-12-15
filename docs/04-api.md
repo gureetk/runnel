@@ -1096,7 +1096,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 ```
 
 - Folders only, by name, at most 500. `truncated` says when there were more. Names that begin with a dot are left out. A link to a folder is listed as a folder: it can be a library's folder, though a scan follows no link to a folder inside one (`06-library-and-metadata.md`, section 2.3).
-- `entries` counts what is directly inside a folder. Nothing deeper is counted: that would wake disks and could take long. A folder the server cannot read has `readable` false and `entries` null.
+- `entries` counts what is directly inside a folder, up to 100,000: a folder that holds more says 100000. Nothing deeper is counted: that would wake disks and could take long. A folder the server cannot read has `readable` false and `entries` null. A request that the client ends is not read on.
 - Without `path` it lists `/`, whose `parent` is null. A `path` must be absolute: `400` otherwise. A path that is not a folder, or a folder the server cannot read, is `404`.
 
 ### 8.3 Background work
