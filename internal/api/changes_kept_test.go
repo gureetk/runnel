@@ -441,3 +441,48 @@ func (k *syncFixture) firstSeries(t *testing.T) (cardBody, bool) {
 	}
 	return page.Items[0], true
 }
+
+// TestAStateCanComeOnAPageBeforeItsItem pins what the document says of
+// the order of a user's rows (docs/04-api.md, section 5): they come by their
+// own sequence value, so a state saved before its item last changed is on an
+// earlier page than the item, from 0 with a small limit. A client that keeps
+// a foreign key from a state to its item must hold the row until the item
+// arrives.
+func TestAStateCanComeOnAPageBeforeItsItem(t *testing.T) {
+	k := newSyncFixture(t)
+	ctx := context.Background()
+	film := k.filmOf(t, k.films, "Paper Comets")
+	if rec := k.call(t, "PUT", "/api/v1/items/"+idStr(film.ID)+"/played", k.token, "", nil, nil); rec.Code != 204 {
+		t.Fatalf("played: %d", rec.Code)
+	}
+	// Something later changes the film's card: a provider's answer.
+	if err := k.db.ApplyMetadata(ctx, film.ID, db.Metadata{Title: "Paper Comets", SortTitle: "paper comets", Overview: "new overview"}, k.now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	seen := map[int64]bool{}
+	early := 0
+	copyOf := newCopy()
+	for {
+		var p changesPage
+		target := "/api/v1/changes?since=" + idStr(copyOf.latest) + "&limit=1"
+		if copyOf.latest > 0 {
+			target += "&epoch=" + copyOf.epoch
+		}
+		k.call(t, "GET", target, k.token, "", nil, &p)
+		for _, raw := range p.Items {
+			seen[decodeRow(t, raw).ID] = true
+		}
+		for _, raw := range p.State {
+			if !seen[decodeRow(t, raw).ItemID] {
+				early++
+			}
+		}
+		copyOf.latest, copyOf.epoch = p.Upto, p.Epoch
+		if p.Upto == p.Latest {
+			break
+		}
+	}
+	if early == 0 {
+		t.Fatal("no state came before its item: the document's sentence on the order of the rows (5) is no longer true")
+	}
+}
