@@ -258,25 +258,40 @@ func readName(clean string) fileName {
 	f := fileName{clean: clean, ws: words(clean)}
 	f.date = make([]bool, len(f.ws))
 	// A date: a year, a month and a day, with the same mark between each,
-	// 2024-05-17, 2024.05.17, 2024_05_17 or 2024 05 17.
+	// 2024-05-17, 2024.05.17, 2024_05_17 or 2024 05 17; or the day, the
+	// month and the year, or the month, the day and the year, 17.05.2024
+	// and 05-17-2024.
 	for i := 0; i+2 < len(f.ws); i++ {
-		y, m, d := f.ws[i], f.ws[i+1], f.ws[i+2]
-		if !isYear(y) || len(m.text) != 2 || len(d.text) != 2 {
+		a, b, c := f.ws[i], f.ws[i+1], f.ws[i+2]
+		sep := clean[a.end:b.start]
+		if len(sep) != 1 || !strings.Contains("-._ ", sep) || clean[b.end:c.start] != sep {
 			continue
 		}
-		sep := clean[y.end:m.start]
-		if len(sep) != 1 || !strings.Contains("-._ ", sep) || clean[m.end:d.start] != sep {
-			continue
-		}
-		mm, err1 := strconv.Atoi(m.text)
-		dd, err2 := strconv.Atoi(d.text)
-		if err1 != nil || err2 != nil || mm < 1 || mm > 12 || dd < 1 || dd > 31 {
+		switch {
+		case isYear(a) && twoDigits(b) && twoDigits(c) && monthAndDay(b, c):
+		case isYear(c) && twoDigits(a) && twoDigits(b) && (monthAndDay(a, b) || monthAndDay(b, a)):
+		default:
 			continue
 		}
 		f.date[i], f.date[i+1], f.date[i+2] = true, true, true
 		i += 2
 	}
 	return f
+}
+
+// twoDigits reports whether a word is two digits, as a month and a day are
+// written in a date.
+func twoDigits(w word) bool {
+	_, err := strconv.Atoi(w.text)
+	return len(w.text) == 2 && err == nil
+}
+
+// monthAndDay reports whether the words m and d, two digits each, are a
+// month from 1 to 12 and a day from 1 to 31.
+func monthAndDay(m, d word) bool {
+	mm, _ := strconv.Atoi(m.text)
+	dd, _ := strconv.Atoi(d.text)
+	return mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31
 }
 
 // num reads word i as a number: one that stands alone, as numberOf reads

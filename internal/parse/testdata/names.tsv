@@ -189,7 +189,14 @@ episode	Copper Tower (2007)/Season 01/Copper Tower - Special Lanterns.mkv	unnumb
 film	Special Orchard (1999)/Special Orchard (1999).mkv	explicit	Special Orchard	1999	-	-	-
 film	Lantern Movie (2003)/Lantern Movie (2003).mkv	explicit	Lantern Movie	2003	-	-	-
 # Dates give no number, in the forms 2024-05-17, 2024.05.17, 2024_05_17 and
-# 2024 05 17, with or without the series' title, and with the series' year.
+# 2024 05 17, with or without the series' title, and with the series' year;
+# and the year last, day first or month first: 17.05.2024, 17-05-2024,
+# 05-17-2024 and 17 05 2024.
+episode	Night Desk (2015)/Season 01/Night Desk - 17.05.2024.mkv	unnumbered	Night Desk	2015	1	0	0
+episode	Night Desk (2015)/Season 01/Night Desk - 17-05-2024.mkv	unnumbered	Night Desk	2015	1	0	0
+episode	Night Desk (2015)/Season 01/Night Desk - 05-17-2024.mkv	unnumbered	Night Desk	2015	1	0	0
+episode	Night Desk (2015)/Season 01/Night Desk 17 05 2024.mkv	unnumbered	Night Desk	2015	1	0	0
+episode	Night Desk (2015)/Season 01/Night Desk - 05 - 17.05.2024.mkv	anchored	Night Desk	2015	1	5	0
 episode	Lantern Quay (2015)/Season 01/Lantern Quay - 2024.05.17.mkv	unnumbered	Lantern Quay	2015	1	0	0
 episode	Lantern Quay (2015)/Season 01/Lantern Quay 2024_05_17.mkv	unnumbered	Lantern Quay	2015	1	0	0
 episode	Lantern Quay (2015)/Season 01/Lantern Quay 2024 05 17.mkv	unnumbered	Lantern Quay	2015	1	0	0
@@ -249,7 +256,7 @@ episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - E05-E06.mkv	anchored	Ha
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05-1080p.mkv	anchored	Harbor Lantern	2021	1	5	0
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05-10bit.mkv	anchored	Harbor Lantern	2021	1	5	0
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 12-5.mkv	anchored	Harbor Lantern	2021	1	12	0
-episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05-06-2024.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05-06-2024.mkv	unnumbered	Harbor Lantern	2021	1	0	0
 episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite 05-06.mkv	guess	Harbor Lantern	2021	1	5	6
 episode	Harbor Lantern (2021)/Season 01/Other Name 05~06 720p.mkv	guess	Harbor Lantern	2021	1	5	6
 # The same, with a token: another mark may join the ends.
