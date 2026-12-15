@@ -220,6 +220,23 @@ func TestAMarkTakesAnIdempotencyKey(t *testing.T) {
 		t.Errorf("the retry of a 204: %d %v", rec.Code, rec.Header())
 	}
 
+	// A replayed 204 has no Content-Type, as the first had none.
+	if rec := keyed(b.token, "mark-2", "PUT", "/api/v1/items/"+idStr(eps[3].ID)+"/played", nil); rec.Header()["Content-Type"] != nil {
+		t.Errorf("a replayed 204 has a Content-Type: %q", rec.Header()["Content-Type"])
+	}
+	// A DELETE has no body, and one that is sent is not read: a retry with
+	// another is the same request.
+	del := "/api/v1/items/" + idStr(eps[3].ID) + "/played"
+	if rec := keyed(b.token, "unmark-1", "DELETE", del, nil); rec.Code != 204 || rec.Header()["Content-Type"] != nil {
+		t.Fatalf("the first DELETE: %d %v", rec.Code, rec.Header())
+	}
+	for _, body := range [][]byte{[]byte("{}"), []byte(strings.Repeat("x", bodyLimit+1))} {
+		if rec := keyed(b.token, "unmark-1", "DELETE", del, body); rec.Code != 204 || rec.Header().Get("Idempotent-Replayed") != "true" ||
+			rec.Header()["Content-Type"] != nil {
+			t.Errorf("a DELETE retried with a body of %d bytes: %d %v", len(body), rec.Code, rec.Header())
+		}
+	}
+
 	// Ten minutes later the key is forgotten.
 	b.advance(idempotencyLife + time.Second)
 	if rec := keyed(b.token, "mark-1", "PUT", target, nil); rec.Code != 200 || rec.Header().Get("Idempotent-Replayed") != "" {
