@@ -749,3 +749,30 @@ func TestPlayLog(t *testing.T) {
 		t.Fatalf("a page before %d: %+v", rows[1].ID, older)
 	}
 }
+
+// TestAnEpisodeWithoutANumberIsNamedByItsTitle: an episode that has no
+// number (D51) is no "E0". The start-time log and the list of live sessions
+// name it by its title, and a double episode by its two numbers.
+func TestAnEpisodeWithoutANumberIsNamedByItsTitle(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	exec(t, d, `INSERT INTO items (id, library_id, type, parent_id, series_id, season_number, episode_number, episode_number_end,
+		  root_id, path_key, title, sort_title, added_at, updated_seq) VALUES
+		(104, 1, 'episode', 11, 10, 1, NULL, NULL, NULL, NULL, 'Behind the Lantern', 'behind the lantern', 1, 0),
+		(105, 1, 'episode', 11, 10, 1, 4, 5, NULL, NULL, 'Episodes 4 and 5', 'episodes 4 and 5', 1, 0)`)
+	for item, want := range map[int64]string{
+		104: "Harbor Lantern · S1 · Behind the Lantern",
+		105: "Harbor Lantern · S1 E4–5",
+		102: "Harbor Lantern · S1 E2",
+	} {
+		if _, err := d.LogPlay(ctx, PlayStart{At: 1000, UserID: 1, TokenID: 7, ItemID: item, FileID: 1103, Mode: "direct"}); err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := d.PlayLog(ctx, 0, 1); err != nil || rows[0].Title != want {
+			t.Errorf("item %d in the log: %+v (%v), want %q", item, rows, err, want)
+		}
+		if p, err := d.PlayingOf(ctx, 7, item, 1103); err != nil || p.Title != want {
+			t.Errorf("item %d playing: %q (%v), want %q", item, p.Title, err, want)
+		}
+	}
+}

@@ -1243,6 +1243,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 ]}
 ```
 
+- An episode is named `Series · S1 E5` here and in the start-time log below, a double episode `S1 E4–5`, and an episode without a number (`06-library-and-metadata.md`, section 4.3) by its title: `Series · S1 · Title`.
 - A row is a session that reports progress (7.6), a transcode that runs, or a transcode's warm-up that waits for its ticket. A transcode and the reports of its session are one row. A session that has ended is not listed: one whose report said `stopped`, and one that the server closed after 5 minutes without a report (7.6), until its next report opens it again.
 - `session` is the client's id. A transcode asked for without one has an id of the server's, `s_` and a number, and a warm-up has its ticket.
 - `state`, `position_ms`, `reported_at` and `started_in_ms` come from the session's reports, and are null for a transcode or a warm-up that has none. `started_in_ms` is the report's time from Play to the first frame.
