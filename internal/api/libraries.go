@@ -127,7 +127,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		LibraryID    *int64 `json:"library_id"`
 		AllowRemoves *int   `json:"allow_removes"`
 	}
-	if r.ContentLength != 0 && !s.decode(w, r, &req) {
+	if !s.decodeOptional(w, r, &req) {
 		return
 	}
 	if req.AllowRemoves != nil && (req.LibraryID == nil || *req.AllowRemoves < 1) {
