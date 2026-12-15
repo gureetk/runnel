@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gureetk/runnel/internal/parse"
 	"github.com/gureetk/runnel/internal/play"
 )
 
@@ -432,6 +433,8 @@ func TestABooleanIsTrueOrFalse(t *testing.T) {
 		{"/api/v1/admin/parse-report?library=1&noted=true", 200},
 		{"/api/v1/admin/parse-report?library=1&noted=false", 200},
 		{"/api/v1/admin/parse-report?library=1&noted=1", 400},
+		{"/api/v1/admin/parse-report?class=unnumbered", 200},
+		{"/api/v1/admin/parse-report?class=other", 400},
 		{"/api/v1/admin/import/jellyfin?full=1", 400},
 		{"/api/v1/admin/import/jellyfin?full=true", 404}, // no import has run
 		{"/api/v1/admin/import/jellyfin?full=false", 404},
@@ -568,5 +571,20 @@ func TestAnEpisodeCardNamesItsSeason(t *testing.T) {
 	}
 	if len(counts) != 1 || counts["episode"] != 4 {
 		t.Errorf("cards of the feed with season_id, by type: %v, want the four episodes only", counts)
+	}
+}
+
+// TestTheParseReportNamesEveryClass: the message for a class that is none
+// names each one the report has, "unnumbered" too.
+func TestTheParseReportNamesEveryClass(t *testing.T) {
+	b := newBrowse(t)
+	var e apiError
+	if rec := b.call(t, "GET", "/api/v1/admin/parse-report?class=other", b.adminToken, local, nil, &e); rec.Code != 400 {
+		t.Fatalf("%d", rec.Code)
+	}
+	for _, class := range parse.Classes {
+		if !strings.Contains(e.Error.Message, class) {
+			t.Errorf("%q does not name %q", e.Error.Message, class)
+		}
 	}
 }
