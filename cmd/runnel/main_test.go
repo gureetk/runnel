@@ -655,3 +655,16 @@ func TestImportJellyfin(t *testing.T) {
 	}
 	srv.waitFor(t, `msg="Jellyfin import done" dry_run=false joined=1 not_joined=1`)
 }
+
+// Every command the program runs is in the list of commands it prints,
+// and in the usage of its own, where it has one.
+func TestTheUsageNamesEachLibraryCommand(t *testing.T) {
+	for _, sub := range []string{"add", "list", "change", "move-root", "remove"} {
+		if !strings.Contains(usage, "  library "+sub) {
+			t.Errorf("the list of commands has no `library %s`", sub)
+		}
+		if !strings.Contains(libraryUsage, "runnel library "+sub) {
+			t.Errorf("the usage of library has no `%s`", sub)
+		}
+	}
+}
