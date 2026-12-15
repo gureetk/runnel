@@ -367,6 +367,7 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 	sort.Slice(roots, func(i, j int) bool { return len(roots[i].Path) > len(roots[j].Path) })
 	seen := map[string]bool{}        // Jellyfin's item ids that were joined, or counted as not
 	joined := map[string]db.Joined{} // Jellyfin's item id -> the item here, once joined
+	dry := db.NewDryStates()         // what a dry run's earlier pages would have written
 	for _, p := range append([]person{{}}, people...) {
 		for offset := 0; ; {
 			if err := im.gate.Wait(ctx); err != nil {
@@ -404,7 +405,12 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 			if err != nil {
 				return err
 			}
-			s, err := im.db.ImportStates(ctx, states, !req.DryRun)
+			var s int
+			if req.DryRun {
+				s, err = im.db.ImportStatesDry(ctx, states, dry)
+			} else {
+				s, err = im.db.ImportStates(ctx, states, true)
+			}
 			if err != nil {
 				return err
 			}
@@ -516,7 +522,10 @@ func Rewrite(p string, paths []PathMap) string {
 		}
 	}
 	if best < 0 {
-		return p
+		if p == "" {
+			return p
+		}
+		return path.Clean(p)
 	}
 	from := strings.TrimSuffix(paths[best].From, "/")
 	return path.Clean(paths[best].To + "/" + strings.TrimPrefix(p, from))

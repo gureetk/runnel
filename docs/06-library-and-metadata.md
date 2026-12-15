@@ -534,8 +534,8 @@ A library that Jellyfin has already matched can be imported. That is quicker and
 5. For films, episodes and home videos, per user: played, play count, last played and position are written to `user_state`.
 6. A report says what matched, what did not, and what Jellyfin had that the server does not.
 
-- `dry_run` does everything except the writes. Run that first.
-- The import is safe to repeat. It never overwrites a manual match, and it never lowers a play state that is newer locally.
+- `dry_run` does everything except the writes. Run that first. Its counts are what the real run writes: a play that a later one of the same run would have replaced is counted as the real run counts it, which matters when two of Jellyfin's users are mapped to one person here.
+- The import is safe to repeat. It never overwrites a manual match, and it never lowers a play state that is newer locally. When two plays have the same date, or neither has one, a play that either says was played stays played. A position below nothing is stored as none, and a path that Jellyfin gives with a trailing slash or a doubled one is joined as it is without them.
 - Before the dry run, `POST /admin/import/jellyfin/users` lists Jellyfin's users, for the form that maps them to people here.
 
 **The calls**, checked against Jellyfin 12.4's published API description (the `openapi.json` of version 12.4.0 that its SDKs carry) and its source at `v12.4` [checked 22 November 2026]:

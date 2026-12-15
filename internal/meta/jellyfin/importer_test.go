@@ -413,9 +413,49 @@ func TestRewrite(t *testing.T) {
 		"/data/d.mkv":          "/srv/data/d.mkv",
 		"/media":               "/srv/media",
 		"/elsewhere/media/x.y": "/elsewhere/media/x.y",
+		"/media/shows/s/":      "/srv/media/shows/s",
+		"/elsewhere/s/":        "/elsewhere/s",
+		"/elsewhere//s/./t":    "/elsewhere/s/t",
+		"":                     "",
 	} {
 		if got := Rewrite(in, maps); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
+// TestTwoJellyfinUsersOfOnePersonCountAsTheImportWrites: a dry run counts
+// what a real one writes when two Jellyfin users are one person here. The
+// second user's older play is not counted, since the first's, which the real
+// run has written by then, is later.
+func TestTwoJellyfinUsersOfOnePersonCountAsTheImportWrites(t *testing.T) {
+	// Whichever of the two is listed second has the older play, in one run
+	// or in the other.
+	for _, adaIsLater := range []bool{false, true} {
+		var counts [2]map[string]int
+		for i, dry := range []bool{true, false} {
+			e := newImportEnv(t)
+			if adaIsLater {
+				ada, noor := e.jf.Items[0].UserData[adaJF], e.jf.Items[0].UserData[noorJF]
+				e.jf.Items[0].UserData[adaJF], e.jf.Items[0].UserData[noorJF] = noor, ada
+			}
+			req := e.request(dry)
+			req.Users = map[string]string{"Ada": "ada", "Noor": "ada"}
+			rep := e.run(req)
+			if rep.State != "done" || rep.Error != nil {
+				t.Fatalf("dry %v: %+v", dry, rep)
+			}
+			counts[i] = rep.States
+			if !dry {
+				low := e.itemOfPath["Low Water (2001)/Low Water (2001).mkv"]
+				s, _ := e.db.StatesOf(context.Background(), e.ada.ID, []int64{low})
+				if s[low].LastPlayedAt != time.Date(2026, 10, 2, 20, 0, 0, 0, time.UTC).UnixMilli() {
+					t.Errorf("the later play was not kept: %+v", s[low])
+				}
+			}
+		}
+		if len(counts[0]) == 0 || fmt.Sprint(counts[0]) != fmt.Sprint(counts[1]) {
+			t.Fatalf("Ada's play is later %v: a dry run counts %v, a real one writes %v", adaIsLater, counts[0], counts[1])
 		}
 	}
 }
