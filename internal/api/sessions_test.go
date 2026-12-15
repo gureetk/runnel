@@ -5,6 +5,7 @@ package api
 import (
 	"io"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 )
@@ -177,5 +178,54 @@ func TestSessionsForAdmins(t *testing.T) {
 		"file_id": short.ID, "position_ms": 0, "state": "stopped", "mode": "direct"}, nil)
 	if _, ok := sessions()["laptop1"]; ok {
 		t.Error("a stopped session is listed")
+	}
+}
+
+// TestAStopNamesWhoseSessionItIs: the session id is the client's, so two
+// people may have chosen one. A stop of it says whose, and does not take
+// both when it does not.
+func TestAStopNamesWhoseSessionItIs(t *testing.T) {
+	mine := func(user int64, id string) *transcodeStream {
+		return &transcodeStream{key: sessionKey{user: user, id: id}, id: id}
+	}
+	all := []*transcodeStream{mine(1, "tv"), mine(2, "tv"), mine(2, "laptop"), mine(3, "")}
+	all[3].id = "s_7" // a stream with no id of the client's has one of the server's
+	for _, c := range []struct {
+		id        string
+		user      int64
+		want      []*transcodeStream
+		ambiguous bool
+	}{
+		{"tv", 0, nil, true},
+		{"tv", 1, all[:1], false},
+		{"tv", 2, all[1:2], false},
+		{"tv", 3, nil, false},
+		{"laptop", 0, all[2:3], false},
+		{"laptop", 1, nil, false},
+		{"s_7", 0, all[3:], false},
+		{"nothing", 0, nil, false},
+	} {
+		got, ambiguous := streamsOfSession(all, c.id, c.user)
+		if ambiguous != c.ambiguous || !slices.Equal(got, c.want) {
+			t.Errorf("a stop of %q for %d: %v (ambiguous %v), want %v (%v)", c.id, c.user, got, ambiguous, c.want, c.ambiguous)
+		}
+	}
+}
+
+// TestAStopTakesOnlyTheParameterUser: user is an id, and nothing else is a
+// parameter of the stop.
+func TestAStopTakesOnlyTheParameterUser(t *testing.T) {
+	b := newBrowse(t)
+	for target, want := range map[string]int{
+		"/api/v1/admin/sessions/nothing":               404,
+		"/api/v1/admin/sessions/nothing?user=1":        404,
+		"/api/v1/admin/sessions/nothing?user=0":        400,
+		"/api/v1/admin/sessions/nothing?user=ada":      400,
+		"/api/v1/admin/sessions/nothing?depth=1":       400,
+		"/api/v1/admin/sessions/nothing?user=1&user=2": 400,
+	} {
+		if rec := b.call(t, "DELETE", target, b.adminToken, local, nil, nil); rec.Code != want {
+			t.Errorf("DELETE %s: %d, want %d", target, rec.Code, want)
+		}
 	}
 }

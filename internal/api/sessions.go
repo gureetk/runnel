@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"slices"
+	"strconv"
 
 	"github.com/gureetk/runnel/internal/play"
 )
@@ -157,16 +158,51 @@ func (s *Server) handleSessions(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"sessions": rows})
 }
 
+// streamsOfSession picks the transcodes that a stop of session id is for:
+// those with that id, and of the person user when it is not 0. Two people
+// may choose one id, since the client makes it, and a stop that does not
+// say whose is then ambiguous: ambiguous is true and nothing is picked.
+func streamsOfSession(all []*transcodeStream, id string, user int64) (streams []*transcodeStream, ambiguous bool) {
+	people := map[int64]bool{}
+	for _, st := range all {
+		if st.id == id && (user == 0 || st.key.user == user) {
+			streams = append(streams, st)
+			people[st.key.user] = true
+		}
+	}
+	if len(people) > 1 {
+		return nil, true
+	}
+	return streams, false
+}
+
 // handleStopSession is DELETE /admin/sessions/{session}: the session's
 // transcode, or its warm-up, ends, and ffmpeg with it. A direct play is
-// the player's own reading of the file, which the server cannot stop.
+// the player's own reading of the file, which the server cannot stop. The
+// parameter user, the id that the list gives, says whose session it is when
+// two people have one with that id.
 func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("session")
-	var streams []*transcodeStream
-	for _, st := range s.streams.list() {
-		if st.id == id {
-			streams = append(streams, st)
+	q := r.URL.Query()
+	for k, vals := range q {
+		if k != "user" || len(vals) != 1 {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameter is user, once")
+			return
 		}
+	}
+	var user int64
+	if v := q.Get("user"); v != "" {
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 1 {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "user is a person's id")
+			return
+		}
+		user = n
+	}
+	streams, ambiguous := streamsOfSession(s.streams.list(), id, user)
+	if ambiguous {
+		s.fail(w, r, http.StatusConflict, "conflict", "more than one person has a session with this id: say whose with user")
+		return
 	}
 	stopped := len(streams) > 0
 	for _, st := range streams {
@@ -191,7 +227,7 @@ func (s *Server) handleStopSession(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	for _, se := range s.sessions.live() {
-		if se.key.id == id {
+		if se.key.id == id && (user == 0 || se.key.user == user) {
 			s.fail(w, r, http.StatusConflict, "conflict", "this session plays the file as it is, which the server cannot stop")
 			return
 		}
