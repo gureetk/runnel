@@ -157,6 +157,34 @@ func (t *Tx) stampItems(ctx context.Context, ids []int64) error {
 	return nil
 }
 
+// belowSeries lists the ids of the seasons and the episodes of a series,
+// seasons first, leaving out those that are gone: they are on no page.
+func (t *Tx) belowSeries(ctx context.Context, seriesID int64) ([]int64, error) {
+	rows, err := t.tx.QueryContext(ctx, `SELECT id FROM items WHERE series_id = ? AND gone_since IS NULL ORDER BY type = 'episode', id`, seriesID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+// stampBelow stamps the seasons and the episodes of a series.
+func (t *Tx) stampBelow(ctx context.Context, seriesID int64) error {
+	ids, err := t.belowSeries(ctx, seriesID)
+	if err != nil {
+		return err
+	}
+	return t.stampItems(ctx, ids)
+}
+
 // Seq reads the current value of the change sequence.
 func (d *DB) Seq(ctx context.Context) (int64, error) {
 	var seq int64

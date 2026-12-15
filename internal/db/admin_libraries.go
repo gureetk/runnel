@@ -316,20 +316,21 @@ func (t *Tx) removeRoots(ctx context.Context, libraryID int64, rootIDs []int64, 
 	}
 	rows, err := t.tx.QueryContext(ctx, `
 		WITH top(id) AS (SELECT id FROM items WHERE library_id = ?1 AND root_id IN (SELECT value FROM json_each(?2)))
-		SELECT i.id, i.gone_since IS NOT NULL FROM items i
+		SELECT i.id, i.gone_since IS NOT NULL, COALESCE(i.collection_id, 0) FROM items i
 		WHERE i.id IN (SELECT id FROM top) OR i.series_id IN (SELECT id FROM top)
 		ORDER BY CASE i.type WHEN 'episode' THEN 0 WHEN 'season' THEN 1 ELSE 2 END, i.id`, libraryID, string(list))
 	if err != nil {
 		return err
 	}
 	type item struct {
-		id   int64
-		gone bool
+		id         int64
+		gone       bool
+		collection int64
 	}
 	var all []item
 	for rows.Next() {
 		var it item
-		if err := rows.Scan(&it.id, &it.gone); err != nil {
+		if err := rows.Scan(&it.id, &it.gone, &it.collection); err != nil {
 			rows.Close()
 			return err
 		}
@@ -356,11 +357,38 @@ func (t *Tx) removeRoots(ctx context.Context, libraryID int64, rootIDs []int64, 
 	// The folders' items, files, tracks and images go with them, and a
 	// watch state of an item elsewhere that names one of the files is
 	// told that it went.
-	if err := t.forgetFiles(ctx, `SELECT id FROM files WHERE root_id IN (SELECT value FROM json_each(?))`, string(list)); err != nil {
+	const files = `SELECT id FROM files WHERE root_id IN (SELECT value FROM json_each(?))`
+	// An item that plays a file of another folder as well is left with
+	// fewer versions, and the collections of the films that went count
+	// fewer films: they and their parents are stamped (section 5 of
+	// docs/03-data-model.md).
+	removed := map[int64]bool{}
+	var counted []int64
+	for _, it := range all {
+		removed[it.id] = true
+		if it.collection != 0 {
+			counted = append(counted, it.collection)
+		}
+	}
+	players, err := t.playersOf(ctx, files, string(list))
+	if err != nil {
+		return err
+	}
+	if err := t.forgetFiles(ctx, files, string(list)); err != nil {
 		return err
 	}
 	if _, err = t.tx.ExecContext(ctx, `DELETE FROM roots WHERE library_id = ? AND id IN (SELECT value FROM json_each(?))`,
 		libraryID, string(list)); err != nil {
+		return err
+	}
+	stamp := counted
+	for _, id := range players {
+		if !removed[id] {
+			stamp = append(stamp, id)
+		}
+	}
+	slices.Sort(stamp)
+	if err := t.stampWithParents(ctx, slices.Compact(stamp)); err != nil {
 		return err
 	}
 	// And so does what a build held of them.
@@ -395,8 +423,14 @@ func (d *DB) DeleteLibrary(ctx context.Context, id int64) ([]int64, error) {
 			return err
 		}
 		// A watch state of an item of another library that names one of
-		// its files is told that the file went.
-		if err := tx.forgetFiles(ctx, `SELECT f.id FROM files f JOIN roots r ON r.id = f.root_id WHERE r.library_id = ?`, id); err != nil {
+		// its files is told that the file went, and such an item has one
+		// version fewer.
+		const files = `SELECT f.id FROM files f JOIN roots r ON r.id = f.root_id WHERE r.library_id = ?`
+		players, err := tx.playersOf(ctx, files, id)
+		if err != nil {
+			return err
+		}
+		if err := tx.forgetFiles(ctx, files, id); err != nil {
 			return err
 		}
 		res, err := tx.tx.ExecContext(ctx, `DELETE FROM libraries WHERE id = ?`, id)
@@ -406,8 +440,10 @@ func (d *DB) DeleteLibrary(ctx context.Context, id int64) ([]int64, error) {
 		if n, _ := res.RowsAffected(); n == 0 {
 			return ErrNotFound
 		}
-		_, err = tx.Seq(ctx)
-		return err
+		if _, err := tx.Seq(ctx); err != nil {
+			return err
+		}
+		return tx.stampWithParents(ctx, players)
 	})
 	switch {
 	case errors.Is(err, ErrNotFound):

@@ -461,8 +461,10 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		s.scans.Forget(gone)
 	}
 	// Folders added or moved are scanned, and a library of a new kind is
-	// read again by it: a scan builds its items.
-	if s.scans != nil && (len(c.AddRoots) > 0 || len(c.MoveRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind)) {
+	// read again by it: a scan builds its items. So is a library that
+	// lost a folder: its collections are made again from the films it has
+	// left.
+	if s.scans != nil && (len(c.AddRoots) > 0 || len(c.MoveRoots) > 0 || len(c.RemoveRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind)) {
 		s.scans.Request(id)
 	}
 	writeJSON(w, http.StatusOK, adminLibraryJSON(lib))
