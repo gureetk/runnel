@@ -776,3 +776,29 @@ func TestAnEpisodeWithoutANumberIsNamedByItsTitle(t *testing.T) {
 		}
 	}
 }
+
+// TestAKeyThatAPersonsPhotoHasIsInUse: when an item's image goes, its files
+// go with it only if no person's photo has the same key.
+func TestAKeyThatAPersonsPhotoHasIsInUse(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	const shared, other = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	set := func(key string) []string {
+		t.Helper()
+		gone, err := d.SetProviderImage(ctx, 50, "poster", "tmdb", ImageSet{Key: key, Widths: []int{342}}, "/"+key+".jpg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gone
+	}
+	set(shared)
+	exec(t, d, `INSERT INTO people (id, provider, provider_id, name, image_key, image_ref) VALUES (1, 'tmdb', '1', 'Pat Hale', '`+shared+`', '/p.jpg')`)
+	if gone := set(other); len(gone) != 0 {
+		t.Fatalf("the files of a key that a photo still has can go: %v", gone)
+	}
+	exec(t, d, `UPDATE people SET image_key = NULL, image_ref = NULL WHERE id = 1`)
+	set(shared)
+	if gone := set(other); len(gone) != 1 || gone[0] != shared {
+		t.Fatalf("a key that nothing has: %v, want it to go", gone)
+	}
+}
