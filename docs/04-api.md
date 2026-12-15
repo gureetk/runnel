@@ -448,6 +448,7 @@ Codes are six characters from an alphabet without look-alikes (no 0, O, 1, I, L)
 
 - The lookup answers `404` when no device waits with that code, and `410` with code `expired` for a code that ran out or was spent. An expired code is remembered for an hour, so the two can be told apart.
 - One token may look up or approve ten codes a minute, then `429` (P7).
+- A poll has no sign-in and no limit, because a waiting TV asks every two seconds and two of them may share one address. A poll that is not answered with a token is answered from a read, without the writer, so asking often costs a read and takes nothing from a write that another request waits for; only the poll of an approved code writes, once.
 - At most 20 pairings wait at once, and one address may start ten a minute (P7). Beyond that `pair/start` answers `429`, with `Retry-After`. Behind a reverse proxy the address is the proxy's (`02-architecture.md`, section 10).
 - Admins can list what is waiting (8.6). That says a device is waiting, not whose it is. A code is approved only by someone who sees it on the device's own screen.
 
