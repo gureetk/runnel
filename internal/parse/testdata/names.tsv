@@ -176,6 +176,25 @@ episode	Lantern Quay (2015)/Season 01/Lantern Quay - S01E05 - Preview.mkv	explic
 episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OP 01.mkv	anchored	Lantern Quay	2015	1	1	0
 episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - ED 01.mkv	anchored	Lantern Quay	2015	1	1	0
 episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OP1.mkv	unnumbered	Lantern Quay	2015	1	0	0
+# Two words that say it together, as OP alone does not (D79): Creditless or
+# Clean before OP, ED, Opening or Ending make an extra; Picture Drama a
+# special without a number. Each was episode 1 in a trusted class.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Creditless OP 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Creditless ED 01.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Clean Ending 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Clean Opening.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Lantern Quay Creditless OP 01 [1080p].mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Lantern Quay.Clean.OP.2.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Creditless OP 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Picture Drama 01.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Picture Drama.mkv	unnumbered	Lantern Quay	2015	0	0	0
+# One of the two words alone is no such word, and a dash between them or a
+# number after the episode's own is not either.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Clean 01.mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Creditless - 01.mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 - Clean Ending.mkv	anchored	Lantern Quay	2015	1	5	0
+episode	Clean Slate (2018)/Season 01/Clean Slate - 03.mkv	anchored	Clean Slate	2018	1	3	0
+episode	Clean Slate (2018)/Season 01/Clean Slate - Clean Ending 1.mkv	extra	Clean Slate	2018	-	-	-
 # The word as part of a title: the series' own, which step 3 cuts first, or a
 # file's own title before a dash; and a word that more words follow.
 episode	Special Orchard (2019)/Season 01/Special Orchard - 03.mkv	anchored	Special Orchard	2019	1	3	0
