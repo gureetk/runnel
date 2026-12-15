@@ -1114,7 +1114,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 - `done` and `total` count the units since that entry's queue was last empty. `error` is the last failure's message: of a task that failed, or else of one that waits to be tried again.
 - `POST /admin/tasks/cancel` with `{"kind": "image", "library_id": 1}` drops what is queued and what failed. What is running finishes. The next scan or refresh finds cancelled work again.
 - `POST /admin/tasks/retry` with the same body queues what failed again.
-- Both answer `{"count": 12}`: how many tasks they dropped or queued. `library_id` is null, or left out, for work that is no library's, such as `import`. Any other `kind` than those is `400`.
+- Both answer `{"count": 12}`: how many tasks they dropped or queued. `library_id` is null, or left out, for work that is no library's, such as `import` and `anime`. Any other `kind` than those is `400`.
 
 ### 8.4 Review and matching
 
