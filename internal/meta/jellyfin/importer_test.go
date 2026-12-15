@@ -258,6 +258,43 @@ func TestImport(t *testing.T) {
 	}
 }
 
+// Jellyfin lists for a user only what that user may see. Noor, whose name
+// sorts first, cannot see Salt Road; Ada can, and has played it. The film
+// still joins, takes its provider ids, and gives Ada's state, and the dry
+// run counts it as the real run does.
+func TestAFilmTheFirstUserCannotSeeStillJoins(t *testing.T) {
+	ctx := context.Background()
+	for _, dry := range []bool{true, false} {
+		e := newImportEnv(t)
+		for i, it := range e.jf.Items {
+			if it.ID == "a2" {
+				e.jf.Items[i].HiddenFrom = []string{noorJF}
+				e.jf.Items[i].UserData = map[string]standin.UserData{
+					adaJF: {Played: true, PlayCount: 3, LastPlayedDate: "2026-10-01T20:00:00Z"}}
+			}
+		}
+		rep := e.run(e.request(dry))
+		checkCounts(t, rep, 3, 4, 1)
+		for _, m := range rep.Missing {
+			if m.Path == "/media/films/Salt Road (2004)/Salt Road (2004).mkv" {
+				t.Errorf("dry=%v: Salt Road is listed as not joined: %+v", dry, m)
+			}
+		}
+		salt := e.itemOfPath["Salt Road (2004)/Salt Road (2004).mkv"]
+		states, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{salt})
+		match, err := e.db.MatchOf(ctx, salt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case dry && (states[salt].Played || match.State == "matched"):
+			t.Errorf("a dry run wrote: %+v %+v", states[salt], match)
+		case !dry && (!states[salt].Played || states[salt].PlayCount != 3 || match.State != "matched" || match.ExternalIDs["tmdb"] != "102"):
+			t.Errorf("Salt Road after the import: %+v %+v", states[salt], match)
+		}
+	}
+}
+
 func TestImportRefusals(t *testing.T) {
 	e := newImportEnv(t)
 	ctx := context.Background()
@@ -296,8 +333,8 @@ func TestImportRefusals(t *testing.T) {
 	e.im.gate = waits
 	release()
 	e.drain()
-	if waits.n != 2 {
-		t.Fatalf("%d waits at the gate, want one before each person's one page", waits.n)
+	if waits.n != 3 {
+		t.Fatalf("%d waits at the gate, want one before the key's one page and each person's", waits.n)
 	}
 	if rep, _ := e.im.Report(ctx, false); rep.State != "done" {
 		t.Fatalf("after the gate opened: %+v", rep)

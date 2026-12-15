@@ -346,10 +346,14 @@ func (im *Importer) Report(ctx context.Context, full bool) (Report, error) {
 	return rep, nil
 }
 
-// passes lists Jellyfin's items once for each person, joins them, and
-// writes what they carry, or counts it in a dry run. The first pass also
-// counts what joined and writes the provider ids. It waits at the playback
-// gate before each page.
+// passes lists Jellyfin's items, joins them, and writes what they carry, or
+// counts it in a dry run. The first pass lists them for no user, which is
+// every item the key sees: it joins them, counts what joined, and writes the
+// provider ids. Jellyfin leaves out of a user's listing what that user may
+// not see, so a pass for a person is for their play state alone, and an
+// item that no person's listing holds is still joined. An item that a
+// person's pass holds and the first did not is joined there. It waits at
+// the playback gate before each page.
 func (im *Importer) passes(ctx context.Context, c *Client, req Request, people []person, rep *Report) error {
 	libs, err := im.db.Libraries(ctx)
 	if err != nil {
@@ -361,13 +365,9 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 	}
 	// Longer paths first, so that the deepest root that holds a path wins.
 	sort.Slice(roots, func(i, j int) bool { return len(roots[i].Path) > len(roots[j].Path) })
+	seen := map[string]bool{}        // Jellyfin's item ids that were joined, or counted as not
 	joined := map[string]db.Joined{} // Jellyfin's item id -> the item here, once joined
-	passes := people
-	if len(passes) == 0 {
-		passes = []person{{}}
-	}
-	for n, p := range passes {
-		first := n == 0
+	for _, p := range append([]person{{}}, people...) {
 		for offset := 0; ; {
 			if err := im.gate.Wait(ctx); err != nil {
 				return err
@@ -379,22 +379,21 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 			var matches []db.ImportMatch
 			var states []db.ImportState
 			for _, it := range page.Items {
-				j, ok := joined[it.ID]
-				if first {
-					var why string
-					j, why, err = im.join(ctx, it, roots, req.Paths)
+				if !seen[it.ID] {
+					seen[it.ID] = true
+					j, why, err := im.join(ctx, it, roots, req.Paths)
 					if err != nil {
 						return err
 					}
-					ok = why == ""
 					im.count(rep, it, why)
-					if ok {
+					if why == "" {
 						joined[it.ID] = j
 						if ids := providerIDs(it, j.Type); len(ids) > 0 {
 							matches = append(matches, db.ImportMatch{ItemID: j.ItemID, IDs: ids})
 						}
 					}
 				}
+				j, ok := joined[it.ID]
 				if ok && p.id != 0 && it.UserData != nil && (j.Type == "movie" || j.Type == "episode" || j.Type == "video") {
 					d := it.UserData
 					states = append(states, db.ImportState{UserID: p.id, ItemID: j.ItemID, FileID: j.FileID, Played: d.Played,

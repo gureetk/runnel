@@ -528,7 +528,7 @@ A library that Jellyfin has already matched can be imported. That is quicker and
    }
    ```
 
-2. The server lists Jellyfin's films, series, episodes and videos with their paths, provider ids and each user's play state.
+2. The server lists Jellyfin's films, series, episodes and videos with their paths and provider ids, for no user, which is everything the key sees. It then lists them again for each user mapped, for that user's play state, since Jellyfin leaves out of a user's listing what that user may not see.
 3. Each is joined to a local item by path.
 4. For films and series: provider ids are written to `external_ids`, and the item becomes `matched`.
 5. For films, episodes and home videos, per user: played, play count, last played and position are written to `user_state`.
@@ -555,7 +555,7 @@ A library that Jellyfin has already matched can be imported. That is quicker and
 - A film, an episode or a video joins the item that the file at that path plays. A film there may be a home video here, and a video there a film here: both are one file that plays one item, and the item here keeps its own kind. A series joins the series built from that folder. A row that does not join is listed with why: no file at that path, a file that is no film's, episode's or video's (an extra), no series built from that folder, a path outside every library folder, or a different kind of item here.
 - Films and series get the provider ids Jellyfin gives, and become `matched`. A home video takes none, whatever Jellyfin gives it (4.11). Ids that Jellyfin does not give stay. An item matched by hand, or left unmatched on purpose, is left as it is. An item whose ids change is stamped, since its detail changed.
 - Films, episodes and home videos get a play state for each person mapped: Jellyfin's played flag, play count, last played time and position. A state here whose `last_played_at` is later than Jellyfin's is kept as it is. A played item has no position, and the play count is the greater of the two. A Jellyfin item that says nothing (unplayed, no plays, never played, no position) writes nothing, and so does one that would change nothing.
-- With nobody mapped, the import still joins and writes the provider ids.
+- With nobody mapped, the import still joins and writes the provider ids. An item that a user cannot see is joined and takes its ids all the same, and gives no state for that user.
 - The import is the queue's one task of kind `import` (section 9). The task keeps the request, with the key, until the run ends. The run waits at the playback gate before each page. A failure ends the run as failed, its report says why, and it is not tried again by itself. A run that the server's stop cuts short is queued again at the next start.
 - One import runs at a time. Its report is kept in the data directory, replaced by the next run. `GET /admin/import/jellyfin` returns the summary and the first 100 rows that did not join, and every row with `full=true` (`04-api.md`, section 8.5).
 

@@ -23,6 +23,10 @@ type Item struct {
 	ID, Name, Type, Path string
 	ProviderIDs          map[string]string
 	UserData             map[string]UserData
+	// HiddenFrom are the ids of the users whose listing leaves the item
+	// out, as Jellyfin's does for a user who has no access to its library
+	// or is below its parental rating. A listing without a user holds it.
+	HiddenFrom []string
 }
 
 // UserData is a user's play state, as Jellyfin's UserItemDataDto has it.
@@ -139,7 +143,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	}
 	var all []Item
 	for _, it := range s.Items {
-		if types[it.Type] && it.Path != "" {
+		if types[it.Type] && it.Path != "" && (user == "" || !slices.Contains(it.HiddenFrom, user)) {
 			all = append(all, it)
 		}
 	}
