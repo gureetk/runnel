@@ -137,17 +137,21 @@ func (w *Watcher) Watch(root model.Root) {
 	}
 	if err := w.sys.addTree(w.log, root.ID, root.Path, ""); err != nil {
 		w.sys.removeTree(root.ID, "")
-		why := "it cannot be watched: " + err.Error()
-		if isNoSpace(err) {
-			why = "the system's limit of inotify watches is reached; raising fs.inotify.max_user_watches lets it be watched"
-		}
-		w.pollLocked(root, why)
+		w.pollLocked(root, unwatchable(err))
 		return
 	}
 	if p, ok := w.polled[root.ID]; ok {
 		delete(w.polled, root.ID)
 		w.log.Info("watching a folder for changes again", "root", p.path)
 	}
+}
+
+// unwatchable says why a root that addTree failed on is polled instead.
+func unwatchable(err error) string {
+	if isNoSpace(err) {
+		return "the system's limit of inotify watches is reached; raising fs.inotify.max_user_watches lets it be watched"
+	}
+	return "it cannot be watched: " + err.Error()
 }
 
 // Forget stops watching a root that was taken out of its library, and

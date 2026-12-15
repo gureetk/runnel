@@ -101,8 +101,8 @@ type Prober struct {
 	ffprobe string
 	slots   chan struct{}
 
-	depthsOnce sync.Once
-	depths     map[string]int // pixel format -> bit depth of its first component
+	depthsMu sync.Mutex
+	depths   map[string]int // pixel format -> bit depth of its first component; nil until read
 }
 
 // New makes a prober that runs the ffprobe at path, at most children at a
@@ -115,7 +115,7 @@ func New(path string, children int) *Prober {
 // not read it, ErrNoFFprobe when ffprobe could not be run, and the
 // context's error when it was stopped. ffprobe is killed when ctx ends.
 func (p *Prober) Probe(ctx context.Context, path string) (model.Probe, error) {
-	p.depthsOnce.Do(func() { p.depths = p.loadDepths(ctx) })
+	depths := p.pixelDepths(ctx)
 
 	out, stderr, err := p.run(ctx, Timeout, "-v", "error", "-show_format", "-show_streams", "-show_chapters", "-of", "json", path)
 	if errors.Is(err, errTooMuch) {
@@ -135,7 +135,12 @@ func (p *Prober) Probe(ctx context.Context, path string) (model.Probe, error) {
 	if raw.Format == nil || len(raw.Streams) == 0 {
 		return model.Probe{}, &UnreadableError{Msg: "ffprobe found no streams"}
 	}
-	res := mapOutput(raw, path, p.depths)
+	res := mapOutput(raw, path, depths)
+	if len(res.Streams) == 0 {
+		// Only cover art and data streams: nothing to play, which a file
+		// with no stream at all is too.
+		return model.Probe{}, &UnreadableError{Msg: "ffprobe found no video, audio or subtitle stream"}
+	}
 	if v := mainVideo(res); v != nil && v.Transfer == "pq" {
 		if v.HDR10Plus, err = p.hdr10Plus(ctx, path, v.Index); err != nil {
 			return model.Probe{}, err
@@ -251,9 +256,23 @@ func firstLine(stderr []byte, path string) string {
 	return msg
 }
 
+// pixelDepths is the table of loadDepths, asked for once. A table that
+// could not be had, as when the first probe's context ended before ffprobe
+// answered, is not kept: the next probe asks again, and until then the
+// depth is read from the format's name, as bitDepth has it.
+func (p *Prober) pixelDepths(ctx context.Context) map[string]int {
+	p.depthsMu.Lock()
+	defer p.depthsMu.Unlock()
+	if p.depths == nil {
+		p.depths = p.loadDepths(ctx)
+	}
+	return p.depths
+}
+
 // loadDepths asks ffprobe for the bit depth of every pixel format it
 // knows, from the BIT_DEPTHS column of -pix_fmts. Without that table the
-// depth is read from the format's name.
+// depth is read from the format's name. It returns nil when ffprobe did
+// not answer.
 func (p *Prober) loadDepths(ctx context.Context) map[string]int {
 	out, _, err := p.run(ctx, 10*time.Second, "-hide_banner", "-pix_fmts")
 	if err != nil {

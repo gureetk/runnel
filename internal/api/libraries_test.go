@@ -3,8 +3,12 @@
 package api
 
 import (
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 
@@ -142,5 +146,39 @@ func TestScanRequest(t *testing.T) {
 	got := scans.got()
 	if len(got) != 4 || got[1] != lib.ID || got[2] != 0 || got[3] != 0 {
 		t.Fatalf("scans asked for: %v", got)
+	}
+}
+
+// TestAScanWithNoBodyIsWhateverTheFramingIs: a call whose body may be left
+// out has none when it has no bytes, with a length of 0, or with a chunked
+// body that ends at once. The second was a 400.
+func TestAScanWithNoBodyIsWhateverTheFramingIs(t *testing.T) {
+	ts := newTestServer(t)
+	ts.scans = &scansAsked{}
+	do := func(contentLength int64, body io.Reader) int {
+		req := httptest.NewRequest("POST", "/api/v1/admin/scan", body)
+		req.Header.Set("Authorization", "Bearer "+ts.adminToken)
+		req.RemoteAddr = local
+		req.ContentLength = contentLength
+		rec := httptest.NewRecorder()
+		ts.Handler().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	for name, c := range map[string]struct {
+		length int64
+		body   io.Reader
+		want   int
+	}{
+		"a length of 0":            {0, http.NoBody, 202},
+		"chunked, no bytes":        {-1, io.NopCloser(strings.NewReader("")), 202},
+		"chunked, an object":       {-1, io.NopCloser(strings.NewReader("{}")), 202},
+		"chunked, spaces only":     {-1, io.NopCloser(strings.NewReader("  ")), 202},
+		"chunked, not JSON":        {-1, io.NopCloser(strings.NewReader("scan")), 400},
+		"a length, an object":      {2, io.NopCloser(strings.NewReader("{}")), 202},
+		"a length, a bad argument": {19, io.NopCloser(strings.NewReader(`{"allow_removes":1}`)), 400},
+	} {
+		if got := do(c.length, c.body); got != c.want {
+			t.Errorf("%s: %d, want %d", name, got, c.want)
+		}
 	}
 }

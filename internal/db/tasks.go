@@ -49,7 +49,8 @@ func (d *DB) QueueProbes(ctx context.Context, rootID int64, version int, now int
 			`INSERT INTO tasks (kind, key, library_id, created_at)
 			 SELECT 'probe', 'file:' || f.id, r.library_id, ? FROM files f JOIN roots r ON r.id = f.root_id
 			 WHERE (? = 0 OR f.root_id = ?) AND f.probe_version < ? AND f.missing_since IS NULL AND f.kind = 'video' AND r.available = 1
-			 ON CONFLICT (kind, key) DO UPDATE SET state = 'queued', attempts = 0, run_after = 0, error = NULL
+			 ON CONFLICT (kind, key) DO UPDATE SET state = 'queued', attempts = 0, run_after = 0, error = NULL,
+			   library_id = excluded.library_id
 			 WHERE tasks.state IN ('done', 'running')`, now, rootID, rootID, version)
 		if err != nil {
 			return err
@@ -231,7 +232,7 @@ func (d *DB) QueueTask(ctx context.Context, kind, key string, libraryID int64, p
 		_, err := tx.tx.ExecContext(ctx,
 			`INSERT INTO tasks (kind, key, library_id, payload, run_after, created_at) VALUES (?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (kind, key) DO UPDATE SET state = 'queued', attempts = 0, run_after = excluded.run_after, error = NULL,
-			   payload = excluded.payload
+			   payload = excluded.payload, library_id = excluded.library_id
 			 WHERE tasks.state <> 'running'`,
 			kind, key, nullInt(libraryID), nullString(payload), runAfter, now)
 		return err

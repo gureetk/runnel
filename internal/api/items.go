@@ -219,6 +219,7 @@ type episodeCursor struct {
 	Z bool    `json:"z"`
 	S int     `json:"s"`
 	P float64 `json:"p"`
+	A int     `json:"a"`
 	T string  `json:"t"`
 	I int64   `json:"i"`
 }
@@ -381,10 +382,10 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 			total, err = s.db.CountEpisodes(r.Context(), id)
 		}
 		if err == nil {
-			cards, err = s.db.EpisodesOfSeries(r.Context(), id, db.EpisodeKey{Specials: c.Z, Season: c.S, Place: c.P, Sort: c.T, ID: c.I}, limit+1)
+			cards, err = s.db.EpisodesOfSeries(r.Context(), id, db.EpisodeKey{Specials: c.Z, Season: c.S, Place: c.P, Absolute: c.A, Sort: c.T, ID: c.I}, limit+1)
 		}
 		next = func(c db.Card) string {
-			return encodeCursor(episodeCursor{Z: c.Season == 0, S: c.Season, P: c.Place, T: c.SortTitle, I: c.ID})
+			return encodeCursor(episodeCursor{Z: c.Season == 0, S: c.Season, P: c.Place, A: c.Absolute, T: c.SortTitle, I: c.ID})
 		}
 	}
 	if err != nil {

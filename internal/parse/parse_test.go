@@ -5,6 +5,7 @@ package parse
 import (
 	"bufio"
 	"os"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -336,6 +337,29 @@ func TestUnnumbered(t *testing.T) {
 	for _, rel := range []string{"Lone File.mkv", "(2001)/Season 01/x.mkv"} {
 		if e := ParseEpisode(rel); e.Class != None {
 			t.Errorf("%s: %s, want none: it makes no item", rel, e.Class)
+		}
+	}
+}
+
+// TestPartsAreOfOneExtension: files are parts of one version when they share
+// their name before the part and their extension. Two names that share the
+// first and not the second are two versions, each of one file: before, each
+// was a lone "part" of a version labelled by its extension.
+func TestPartsAreOfOneExtension(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rels []string
+		want []Version
+	}{
+		{"one extension", []string{"Film (2020)/Film - Part 1.mkv", "Film (2020)/Film - Part 2.mkv"}, []Version{{"", 1}, {"", 2}}},
+		{"two extensions", []string{"Film (2020)/Film - Part 1.mkv", "Film (2020)/Film - Part 2.mp4"}, []Version{{"1", 0}, {"2", 0}}},
+		{"parts of two versions", []string{"Film (2020)/Film (2020) - cd1.mkv", "Film (2020)/Film (2020) - cd2.mkv",
+			"Film (2020)/Film (2020) - 720p - cd1.mp4", "Film (2020)/Film (2020) - 720p - cd2.mp4"},
+			[]Version{{"", 1}, {"", 2}, {"720p", 1}, {"720p", 2}}},
+	} {
+		got := Versions(c.rels, "Film (2020)")
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
 	}
 }

@@ -191,7 +191,13 @@ func (w *Watcher) handle(wd int32, mask uint32, name string) {
 		// Events were lost: watch what may have come, and scan it all.
 		w.log.Warn("too many changes at once to follow one by one; every watched folder is scanned")
 		for id, r := range s.roots {
-			s.addTree(w.log, id, r.path, "")
+			// A root that cannot be watched again, as one that the system's
+			// limit leaves no watches for, is polled, as a new folder that
+			// the limit stops is below.
+			if err := s.addTree(w.log, id, r.path, ""); err != nil {
+				s.removeTree(id, "")
+				w.pollLocked(rootOf(id, r.path), unwatchable(err))
+			}
 			w.changedLocked(id, "")
 		}
 		return
@@ -236,8 +242,7 @@ func (w *Watcher) handle(wd int32, mask uint32, name string) {
 		case mask&(unix.IN_CREATE|unix.IN_MOVED_TO) != 0 && r != nil:
 			if err := s.addTree(w.log, dw.root, r.path, child); err != nil && isNoSpace(err) {
 				s.removeTree(dw.root, "")
-				w.pollLocked(rootOf(dw.root, r.path),
-					"the system's limit of inotify watches is reached; raising fs.inotify.max_user_watches lets it be watched")
+				w.pollLocked(rootOf(dw.root, r.path), unwatchable(err))
 			}
 		case mask&(unix.IN_DELETE|unix.IN_MOVED_FROM) != 0:
 			s.removeTree(dw.root, child)

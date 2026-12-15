@@ -99,7 +99,10 @@ type Version struct {
 }
 
 // Versions tells the files of one item apart, from their paths below the
-// root: which are parts of one version, and what label each version has.
+// root: which are parts of one version, and what label each version has. A
+// part is of a version only with another part of the same name before it
+// and the same extension: "Film - Part 1.mkv" and "Film - Part 2.mp4" are
+// two versions, as a version of each is one file, and not two parts.
 // folder is the item's own folder name, for a film whose files begin with
 // it, as Jellyfin names versions: "Film (2001) - 1080p" in "Film (2001)".
 // Other names are labelled by what follows the beginning they share. Two
@@ -124,7 +127,8 @@ func Versions(rels []string, folder string) []Version {
 		if parts[i] != 0 {
 			shared := false
 			for j := range rels {
-				if j != i && parts[j] != 0 && parts[j] != parts[i] && strings.EqualFold(rests[i], rests[j]) {
+				if j != i && parts[j] != 0 && parts[j] != parts[i] && strings.EqualFold(rests[i], rests[j]) &&
+					extension(rels[i]) == extension(rels[j]) {
 					shared = true
 				}
 			}

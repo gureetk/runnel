@@ -411,8 +411,23 @@ func (p *planned) addSeries(files []db.LibraryFile, t *title, eps []parse.Episod
 	counted := func(p parse.Episode) bool {
 		return p.Class != parse.Explicit && p.Class != parse.Unnumbered && p.Season != 0
 	}
+	// Season folders that hold one number each are not a count: each
+	// season begins at 1 again. Read as one count, the first episode of
+	// the second season is a version of the first episode of the first.
+	restarts := false
+	firstSeen := map[int]int{} // a number -> the season it was first seen in
 	for _, e := range all {
-		if counted(e.p) && e.p.Episode > runningPast {
+		if !counted(e.p) {
+			continue
+		}
+		if season, ok := firstSeen[e.p.Episode]; ok && season != e.p.Season {
+			restarts = true
+		} else if !ok {
+			firstSeen[e.p.Episode] = e.p.Season
+		}
+	}
+	for _, e := range all {
+		if counted(e.p) && e.p.Episode > runningPast && !restarts {
 			s.Absolute = true
 		}
 	}
