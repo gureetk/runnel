@@ -52,6 +52,11 @@ type Transcodes interface {
 // judged, which may try again once it has been (D76).
 const busyRetry = 5 * time.Second
 
+// shortOfEnd is how far before the file's probed length the last Cluster
+// of a stream that ended well may begin before the log says so. A whole
+// file's last Cluster begins some seconds before its end.
+const shortOfEnd = 10 * time.Second
+
 // stallAfter is how long a stream's client takes no byte before the
 // stream counts as stalled. A transcode request that finds every slot
 // taken ends the stream stalled longest, once it is past this, and takes
@@ -460,6 +465,12 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		defer db.FreeMemory()
 	}
 	if why == play.EndEOF {
+		// ffmpeg ends well also where a file breaks off before its end, so
+		// a stream that stopped far short of the file's length is said.
+		if at, ok := child.Reached(); ok && src.DurationMS-at > shortOfEnd.Milliseconds() {
+			s.log.Warn("a transcode ended well short of the file's length; the file may be cut off or damaged",
+				"file", id, "reached_ms", at, "duration_ms", src.DurationMS)
+		}
 		// net/http ends the body with its last chunk.
 		s.log.Debug("a transcode reached the file's end", "file", id, "encoder", child.Encoder, "warmed", warmed)
 		return
@@ -662,7 +673,7 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 		s.internal(w, r, err)
 		return play.Source{}, play.Target{}, false
 	}
-	src := play.Source{Path: f.Path}
+	src := play.Source{Path: f.Path, DurationMS: d.DurationMS}
 	audio := map[int]bool{}
 	hasVideo := false
 	for _, st := range d.Streams {

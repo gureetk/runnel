@@ -853,6 +853,15 @@ func (c *Child) PID() int { return c.cmd.Process.Pid }
 // RSS is ffmpeg's resident memory when it was last read, in bytes.
 func (c *Child) RSS() int64 { return c.rss.Load() }
 
+// Reached is how far into the media the relayed stream has come, in
+// milliseconds, by its furthest Cluster; false when none has passed, or
+// they could not be followed.
+func (c *Child) Reached() (ms int64, ok bool) {
+	c.meter.mu.Lock()
+	defer c.meter.mu.Unlock()
+	return c.meter.newest.ms, !c.meter.newest.at.IsZero() && !c.meter.clock.broken
+}
+
 // Pace is how its stream moved over the time judged, up to now (D76).
 func (c *Child) Pace() Pace { return c.meter.pace(c.t.now(), c.t.judging) }
 
