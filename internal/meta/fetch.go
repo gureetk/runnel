@@ -187,11 +187,14 @@ func (f *Fetcher) run(ctx context.Context, t db.Task) error {
 	return tmdb.AsPause(err, f.now())
 }
 
-// note is why an item is on the review list, as match_note holds it.
+// note is why an item is on the review list, as match_note holds it. At
+// is when the provider said it, in Unix milliseconds: a build leaves the
+// item there while that is recent (db.nameIDs).
 type note struct {
 	Reason   string `json:"reason"`
 	Provider string `json:"provider"`
 	Value    string `json:"value"`
+	At       int64  `json:"at"`
 }
 
 func (n note) String() string { b, _ := json.Marshal(n); return string(b) }
@@ -236,7 +239,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	}
 	if ans.Status == http.StatusNotFound {
 		f.log.Info("TMDB has no title of an item's id; it is on the review list", "item", id, "tmdb", tmdbID)
-		return f.db.MarkReview(ctx, id, note{Reason: "id_not_found", Provider: "tmdb", Value: tmdbID}.String())
+		return f.db.MarkReview(ctx, id, note{Reason: "id_not_found", Provider: "tmdb", Value: tmdbID, At: f.now().UnixMilli()}.String())
 	}
 	now := f.now().UnixMilli()
 	if target.Type == "movie" {
@@ -486,7 +489,7 @@ func (f *Fetcher) find(ctx context.Context, t db.FetchTarget) (string, error) {
 	var n note
 	for _, p := range []string{"imdb", "tvdb"} {
 		if v := t.IDs[p]; v != "" {
-			n = note{Reason: "id_not_found", Provider: p, Value: v}
+			n = note{Reason: "id_not_found", Provider: p, Value: v, At: f.now().UnixMilli()}
 			break
 		}
 	}

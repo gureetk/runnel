@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // LibraryFile is a video file of a library, as item building reads it.
@@ -1231,10 +1232,18 @@ func (b *builder) moveOverride(fromRoot int64, from string, toRoot int64, to str
 	return nil
 }
 
+// notFoundKept is how long a build leaves an item on the review list for
+// an id the provider said it does not have, before making it matched so
+// that it is asked again: as long as the provider's answer is read from
+// the cache (docs/06-library-and-metadata.md, section 6.3).
+const notFoundKept = 30 * 24 * time.Hour
+
 // nameIDs writes the providers' ids that a film's or a series' names
 // carry, and makes it matched (docs/06-library-and-metadata.md, sections 4.5
 // and 6.1). An item matched by hand, or left unmatched on purpose, is left
-// as it is. Ids that only add to what the item has are added. Ids that
+// as it is, and so is one just put on the review list because the provider
+// has no title of these ids. Ids that only add to what the item has are
+// added. Ids that
 // differ from the item's name another title: they replace every id the
 // item has, and what was fetched for the old title is fetched anew. An item
 // that changes is stamped, since its detail did.
@@ -1243,7 +1252,10 @@ func (b *builder) nameIDs(id int64, want map[string]string) error {
 		return nil
 	}
 	var state string
-	if err := b.tx.tx.QueryRowContext(b.ctx, `SELECT match_state FROM items WHERE id = ?`, id).Scan(&state); err != nil {
+	var notFound int64 // when the provider said it has no title of the ids
+	if err := b.tx.tx.QueryRowContext(b.ctx, `SELECT match_state,
+		COALESCE(CASE WHEN json_extract(match_note, '$.reason') = 'id_not_found' THEN json_extract(match_note, '$.at') END, 0)
+		FROM items WHERE id = ?`, id).Scan(&state, &notFound); err != nil {
 		return err
 	}
 	if state == "manual" || state == "ignored" {
@@ -1272,7 +1284,7 @@ func (b *builder) nameIDs(id int64, want map[string]string) error {
 		differs = differs || ok && h != v
 		adds = adds || !ok
 	}
-	if state == "matched" && !differs && !adds {
+	if !differs && !adds && (state == "matched" || state == "review" && b.now-notFound < notFoundKept.Milliseconds()) {
 		return nil
 	}
 	if differs {
