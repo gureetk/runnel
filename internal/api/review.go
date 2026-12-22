@@ -219,7 +219,9 @@ func (s *Server) handleCandidates(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadGateway, "upstream", "this server has no metadata provider")
 		return
 	}
-	cands, err := s.matches.Search(r.Context(), c.Type, title, year, candidatesAge)
+	ctx, cancel := s.providerContext(r.Context())
+	defer cancel()
+	cands, err := s.matches.Search(ctx, c.Type, title, year, candidatesAge)
 	if err != nil {
 		s.providerFailed(w, r, err)
 		return
@@ -475,7 +477,10 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		s.internal(w, r, err)
 		return
 	}
-	counts, found, err := s.matches.SeasonCounts(r.Context(), o.Value)
+	// One bound over all the preview asks the provider for.
+	ctx, cancel := s.providerContext(r.Context())
+	defer cancel()
+	counts, found, err := s.matches.SeasonCounts(ctx, o.Value)
 	if err != nil {
 		s.providerFailed(w, r, err)
 		return
@@ -555,7 +560,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 			season, episode := rw.season, rw.episode
 			sample.Season, sample.Episode = &season, &episode
 			if _, ok := titles[season]; !ok {
-				t, err := s.matches.EpisodeTitles(r.Context(), o.Value, season)
+				t, err := s.matches.EpisodeTitles(ctx, o.Value, season)
 				if err != nil {
 					s.providerFailed(w, r, err)
 					return

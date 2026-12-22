@@ -34,6 +34,16 @@ type fakeMatches struct {
 	cands []meta.Candidate
 	// What the provider answers in place of an answer: it cannot be asked.
 	down error
+	// The provider does not answer before the time it is given runs out.
+	slow bool
+}
+
+func (f *fakeMatches) wait(ctx context.Context) error {
+	if !f.slow {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
 }
 
 // Known: TMDB has every id but 999999.
@@ -44,13 +54,16 @@ func (f *fakeMatches) Known(ctx context.Context, typ, tmdbID string) (bool, erro
 
 func (f *fakeMatches) Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]meta.Candidate, error) {
 	f.asked = append(f.asked, typ+" "+title+" "+idStr(int64(year)))
-	return f.cands, nil
+	return f.cands, f.wait(ctx)
 }
 
 // SeasonCounts: series 700 has four seasons of 26, 26, 30 and 30
 // episodes; every other id is unknown.
 func (f *fakeMatches) SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error) {
 	f.asked = append(f.asked, "counts "+tmdbID)
+	if err := f.wait(ctx); err != nil {
+		return nil, false, err
+	}
 	if tmdbID != "700" {
 		return nil, false, nil
 	}
@@ -420,5 +433,41 @@ func TestMatchByHandChecksTheID(t *testing.T) {
 	fm.asked, fm.down = nil, nil
 	if rec := b.call(t, "PUT", path(film.ID), b.token, "", json.RawMessage(`{"provider":"none"}`), nil); rec.Code != 200 || len(fm.asked) != 0 {
 		t.Errorf("leaving unmatched: %d, asked %v", rec.Code, fm.asked)
+	}
+}
+
+// TestASlowProvider: the search for candidates and the preview answer 502
+// when the provider does not answer in time, within the route's own
+// deadline, past which nothing can be answered (docs/04-api.md, section
+// 8.4).
+func TestASlowProvider(t *testing.T) {
+	b := newBrowse(t)
+	b.fetches = &fakeFetches{}
+	b.matches = &fakeMatches{slow: true}
+	key := "0000invented0000key0000"
+	if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+		t.Fatal(err)
+	}
+	film, series := b.film(t, "Paper Comets"), b.series(t)
+	b.deadline = 3 * time.Second
+	for _, c := range []struct {
+		method, path, body string
+	}{
+		{"GET", "/api/v1/admin/items/" + idStr(film.ID) + "/candidates", ""},
+		{"PUT", "/api/v1/admin/items/" + idStr(series.ID) + "/match?dry_run=true", `{"provider":"tmdb","value":"700"}`},
+	} {
+		var body any
+		if c.body != "" {
+			body = json.RawMessage(c.body)
+		}
+		var e apiError
+		start := time.Now()
+		rec := b.call(t, c.method, c.path, b.token, "", body, &e)
+		if rec.Code != 502 || e.Error.Code != "upstream" || e.Error.Message != "TMDB did not answer in time" {
+			t.Errorf("%s: %d %s", c.path, rec.Code, rec.Body.String())
+		}
+		if took := time.Since(start); took >= b.deadline {
+			t.Errorf("%s: answered after %v, past the route's %v", c.path, took, b.deadline)
+		}
 	}
 }
