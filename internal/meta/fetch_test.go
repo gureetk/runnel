@@ -453,3 +453,31 @@ func TestIDNotFoundStaysOnReview(t *testing.T) {
 		t.Errorf("%d requests, want 1", n)
 	}
 }
+
+// TestIDNotFoundMatchedByHand: a match made by hand whose id TMDB no
+// longer has stays as it is, and asking again stamps nothing.
+func TestIDNotFoundMatchedByHand(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "movies")
+	e.put("Copper Tower (2007)/Copper Tower (2007).mkv")
+	e.scan()
+	tower := e.item("movie", "Copper Tower")
+	if err := e.db.SetOverride(ctx, tower.ID, db.Override{Provider: "tmdb", Value: "404"}, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	seq, err := e.db.Seq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := e.f.fetch(ctx, tower.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after, err := e.db.Seq(ctx); err != nil || after != seq {
+		t.Errorf("asking again moved the sequence from %d to %d: %v", seq, after, err)
+	}
+	if m := e.match(tower.ID); m.State != "manual" {
+		t.Errorf("%+v", m)
+	}
+}
