@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"testing"
@@ -165,6 +166,15 @@ func TestReviewAndMatch(t *testing.T) {
 	for _, bad := range []string{"?state=other", "?limit=0", "?cursor=nonsense"} {
 		if rec := b.call(t, "GET", "/api/v1/admin/review"+bad, b.token, "", nil, nil); rec.Code != 400 {
 			t.Errorf("%s: %d", bad, rec.Code)
+		}
+	}
+
+	// What is on the list still plays: unmatched and on review.
+	for _, title := range []string{"Paper Comets", "The Salt Road"} {
+		req := httptest.NewRequest("GET", "/api/v1/files/"+idStr(b.fileOf(t, title).ID)+"/raw?t="+b.mediaToken(t, b.token), nil)
+		rec := httptest.NewRecorder()
+		if b.Handler().ServeHTTP(rec, req); rec.Code != 200 || rec.Body.Len() == 0 {
+			t.Errorf("%s, on the list, does not play: %d, %d bytes", title, rec.Code, rec.Body.Len())
 		}
 	}
 
