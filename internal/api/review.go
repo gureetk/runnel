@@ -26,6 +26,8 @@ type Matches interface {
 	Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]meta.Candidate, error)
 	SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error)
 	EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error)
+	// Known reports whether TMDB has a film, or a series, of an id.
+	Known(ctx context.Context, typ, tmdbID string) (bool, error)
 }
 
 // candidatesAge is how old a search's answer may be for the dialog: as
@@ -276,7 +278,8 @@ type matchRequest struct {
 // handleMatch is PUT /admin/items/{id}/match (docs/04-api.md, section
 // 8.4): a film or a series matched by hand to a TMDB id, or left
 // unmatched with provider none, kept by its folder; an episode without a
-// number left as it is with none. Either builds the library again: a
+// number left as it is with none. An id that TMDB says it does not have
+// is refused. Either builds the library again: a
 // match, so that a series is numbered as it says and a film leaves the
 // collection it was in, and leaving one unmatched, so that it is titled
 // from its names. A match is fetched too.
@@ -334,8 +337,40 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		s.preview(w, r, c, o)
 		return
 	}
+	if req.Provider == "tmdb" && !s.hasTitle(w, r, c.Type, req.Value) {
+		return
+	}
 	err = s.db.SetOverride(r.Context(), id, o, s.now().UnixMilli())
 	s.matchDone(w, r, id, c.LibraryID, err, true, req.Provider == "tmdb")
+}
+
+// hasTitle reports whether a match by hand to TMDB's id may be saved: it
+// answers 400 where TMDB says that it has no film, or series, of that id,
+// and lets the id through where TMDB cannot be asked, without a key or
+// while it does not answer.
+func (s *Server) hasTitle(w http.ResponseWriter, r *http.Request, typ, tmdbID string) bool {
+	if s.matches == nil || (typ != "movie" && typ != "series") {
+		return true
+	}
+	ctx, cancel := s.providerContext(r.Context())
+	defer cancel()
+	found, err := s.matches.Known(ctx, typ, tmdbID)
+	if err != nil || found {
+		return true
+	}
+	what := "film"
+	if typ == "series" {
+		what = "series"
+	}
+	s.fail(w, r, http.StatusBadRequest, "bad_request", "TMDB has no "+what+" of that id")
+	return false
+}
+
+// providerContext bounds how long a JSON route waits on the provider,
+// inside the route's own deadline, so that a slow provider is answered
+// for and the connection is not closed under the client.
+func (s *Server) providerContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, s.deadline*2/3)
 }
 
 // handleForgetMatch is DELETE /admin/items/{id}/match (docs/04-api.md,

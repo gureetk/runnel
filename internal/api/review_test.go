@@ -13,6 +13,7 @@ import (
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
 	"github.com/gureetk/runnel/internal/meta"
+	"github.com/gureetk/runnel/internal/meta/tmdb"
 )
 
 type reviewPage struct {
@@ -31,6 +32,14 @@ type matchAnswer struct {
 type fakeMatches struct {
 	asked []string
 	cands []meta.Candidate
+	// What the provider answers in place of an answer: it cannot be asked.
+	down error
+}
+
+// Known: TMDB has every id but 999999.
+func (f *fakeMatches) Known(ctx context.Context, typ, tmdbID string) (bool, error) {
+	f.asked = append(f.asked, "known "+typ+" "+tmdbID)
+	return tmdbID != "999999", f.down
 }
 
 func (f *fakeMatches) Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]meta.Candidate, error) {
@@ -368,5 +377,48 @@ func TestMatchByHandAsksForABuild(t *testing.T) {
 	}
 	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(series.ID)+"/match?dry_run=true", b.token, "", json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 200 || len(scans.got()) != 0 {
 		t.Errorf("a preview: %d, scans asked for %v", rec.Code, scans.got())
+	}
+}
+
+// TestMatchByHandChecksTheID: an id that TMDB says it does not have is
+// not saved, since the item would leave the review list with what it had
+// before; when TMDB cannot be asked, the id is saved as it is given
+// (docs/04-api.md, section 8.4).
+func TestMatchByHandChecksTheID(t *testing.T) {
+	b := newBrowse(t)
+	b.fetches = &fakeFetches{}
+	fm := &fakeMatches{}
+	b.matches = fm
+	film, series := b.film(t, "Paper Comets"), b.series(t)
+	path := func(id int64) string { return "/api/v1/admin/items/" + idStr(id) + "/match" }
+	for id, want := range map[int64]string{film.ID: "TMDB has no film of that id", series.ID: "TMDB has no series of that id"} {
+		var e apiError
+		rec := b.call(t, "PUT", path(id), b.token, "", json.RawMessage(`{"provider":"tmdb","value":"999999"}`), &e)
+		if rec.Code != 400 || e.Error.Code != "bad_request" || e.Error.Message != want {
+			t.Errorf("an id TMDB has not: %d %+v", rec.Code, e)
+		}
+		if m, err := b.db.MatchOf(context.Background(), id); err != nil || m.State != "unmatched" || len(m.ExternalIDs) != 0 {
+			t.Errorf("after a refused id: %+v %v", m, err)
+		}
+	}
+	if got := strings.Join(fm.asked, "|"); !strings.Contains(got, "known movie 999999") || !strings.Contains(got, "known series 999999") {
+		t.Errorf("asked %v", fm.asked)
+	}
+	var m matchAnswer
+	if rec := b.call(t, "PUT", path(film.ID), b.token, "", json.RawMessage(`{"provider":"tmdb","value":"101"}`), &m); rec.Code != 200 || m.Match.State != "manual" {
+		t.Errorf("an id TMDB has: %d %+v", rec.Code, m)
+	}
+	// Without a key, or while TMDB does not answer, the id is taken as given.
+	for _, down := range []error{tmdb.ErrNoKey, &tmdb.UpstreamError{Msg: "no answer"}, context.DeadlineExceeded} {
+		fm.down = down
+		m = matchAnswer{}
+		if rec := b.call(t, "PUT", path(series.ID), b.token, "", json.RawMessage(`{"provider":"tmdb","value":"999999"}`), &m); rec.Code != 200 || m.Match.State != "manual" {
+			t.Errorf("with TMDB not to be asked (%v): %d %+v", down, rec.Code, m)
+		}
+	}
+	// Leaving a title unmatched names no id.
+	fm.asked, fm.down = nil, nil
+	if rec := b.call(t, "PUT", path(film.ID), b.token, "", json.RawMessage(`{"provider":"none"}`), nil); rec.Code != 200 || len(fm.asked) != 0 {
+		t.Errorf("leaving unmatched: %d, asked %v", rec.Code, fm.asked)
 	}
 }

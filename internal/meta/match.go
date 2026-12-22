@@ -287,6 +287,21 @@ func (m *Matcher) ask(ctx context.Context, path string, q url.Values, title stri
 	return cands, nil
 }
 
+// Known reports whether TMDB has a film, or a series, of an id, reading
+// the cache while younger than 30 days: what a match by hand is checked
+// against before it is saved.
+func (m *Matcher) Known(ctx context.Context, typ, tmdbID string) (bool, error) {
+	path, query := tmdb.MoviePath, tmdb.MovieQuery
+	if typ == "series" {
+		path, query = tmdb.SeriesPath, tmdb.SeriesQuery
+	}
+	ans, err := m.provider.Get(ctx, path(tmdbID), query(), Every)
+	if err != nil {
+		return false, err
+	}
+	return ans.Status != http.StatusNotFound, nil
+}
+
 // SeasonCounts reads how many episodes each season of a TMDB series holds,
 // specials left out, from the cache while younger than 30 days: what the
 // preview of a series' match maps by. found is false for an id TMDB does
