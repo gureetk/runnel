@@ -1243,10 +1243,9 @@ const notFoundKept = 30 * 24 * time.Hour
 // and 6.1). An item matched by hand, or left unmatched on purpose, is left
 // as it is, and so is one just put on the review list because the provider
 // has no title of these ids. Ids that only add to what the item has are
-// added. Ids that
-// differ from the item's name another title: they replace every id the
-// item has, and what was fetched for the old title is fetched anew. An item
-// that changes is stamped, since its detail did.
+// added. Ids that differ from the item's name another title: they replace
+// every id the item has, and what was fetched for the old title is fetched
+// anew. An item that changes is stamped, since its detail did.
 func (b *builder) nameIDs(id int64, want map[string]string) error {
 	if len(want) == 0 {
 		return nil

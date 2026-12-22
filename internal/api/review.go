@@ -283,11 +283,11 @@ type matchRequest struct {
 // handleMatch is PUT /admin/items/{id}/match (docs/04-api.md, section
 // 8.4): a film or a series matched by hand to a TMDB id, or left
 // unmatched with provider none, kept by its folder; an episode without a
-// number left as it is with none. An id that TMDB says it does not have
-// is refused. Either builds the library again: a
-// match, so that a series is numbered as it says and a film leaves the
-// collection it was in, and leaving one unmatched, so that it is titled
-// from its names. A match is fetched too.
+// number left as it is with none. An id that TMDB says it does not have is
+// refused. Either builds the library again: a match, so that a series is
+// numbered as it says and a film leaves the collection it was in, and
+// leaving one unmatched, so that it is titled from its names. A match is
+// fetched too.
 func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.pathID(w, r, "item")
 	if !ok {
