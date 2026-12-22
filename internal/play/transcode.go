@@ -19,6 +19,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gureetk/runnel/internal/config"
 )
 
 // Defaults of docs/05-playback.md, section 4.4.
@@ -680,6 +682,7 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 		return nil, err
 	}
 	cmd := exec.Command(t.ffmpeg, Args(src, tg, t.caps.Hardware(), r)...)
+	cmd.Env = config.ChildEnv()
 	cmd.Stdout = in
 	stderr := &tail{}
 	cmd.Stderr = stderr
