@@ -232,6 +232,12 @@ func (a *Anime) fetch(ctx context.Context, f AnimeFile) error {
 	if err != nil {
 		return fmt.Errorf("anime: %s: %w", f.Name, err)
 	}
+	// An empty answer, or an error page sent with 200, reads as a file
+	// with nothing in it, which would replace everything held with
+	// nothing.
+	if entries == 0 {
+		return fmt.Errorf("anime: %s: the file holds no entry that can be read", f.Name)
+	}
 	// An admin who withdrew meanwhile had what was read dropped: so is
 	// what this download read.
 	if ok, err := a.Enabled(ctx); err != nil || !ok {

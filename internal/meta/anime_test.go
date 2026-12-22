@@ -199,3 +199,69 @@ func TestAnimeFiles(t *testing.T) {
 		t.Errorf("rows after dropping: %d %d", titles, maps)
 	}
 }
+
+// TestAnimeEmptyDownload: an answer that holds no entry, such as an empty
+// one or an error page sent with 200, is a download that failed: what is
+// held stays, with the version it was read from (06 §6.4).
+func TestAnimeEmptyDownload(t *testing.T) {
+	for name, body := range map[string]string{"empty": "", "an error page": "<html><body>Try again later.</body></html>\n"} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			d, err := db.Open(ctx, filepath.Join(t.TempDir(), "runnel.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { d.Close() })
+			srv := &animeServer{tag: "2099-01", titles: animeTitles, xml: animeXML, etag: `"one"`, bodies: map[string]int{}}
+			ts := httptest.NewServer(srv)
+			t.Cleanup(ts.Close)
+			log := slog.New(slog.NewTextHandler(io.Discard, nil))
+			a := NewAnime(d, log)
+			a.SetURL("anime-offline-database.jsonl", ts.URL+"/releases/latest/download/aod.jsonl")
+			a.SetURL("anime-list-master.xml", ts.URL+"/master/anime-list-master.xml")
+			clock := time.UnixMilli(1_800_000_000_000)
+			a.now = func() time.Time { return clock }
+			q := tasks.New(d, tasks.NewGate(), log)
+			a.Queued = q.Wake
+			q.Register(a.Kind())
+			changed := 0
+			a.Changed = func(context.Context) error { changed++; return nil }
+			on := "on"
+			if err := d.SetSetting(ctx, AnimeSetting, &on); err != nil {
+				t.Fatal(err)
+			}
+			round := func() {
+				t.Helper()
+				if _, err := a.Queue(ctx); err != nil {
+					t.Fatal(err)
+				}
+				if err := q.Drain(ctx); err != nil {
+					t.Fatal(err)
+				}
+			}
+			round()
+
+			srv.mu.Lock()
+			srv.tag, srv.titles = "2099-02", body
+			srv.etag, srv.xml = `"two"`, body
+			srv.mu.Unlock()
+			clock = clock.Add(8 * 24 * time.Hour)
+			round()
+			have, err := d.AnimeSources(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for file, version := range map[string]string{"anime-offline-database.jsonl": "tag:2099-01", "anime-list-master.xml": `"one"`} {
+				if s := have[file]; s.Version != version || s.Entries != 2 {
+					t.Errorf("%s is held as %+v", file, s)
+				}
+			}
+			if titles, maps, err := d.AnimeRows(ctx); err != nil || titles != 4 || maps != 2 {
+				t.Errorf("%d titles and %d entries are left, want 4 and 2: %v", titles, maps, err)
+			}
+			if srv.bodies["titles"] != 2 || srv.bodies["map"] != 2 || changed != 1 {
+				t.Errorf("read %v, told of %d changes", srv.bodies, changed)
+			}
+		})
+	}
+}
