@@ -26,6 +26,8 @@ type Warm struct {
 	held     int      // bytes in chunks
 	stopping atomic.Bool
 	done     chan struct{} // closed when the filling stops
+	claim    sync.Once
+	claimed  chan struct{} // closed when a request claims it
 }
 
 // Warm starts a transcode as Start does, without the file's attachments
@@ -50,13 +52,26 @@ func (t *Transcoder) warm(ctx context.Context, src Source, tg Target, limit int,
 	if err != nil {
 		return nil, err
 	}
-	w := &Warm{c: c, limit: limit, done: make(chan struct{})}
+	w := &Warm{c: c, limit: limit, done: make(chan struct{}), claimed: make(chan struct{})}
 	for _, chunk := range c.first {
 		w.chunks, w.held = append(w.chunks, append([]byte(nil), chunk...)), w.held+len(chunk)
 	}
 	c.first = nil
 	go w.fill()
+	go w.leaveWhenGone()
 	return w, nil
+}
+
+// leaveWhenGone gives the warm-up's slot up when its ffmpeg exits while no
+// request has claimed it: it is done, having written all there is, or it
+// failed or was killed. What it wrote stays to be claimed.
+func (w *Warm) leaveWhenGone() {
+	select {
+	case <-w.claimed:
+	case <-w.c.exited:
+		w.c.slotless.Store(true)
+		w.c.release()
+	}
 }
 
 // fill reads ffmpeg's output into the buffer until it is full, the warm-up
@@ -104,6 +119,7 @@ func (w *Warm) Child() *Child { return w.c }
 // its first output. A read under way ends first, with what ffmpeg writes
 // next, which the client would have waited for anyway.
 func (w *Warm) Claim() *Child {
+	w.claim.Do(func() { close(w.claimed) })
 	w.stopping.Store(true)
 	<-w.done
 	w.mu.Lock()
@@ -114,9 +130,12 @@ func (w *Warm) Claim() *Child {
 	return w.c
 }
 
-// Stop kills the warm-up's ffmpeg and frees its slot.
-func (w *Warm) Stop() {
+// Stop kills the warm-up's ffmpeg and frees its slot. It reports whether
+// the warm-up still held one: one whose ffmpeg had exited does not.
+func (w *Warm) Stop() (held bool) {
+	held = w.c.t.holds(w.c.place)
 	w.stopping.Store(true)
 	w.c.Stop()
 	<-w.done
+	return held
 }

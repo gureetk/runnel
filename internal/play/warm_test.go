@@ -5,6 +5,7 @@ package play
 import (
 	"bytes"
 	"context"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -76,4 +77,69 @@ func TestAWarmUpHoldsThenHandsOver(t *testing.T) {
 	if !gone(pid) || tr.Running() != 0 {
 		t.Errorf("after Stop: ffmpeg gone %v, running %d", gone(pid), tr.Running())
 	}
+}
+
+// TestAWarmUpWhoseFFmpegIsGoneHoldsNoSlot: a warm-up's ffmpeg that exits
+// before the warm-up is claimed, killed or done with all there is to write,
+// gives its slot up at once, and what it wrote stays to be claimed
+// (docs/05-playback.md, section 4.4).
+func TestAWarmUpWhoseFFmpegIsGoneHoldsNoSlot(t *testing.T) {
+	src := film(t)
+	tr, _ := newTranscoder(t, softwareOnly, 1)
+	free := func(what string) {
+		t.Helper()
+		deadline := time.Now().Add(10 * time.Second)
+		for tr.Running() != 0 {
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: the slot is still held", what)
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	}
+
+	const limit = 96 << 10
+	w, err := tr.Warm(context.Background(), src, h264, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(w.Child().PID(), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	free("killed")
+	if !w.Child().Slotless() {
+		t.Error("a killed warm-up's child is not marked")
+	}
+	if w.Stop() {
+		t.Error("Stop says a killed warm-up held a slot")
+	}
+
+	// One that writes all it has into its buffer, and ends.
+	short := h264
+	short.MaxH, short.StartMS = 90, 18000
+	w, err = tr.Warm(context.Background(), src, short, WarmBuffer)
+	if err != nil {
+		t.Fatal(err)
+	}
+	free("ended")
+	var out bytes.Buffer
+	claimed := w.Claim()
+	if err := claimed.Relay(&out, func() {}); err != nil {
+		t.Fatalf("claiming a warm-up that had ended: %v", err)
+	}
+	claimed.Stop()
+	if out.Len() == 0 || tr.Running() != 0 {
+		t.Errorf("%d bytes, running %d", out.Len(), tr.Running())
+	}
+
+	// A claimed one keeps its slot until it is stopped.
+	w, err = tr.Warm(context.Background(), src, h264, limit)
+	if err != nil {
+		t.Fatal(err)
+	}
+	claimed = w.Claim()
+	if tr.Running() != 1 || claimed.Slotless() {
+		t.Errorf("claimed: running %d, slotless %v", tr.Running(), claimed.Slotless())
+	}
+	claimed.Stop()
+	free("stopped")
 }

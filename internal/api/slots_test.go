@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -266,4 +268,92 @@ func TestAPausedStreamKeepsItsSlotWhileNobodyWaits(t *testing.T) {
 		t.Errorf("after the pause the stream ended with %v, not at the file's end", err)
 	}
 	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+}
+
+// TestASlotIsTakenOverOnce: a request that ends a stream takes its slot
+// without the machine being judged again, so a stream is one request's to
+// end: of several that ask at once, one gets it, whether it is their own
+// device's or a stalled one (docs/04-api.md, section 7.3).
+func TestASlotIsTakenOverOnce(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
+	long := b.fileOf(t, "Long Water")
+	path := filepath.Join(b.films, longFilm)
+	target := "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token)
+	// paused starts a stream whose client takes nothing.
+	paused := func() *transcodeStream {
+		t.Helper()
+		if status, _ := readStream(t, addr, target, false, 64<<10); status != 200 {
+			t.Fatalf("the stream: %d", status)
+		}
+		return pausedStream(t, b, path)
+	}
+	// together calls take from eight goroutines at once, and counts those
+	// it answers true.
+	together := func(take func() bool) int {
+		var trues atomic.Int32
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for range 8 {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				if take() {
+					trues.Add(1)
+				}
+			}()
+		}
+		close(start)
+		wg.Wait()
+		return int(trues.Load())
+	}
+
+	for range 3 {
+		token := paused().tokenID
+		if n := together(func() bool { return b.stopStreamsOf(token) }); n != 1 {
+			t.Errorf("the device's own stream was given to %d requests", n)
+		}
+		waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+	}
+	for range 10 {
+		paused()
+		b.advance(stallAfter + time.Second)
+		if n := together(b.evictStalled); n != 1 {
+			t.Errorf("a stalled stream was given to %d requests", n)
+		}
+		waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+	}
+}
+
+// TestARefusedWarmUpDoesNotCount: a prepare refused for want of a slot
+// started nothing, so the token may ask again as soon as there is one, and
+// is not answered 429 (docs/04-api.md, section 7.5).
+func TestARefusedWarmUpDoesNotCount(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
+	long := b.fileOf(t, "Long Water")
+	noor := b.signIn(t, "noor", false, "tv")
+	h264 := map[string]any{"mode": "transcode", "v": "h264"}
+	target := "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token)
+	if status, _ := readStream(t, addr, target, false, 64<<10); status != 200 {
+		t.Fatalf("the stream: %d", status)
+	}
+	pausedStream(t, b, filepath.Join(b.films, longFilm))
+	if a := b.prepareTranscode(t, noor, long.ID, h264); a.status != 503 || a.code != "busy" {
+		t.Fatalf("a prepare with the slot taken: %+v", a)
+	}
+	b.EndStreams()
+	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+	if a := b.prepareTranscode(t, noor, long.ID, h264); a.status != 200 {
+		t.Errorf("the next prepare, at once: %+v", a)
+	}
+	// One that did start a warm-up counts.
+	if a := b.prepareTranscode(t, noor, long.ID, h264); a.status != 429 {
+		t.Errorf("a third: %+v", a)
+	}
 }

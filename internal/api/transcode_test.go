@@ -853,3 +853,40 @@ func TestAStopAfterTheEndLeavesTheConnectionAlone(t *testing.T) {
 		}
 	}
 }
+
+// TestAStreamThatEndsShortIsLogged: ffmpeg ends well where a file is cut
+// off, and the stream ends cleanly, so the log says when a stream stopped
+// well before the file's length (docs/04-api.md, section 7.3).
+func TestAStreamThatEndsShortIsLogged(t *testing.T) {
+	b, _ := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	long := b.fileOf(t, "Long Water")
+	path := filepath.Join(b.films, longFilm)
+	const said = "a transcode ended well short of the file's length"
+	play := func() {
+		t.Helper()
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&max_h=90&t=" + b.mediaToken(t, b.token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if _, err := io.Copy(io.Discard, resp.Body); resp.StatusCode != 200 || err != nil {
+			t.Fatalf("the stream: %d, %v", resp.StatusCode, err)
+		}
+	}
+
+	play()
+	if strings.Contains(b.log.String(), said) {
+		t.Fatalf("a whole file is said to be short:\n%s", b.log.String())
+	}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(path, fi.Size()/2); err != nil {
+		t.Fatal(err)
+	}
+	play()
+	waitUntil(t, "the log says the stream ended short", func() bool { return strings.Contains(b.log.String(), said) })
+}

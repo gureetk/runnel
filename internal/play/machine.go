@@ -136,6 +136,14 @@ func (t *ticks) due(now time.Time, every time.Duration) bool {
 	return t.last.IsZero() || now.Sub(t.last) >= every
 }
 
+// some reports whether the counter has been read at all: it is not where
+// /proc cannot be read.
+func (t *ticks) some() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return len(t.at) > 0
+}
+
 // span is how much the counter rose from its last reading at or before
 // now-w to its newest, and the times of the two; false when the readings do
 // not reach back w.
