@@ -11,10 +11,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gureetk/runnel/internal/config"
 	"github.com/gureetk/runnel/internal/testmedia"
 )
 
@@ -315,17 +317,17 @@ func TestCodecs(t *testing.T) {
 // TestSVTAV1IsToldToBeQuiet: SVT-AV1 prints its settings on standard
 // error whatever ffmpeg's log level is, and the server reads that stream
 // for what went wrong, so its child is started with SVT_LOG set. No other
-// encoder's child is given an environment of its own.
+// encoder's child is given more than every child is.
 func TestSVTAV1IsToldToBeQuiet(t *testing.T) {
-	if Environ("libx264") != nil || Environ("av1_vaapi") != nil || Environ("libvpx-vp9") != nil {
-		t.Error("an encoder that needs nothing got an environment")
+	every := config.ChildEnv()
+	for _, encoder := range []string{"libx264", "av1_vaapi", "libvpx-vp9"} {
+		if !slices.Equal(Environ(encoder), every) {
+			t.Errorf("%s got an environment of its own", encoder)
+		}
 	}
 	env := Environ("libsvtav1")
-	if len(env) == 0 || env[len(env)-1] != "SVT_LOG=1" {
-		t.Errorf("libsvtav1's environment ends with %q", env)
-	}
-	if len(env) != len(os.Environ())+1 {
-		t.Errorf("libsvtav1's environment is the server's and one more: %d, the server's %d", len(env), len(os.Environ()))
+	if len(env) != len(every)+1 || env[len(env)-1] != "SVT_LOG=1" {
+		t.Errorf("libsvtav1's environment is every child's and SVT_LOG: %d entries, every child's %d", len(env), len(every))
 	}
 }
 

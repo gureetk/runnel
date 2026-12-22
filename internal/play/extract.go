@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gureetk/runnel/internal/config"
 )
 
 // What an extraction may take (docs/05-playback.md, section 10).
@@ -328,6 +330,7 @@ func (e *Extracts) extract(f Extractable, pass string) error {
 	ctx, cancel := context.WithTimeout(e.base, limit)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, e.ffmpeg, args...)
+	cmd.Env = config.ChildEnv()
 	stderr := &tail{}
 	cmd.Stderr = stderr
 	e.mu.Lock()

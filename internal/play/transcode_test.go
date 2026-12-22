@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
@@ -15,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -792,5 +794,34 @@ func TestALargeSoftwareEncodeIsNotTried(t *testing.T) {
 	}
 	if tr.Running() != 0 {
 		t.Errorf("running %d", tr.Running())
+	}
+}
+
+// TestFFmpegIsNotGivenTheServersSettings: the server's own environment
+// holds its keys, and ffmpeg is started without any of it
+// (docs/02-architecture.md, section 10).
+func TestFFmpegIsNotGivenTheServersSettings(t *testing.T) {
+	t.Setenv("RUNNEL_TMDB_KEY", "an-invented-key")
+	t.Setenv("LIBVA_DRIVER_NAME", "invented")
+	src := film(t)
+	tr, _ := newTranscoder(t, softwareOnly, 1)
+	w, err := tr.Warm(context.Background(), src, h264, 96<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Stop()
+	env, err := os.ReadFile(fmt.Sprintf("/proc/%d/environ", w.Child().PID()))
+	if err != nil {
+		t.Skip("the child's environment cannot be read:", err)
+	}
+	got := strings.Split(string(env), "\x00")
+	if !slices.Contains(got, "LIBVA_DRIVER_NAME=invented") {
+		t.Error("ffmpeg does not get the rest of the environment")
+	}
+	for _, kv := range got {
+		if strings.HasPrefix(kv, "RUNNEL_") {
+			name, _, _ := strings.Cut(kv, "=")
+			t.Error("ffmpeg was given", name)
+		}
 	}
 }

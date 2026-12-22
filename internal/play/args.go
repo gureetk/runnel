@@ -8,12 +8,13 @@ package play
 import (
 	"cmp"
 	"fmt"
-	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gureetk/runnel/internal/config"
 )
 
 // DefaultDevice is the render device that ffmpeg is left to find by itself
@@ -46,6 +47,11 @@ type Source struct {
 	Interlaced bool
 	// Subs are the file's subtitle streams, in the order of their indexes.
 	Subs []Sub
+	// DurationMS is the file's length as probed, 0 when not known, and
+	// Fingerprint the scan's of its content, "" when it could not be read.
+	// The command depends on neither.
+	DurationMS  int64
+	Fingerprint string
 }
 
 // Sub is a subtitle stream of a file.
@@ -233,16 +239,17 @@ func Encoder(t Target, r Rung) string {
 	return t.V + "_vaapi"
 }
 
-// Environ is the environment of an ffmpeg that runs encoder: nil, which is
-// the server's own, or that with what the encoder needs. SVT-AV1 prints its
+// Environ is the environment of an ffmpeg that runs encoder: what every
+// child gets (config.ChildEnv), with what the encoder needs. SVT-AV1 prints its
 // settings on standard error as it starts, whatever ffmpeg's log level is,
 // and the server reads that stream for what went wrong (docs/05-playback.md,
 // section 4.2).
 func Environ(encoder string) []string {
+	env := config.ChildEnv()
 	if encoder == "libsvtav1" {
-		return append(os.Environ(), "SVT_LOG=1")
+		env = append(env, "SVT_LOG=1")
 	}
-	return nil
+	return env
 }
 
 // Args is ffmpeg's arguments for one rung, without the program's name, in

@@ -56,6 +56,11 @@ type Transcodes interface {
 // judged, which may try again once it has been (D76).
 const busyRetry = 5 * time.Second
 
+// shortOfEnd is how far before the file's probed length the last Cluster
+// of a stream that ended well may begin before the log says so. A whole
+// file's last Cluster begins some seconds before its end.
+const shortOfEnd = 10 * time.Second
+
 // stallAfter is how long a stream's client takes no byte before the
 // stream counts as stalled. A transcode request that finds every slot
 // taken ends the stream stalled longest, once it is past this, and takes
@@ -96,6 +101,9 @@ type transcodeStream struct {
 	mu       sync.Mutex
 	finished bool
 	end      play.End // why it ended, once it has
+	// taken is set by the request that ends this stream to have its slot.
+	// A slot is taken over once. transcodeStreams.mu guards it.
+	taken bool
 }
 
 // transcodeStreams are the transcodes that run, and the last one of each
@@ -140,19 +148,42 @@ func (ss *transcodeStreams) list() []*transcodeStream {
 	return out
 }
 
-// ofToken copies a token's transcodes that run, those that are being
-// stopped among them: one whose client has just closed it holds its place
-// until its ffmpeg has exited.
-func (ss *transcodeStreams) ofToken(tokenID int64) []*transcodeStream {
+// takeToken takes a token's transcodes that no request has taken yet,
+// those that are being stopped among them: one whose client has just closed
+// it holds its place until its ffmpeg has exited.
+func (ss *transcodeStreams) takeToken(tokenID int64) []*transcodeStream {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	var out []*transcodeStream
 	for st := range ss.running {
-		if st.tokenID == tokenID {
+		if st.tokenID == tokenID && !st.taken {
+			st.taken = true
 			out = append(out, st)
 		}
 	}
 	return out
+}
+
+// takeStalled takes the stream whose client has taken no byte for longest,
+// when that is atLeast or more and no request has taken it yet, and says
+// for how long it has stalled. It is nil when there is none.
+func (ss *transcodeStreams) takeStalled(now int64, atLeast time.Duration) (*transcodeStream, int64) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	var stalled *transcodeStream
+	var longest int64
+	for st := range ss.running {
+		if st.taken || st.child.Stopped() || st.child.Slotless() {
+			continue
+		}
+		if d := st.stalledFor(now); d >= atLeast.Milliseconds() && d > longest {
+			stalled, longest = st, d
+		}
+	}
+	if stalled != nil {
+		stalled.taken = true
+	}
+	return stalled, longest
 }
 
 // stop ends a stream for a reason: its ffmpeg, its slot, and its
@@ -326,6 +357,10 @@ func (s *Server) unsupportedAbove(w http.ResponseWriter, message string, maxH in
 // Like a raw request, it holds the playback gate from its arrival until
 // firstByteHold after its first byte.
 func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		s.headTranscode(w, r)
+		return
+	}
 	arrived := time.Now()
 	release := s.gate.Hold()
 	var sending bool
@@ -353,7 +388,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	var child *play.Child
 	warmed := false
 	if tk := q.Get("ticket"); tk != "" {
-		if wu := s.claim(c.tokenID, tk, id, t); wu != nil {
+		if wu := s.claim(c.tokenID, tk, id, src.Fingerprint, t); wu != nil {
 			child, warmed = wu.Claim(), true
 		}
 	}
@@ -441,6 +476,12 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		defer db.FreeMemory()
 	}
 	if why == play.EndEOF {
+		// ffmpeg ends well also where a file breaks off before its end, so
+		// a stream that stopped far short of the file's length is said.
+		if at, ok := child.Reached(); ok && src.DurationMS-at > shortOfEnd.Milliseconds() {
+			s.log.Warn("a transcode ended well short of the file's length; the file may be cut off or damaged",
+				"file", id, "reached_ms", at, "duration_ms", src.DurationMS)
+		}
 		// net/http ends the body with its last chunk.
 		s.log.Debug("a transcode reached the file's end", "file", id, "encoder", child.Encoder, "warmed", warmed)
 		return
@@ -460,6 +501,24 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	reset()
+}
+
+// headTranscode answers a HEAD of a transcode's address: with the errors a
+// GET would give for the address and the file, and otherwise the headers
+// that are known without ffmpeg. Nothing is started, no slot is taken and
+// a warm-up is left held. net/http discards what is written to a HEAD's
+// response, so a transcode for one would encode the whole file for no one.
+func (s *Server) headTranscode(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
+		return
+	}
+	if _, _, ok := s.transcodeRequest(w, r, id, r.URL.Query()); !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "video/x-matroska")
+	w.Header().Set("Cache-Control", "no-store")
 }
 
 // connKey keeps a request's connection in its context.
@@ -527,12 +586,13 @@ func freedByEnding(err error) bool {
 // stopStreamsOf ends a token's transcodes, and reports whether there were
 // any. Their slots are free when it returns. One that is already being
 // stopped counts, and is waited for: a client that closes its stream and
-// asks again at once takes its place as one that asks first does.
+// asks again at once takes its place as one that asks first does. One that
+// another request of the token has taken does not count.
 func (s *Server) stopStreamsOf(tokenID int64) bool {
 	stopped := false
-	for _, st := range s.streams.ofToken(tokenID) {
+	for _, st := range s.streams.takeToken(tokenID) {
 		st.stop(play.EndReplaced)
-		stopped = true
+		stopped = stopped || !st.child.Slotless()
 	}
 	return stopped
 }
@@ -542,14 +602,7 @@ func (s *Server) stopStreamsOf(tokenID int64) bool {
 // slot is free when it returns. The stream ends with an error, so that its
 // player asks again when it is wanted (D63).
 func (s *Server) evictStalled() bool {
-	now := s.now().UnixMilli()
-	var stalled *transcodeStream
-	var longest int64
-	for _, st := range s.streams.list() {
-		if d := st.stalledFor(now); d >= stallAfter.Milliseconds() && d > longest {
-			stalled, longest = st, d
-		}
-	}
+	stalled, longest := s.streams.takeStalled(s.now().UnixMilli(), stallAfter)
 	if stalled == nil {
 		return false
 	}
@@ -631,7 +684,7 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 		s.internal(w, r, err)
 		return play.Source{}, play.Target{}, false
 	}
-	src := play.Source{Path: f.Path}
+	src := play.Source{Path: f.Path, DurationMS: d.DurationMS, Fingerprint: d.Fingerprint}
 	audio := map[int]bool{}
 	hasVideo := false
 	for _, st := range d.Streams {

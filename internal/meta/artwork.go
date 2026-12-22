@@ -27,6 +27,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gureetk/runnel/internal/config"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/meta/tmdb"
 	"github.com/gureetk/runnel/internal/parse"
@@ -743,6 +744,7 @@ func (a *Artwork) ffrun(ctx context.Context, bin string, args ...string) ([]byte
 	defer cancel()
 	var stdout, stderr bytes.Buffer
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = config.ChildEnv()
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
 	err := cmd.Run()
 	var exit *exec.ExitError

@@ -359,6 +359,12 @@ const streamsWithin = 2 * time.Second
 // at real time to be worked out from them.
 const minMoved = 1000
 
+// measuredWithin is for how many times the time judged, from when it began,
+// a stream that is not yet measured holds the next one back, where no other
+// is measured either. One that is still not measured by then, such as one
+// whose client takes it a trickle at a time, holds nothing back.
+const measuredWithin = 2
+
 // verdict is what the machine was judged to have room for, and why it had
 // none. The processors' figures are in processors, over the time judged:
 // idle is what was idle, need what the streams that were judged take at
@@ -406,6 +412,9 @@ func (t *Transcoder) full(now time.Time) verdict {
 	var v verdict
 	var kept float64
 	paused, unknown := 0, 0
+	// soon is a stream that is measured within a few readings, and is not
+	// yet.
+	soon := false
 	for p := range t.places {
 		c := p.child
 		if p.since.IsZero() {
@@ -435,9 +444,22 @@ func (t *Transcoder) full(now time.Time) verdict {
 			paused++
 		default:
 			unknown++
+			// It streams, and its ffmpeg and the idle processors are read.
+			// Its first processor readings are older than its first
+			// Cluster, so what it takes is not known until one taken after
+			// that Cluster is the time judged old.
+			soon = soon || now.Sub(p.since) < measuredWithin*t.judging &&
+				(pace.Last.IsZero() || now.Sub(pace.Last) < streamsWithin) &&
+				c.cpu.some() && t.idle.some()
 		}
 	}
-	if n := v.judged + paused; n > 0 {
+	n := v.judged + paused
+	if n == 0 && soon {
+		// With no stream measured there is nothing to judge the processors
+		// by, and there is about to be.
+		return verdict{why: FullStarting, after: t.rssEvery}
+	}
+	if n > 0 {
 		idle, ok := t.idle.rate(now, t.judging)
 		v.idle = idle / ticksPerSecond
 		each := (v.need + kept) / float64(n)
@@ -488,6 +510,13 @@ func (t *Transcoder) leave(p *place) {
 	t.mu.Lock()
 	delete(t.places, p)
 	t.mu.Unlock()
+}
+
+// holds reports whether p is still one of the places taken.
+func (t *Transcoder) holds(p *place) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.places[p]
 }
 
 // others reports whether another transcode than p holds a place.
@@ -822,6 +851,7 @@ type Child struct {
 	killOnce sync.Once
 	stopOnce sync.Once
 	stopped  atomic.Bool
+	slotless atomic.Bool
 	rss      atomic.Int64
 	overRSS  atomic.Bool
 
@@ -836,6 +866,15 @@ func (c *Child) PID() int { return c.cmd.Process.Pid }
 
 // RSS is ffmpeg's resident memory when it was last read, in bytes.
 func (c *Child) RSS() int64 { return c.rss.Load() }
+
+// Reached is how far into the media the relayed stream has come, in
+// milliseconds, by its furthest Cluster; false when none has passed, or
+// they could not be followed.
+func (c *Child) Reached() (ms int64, ok bool) {
+	c.meter.mu.Lock()
+	defer c.meter.mu.Unlock()
+	return c.meter.newest.ms, !c.meter.newest.at.IsZero() && !c.meter.clock.broken
+}
 
 // Pace is how its stream moved over the time judged, up to now (D76).
 func (c *Child) Pace() Pace { return c.meter.pace(c.t.now(), c.t.judging) }
@@ -967,6 +1006,11 @@ func (c *Child) reason() End {
 	defer c.whyMu.Unlock()
 	return c.why
 }
+
+// Slotless reports a warm-up's child whose ffmpeg exited before it was
+// claimed, and whose slot was given up for that: ending its stream frees
+// none.
+func (c *Child) Slotless() bool { return c.slotless.Load() }
 
 // Stopped reports whether Stop was called: the transcode is over, though
 // its request may still be writing what was read before.

@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gureetk/runnel/internal/config"
 )
 
 // encodeTimeout bounds each one-second encode of the check. A target that
@@ -204,6 +206,7 @@ func (c Check) encoders(ctx context.Context) (map[string]bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.FFmpeg, "-hide_banner", "-encoders")
+	cmd.Env = config.ChildEnv()
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
