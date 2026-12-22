@@ -47,6 +47,11 @@ var providerSize = map[string]string{"poster": "w500", "backdrop": "w1280", "log
 // maxImage is the most an image's download may be.
 const maxImage = 32 << 20
 
+// maxPixels is the most an image that is scaled may hold: more than a
+// camera's or a scanner's picture needs, and less than a small file can
+// be made to decode to.
+var maxPixels int64 = 100_000_000
+
 // kindsFor are the kinds of local image each type of item takes.
 var kindsFor = map[string][]string{
 	"movie": {"poster", "backdrop", "logo"}, "series": {"poster", "backdrop", "logo"},
@@ -94,6 +99,15 @@ func extension(kind string) string {
 		return ".png"
 	}
 	return ".jpg"
+}
+
+// codecOf is the codec of the files kept for a kind of image, as ffprobe
+// names it.
+func codecOf(kind string) string {
+	if kind == "logo" {
+		return "png"
+	}
+	return "mjpeg"
 }
 
 // slot is an item's image of one kind.
@@ -565,6 +579,12 @@ func (a *Artwork) run(ctx context.Context, t db.Task) error {
 // the item no longer wants is not downloaded.
 func (a *Artwork) runProvider(ctx context.Context, job task) error {
 	key := providerKey(job.Source, job.Ref)
+	// The path is added to the provider's address: one that is not a file's
+	// name below the size is not asked for.
+	if !ImagePath(job.Ref) {
+		a.log.Warn("image: the provider's path is not one of an image", "item", job.Item, "kind", job.Kind)
+		return nil
+	}
 	wanted, set, err := a.db.ImageWanted(ctx, job.Item, job.Kind, key)
 	if err != nil {
 		return err
@@ -662,7 +682,7 @@ func (a *Artwork) filesThere(set db.ImageSet, kind string) bool {
 // already of a width and in the kind's format is kept as it is: a
 // provider's download, which needs no encoding again.
 func (a *Artwork) scale(ctx context.Context, file, key, kind string, asIs bool) (db.ImageSet, error) {
-	w, h, err := a.size(ctx, file)
+	w, h, codec, err := a.size(ctx, file)
 	if err != nil {
 		return db.ImageSet{}, err
 	}
@@ -683,7 +703,7 @@ func (a *Artwork) scale(ctx context.Context, file, key, kind string, asIs bool) 
 		tmp := fmt.Sprintf("%s.tmp%x%s", out, rand.Uint64(), extension(kind))
 		// A file already of that width and format is kept as it is, not
 		// encoded again.
-		if asIs && width == w && strings.EqualFold(path.Ext(file), extension(kind)) {
+		if asIs && width == w && codec == codecOf(kind) {
 			if err := copyFile(file, tmp); err != nil {
 				os.Remove(tmp)
 				return db.ImageSet{}, err
@@ -731,19 +751,32 @@ func copyFile(from, to string) error {
 	return out.Close()
 }
 
-// size reads an image's width and height with ffprobe.
-func (a *Artwork) size(ctx context.Context, file string) (int, int, error) {
-	out, err := a.ffrun(ctx, a.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file)
+// size is an image's width and height, and the codec that its content is,
+// whatever its name says. One of more than maxPixels is refused before
+// anything decodes it whole.
+func (a *Artwork) size(ctx context.Context, file string) (width, height int, codec string, err error) {
+	out, err := a.ffrun(ctx, a.ffprobe, "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "stream=codec_name,width,height", "-of", "default=noprint_wrappers=1", file)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, "", err
 	}
-	w, h, ok := strings.Cut(strings.TrimSpace(string(out)), ",")
-	width, err1 := strconv.Atoi(w)
-	height, err2 := strconv.Atoi(strings.TrimSpace(h))
-	if !ok || err1 != nil || err2 != nil || width <= 0 || height <= 0 {
-		return 0, 0, fmt.Errorf("image %s: ffprobe read no size", file)
+	for _, line := range strings.Fields(string(out)) {
+		switch k, v, _ := strings.Cut(line, "="); k {
+		case "codec_name":
+			codec = v
+		case "width":
+			width, _ = strconv.Atoi(v)
+		case "height":
+			height, _ = strconv.Atoi(v)
+		}
 	}
-	return width, height, nil
+	if width <= 0 || height <= 0 {
+		return 0, 0, "", fmt.Errorf("image %s: ffprobe read no size", file)
+	}
+	if int64(width)*int64(height) > maxPixels {
+		return 0, 0, "", fmt.Errorf("image %s: %d by %d pixels is more than is scaled", file, width, height)
+	}
+	return width, height, codec, nil
 }
 
 // ffrun runs ffmpeg or ffprobe for at most a minute, and returns what it

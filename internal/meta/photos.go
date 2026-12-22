@@ -44,15 +44,22 @@ const (
 	// photoRetry is how long a photo that could not be fetched is not
 	// tried again (P7).
 	photoRetry = 24 * time.Hour
+	// photoQueue is the most photos that are being fetched or wait for a
+	// slot at once: each request that began one may have gone away.
+	photoQueue = 64
 	// photoPause is how long no photo is downloaded after the provider
 	// could not be reached or failed, and the most a 429 may ask.
 	photoPause    = time.Minute
 	photoPauseMax = time.Hour
 )
 
-// photoRef is the shape of a provider's path that is fetched: one file
-// name below the size, nothing that could change the address.
-var photoRef = regexp.MustCompile(`^/[A-Za-z0-9_-]+\.[A-Za-z0-9]+$`)
+// imagePath is the shape of a provider's path of an image: one file name
+// below the size, nothing that could change the address.
+var imagePath = regexp.MustCompile(`^/[A-Za-z0-9_-]+\.[A-Za-z0-9]+$`)
+
+// ImagePath reports whether ref, as a provider gave it, is an image's path
+// that may be added to the provider's address.
+func ImagePath(ref string) bool { return imagePath.MatchString(ref) }
 
 // Photos fetches a person's photo the first time a client asks for it
 // (D33), and never before: matching downloads none.
@@ -112,7 +119,7 @@ func (p *Photos) Photo(ctx context.Context, key string) (ok bool, wait time.Dura
 	if ph.TriedAt > 0 && now.Sub(time.UnixMilli(ph.TriedAt)) < photoRetry {
 		return false, 0
 	}
-	if !photoRef.MatchString(ph.Ref) || p.art.ffmpeg == "" || p.art.ffprobe == "" {
+	if !ImagePath(ph.Ref) || p.art.ffmpeg == "" || p.art.ffprobe == "" {
 		return false, 0
 	}
 	if k, err := p.key(ctx); err != nil || k == "" {
@@ -124,6 +131,10 @@ func (p *Photos) Photo(ctx context.Context, key string) (ok bool, wait time.Dura
 		return false, left
 	}
 	call, running := p.active[key]
+	if !running && len(p.active) >= photoQueue {
+		p.mu.Unlock()
+		return false, busyRetry
+	}
 	if !running {
 		call = &photoCall{done: make(chan struct{})}
 		p.active[key] = call
@@ -247,6 +258,9 @@ func (p *Photos) download(ctx context.Context, key, ref string) error {
 			return err
 		}
 		return &photoDown{fmt.Errorf("photo: %w", err), photoPause}
+	}
+	if _, _, _, err := p.art.size(ctx, file); err != nil {
+		return err
 	}
 	for _, w := range db.PhotoWidths {
 		out := p.art.Path(key, "photo", w)

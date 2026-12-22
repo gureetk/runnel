@@ -5,11 +5,13 @@ package meta
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -274,4 +276,71 @@ func must[T any](v T, err error) T {
 		panic(err)
 	}
 	return v
+}
+
+// TestImagesAsTheyAre: what an image holds, and not its name, says
+// whether it is kept as it is, one of too many pixels is not scaled, and
+// a path that is not an image's is not asked for.
+func TestImagesAsTheyAre(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "movies")
+	art, _ := e.withArtwork(t)
+	_, ffprobe := tm.Tools(t)
+	dir := t.TempDir()
+
+	// A PNG under a JPEG's name, of a width that is kept.
+	png, named := filepath.Join(dir, "p.png"), filepath.Join(dir, "p.jpg")
+	tm.Make(t, png, "-f", "lavfi", "-i", "testsrc2=size=500x750:rate=1", "-frames:v", "1")
+	if err := os.Rename(png, named); err != nil {
+		t.Fatal(err)
+	}
+	set, err := art.scale(ctx, named, "0123456789abcdef0123456789abcdef", "poster", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, w := range set.Widths {
+		out, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "stream=codec_name", "-of", "csv=p=0",
+			art.Path(set.Key, "poster", w)).Output()
+		if err != nil || strings.TrimSpace(string(out)) != "mjpeg" {
+			t.Errorf("width %d is %q, %v", w, out, err)
+		}
+	}
+
+	was := maxPixels
+	maxPixels = 500*750 - 1
+	t.Cleanup(func() { maxPixels = was })
+	if _, err := art.scale(ctx, named, "fedcba9876543210fedcba9876543210", "poster", true); err == nil ||
+		!strings.Contains(err.Error(), "more than is scaled") {
+		t.Errorf("too many pixels: %v", err)
+	}
+
+	for ref, ok := range map[string]bool{
+		"/a-b_C9.jpg": true, "/a.svg": true,
+		"": false, "/../../p.jpg": false, "/a.jpg?x=1": false, "/a.jpg#x": false, "a.jpg": false,
+		"//host/a.jpg": false, "/a/b.jpg": false, "@host/a.jpg": false,
+	} {
+		if ImagePath(ref) != ok {
+			t.Errorf("%q: %v", ref, !ok)
+		}
+	}
+}
+
+// TestPhotoQueue: a person's photo is not begun while as many as may wait
+// already do.
+func TestPhotoQueue(t *testing.T) {
+	ctx := context.Background()
+	e := newPhotoEnv(t, 1)
+	for i := range photoQueue {
+		e.p.active[fmt.Sprint(i)] = &photoCall{done: make(chan struct{})}
+	}
+	if ok, wait := e.p.Photo(ctx, photoKey(1)); ok || wait != busyRetry {
+		t.Errorf("with the queue full: %v %v", ok, wait)
+	}
+	if got := e.downloads(); len(got) != 0 {
+		t.Errorf("downloads: %v", got)
+	}
+	clear(e.p.active)
+	if ok, _ := e.p.Photo(ctx, photoKey(1)); !ok {
+		t.Error("with room again: not fetched")
+	}
 }

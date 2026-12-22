@@ -242,7 +242,7 @@ func (s *Server) handleCandidates(w http.ResponseWriter, r *http.Request) {
 		if k.Year > 0 {
 			b.Year = &k.Year
 		}
-		if k.PosterPath != "" {
+		if meta.ImagePath(k.PosterPath) {
 			u := s.posters + posterSize + k.PosterPath
 			b.Poster = &u
 		}
