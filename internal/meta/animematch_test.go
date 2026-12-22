@@ -244,7 +244,7 @@ func TestFilmsByAnimeFiles(t *testing.T) {
 	e.searched(false, "Kawa no Michi", 0)
 	e.animeFiles(true, inventedAnime...)
 	e.scan()
-	if _, err := m.QueueAnime(ctx); err != nil {
+	if _, err := m.QueueAnime(ctx, 0); err != nil {
 		t.Fatal(err)
 	}
 	e.drain()

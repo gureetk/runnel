@@ -289,7 +289,7 @@ func AnimeChanged(d *db.DB, m *Matcher, remap func(ctx context.Context, libraryI
 		if held, err := d.AnimeHeld(ctx); err != nil {
 			return err
 		} else if held {
-			if _, err := m.QueueAnime(ctx); err != nil {
+			if _, err := m.QueueAnime(ctx, 0); err != nil {
 				return err
 			}
 		}

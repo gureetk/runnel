@@ -28,6 +28,9 @@ type Matches interface {
 	EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error)
 	// Known reports whether TMDB has a film, or a series, of an id.
 	Known(ctx context.Context, typ, tmdbID string) (bool, error)
+	// QueueAnime queues a search, the anime files first, for everything
+	// without a match in a library with the anime profile.
+	QueueAnime(ctx context.Context, libraryID int64) (int, error)
 }
 
 // candidatesAge is how old a search's answer may be for the dialog: as

@@ -46,6 +46,11 @@ func (f *fakeMatches) wait(ctx context.Context) error {
 	return ctx.Err()
 }
 
+func (f *fakeMatches) QueueAnime(ctx context.Context, libraryID int64) (int, error) {
+	f.asked = append(f.asked, "anime "+idStr(libraryID))
+	return 1, nil
+}
+
 // Known: TMDB has every id but 999999.
 func (f *fakeMatches) Known(ctx context.Context, typ, tmdbID string) (bool, error) {
 	f.asked = append(f.asked, "known "+typ+" "+tmdbID)
@@ -469,5 +474,45 @@ func TestASlowProvider(t *testing.T) {
 		if took := time.Since(start); took >= b.deadline {
 			t.Errorf("%s: answered after %v, past the route's %v", c.path, took, b.deadline)
 		}
+	}
+}
+
+// TestProfileChange: a library whose profile changes is built again, and
+// one that becomes anime, with the anime files held, has what has no match
+// searched for again at once (docs/04-api.md, section 8.2).
+func TestProfileChange(t *testing.T) {
+	b := newBrowse(t)
+	ctx := context.Background()
+	change := func(profile string) (scanned []int64, asked []string) {
+		t.Helper()
+		scans, fm := &scansAsked{}, &fakeMatches{}
+		b.scans, b.matches = scans, fm
+		if rec := b.call(t, "PATCH", "/api/v1/admin/libraries/1", b.token, "", map[string]string{"profile": profile}, nil); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", profile, rec.Code, rec.Body.String())
+		}
+		return scans.got(), fm.asked
+	}
+	// Before the files are held, their download searches.
+	if scanned, asked := change("anime"); !slices.Equal(scanned, []int64{1}) || len(asked) != 0 {
+		t.Errorf("without the anime files: scanned %v, asked %v", scanned, asked)
+	}
+	if scanned, asked := change("default"); !slices.Equal(scanned, []int64{1}) || len(asked) != 0 {
+		t.Errorf("back to the default profile: scanned %v, asked %v", scanned, asked)
+	}
+	for name, table := range map[string]string{"anime-offline-database.jsonl": "titles", "anime-list-master.xml": "map"} {
+		gen, err := b.db.BeginAnimeImport(ctx, name, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.db.FinishAnimeImport(ctx, name, table, gen, "v", 1, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scanned, asked := change("anime"); !slices.Equal(scanned, []int64{1}) || !slices.Equal(asked, []string{"anime 1"}) {
+		t.Errorf("with the anime files: scanned %v, asked %v", scanned, asked)
+	}
+	// The profile it has already is no change.
+	if scanned, asked := change("anime"); len(scanned) != 0 || len(asked) != 0 {
+		t.Errorf("the same profile: scanned %v, asked %v", scanned, asked)
 	}
 }

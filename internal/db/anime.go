@@ -263,18 +263,19 @@ func (d *DB) AnimeByTitle(ctx context.Context, title string) ([]AnimeEntry, erro
 }
 
 // QueueAnimeMatches queues a search for every film and series of a
-// library with the anime profile that may be searched for, whatever was
-// searched for it before, as when the anime files were read anew. One that
-// runs is left to finish. It returns how many it queued.
-func (d *DB) QueueAnimeMatches(ctx context.Context, now int64) (int, error) {
+// library with the anime profile, or of every such library with libraryID
+// 0, that may be searched for, whatever was searched for it before, as
+// when the anime files were read anew or a library took the profile. One
+// that runs is left to finish. It returns how many it queued.
+func (d *DB) QueueAnimeMatches(ctx context.Context, libraryID, now int64) (int, error) {
 	var n int64
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		r, err := tx.tx.ExecContext(ctx,
 			`INSERT INTO tasks (kind, key, library_id, created_at)
-			 SELECT 'match', 'item:' || i.id, i.library_id, ? FROM items i JOIN libraries l ON l.id = i.library_id
-			 WHERE l.profile = 'anime' AND `+searchable+`
+			 SELECT 'match', 'item:' || i.id, i.library_id, ?1 FROM items i JOIN libraries l ON l.id = i.library_id
+			 WHERE l.profile = 'anime' AND (?2 = 0 OR l.id = ?2) AND `+searchable+`
 			 ON CONFLICT (kind, key) DO UPDATE SET state = 'queued', attempts = 0, run_after = 0, error = NULL, payload = NULL
-			 WHERE tasks.state <> 'running'`, now)
+			 WHERE tasks.state <> 'running'`, now, libraryID)
 		if err != nil {
 			return err
 		}

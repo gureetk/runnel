@@ -67,14 +67,15 @@ func (m *Matcher) Queue(ctx context.Context, libraryID int64, again bool) (int, 
 }
 
 // QueueAnime queues a search for every film and series of a library with
-// the anime profile that may be searched for, whatever was searched for
-// before (db.QueueAnimeMatches): after the anime files were read anew.
-// Without a key it queues nothing, as Queue. It returns how many it queued.
-func (m *Matcher) QueueAnime(ctx context.Context) (int, error) {
+// the anime profile, or of every such library with 0, that may be searched
+// for, whatever was searched for before (db.QueueAnimeMatches): after the
+// anime files were read anew, or a library took the profile. Without a key
+// it queues nothing, as Queue. It returns how many it queued.
+func (m *Matcher) QueueAnime(ctx context.Context, libraryID int64) (int, error) {
 	if key, err := m.key(ctx); err != nil || key == "" {
 		return 0, err
 	}
-	n, err := m.db.QueueAnimeMatches(ctx, m.now().UnixMilli())
+	n, err := m.db.QueueAnimeMatches(ctx, libraryID, m.now().UnixMilli())
 	if err == nil && n > 0 && m.Queued != nil {
 		m.Queued()
 	}
