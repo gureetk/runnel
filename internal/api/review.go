@@ -332,6 +332,10 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "an offset is out of range")
 		return
 	}
+	if req.Numbering == "absolute" && req.SeasonOffset < 0 {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "a running count begins at season 1 or later: its season offset is not negative")
+		return
+	}
 	o := db.Override{Provider: req.Provider, Value: req.Value, SeasonOffset: req.SeasonOffset,
 		EpisodeOffset: req.EpisodeOffset, Numbering: req.Numbering}
 	switch dry, _, ok := flag(r.URL.Query(), "dry_run"); {

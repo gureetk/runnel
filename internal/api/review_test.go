@@ -240,6 +240,7 @@ func TestReviewAndMatch(t *testing.T) {
 		{film.ID, `{"provider":"tmdb","value":"0101"}`, 400},
 		{film.ID, `{"provider":"tmdb","value":"abc"}`, 400},
 		{film.ID, `{"provider":"tmdb","value":"5","season_offset":1}`, 400},
+		{series.ID, `{"provider":"tmdb","value":"5","season_offset":-1,"numbering":"absolute"}`, 400},
 		{series.ID, `{"provider":"tmdb","value":"5","numbering":"other"}`, 400},
 		{99999, `{"provider":"none"}`, 404},
 	} {
