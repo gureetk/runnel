@@ -52,7 +52,7 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
 		return
 	case errors.Is(err, db.ErrOutsideRoot):
-		s.log.Warn("a stored path leaves its root; it is not served", "file", id)
+		s.log.Warn("a stored path leaves its root; it is not served", "file", id, "err", err)
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
 		return
 	case err != nil:
@@ -121,7 +121,7 @@ func (s *Server) handleExternal(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file or track")
 		return
 	case errors.Is(err, db.ErrOutsideRoot):
-		s.log.Warn("a stored path leaves its root; it is not served", "file", id, "track", track)
+		s.log.Warn("a stored path leaves its root; it is not served", "file", id, "track", track, "err", err)
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file or track")
 		return
 	case err != nil:

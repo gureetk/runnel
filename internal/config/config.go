@@ -62,6 +62,10 @@ type Config struct {
 	// Install is how the server was installed, for the notice of a newer
 	// release: InstallService or InstallContainer.
 	Install string
+	// FollowLinks is whether a link in a library folder may lead out of it.
+	// Off, the default, a link that does is not scanned and not served. A
+	// link into the data directory is never followed (D78).
+	FollowLinks bool
 }
 
 // Defaults, as docs/02-architecture.md, section 6, gives them.
@@ -206,6 +210,17 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			c.Install = strings.ToLower(v)
 		default:
 			return Config{}, fmt.Errorf("RUNNEL_INSTALL=%q: want %s or %s", v, InstallService, InstallContainer)
+		}
+	}
+
+	if v := getenv("RUNNEL_FOLLOW_LINKS"); v != "" {
+		switch strings.ToLower(v) {
+		case "on", "1":
+			c.FollowLinks = true
+		case "off", "0":
+			c.FollowLinks = false
+		default:
+			return Config{}, fmt.Errorf("RUNNEL_FOLLOW_LINKS=%q: want on or off", v)
 		}
 	}
 

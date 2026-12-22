@@ -11,6 +11,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // The confidence classes, from surest to least sure
@@ -86,10 +88,10 @@ var (
 	// not a letter or a digit, so an underscore separates it as a space does.
 	token = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(S(\d{1,4})[ ._-]{0,3}E(\d{1,4}))`)
 	// What can follow a token, or the end of a range, to extend the range:
-	// E03 (after a dash, a space, a dot or an underscore, or nothing), -03,
-	// and -S01E03 with the same season.
-	rangeE     = regexp.MustCompile(`(?i)^[ ._]?-?[ ._]?E(\d{1,4})`)
-	rangeNum   = regexp.MustCompile(`^-(\d{1,3})`)
+	// E03 (after a dash, an ampersand, a plus, a space, a dot or an
+	// underscore, or nothing), -03, and -S01E03 with the same season.
+	rangeE     = regexp.MustCompile(`(?i)^[ ._]?[-&+]?[ ._]?E(\d{1,4})`)
+	rangeNum   = regexp.MustCompile(`^[-~](\d{1,3})`)
 	rangeToken = regexp.MustCompile(`(?i)^ ?- ?S(\d{1,4})[ ._-]{0,3}E(\d{1,4})`)
 
 	seasonDir = regexp.MustCompile(`(?i)^season[ ._-]*(\d{1,4})$`)
@@ -113,6 +115,22 @@ var (
 	// One of the words below glued to its number, perhaps with a version
 	// suffix: NCOP1, SP02, OVA2v2.
 	glued = regexp.MustCompile(`^(ncop|nced|pv|cm|menu|trailer|preview|ova|oad|special|sp|movie|recap|extra|bonus)(\d{1,4})(?:v\d+)?$`)
+
+	// What follows the number of a file that holds several episodes, when
+	// its name has no SxxEyy token: -06, ~06 and -E06, as in "05-06".
+	numRange = regexp.MustCompile(`(?i)^[-~]e?(\d{1,3})`)
+	// A name's parts that describe the file and hold numbers that would
+	// stand alone as words, found by technical: a dotted video codec
+	// (H.264), a bit depth (10-bit), MPEG-2 and MPEG-4, an audio codec and
+	// its channels (DDP.5.1, AAC 2.0, DTS-HD.MA.7.1, TrueHD.Atmos.7.1), and
+	// the range of a name written as 1x05-06.
+	technicalParts = regexp.MustCompile(`(?i)` + strings.Join([]string{
+		`h\.26[45]`,
+		`\d{1,2}[- ]?bit`,
+		`mpeg-?[24]`,
+		`(?:(?:e?ac-?3|aac|ddp?|dd\+|dts(?:[-.]?hd)?(?:[-. ]?(?:ma|hra|x))?|truehd|flac|opus|atmos|l?pcm|vorbis)[ ._-]?)+[1-9]\.[0-2]`,
+		`\d{1,2}x\d{1,3}[-~]\d{1,3}`,
+	}, "|"))
 )
 
 // The words that, between a series' title and the number, say that a file
@@ -414,6 +432,60 @@ func rangeEnd(rest string, season, first int) int {
 	}
 }
 
+// technical is a name with the parts that describe the file, not the
+// episode, blanked out: each of technicalParts that stands apart from the
+// letters and digits around it becomes spaces, so the name keeps its
+// length and every position in it is where it was. Its numbers are not
+// episode numbers: "H.264" is not episode 264, nor "5.1" of "DDP.5.1"
+// episode 5 or a decimal.
+func technical(clean string) string {
+	isWordRune := func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) }
+	var out []byte
+	for _, m := range technicalParts.FindAllStringIndex(clean, -1) {
+		before, _ := utf8.DecodeLastRuneInString(clean[:m[0]])
+		after, _ := utf8.DecodeRuneInString(clean[m[1]:])
+		if (m[0] > 0 && isWordRune(before)) || (m[1] < len(clean) && isWordRune(after)) {
+			continue
+		}
+		if out == nil {
+			out = []byte(clean)
+		}
+		for i := m[0]; i < m[1]; i++ {
+			out[i] = ' '
+		}
+	}
+	if out == nil {
+		return clean
+	}
+	return string(out)
+}
+
+// numberRange reads the end of a range after a number that ends at byte
+// end of s: "05-06" and "05~06", "E05-E06". It returns 0 when there is no
+// range: the end must come after the start, must not run on into a digit,
+// a p or an i ("-1080p"), and must not be part of a date or a decimal
+// ("05-17-2024", "05-06.5").
+func numberRange(s string, end, first int) int {
+	rest := s[end:]
+	m := numRange.FindStringSubmatchIndex(rest)
+	if m == nil {
+		return 0
+	}
+	if after := rest[m[1]:]; after != "" {
+		if strings.ContainsRune("0123456789iIpP", rune(after[0])) {
+			return 0
+		}
+		if len(after) > 1 && strings.ContainsRune("-~./", rune(after[0])) && after[1] >= '0' && after[1] <= '9' {
+			return 0
+		}
+	}
+	n, _ := strconv.Atoi(rest[m[2]:m[3]])
+	if n <= first {
+		return 0
+	}
+	return n
+}
+
 // ParseEpisode reads an episode from its path below the root: the series'
 // folder at the top, perhaps a season folder in it, and the file, whose
 // name only has to give the episode's number.
@@ -454,17 +526,18 @@ func ParseEpisode(rel string) Episode {
 	// against the folder's other videos. The series' year there is not
 	// one: "Paper Comets (2005)/2005 - Paper Comets.mkv".
 	if m := leading.FindStringSubmatch(clean); m != nil {
-		if n, _ := strconv.Atoi(m[1]); e.SeriesYear == 0 || n != e.SeriesYear {
+		if n, _ := strconv.Atoi(m[1]); (e.SeriesYear == 0 || n != e.SeriesYear) && !(len(m[1]) == 4 && n >= 1880 && n <= 2100) {
 			e.lead, e.hasLead, e.leadDecimal = n, true, m[2] != ""
 		}
 	}
 
 	// 2. An SxxEyy token, with the end of a range after it for a file that
 	// holds several episodes.
+	masked := technical(clean)
 	if m := token.FindStringSubmatchIndex(clean); m != nil {
 		s, _ := strconv.Atoi(clean[m[4]:m[5]])
 		e.Episode, _ = strconv.Atoi(clean[m[6]:m[7]])
-		e.EpisodeEnd = rangeEnd(clean[m[3]:], s, e.Episode)
+		e.EpisodeEnd = rangeEnd(masked[m[3]:], s, e.Episode)
 		if folderSeason >= 0 && folderSeason != s {
 			notes = append(notes, "the name says season "+clean[m[4]:m[5]]+", its folder season "+strconv.Itoa(folderSeason))
 		}
@@ -472,9 +545,11 @@ func ParseEpisode(rel string) Episode {
 		return done(Explicit)
 	}
 
-	f := readName(clean)
+	// The numbers below are read from the name without the parts that
+	// describe the file (technical). Its title is not: it keeps them.
+	f := readName(masked)
 	ws := f.ws
-	dec := decimals(clean)
+	dec := decimals(masked)
 	// An episode without a number sits in the season its folder names.
 	// Without a season folder, a decimal stays in season 1 with the
 	// numbered episodes it falls between, and any other goes among the
@@ -500,6 +575,7 @@ func ParseEpisode(rel string) Episode {
 			return unnumbered(d, false, "a decimal episode number: an episode without a number, after episode "+strconv.Itoa(int(d)))
 		}
 		e.Episode = n
+		e.EpisodeEnd = numberRange(masked, w.end, n)
 		return done(class, note...)
 	}
 	// take is pick for steps 3 and 4, where the number ends a title: there
@@ -526,8 +602,8 @@ func ParseEpisode(rel string) Episode {
 	// leaving out a date's parts: the number's digits, as a word for pick,
 	// and the index of the word that holds them.
 	dashNumber := func(from int) (word, int, int, bool) {
-		for from < len(clean) {
-			m := afterDash.FindStringSubmatchIndex(clean[from:])
+		for from < len(masked) {
+			m := afterDash.FindStringSubmatchIndex(masked[from:])
 			if m == nil {
 				break
 			}
@@ -541,7 +617,7 @@ func ParseEpisode(rel string) Episode {
 				from += m[3]
 				continue
 			}
-			n, _ := strconv.Atoi(clean[from+m[2] : from+m[3]])
+			n, _ := strconv.Atoi(masked[from+m[2] : from+m[3]])
 			return word{start: from + m[2], end: from + m[3]}, at, n, true
 		}
 		return word{}, -1, 0, false
@@ -611,6 +687,14 @@ func ParseEpisode(rel string) Episode {
 	}
 	if last >= 0 {
 		n, _, _ := f.num(last)
+		// The last of two numbers joined by a dash or a tilde, the larger
+		// after the smaller, ends a range: "05-06" is episodes 5 and 6.
+		if last > 0 {
+			p, joint := ws[last-1], masked[ws[last-1].end:ws[last].start]
+			if pn, label, ok := f.num(last - 1); ok && label == "" && pn < n && (joint == "-" || joint == "~") {
+				return pick(p, pn, Guess)
+			}
+		}
 		return pick(ws[last], n, Guess)
 	}
 	if slices.Contains(f.date, true) {

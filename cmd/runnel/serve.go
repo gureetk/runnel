@@ -21,6 +21,7 @@ import (
 	"github.com/gureetk/runnel/internal/api"
 	"github.com/gureetk/runnel/internal/auth"
 	"github.com/gureetk/runnel/internal/config"
+	"github.com/gureetk/runnel/internal/contain"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
 	"github.com/gureetk/runnel/internal/meta"
@@ -74,13 +75,39 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return err
 	}
 	defer unlock()
+	// The address is taken before anything is changed: a start that cannot
+	// listen, with the port in use or an address that is not the machine's,
+	// stops here and leaves the data directory as it found it, with the
+	// admin token and the change feed's epoch of the run before. A
+	// connection made while the rest starts waits to be accepted.
+	ln, err := net.Listen("tcp", cfg.Listen)
+	if err != nil {
+		return err
+	}
+	defer ln.Close()
 	database, err := db.Open(ctx, filepath.Join(cfg.DataDir, "runnel.db"))
 	if err != nil {
 		return err
 	}
 	defer database.Close()
+	// The rule for links in a library, before anything reads a file of one
+	// (D78). The data directory is never read through a library.
+	database.Links = contain.New(cfg.FollowLinks, cfg.DataDir)
+	if cfg.FollowLinks {
+		log.Info("links that lead out of a library folder are followed", "setting", "RUNNEL_FOLLOW_LINKS")
+	}
 	if database.Backup != "" {
 		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
+	}
+	for _, l := range database.Loose {
+		log.Warn("a file of the database could be read by others, and could not be made private", "file", l)
+	}
+	// The files that hold secrets are private whatever the directory's mode.
+	// A directory that others can enter is the one an operator made by hand,
+	// or a bind mount: it is left as it is, and said.
+	if fi, err := os.Stat(cfg.DataDir); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		log.Warn("the data directory can be entered by others; its files with secrets are private, but it is best readable by its own user only",
+			"dir", cfg.DataDir, "mode", fmt.Sprintf("%04o", fi.Mode().Perm()))
 	}
 
 	// The change feed's epoch, before anything can take a sequence value:
@@ -426,10 +453,6 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		// No WriteTimeout: a player keeps a file's stream open for as long
 		// as it plays. JSON routes set their own deadline.
 		ErrorLog: slog.NewLogLogger(log.Handler(), slog.LevelWarn),
-	}
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		return err
 	}
 	log.Info("listening", "addr", ln.Addr().String(), "version", version,
 		"data", cfg.DataDir, "schema", db.SchemaVersion())

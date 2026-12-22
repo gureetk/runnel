@@ -550,8 +550,15 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 		Removed: len(changes.Missing),
 	}
 	if len(w.failed) > 0 {
-		changes.Result.Error = fmt.Sprintf("%d folders could not be read, the first %s: %v; nothing in them was marked missing",
+		changes.Result.Error = fmt.Sprintf("%d folders or files could not be read, the first %s: %v; nothing at or under them was marked missing",
 			len(w.failed), w.failed[0].rel, w.failed[0].err)
+	}
+	if len(w.links) > 0 {
+		note := fmt.Sprintf("%d links were not followed, the first %s: %v", len(w.links), w.links[0].rel, w.links[0].err)
+		if changes.Result.Error != "" {
+			note = changes.Result.Error + "; " + note
+		}
+		changes.Result.Error = note
 	}
 	changes.Result.MS = time.Since(start).Milliseconds()
 
@@ -610,8 +617,11 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 		attrs = append(attrs, "being_written", w.youngFiles)
 	}
 	s.log.Info("scan done", attrs...)
-	if changes.Result.Error != "" {
-		s.log.Warn("scan: some folders could not be read", "root", root.Path, "err", changes.Result.Error)
+	if len(w.failed) > 0 {
+		s.log.Warn("scan: some folders or files could not be read", "root", root.Path, "err", changes.Result.Error)
+	}
+	if len(w.links) > 0 {
+		s.log.Warn("scan: links were not followed", "root", root.Path, "links", len(w.links), "first", w.links[0].rel, "reason", w.links[0].err)
 	}
 	// Files still being written: their folders again, once they are old
 	// enough.
@@ -640,6 +650,9 @@ type walkResult struct {
 	changed []db.SeenFile
 	back    []db.SeenFile
 	failed  []failedDir
+	// links is the links the rule for them (D78) kept out: not indexed, and
+	// not held, so what was known at their path goes missing.
+	links []failedDir
 	// under is the folders walked, when not the whole root: only what is
 	// known under them is expected to be seen.
 	under []string
@@ -728,21 +741,31 @@ func (w *walkResult) expected(rel string) bool {
 // unchanged. A new or changed file modified less than youngFor ago is
 // left alone, and its folder noted for a later scan.
 func (s *Scanner) walk(ctx context.Context, w *walkResult, rootPath, from string, known map[string]db.KnownFile, now time.Time) error {
-	start := rootPath
+	// WalkDir follows no link, not even the one it starts at: given a root
+	// that is a link to a folder, it sees a file that is no video, and
+	// finds nothing. The root is a library's folder all the same
+	// (docs/04-api.md, section 8.2), so it is walked as the folder it is a
+	// link to. Paths are still taken relative to the root as it is named,
+	// so what is known stays known.
+	walkRoot := rootPath
+	if resolved, err := filepath.EvalSymlinks(rootPath); err == nil {
+		walkRoot = resolved
+	}
+	start := walkRoot
 	if from != "" {
-		start = filepath.Join(rootPath, filepath.FromSlash(from))
+		start = filepath.Join(walkRoot, filepath.FromSlash(from))
 	}
 	err := filepath.WalkDir(start, func(p string, d fs.DirEntry, err error) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		rel, relErr := filepath.Rel(rootPath, p)
+		rel, relErr := filepath.Rel(walkRoot, p)
 		if relErr != nil {
 			return relErr
 		}
 		rel = filepath.ToSlash(rel)
 		if err != nil {
-			if p == rootPath {
+			if p == walkRoot {
 				return err
 			}
 			// A folder that cannot be read: what it holds is not marked
@@ -754,7 +777,7 @@ func (s *Scanner) walk(ctx context.Context, w *walkResult, rootPath, from string
 			return nil
 		}
 		if d.IsDir() {
-			if p != rootPath && ignoredDir(d.Name()) {
+			if p != walkRoot && ignoredDir(d.Name()) {
 				return fs.SkipDir
 			}
 			return nil
@@ -772,7 +795,7 @@ func (s *Scanner) walk(ctx context.Context, w *walkResult, rootPath, from string
 				return nil
 			}
 			info, err := os.Stat(p)
-			if err != nil || !info.Mode().IsRegular() {
+			if err != nil || !info.Mode().IsRegular() || s.refused(w, rootPath, p, rel, d) {
 				return nil
 			}
 			if track {
@@ -782,11 +805,14 @@ func (s *Scanner) walk(ctx context.Context, w *walkResult, rootPath, from string
 			}
 			return nil
 		}
-		w.videos[dir] = append(w.videos[dir], rel)
 		info, err := d.Info()
 		if err == nil && d.Type()&fs.ModeSymlink != 0 {
 			info, err = os.Stat(p) // a link to a file counts as the file
+			if err == nil && info.Mode().IsRegular() && s.refused(w, rootPath, p, rel, d) {
+				return nil
+			}
 		}
+		w.videos[dir] = append(w.videos[dir], rel)
 		if err != nil {
 			w.failed = append(w.failed, failedDir{rel: rel, err: err})
 			return nil
@@ -824,6 +850,22 @@ func (s *Scanner) walk(ctx context.Context, w *walkResult, rootPath, from string
 		return fmt.Errorf("scan %s: %w", start, err)
 	}
 	return nil
+}
+
+// refused reports whether the file at p, which the walk found under
+// rootPath at rel, is a link that the rule for links keeps out (D78): to
+// a file outside the root unless links are followed, and into the data
+// directory whatever the setting. It notes the first of them for the
+// scan's report.
+func (s *Scanner) refused(w *walkResult, rootPath, p, rel string, d fs.DirEntry) bool {
+	if d.Type()&fs.ModeSymlink == 0 {
+		return false
+	}
+	err := s.db.Links.Check(rootPath, p)
+	if err != nil {
+		w.links = append(w.links, failedDir{rel: rel, err: err})
+	}
+	return err != nil
 }
 
 // young reports whether a file modified at mtime is still being written:

@@ -22,7 +22,7 @@ func isVideo(name string) bool {
 
 // ignoredDir reports whether a folder is left out, with all it holds.
 func ignoredDir(name string) bool {
-	return strings.HasPrefix(name, ".") || name == "@eaDir" || name == "lost+found"
+	return strings.HasPrefix(name, ".") || strings.EqualFold(name, "@eaDir") || strings.EqualFold(name, "lost+found")
 }
 
 // ignoredFile reports whether a file is left out: hidden files, files
