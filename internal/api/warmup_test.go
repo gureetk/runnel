@@ -201,3 +201,60 @@ func TestPrepareLimits(t *testing.T) {
 		t.Errorf("%d warm-ups started", counted.warms.Load())
 	}
 }
+
+// TestAHeadStartsNoTranscode: a HEAD of a transcode's address starts no
+// ffmpeg, takes no slot and leaves a warm-up to be claimed. It answers as
+// the address would for a file or a parameter that is wrong
+// (docs/04-api.md, section 7.3).
+func TestAHeadStartsNoTranscode(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	counted := &slowWarms{Transcoder: tr}
+	b.transcodes = counted
+	long := b.fileOf(t, "Long Water")
+	target := "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&fonts=false"
+	head := func(address string) (*http.Response, []byte) {
+		t.Helper()
+		resp, err := http.Head(srv.URL + address + "&t=" + b.mediaToken(t, b.token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, _ := io.ReadAll(resp.Body)
+		return resp, body
+	}
+
+	resp, _ := head(target)
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "video/x-matroska" || resp.Header.Get("X-Runnel-Encoder") != "" {
+		t.Errorf("HEAD: %d, %v", resp.StatusCode, resp.Header)
+	}
+	if tr.Running() != 0 {
+		t.Errorf("after a HEAD: %d slots held", tr.Running())
+	}
+
+	a := b.prepareTranscode(t, b.token, long.ID, map[string]any{"mode": "transcode", "v": "h264"})
+	if a.status != 200 {
+		t.Fatalf("prepare: %+v", a)
+	}
+	if resp, _ := head(target + "&ticket=" + a.ticket); resp.StatusCode != 200 || tr.Running() != 1 {
+		t.Errorf("HEAD with the ticket: %d, %d slots held", resp.StatusCode, tr.Running())
+	}
+	if resp, _ := head("/api/v1/files/999999/transcode.mkv?v=h264"); resp.StatusCode != 404 {
+		t.Errorf("HEAD of a file that is not there: %d", resp.StatusCode)
+	}
+	if resp, _ := head("/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=mpeg2"); resp.StatusCode != 400 {
+		t.Errorf("HEAD with a bad parameter: %d", resp.StatusCode)
+	}
+
+	// The warm-up is still the token's to claim.
+	get, err := http.Get(srv.URL + target + "&ticket=" + a.ticket + "&t=" + b.mediaToken(t, b.token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.Copy(io.Discard, get.Body); get.StatusCode != 200 || err != nil || get.Header.Get("X-Runnel-Warmed") != "true" {
+		t.Errorf("the ticket after the HEADs: %d %v, warmed %q", get.StatusCode, err, get.Header.Get("X-Runnel-Warmed"))
+	}
+	get.Body.Close()
+	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+}

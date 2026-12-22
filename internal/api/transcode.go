@@ -315,6 +315,10 @@ func (s *Server) unsupported(w http.ResponseWriter, message string) {
 // Like a raw request, it holds the playback gate from its arrival until
 // firstByteHold after its first byte.
 func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodHead {
+		s.headTranscode(w, r)
+		return
+	}
 	arrived := time.Now()
 	release := s.gate.Hold()
 	var sending bool
@@ -449,6 +453,24 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	reset()
+}
+
+// headTranscode answers a HEAD of a transcode's address: with the errors a
+// GET would give for the address and the file, and otherwise the headers
+// that are known without ffmpeg. Nothing is started, no slot is taken and
+// a warm-up is left held. net/http discards what is written to a HEAD's
+// response, so a transcode for one would encode the whole file for no one.
+func (s *Server) headTranscode(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
+		return
+	}
+	if _, _, ok := s.transcodeRequest(w, r, id, r.URL.Query()); !ok {
+		return
+	}
+	w.Header().Set("Content-Type", "video/x-matroska")
+	w.Header().Set("Cache-Control", "no-store")
 }
 
 // connKey keeps a request's connection in its context.
