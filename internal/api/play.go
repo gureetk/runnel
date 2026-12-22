@@ -72,6 +72,9 @@ type warmup struct {
 	transcode bool
 	ticket    string
 	target    play.Target
+	// fingerprint is the file's as the warm-up was asked for: one that has
+	// been replaced since is not the file the warm-up reads.
+	fingerprint string
 	// started is closed once the start has returned: warm is set then,
 	// or the start failed or was put aside and its slot is free.
 	started chan struct{}
@@ -179,13 +182,14 @@ func (s *Server) handOver(tokenID, fileID int64) bool {
 	return w.stop()
 }
 
-// claim hands a transcode its token's warm-up when the ticket, the file
-// and the target all match, or returns nil (docs/04-api.md, section 7.5).
-// The playback holds the gate itself from here.
-func (s *Server) claim(tokenID int64, ticket string, fileID int64, target play.Target) *play.Warm {
+// claim hands a transcode its token's warm-up when the ticket, the file,
+// its fingerprint and the target all match, or returns nil
+// (docs/04-api.md, section 7.5). The playback holds the gate itself from
+// here.
+func (s *Server) claim(tokenID int64, ticket string, fileID int64, fingerprint string, target play.Target) *play.Warm {
 	s.warm.mu.Lock()
 	w := s.warm.by[tokenID]
-	if w == nil || w.warm == nil || w.ticket != ticket || w.file != fileID || w.target != target {
+	if w == nil || w.warm == nil || w.ticket != ticket || w.file != fileID || w.fingerprint != fingerprint || w.target != target {
 		// A warm-up that is still starting has given out no ticket.
 		s.warm.mu.Unlock()
 		return nil
@@ -376,7 +380,7 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	now := s.now().UnixMilli()
 	ctx, cancel := context.WithCancel(context.Background())
 	wu := &warmup{file: id, since: now, cancel: cancel, transcode: true, ticket: newTicket(), target: t,
-		started: make(chan struct{})}
+		fingerprint: src.Fingerprint, started: make(chan struct{})}
 	s.warm.mu.Lock()
 	if wait := s.warm.last[token] + prepareEvery.Milliseconds() - now; wait > 0 {
 		s.warm.mu.Unlock()

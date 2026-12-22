@@ -377,7 +377,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	var child *play.Child
 	warmed := false
 	if tk := q.Get("ticket"); tk != "" {
-		if wu := s.claim(c.tokenID, tk, id, t); wu != nil {
+		if wu := s.claim(c.tokenID, tk, id, src.Fingerprint, t); wu != nil {
 			child, warmed = wu.Claim(), true
 		}
 	}
@@ -673,7 +673,7 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 		s.internal(w, r, err)
 		return play.Source{}, play.Target{}, false
 	}
-	src := play.Source{Path: f.Path, DurationMS: d.DurationMS}
+	src := play.Source{Path: f.Path, DurationMS: d.DurationMS, Fingerprint: d.Fingerprint}
 	audio := map[int]bool{}
 	hasVideo := false
 	for _, st := range d.Streams {

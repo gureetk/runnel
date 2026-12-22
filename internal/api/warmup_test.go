@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
@@ -14,6 +16,10 @@ import (
 	"time"
 
 	"github.com/gureetk/runnel/internal/play"
+	"github.com/gureetk/runnel/internal/probe"
+	"github.com/gureetk/runnel/internal/scan"
+	"github.com/gureetk/runnel/internal/tasks"
+	tm "github.com/gureetk/runnel/internal/testmedia"
 )
 
 // slowWarms is a transcoder whose warm-ups count, and can be made to start
@@ -256,5 +262,60 @@ func TestAHeadStartsNoTranscode(t *testing.T) {
 		t.Errorf("the ticket after the HEADs: %d %v, warmed %q", get.StatusCode, err, get.Header.Get("X-Runnel-Warmed"))
 	}
 	get.Body.Close()
+	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+}
+
+// TestAWarmUpOfAReplacedFileIsNotClaimed: a file that is replaced while its
+// warm-up is held, and scanned, is another file under the same id, so the
+// ticket starts fresh (docs/04-api.md, section 7.5).
+func TestAWarmUpOfAReplacedFileIsNotClaimed(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	long := b.fileOf(t, "Long Water")
+	a := b.prepareTranscode(t, b.token, long.ID, map[string]any{"mode": "transcode", "v": "h264"})
+	if a.status != 200 {
+		t.Fatalf("prepare: %+v", a)
+	}
+
+	// Another file is moved over it, one of another length.
+	path := filepath.Join(b.films, longFilm)
+	whole, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := path + ".new"
+	if err := os.WriteFile(other, append(whole, make([]byte, 4096)...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(other, path); err != nil {
+		t.Fatal(err)
+	}
+	tm.Settle(t, b.films)
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	_, ffprobe := tm.Tools(t)
+	s := scan.New(b.db, logger)
+	q := tasks.New(b.db, tasks.NewGate(), logger)
+	q.Register(scan.NewProbes(b.db, probe.New(ffprobe, 2), logger).Kind())
+	lib, _ := b.db.Library(ctx, 1)
+	if _, err := s.ScanLibrary(ctx, lib); err != nil {
+		t.Fatal(err)
+	}
+	if err := q.Drain(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&fonts=false&ticket=" + a.ticket + "&t=" + b.mediaToken(t, b.token))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("X-Runnel-Warmed") != "false" {
+		t.Errorf("the ticket of a replaced file: %d, warmed %q", resp.StatusCode, resp.Header.Get("X-Runnel-Warmed"))
+	}
+	if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+		t.Error(err)
+	}
 	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
 }
