@@ -284,7 +284,7 @@ func (c *Client) do(ctx context.Context, key, path string, q url.Values) (int, [
 	if len(body) > maxBody {
 		return 0, nil, &UpstreamError{fmt.Sprintf("GET %s: the answer is larger than %d MiB", path, maxBody>>20)}
 	}
-	if resp.StatusCode == http.StatusOK && !isAnswer(body) {
+	if resp.StatusCode == http.StatusOK && !isAnswer(path, body) {
 		return 0, nil, &UpstreamError{"GET " + path + " answered 200 with no answer in it"}
 	}
 	switch resp.StatusCode {
@@ -304,18 +304,33 @@ func (c *Client) do(ctx context.Context, key, path string, q url.Values) (int, [
 	}
 }
 
-// isAnswer reports whether a 200's body is an answer: a JSON object that
-// holds something and does not say that it failed. Kept, anything else
-// would be written over what an item has.
-func isAnswer(body []byte) bool {
+// isAnswer reports whether a 200's body is an answer to a request for
+// path: a JSON object that holds something, does not say that it failed
+// and, for what is written onto items, names what it is of. Kept, anything
+// else would be written over what an item has.
+func isAnswer(path string, body []byte) bool {
 	body = bytes.TrimSpace(body)
 	var a struct {
-		Success *bool `json:"success"`
+		Success  *bool           `json:"success"`
+		ID       int             `json:"id"`
+		Cast     json.RawMessage `json:"cast"`
+		Episodes json.RawMessage `json:"episodes"`
 	}
 	if len(body) < 2 || body[0] != '{' || json.Unmarshal(body, &a) != nil {
 		return false
 	}
-	return len(bytes.TrimSpace(body[1:len(body)-1])) > 0 && (a.Success == nil || *a.Success)
+	if len(bytes.TrimSpace(body[1:len(body)-1])) == 0 || a.Success != nil && !*a.Success {
+		return false
+	}
+	switch p := strings.Split(strings.Trim(path, "/"), "/"); {
+	case len(p) == 2 && (p[0] == "movie" || p[0] == "tv" || p[0] == "collection"):
+		return a.ID > 0
+	case len(p) == 3 && p[0] == "tv" && p[2] == "aggregate_credits":
+		return len(a.Cast) > 0 && string(a.Cast) != "null"
+	case len(p) == 4 && p[0] == "tv" && p[2] == "season":
+		return len(a.Episodes) > 0 && string(a.Episodes) != "null"
+	}
+	return true
 }
 
 // cause is a transport error without the request's address, which holds

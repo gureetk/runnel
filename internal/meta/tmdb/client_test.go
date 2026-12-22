@@ -363,6 +363,7 @@ func TestAnErrorSentWith200(t *testing.T) {
 		"empty":     ``,
 		"a page":    `<html><body>Try again later.</body></html>`,
 		"cut short": `{"id": 101, "title": "A Lant`,
+		"no id":     `{"title": "A Lantern"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			e := newEnv(t, testKey)
@@ -380,6 +381,29 @@ func TestAnErrorSentWith200(t *testing.T) {
 			}
 			e.noKey(t)
 		})
+	}
+}
+
+// TestWhatAnAnswerNames: what is written onto items names what it is of;
+// a search and a find need no more than an object.
+func TestWhatAnAnswerNames(t *testing.T) {
+	for _, c := range []struct {
+		path, body string
+		want       bool
+	}{
+		{"/movie/101", `{"id":101}`, true},
+		{"/tv/500", `{"name":"Harbor Lantern"}`, false},
+		{"/collection/9", `{"id":0,"name":"A Collection"}`, false},
+		{"/tv/500/season/1", `{"season_number":1,"episodes":[]}`, true},
+		{"/tv/500/season/1", `{"id":1,"episodes":null}`, false},
+		{"/tv/500/aggregate_credits", `{"id":500,"cast":[],"crew":[]}`, true},
+		{"/tv/500/aggregate_credits", `{"id":500}`, false},
+		{"/search/movie", `{"results":[]}`, true},
+		{"/find/tt0000001", `{"movie_results":[]}`, true},
+	} {
+		if got := isAnswer(c.path, []byte(c.body)); got != c.want {
+			t.Errorf("%s %s: %v", c.path, c.body, got)
+		}
 	}
 }
 
