@@ -6,16 +6,24 @@ import "testing"
 
 func TestNormalise(t *testing.T) {
 	for in, want := range map[string]string{
-		"The Salt Road":                 "salt road",
-		"Tide Runner: The Lost Reef":    "tide runner the lost reef",
-		"Tide Runner - The Lost Reef":   "tide runner the lost reef",
-		"Winter's Letters":              "winters letters",
-		"Copper & Glass":                "copper and glass",
-		"Ōkami no Uta":                  "okami no uta",
-		"Café Lumière":                  "cafe lumiere",
-		"波の音":                           "波の音",
-		"A":                             "a",
-		"  Glass   Harbor (Remastered)": "glass harbor remastered",
+		"The Salt Road":               "salt road",
+		"Tide Runner: The Lost Reef":  "tide runner the lost reef",
+		"Tide Runner - The Lost Reef": "tide runner the lost reef",
+		"Winter's Letters":            "winters letters",
+		"Copper & Glass":              "copper and glass",
+		"Ōkami no Uta":                "okami no uta",
+		"Café Lumière":                "cafe lumiere",
+		// The same names with each mark written after its letter.
+		"To\u0304kyo\u0304 Lantern":                         "tokyo lantern",
+		"Cafe\u0301 Lumie\u0300re":                          "cafe lumiere",
+		"\u30ab\u3099\u30f3\u30bf\u3099\u30e0":              "\u30ac\u30f3\u30c0\u30e0",
+		"\u30cf\u309a\u30f3 \u304b\u3099\u3063\u3053\u3046": "\u30d1\u30f3 \u304c\u3063\u3053\u3046",
+		"\u30a6\u3099\u30a1":                                "\u30f4\u30a1",
+		"\u041c\u043e\u0438\u0306":                          "мой",
+		"I\u0307stanbul":                                    "istanbul",
+		"波の音":                                               "波の音",
+		"A":                                                 "a",
+		"  Glass   Harbor (Remastered)":                     "glass harbor remastered",
 	} {
 		if got := normalise(in); got != want {
 			t.Errorf("%q: %q, want %q", in, got, want)

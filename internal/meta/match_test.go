@@ -113,7 +113,7 @@ func TestMatchFilms(t *testing.T) {
 	e.withMatcher()
 	films := []string{
 		"Salt Road (2005)", "Tide Runner (2005)", "Tide Runner 2 (2008)", "Glass Harbor (2016)", "Glass Harbor",
-		"波の音 (2010)", "Nami no Oto (2010)", "Winter Letters (2018)", "Ferry Signal (2016)",
+		"波の音 (2010)", "Nami no Oto (2010)", "Winter Letters (2018)", "Ferry Signal (2016)", "Iron Meadow (2017)",
 	}
 	for _, f := range films {
 		e.put(f + "/" + f + ".mkv")
@@ -129,7 +129,12 @@ func TestMatchFilms(t *testing.T) {
 	e.searched(false, "Winter Letters", 0, hit{601, "Winter Letters", "", "2019-01-20"}, hit{602, "Winter Lettering", "", "1999-01-01"})
 	e.searched(false, "Ferry Signal", 2016)
 	e.searched(false, "Ferry Signal", 0)
-	for _, id := range []int{201, 301, 302, 402, 501, 601} {
+	e.searched(false, "Nami no Oto", 0, hit{501, "Sound of Waves", "波の音", "2010-09-01"})
+	// The year's search answers another title of about that year, and
+	// leaves out the film, which TMDB dates a year earlier.
+	e.searched(false, "Iron Meadow", 2017, hit{702, "Copper Meadow", "", "2018-03-01"})
+	e.searched(false, "Iron Meadow", 0, hit{701, "Iron Meadow", "", "2016-11-01"}, hit{702, "Copper Meadow", "", "2018-03-01"})
+	for _, id := range []int{201, 301, 302, 402, 501, 601, 701} {
 		e.page(tmdb.MoviePath(strconv.Itoa(id)), tmdb.MovieQuery(), movieJSON(id, "Fetched "+strconv.Itoa(id), "An overview.", "2005-01-01"))
 	}
 
@@ -140,7 +145,7 @@ func TestMatchFilms(t *testing.T) {
 	}
 	for f, want := range map[string]string{
 		"Salt Road (2005)": "201", "Tide Runner (2005)": "301", "Tide Runner 2 (2008)": "302", "Glass Harbor (2016)": "402",
-		"波の音 (2010)": "501", "Winter Letters (2018)": "601",
+		"波の音 (2010)": "501", "Winter Letters (2018)": "601", "Iron Meadow (2017)": "701",
 	} {
 		m := e.match(ids[f])
 		if m.State != "matched" || m.ExternalIDs["tmdb"] != want || m.Confidence < Accept {
@@ -164,10 +169,10 @@ func TestMatchFilms(t *testing.T) {
 		n.Reason != "no_results" || n.Year == nil || *n.Year != 2016 {
 		t.Errorf("no results: %+v %+v", m, n)
 	}
-	// A year with no title near it asks again without the year; one with
-	// a title near it asks once.
-	if n := e.asked("/search/movie"); n != 11 {
-		t.Errorf("%d searches, want 11: two for Winter Letters and Ferry Signal, one for each other film", n)
+	// A year whose answer holds no title to take asks again without the
+	// year; one that does asks once.
+	if n := e.asked("/search/movie"); n != 14 {
+		t.Errorf("%d searches, want 14: two for Nami no Oto, Winter Letters, Ferry Signal and Iron Meadow, one for each other film", n)
 	}
 
 	// A second round, a rescan and a nightly round within 30 days make no

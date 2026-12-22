@@ -220,15 +220,18 @@ func round3(x float64) float64 { return math.Round(x*1000) / 1000 }
 // Search asks the provider for the titles of a type that a title and a
 // year may name, from its cache while its answer is younger than age, and
 // scores them, best first. With a year it asks first for titles of that
-// year; when none of them is within a year of it, it asks again without
-// the year, so that a title dated otherwise at the provider is found.
+// year; when none of them would be taken, it asks again without the year,
+// so that a title dated otherwise at the provider is found.
 func (m *Matcher) Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]Candidate, error) {
 	path, query := tmdb.MovieSearchPath, tmdb.MovieSearchQuery
 	if typ == "series" {
 		path, query = tmdb.SeriesSearchPath, tmdb.SeriesSearchQuery
 	}
 	cands, err := m.ask(ctx, path, query(title, year), title, year, age)
-	if err != nil || year == 0 || slices.ContainsFunc(cands, func(c Candidate) bool { return c.Year >= year-1 && c.Year <= year+1 }) {
+	// Only an answer that would be taken stops here: another title of
+	// about the same year says nothing about what the year's search left
+	// out.
+	if err != nil || year == 0 || slices.ContainsFunc(cands, func(c Candidate) bool { return c.Year != 0 && c.Score >= Accept }) {
 		return cands, err
 	}
 	more, err := m.ask(ctx, path, query(title, 0), title, year, age)

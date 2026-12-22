@@ -61,26 +61,68 @@ var folds = map[rune]string{
 	'æ': "ae", 'œ': "oe", 'þ': "th", 'ð': "d",
 }
 
-// normalise is a title as it is compared: in lower case, its common Latin
-// marks folded, "&" read as "and", apostrophes dropped, every other
-// character that is not a letter or a digit a space, and a leading "the",
-// "a" or "an" left out. Letters of every script are kept.
-func normalise(s string) string {
-	var b strings.Builder
-	for _, r := range strings.ToLower(s) {
+// composed is the one letter that a letter and a mark written after it
+// make, for the marks that are part of a letter and not an accent on it:
+// the Japanese voicing marks, and the two Cyrillic letters that are not
+// read as the letter without its mark.
+func composed(base, mark rune) (rune, bool) {
+	switch mark {
+	case 0x3099, 0x309A:
+		// Katakana follows hiragana at the same distance throughout.
+		kana, shift := base, rune(0)
+		if base >= 'ァ' && base <= 'ヾ' {
+			kana, shift = base-0x60, 0x60
+		}
 		switch {
-		case folds[r] != "":
-			b.WriteString(folds[r])
-		case r == '\'' || r == '’' || r == 'ʼ':
-		case r == '&':
-			b.WriteString(" and ")
-		case unicode.IsLetter(r) || unicode.IsDigit(r):
-			b.WriteRune(r)
-		default:
-			b.WriteByte(' ')
+		case mark == 0x3099 && strings.ContainsRune("かきくけこさしすせそたちつてとはひふへほゝ", kana):
+			return kana + 1 + shift, true
+		case mark == 0x3099 && kana == 'う':
+			return 'ゔ' + shift, true
+		case mark == 0x309A && strings.ContainsRune("はひふへほ", kana):
+			return kana + 2 + shift, true
+		}
+	case 0x0306:
+		if base == 'и' {
+			return 'й', true
+		}
+	case 0x0308:
+		if base == 'е' {
+			return 'ё', true
 		}
 	}
-	words := strings.Fields(b.String())
+	return 0, false
+}
+
+// normalise is a title as it is compared: in lower case, its common Latin
+// marks folded, whether a letter holds its mark or the mark follows it,
+// "&" read as "and", apostrophes dropped, every other character that is
+// not a letter or a digit a space, and a leading "the", "a" or "an" left
+// out. Letters of every script are kept.
+func normalise(s string) string {
+	var out []rune
+	for _, r := range strings.ToLower(s) {
+		if len(out) > 0 {
+			if c, ok := composed(out[len(out)-1], r); ok {
+				out[len(out)-1] = c
+				continue
+			}
+		}
+		switch {
+		case folds[r] != "":
+			out = append(out, []rune(folds[r])...)
+		case r >= 0x0300 && r <= 0x036F, r == 0x3099, r == 0x309A:
+			// An accent written after its letter, as a name may have
+			// it: the letter is what is left.
+		case r == '\'' || r == '’' || r == 'ʼ':
+		case r == '&':
+			out = append(out, []rune(" and ")...)
+		case unicode.IsLetter(r) || unicode.IsDigit(r):
+			out = append(out, r)
+		default:
+			out = append(out, ' ')
+		}
+	}
+	words := strings.Fields(string(out))
 	if len(words) > 1 && (words[0] == "the" || words[0] == "a" || words[0] == "an") {
 		words = words[1:]
 	}
