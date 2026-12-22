@@ -3,7 +3,9 @@
 package tmdb
 
 import (
+	"cmp"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -305,9 +307,9 @@ func (s Series) Certification() string {
 	return ""
 }
 
-// HasSeason reports whether TMDB lists a season of that number.
 // Counts are how many episodes each of the series' seasons holds, for
-// seasons 1 and up: specials are left out of a running count's mapping.
+// seasons 1 and up, in order of season, which a running count is mapped
+// by: specials are left out of it.
 func (s Series) Counts() [][2]int {
 	var out [][2]int
 	for _, se := range s.Seasons {
@@ -315,9 +317,11 @@ func (s Series) Counts() [][2]int {
 			out = append(out, [2]int{se.Number, se.Episodes})
 		}
 	}
+	slices.SortFunc(out, func(a, b [2]int) int { return cmp.Compare(a[0], b[0]) })
 	return out
 }
 
+// HasSeason reports whether TMDB lists a season of that number.
 func (s Series) HasSeason(n int) bool {
 	for _, se := range s.Seasons {
 		if se.Number == n {

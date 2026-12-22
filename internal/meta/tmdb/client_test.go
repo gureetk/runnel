@@ -5,6 +5,7 @@ package tmdb
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -12,6 +13,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -436,4 +438,17 @@ func TestARedirectElsewhere(t *testing.T) {
 		t.Errorf("a redirect on the same host: %d %v", got.Status, err)
 	}
 	e.noKey(t)
+}
+
+// TestCountsInOrder: a running count is mapped through the seasons in
+// order of their numbers, however the answer lists them.
+func TestCountsInOrder(t *testing.T) {
+	var s Series
+	if err := json.Unmarshal([]byte(`{"seasons": [{"season_number": 2, "episode_count": 13},
+		{"season_number": 0, "episode_count": 3}, {"season_number": 1, "episode_count": 12}]}`), &s); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := s.Counts(), [][2]int{{1, 12}, {2, 13}}; !slices.Equal(got, want) {
+		t.Errorf("%v, want %v", got, want)
+	}
 }
