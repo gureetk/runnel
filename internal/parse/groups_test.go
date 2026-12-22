@@ -45,6 +45,27 @@ func TestGroups(t *testing.T) {
 		// A video of its own keeps it a title's too.
 		{"Box Set/Box Film (2001)/Box Film.mkv", "", false},
 		{"Box Set/Box Set.mkv", "", false},
+		// Episodes named after their folder make it a series' (D82): a
+		// category of such series makes no item.
+		{"cartoons/Kawa no Michi/[Grp] Kawa no Michi - 01.mkv", "cartoons", false},
+		{"cartoons/Kawa no Michi/[Grp] Kawa no Michi - 02.mkv", "cartoons", false},
+		{"cartoons/Hoshi no Tsuri (dub)/Hoshi no Tsuri S01E01.mkv", "cartoons", false},
+		{"cartoons/Hoshi no Tsuri (dub)/Hoshi no Tsuri S01E02.mkv", "cartoons", false},
+		// One such file is not enough, beside folders that do fit.
+		{"cartoons/Lone Lantern/Lone Lantern - 01.mkv", "cartoons", true},
+		// A folder named after the one above it is a part of that title,
+		// whatever its files are named.
+		{"Copper Tower/Copper Tower Part Two/Copper Tower Part Two - 01.mkv", "", false},
+		{"Copper Tower/Copper Tower Part Two/Copper Tower Part Two - 02.mkv", "", false},
+		// And folders whose files are named after the title above them are
+		// that title's, as before.
+		{"Ferry Bell/Disc A/Ferry Bell - 01.mkv", "", false},
+		{"Ferry Bell/Disc A/Ferry Bell - 02.mkv", "", false},
+		// Two files of one video in parts are not two episodes.
+		{"Night Desk/Salt Flats/Salt Flats 1 - part1.mkv", "", false},
+		{"Night Desk/Salt Flats/Salt Flats 1 - part2.mkv", "", false},
+		// A provider's id in a folder's name says it is a title's.
+		{"Flicks/Amber Atlas [tmdbid-101]/Amber Atlas.mkv", "Flicks", false},
 		// And so does a season folder of its own.
 		{"Shelf/Season 01/Shelf - S01E01.mkv", "", false},
 		{"Shelf/North Light (2012)/North Light.mkv", "", false},
