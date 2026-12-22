@@ -4,6 +4,7 @@ package parse
 
 import (
 	"regexp"
+	"strconv"
 	"strings"
 )
 
@@ -13,10 +14,10 @@ import (
 // (docs/06-library-and-metadata.md, section 4.5).
 var idTag = regexp.MustCompile(`(?i)\[(imdbid|tmdbid|tvdbid)[-=]\s*([^\]]*?)\s*\]`)
 
-// The forms of the values: TMDB's and TheTVDB's ids are numbers, IMDb's
-// are tt and a number.
+// The forms of the values: TMDB's and TheTVDB's ids are numbers from 1,
+// as a match by hand takes them, and IMDb's are tt and a number.
 var (
-	numericID = regexp.MustCompile(`^[0-9]{1,10}$`)
+	numericID = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
 	imdbID    = regexp.MustCompile(`^tt[0-9]{1,10}$`)
 )
 
@@ -35,7 +36,7 @@ func IDs(name string) map[string]string {
 			if !imdbID.MatchString(value) {
 				continue
 			}
-		} else if !numericID.MatchString(value) {
+		} else if _, err := strconv.ParseUint(value, 10, 32); err != nil || !numericID.MatchString(value) {
 			continue
 		}
 		if _, ok := out[provider]; ok {

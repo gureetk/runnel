@@ -24,6 +24,10 @@ func TestIDs(t *testing.T) {
 		// Values of the wrong form, other providers, other brackets.
 		{"Paper Comets [tmdbid-tt101] [imdbid-101] [tvdbid-]", nil},
 		{"Paper Comets [anidbid-101] {tmdb-101} (tmdbid-101)", nil},
+		// A number is a whole one from 1, that an id can be.
+		{"Paper Comets [tmdbid-0]", nil},
+		{"Paper Comets [tmdbid-00101] [tvdbid-9999999999]", nil},
+		{"Paper Comets [tmdbid-4294967295]", map[string]string{"tmdb": "4294967295"}},
 		{"Paper Comets (2019) [imdbid-tt0000101] - 1080p", map[string]string{"imdb": "tt0000101"}},
 	} {
 		if got := IDs(c.name); !maps.Equal(got, c.want) {
