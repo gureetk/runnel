@@ -276,9 +276,10 @@ type matchRequest struct {
 // handleMatch is PUT /admin/items/{id}/match (docs/04-api.md, section
 // 8.4): a film or a series matched by hand to a TMDB id, or left
 // unmatched with provider none, kept by its folder; an episode without a
-// number left as it is with none. A match is fetched; leaving one
-// unmatched builds the library again, so that it is titled from its
-// names.
+// number left as it is with none. Either builds the library again: a
+// match, so that a series is numbered as it says and a film leaves the
+// collection it was in, and leaving one unmatched, so that it is titled
+// from its names. A match is fetched too.
 func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.pathID(w, r, "item")
 	if !ok {
@@ -334,7 +335,7 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.db.SetOverride(r.Context(), id, o, s.now().UnixMilli())
-	s.matchDone(w, r, id, c.LibraryID, err, req.Provider == "none", req.Provider == "tmdb")
+	s.matchDone(w, r, id, c.LibraryID, err, true, req.Provider == "tmdb")
 }
 
 // handleForgetMatch is DELETE /admin/items/{id}/match (docs/04-api.md,
@@ -358,9 +359,9 @@ func (s *Server) handleForgetMatch(w http.ResponseWriter, r *http.Request) {
 }
 
 // matchDone answers a change of match with the item's match. With
-// rebuild set the library is scanned and built again, so that what lost
-// its provider's titles is titled from its names; with fetch set the item
-// is fetched, or searched for, again.
+// rebuild set the library is scanned and built again, which applies a
+// match's numbering and titles from its names what lost its provider's;
+// with fetch set the item is fetched, or searched for, again.
 func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID int64, err error, rebuild, fetch bool) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):

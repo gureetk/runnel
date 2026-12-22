@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -328,5 +329,44 @@ func TestMatchPreview(t *testing.T) {
 	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(film.ID)+"/match?dry_run=true", b.token, "",
 		json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 400 {
 		t.Errorf("a film's preview: %d", rec.Code)
+	}
+}
+
+// TestMatchByHandAsksForABuild: a match by hand says how a series' files
+// are numbered and takes a film out of its collection, which a build
+// does, so the library is built again at once, for a TMDB id as for none
+// (docs/04-api.md, section 8.4). Without it the numbering and the offsets
+// wait for the next scan, after the preview has shown them applied.
+func TestMatchByHandAsksForABuild(t *testing.T) {
+	b := newBrowse(t)
+	b.fetches = &fakeFetches{}
+	film, other, series := b.film(t, "Paper Comets"), b.film(t, "The Salt Road"), b.series(t)
+	for _, c := range []struct {
+		id      int64
+		library int64
+		body    string
+	}{
+		{series.ID, 2, `{"provider":"tmdb","value":"700","season_offset":1,"numbering":"absolute"}`},
+		{film.ID, 1, `{"provider":"tmdb","value":"101"}`},
+		{other.ID, 1, `{"provider":"none"}`},
+	} {
+		scans := &scansAsked{}
+		b.scans = scans
+		if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(c.id)+"/match", b.token, "", json.RawMessage(c.body), nil); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", c.body, rec.Code, rec.Body.String())
+		}
+		if got := scans.got(); !slices.Equal(got, []int64{c.library}) {
+			t.Errorf("%s: scans asked for %v, want library %d", c.body, got, c.library)
+		}
+	}
+	// A preview writes nothing, and builds nothing.
+	scans := &scansAsked{}
+	b.scans, b.matches = scans, &fakeMatches{}
+	key := "0000invented0000key0000"
+	if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+		t.Fatal(err)
+	}
+	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(series.ID)+"/match?dry_run=true", b.token, "", json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 200 || len(scans.got()) != 0 {
+		t.Errorf("a preview: %d, scans asked for %v", rec.Code, scans.got())
 	}
 }
