@@ -321,10 +321,19 @@ func (a *Artwork) runFrame(ctx context.Context, job task) error {
 	}
 	frame := filepath.Join(a.dir, key[:2], fmt.Sprintf("%s.frame%x.jpg", key, rand.Uint64()))
 	defer os.Remove(frame)
-	at := strconv.FormatFloat(float64(w.DurationMS/FramePlace)/1000, 'f', 3, 64)
 	// 0:V:0 is the first video stream that is not a cover picture.
-	if _, err := a.ffrun(ctx, a.ffmpeg, "-v", "error", "-nostdin", "-y", "-ss", at, "-i", file,
-		"-map", "0:V:0", "-frames:v", "1", "-q:v", "2", frame); err != nil {
+	take := func(from ...string) error {
+		args := append([]string{"-v", "error", "-nostdin", "-y"}, from...)
+		_, err := a.ffrun(ctx, a.ffmpeg, append(args, "-i", file, "-map", "0:V:0", "-frames:v", "1", "-q:v", "2", frame)...)
+		return err
+	}
+	err = take("-ss", strconv.FormatFloat(float64(w.DurationMS/FramePlace)/1000, 'f', 3, 64))
+	// A video of one frame, or of a few, may have none that far in: its
+	// first is taken.
+	if fi, serr := os.Stat(frame); serr != nil || fi.Size() == 0 {
+		err = take()
+	}
+	if err != nil {
 		return err
 	}
 	set, err := a.scale(ctx, frame, key, "thumb", true)

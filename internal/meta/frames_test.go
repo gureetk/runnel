@@ -115,3 +115,19 @@ func TestVideoFrames(t *testing.T) {
 		t.Errorf("a local thumb after the frame: %+v", got)
 	}
 }
+
+// TestFrameOfAShortClip: a video of one frame, or of a few, has none a
+// tenth of the way in, and shows its first (06 §8).
+func TestFrameOfAShortClip(t *testing.T) {
+	e := newEnv(t, "videos")
+	e.withProbes()
+	e.clip("Spark.mp4", 320, 240, "0.04")
+	e.clip("Flicker.mp4", 320, 240, "0.08")
+	e.scan()
+	ims := e.images()
+	for _, name := range []string{"Spark", "Flicker"} {
+		if im := ims[name+"/thumb"]; im.Key == "" || !slices.Equal(im.W, []int{320}) {
+			t.Errorf("%s: %+v, want a frame", name, im)
+		}
+	}
+}
