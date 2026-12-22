@@ -597,7 +597,9 @@ func TestSeveralTranscodesAtOnce(t *testing.T) {
 			b.RetryAfter <= 0 || b.RetryAfter > 500*time.Millisecond {
 			t.Fatalf("right after transcode %d: %v", i+1, err)
 		}
-		time.Sleep(600 * time.Millisecond)
+		// No processor time is read in so short a time, so the stream is
+		// not measured, and holds the next one back twice the time judged.
+		time.Sleep(1100 * time.Millisecond)
 	}
 	if n := tr.Running(); n != 3 {
 		t.Errorf("%d run at once", n)
