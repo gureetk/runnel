@@ -269,6 +269,7 @@ func TestRetryAfter(t *testing.T) {
 	now := time.Unix(1_800_000_000, 0)
 	for h, want := range map[string]time.Duration{
 		"": time.Minute, "30": 30 * time.Second, "0": time.Second, "99999": time.Hour, "soon": time.Minute,
+		"10000000000": time.Hour, " 30 ": 30 * time.Second,
 		now.Add(90 * time.Second).UTC().Format(http.TimeFormat): 90 * time.Second,
 	} {
 		if got := retryAfter(h, now); got != want {

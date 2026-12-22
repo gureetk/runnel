@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -282,8 +283,8 @@ func (p *Photos) color(ctx context.Context, key string) (string, error) {
 // a minute without one, an hour at most.
 func retryAfter(h string, now time.Time) time.Duration {
 	d := photoPause
-	if s, err := strconv.Atoi(h); err == nil && s >= 0 {
-		d = time.Duration(s) * time.Second
+	if s, err := strconv.Atoi(strings.TrimSpace(h)); err == nil && s >= 0 {
+		d = time.Duration(min(s, int(photoPauseMax/time.Second))) * time.Second
 	} else if t, err := http.ParseTime(h); err == nil {
 		d = t.Sub(now)
 	}

@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -245,6 +248,9 @@ func TestWaiting(t *testing.T) {
 	if _, err := e.client.Get(ctx, "/movie/101", nil, 0); err != nil {
 		t.Fatal(err)
 	}
+	// More seconds than a duration holds are the longest wait followed.
+	e.tmdb.Busy = []standin.Busy{{RetryAfter: "10000000000"}}
+	busy(maxRetry)
 	e.tmdb.Busy = []standin.Busy{{RetryAfter: "Thu, 01 Jan 2099 00:00:00 GMT"}, {}}
 	busy(maxRetry)
 	busy(firstPause)
@@ -341,4 +347,93 @@ func TestStored(t *testing.T) {
 	if k, _ := Stored(e.db, "an-invented-key-from-the-environment")(ctx); k != "an-invented-key-from-the-environment" {
 		t.Errorf("%q", k)
 	}
+}
+
+// TestAnErrorSentWith200: a 200 whose body is no answer is an
+// UpstreamError and is not kept, so that it is not written over what an
+// item has, and the next request asks again.
+func TestAnErrorSentWith200(t *testing.T) {
+	ctx := context.Background()
+	for name, body := range map[string]string{
+		"an error":  `{"success": false, "status_code": 7, "status_message": "an invented failure"}`,
+		"nothing":   `{}`,
+		"null":      `null`,
+		"empty":     ``,
+		"a page":    `<html><body>Try again later.</body></html>`,
+		"cut short": `{"id": 101, "title": "A Lant`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			e := newEnv(t, testKey)
+			e.tmdb.Set("/movie/101", body)
+			var up *UpstreamError
+			if got, err := e.client.Get(ctx, "/movie/101", nil, month); !errors.As(err, &up) {
+				t.Fatalf("answered %d %q, %v", got.Status, got.Body, err)
+			}
+			if _, found, err := e.db.CacheGet(ctx, Provider, "/movie/101"); err != nil || found {
+				t.Errorf("kept: %v %v", found, err)
+			}
+			e.tmdb.Set("/movie/101", `{"id": 101, "success": true}`)
+			if got, err := e.client.Get(ctx, "/movie/101", nil, month); err != nil || got.Status != 200 {
+				t.Errorf("asked again: %d %v", got.Status, err)
+			}
+			e.noKey(t)
+		})
+	}
+}
+
+// TestAClockSetBack: an answer from later than now is asked for again,
+// and is not taken for one that is young.
+func TestAClockSetBack(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, testKey)
+	if _, err := e.client.Get(ctx, "/movie/101", nil, month); err != nil {
+		t.Fatal(err)
+	}
+	e.later(-24 * time.Hour)
+	for range 2 {
+		if _, err := e.client.Get(ctx, "/movie/101", nil, month); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := len(e.tmdb.Requests()); n != 2 {
+		t.Errorf("%d requests, want 2: one more for the answer from the future, then none", n)
+	}
+}
+
+// TestARedirectElsewhere: a redirect to another host, or to another
+// scheme, is not followed, since the address it came from holds the key;
+// one within the address the request was sent to is.
+func TestARedirectElsewhere(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, testKey)
+	var elsewhere atomic.Int32
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		elsewhere.Add(1)
+		io.WriteString(w, `{"id": 101}`)
+	}))
+	t.Cleanup(other.Close)
+	var target atomic.Value
+	first := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/moved" {
+			io.WriteString(w, `{"id": 101}`)
+			return
+		}
+		http.Redirect(w, r, target.Load().(string), http.StatusFound)
+	}))
+	t.Cleanup(first.Close)
+	e.client.SetBase(first.URL)
+
+	target.Store(other.URL + "/movie/101")
+	var up *UpstreamError
+	if got, err := e.client.Get(ctx, "/movie/101", nil, 0); !errors.As(err, &up) || !strings.HasSuffix(up.Msg, "answered 302") {
+		t.Errorf("a redirect elsewhere: %d %v", got.Status, err)
+	}
+	if n := elsewhere.Load(); n != 0 {
+		t.Errorf("%d requests went to the other host", n)
+	}
+	target.Store("/moved")
+	if got, err := e.client.Get(ctx, "/movie/102", nil, 0); err != nil || got.Status != 200 {
+		t.Errorf("a redirect on the same host: %d %v", got.Status, err)
+	}
+	e.noKey(t)
 }
