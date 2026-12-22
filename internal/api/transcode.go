@@ -92,6 +92,9 @@ type transcodeStream struct {
 	mu       sync.Mutex
 	finished bool
 	end      play.End // why it ended, once it has
+	// taken is set by the request that ends this stream to have its slot.
+	// A slot is taken over once. transcodeStreams.mu guards it.
+	taken bool
 }
 
 // transcodeStreams are the transcodes that run, and the last one of each
@@ -136,19 +139,42 @@ func (ss *transcodeStreams) list() []*transcodeStream {
 	return out
 }
 
-// ofToken copies a token's transcodes that run, those that are being
-// stopped among them: one whose client has just closed it holds its place
-// until its ffmpeg has exited.
-func (ss *transcodeStreams) ofToken(tokenID int64) []*transcodeStream {
+// takeToken takes a token's transcodes that no request has taken yet,
+// those that are being stopped among them: one whose client has just closed
+// it holds its place until its ffmpeg has exited.
+func (ss *transcodeStreams) takeToken(tokenID int64) []*transcodeStream {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	var out []*transcodeStream
 	for st := range ss.running {
-		if st.tokenID == tokenID {
+		if st.tokenID == tokenID && !st.taken {
+			st.taken = true
 			out = append(out, st)
 		}
 	}
 	return out
+}
+
+// takeStalled takes the stream whose client has taken no byte for longest,
+// when that is atLeast or more and no request has taken it yet, and says
+// for how long it has stalled. It is nil when there is none.
+func (ss *transcodeStreams) takeStalled(now int64, atLeast time.Duration) (*transcodeStream, int64) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	var stalled *transcodeStream
+	var longest int64
+	for st := range ss.running {
+		if st.taken || st.child.Stopped() || st.child.Slotless() {
+			continue
+		}
+		if d := st.stalledFor(now); d >= atLeast.Milliseconds() && d > longest {
+			stalled, longest = st, d
+		}
+	}
+	if stalled != nil {
+		stalled.taken = true
+	}
+	return stalled, longest
 }
 
 // stop ends a stream for a reason: its ffmpeg, its slot, and its
@@ -538,12 +564,13 @@ func freedByEnding(err error) bool {
 // stopStreamsOf ends a token's transcodes, and reports whether there were
 // any. Their slots are free when it returns. One that is already being
 // stopped counts, and is waited for: a client that closes its stream and
-// asks again at once takes its place as one that asks first does.
+// asks again at once takes its place as one that asks first does. One that
+// another request of the token has taken does not count.
 func (s *Server) stopStreamsOf(tokenID int64) bool {
 	stopped := false
-	for _, st := range s.streams.ofToken(tokenID) {
+	for _, st := range s.streams.takeToken(tokenID) {
 		st.stop(play.EndReplaced)
-		stopped = true
+		stopped = stopped || !st.child.Slotless()
 	}
 	return stopped
 }
@@ -553,14 +580,7 @@ func (s *Server) stopStreamsOf(tokenID int64) bool {
 // slot is free when it returns. The stream ends with an error, so that its
 // player asks again when it is wanted (D63).
 func (s *Server) evictStalled() bool {
-	now := s.now().UnixMilli()
-	var stalled *transcodeStream
-	var longest int64
-	for _, st := range s.streams.list() {
-		if d := st.stalledFor(now); d >= stallAfter.Milliseconds() && d > longest {
-			stalled, longest = st, d
-		}
-	}
+	stalled, longest := s.streams.takeStalled(s.now().UnixMilli(), stallAfter)
 	if stalled == nil {
 		return false
 	}

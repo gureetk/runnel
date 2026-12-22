@@ -512,6 +512,13 @@ func (t *Transcoder) leave(p *place) {
 	t.mu.Unlock()
 }
 
+// holds reports whether p is still one of the places taken.
+func (t *Transcoder) holds(p *place) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.places[p]
+}
+
 // others reports whether another transcode than p holds a place.
 func (t *Transcoder) others(p *place) bool {
 	t.mu.Lock()
@@ -830,6 +837,7 @@ type Child struct {
 	killOnce sync.Once
 	stopOnce sync.Once
 	stopped  atomic.Bool
+	slotless atomic.Bool
 	rss      atomic.Int64
 	overRSS  atomic.Bool
 
@@ -975,6 +983,11 @@ func (c *Child) reason() End {
 	defer c.whyMu.Unlock()
 	return c.why
 }
+
+// Slotless reports a warm-up's child whose ffmpeg exited before it was
+// claimed, and whose slot was given up for that: ending its stream frees
+// none.
+func (c *Child) Slotless() bool { return c.slotless.Load() }
 
 // Stopped reports whether Stop was called: the transcode is over, though
 // its request may still be writing what was read before.
