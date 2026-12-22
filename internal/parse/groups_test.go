@@ -48,6 +48,11 @@ func TestGroups(t *testing.T) {
 		// And so does a season folder of its own.
 		{"Shelf/Season 01/Shelf - S01E01.mkv", "", false},
 		{"Shelf/North Light (2012)/North Light.mkv", "", false},
+		// A season folder with a year is a season folder (D80), so the
+		// series folder above it is not a category holding a title of
+		// that name.
+		{"Amber Station/Season 1 (2020)/Amber Station - S01E01.mkv", "", false},
+		{"series/Iron Meadow/Season 2 (2021)/Iron Meadow - S02E01.mkv", "series", false},
 		// A folder with a year is a title's, whatever it holds.
 		{"Night Ferry (2016)/Night Ferry One (2016)/Night Ferry One.mkv", "", false},
 		// A season folder in a series' folder below a grouping folder.

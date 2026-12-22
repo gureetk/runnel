@@ -95,7 +95,8 @@ func TestSeasonDisagreementIsNoted(t *testing.T) {
 func TestNotes(t *testing.T) {
 	for rel, want := range map[string]string{
 		"Glass Harbor (2020)/S01/Glass Harbor - 05.mkv":                         `in the folder "S01", which is not a season folder`,
-		"Glass Harbor (2020)/Season 01 (2020)/Glass Harbor - 05.mkv":            `in the folder "Season 01 (2020)", which is not a season folder`,
+		"Glass Harbor (2020)/Season 01 (2020)/Glass Harbor - 05.mkv":            "",
+		"Glass Harbor (2020)/Season 01 Extras/Glass Harbor - 05.mkv":            `in the folder "Season 01 Extras", which is not a season folder`,
 		"Glass Harbor (2020)/Season 01/Disc 1/Glass Harbor - 05.mkv":            `in the folder "Disc 1", which is not a season folder`,
 		"Glass Harbor (2020)/S03/Glass Harbor - S03E05.mkv":                     `in the folder "S03", which is not a season folder`,
 		"Winter Kitchen (2019)/Season 01/[Grp] Winter Kitchen 3 - 05.mkv":       "the number after the title, 3, and the number after the dash, 5, differ",
@@ -120,13 +121,16 @@ func TestNotes(t *testing.T) {
 }
 
 func TestSeasonFolder(t *testing.T) {
-	for dir, want := range map[string]int{"Season 01": 1, "Season 1": 1, "season 12": 12, "Season00": 0, "Season 2019": 2019, "Specials": 0, "specials": 0} {
+	for dir, want := range map[string]int{"Season 01": 1, "Season 1": 1, "season 12": 12, "Season00": 0, "Season 2019": 2019, "Specials": 0, "specials": 0,
+		// With a year after it (D80).
+		"Season 1 (2020)": 1, "season 02 (2021) [1080p]": 2, "Season 01 (2020) Remastered": 1, "Specials (2020)": 0} {
 		if n, ok := SeasonFolder(dir); !ok || n != want {
 			t.Errorf("%q: %d %v, want %d", dir, n, ok, want)
 		}
 	}
 	// Jellyfin's documentation names Season and a number; these are not.
-	for _, dir := range []string{"S01", "SE01", "Season 01 (2020)", "Glass Harbor Season 2", "Extras", "1"} {
+	for _, dir := range []string{"S01", "SE01", "Season 2 [1080p]", "Season (2020)", "Season 2 Extras (2020)",
+		"Glass Harbor Season 2", "Glass Harbor Season 2 (2020)", "Extras", "1"} {
 		if _, ok := SeasonFolder(dir); ok {
 			t.Errorf("%q read as a season folder", dir)
 		}

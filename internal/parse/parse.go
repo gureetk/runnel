@@ -185,9 +185,15 @@ func Base(rel string) string {
 }
 
 // SeasonFolder reads a season folder's name: Season and a number, or
-// Specials, which is season 0. Any other name is not a season folder
+// Specials, which is season 0, either with a year after it, as in
+// "Season 1 (2020)" (D80). Any other name is not a season folder
 // (docs/06-library-and-metadata.md, section 4.2).
 func SeasonFolder(dir string) (int, bool) {
+	// A year is read as any folder's is. It is what would otherwise make
+	// the folder above read as a category of titles (section 4.9 there).
+	if title, year := name(dir); year != 0 {
+		dir = title
+	}
 	if m := seasonDir.FindStringSubmatch(dir); m != nil {
 		n, _ := strconv.Atoi(m[1])
 		return n, true
