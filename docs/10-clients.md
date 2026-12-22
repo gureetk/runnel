@@ -107,7 +107,7 @@ These come from how the server is built. A design that fights them cannot be mad
    - keeps its own order of the codecs it decodes on this device, best first, and asks for the first that the server lists. The server's list is in no order of preference. The order is the client's to make, and it has to come from what the device decodes in hardware, which differs by device, and for what it decodes only in software from the decoding test of `00-start-here.md`, section 6. How an app finds out what a device decodes in hardware is for its stage to settle: untested;
    - asks for `depth=8` when its device decodes the codec only at 8 bits, and leaves `depth` out otherwise, so that a 10-bit source stays 10-bit where the server can (H.264 is 8-bit only). A codec in `transcode.depth10` is one the server encodes at 10 bits;
    - asks for H.264 at 8 bits where it knows nothing better, as the web player does (`04-api.md`, section 7.9), and where the server lists it;
-   - does not ask for a codec that is not listed, and on `409 unsupported` reads `supported` and asks again once for another it decodes, as it does for any codec;
+   - does not ask for a codec that is not listed, and on `409 unsupported` reads `supported` and asks again once for another it decodes, as it does for any codec. A `409` with `max_h` in its body is about the size, not the codec: the client asks again for the same codec with that `max_h`;
    - takes a codec it does not know in the list as `other` and leaves it out of its choice (rule 9).
 
    **A codec that is always asked for.** A client may have a setting that always converts to one codec, which the person turns on and which is off until then. With it on, the client:

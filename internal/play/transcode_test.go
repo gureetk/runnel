@@ -762,3 +762,35 @@ func TestVP9AndAV1Stream(t *testing.T) {
 		})
 	}
 }
+
+// TestALargeSoftwareEncodeIsNotTried: above 1080p, an AV1 transcode has no
+// software rung. Without a GPU nothing is left to try and no slot is taken;
+// where the GPU's rungs fail, the message says what was left out
+// (docs/05-playback.md, section 4.2).
+func TestALargeSoftwareEncodeIsNotTried(t *testing.T) {
+	src := film(t)
+	src.Width, src.Height = 3840, 2160 // what the probe would say of a 4K file
+	av1 := h264
+	av1.V = "av1"
+	software := Row{V: "av1", Depth: 8, How: "software", Encoder: "libsvtav1", Works: true}
+
+	tr, _ := newTranscoder(t, caps{rows: []Row{software}}, 1)
+	if !tr.TooLarge(src, av1) {
+		t.Fatal("4K is not too large")
+	}
+	if _, err := tr.Start(context.Background(), src, av1); !errors.Is(err, ErrUnsupported) || tr.Running() != 0 {
+		t.Errorf("software only: %v, running %d", err, tr.Running())
+	}
+
+	// A GPU the check found, on a machine that has none: both its rungs
+	// fail.
+	gpu := Row{V: "av1", Depth: 8, How: "hardware", Encoder: "av1_vaapi", Works: true}
+	tr, _ = newTranscoder(t, caps{rows: []Row{gpu, software}, device: "/dev/dri/no-such-device"}, 1)
+	var failed *FailedError
+	if _, err := tr.Start(context.Background(), src, av1); !errors.As(err, &failed) || !strings.Contains(failed.Message, "max_h=1080") {
+		t.Errorf("the GPU's rungs failing: %v", err)
+	}
+	if tr.Running() != 0 {
+		t.Errorf("running %d", tr.Running())
+	}
+}

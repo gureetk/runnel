@@ -502,3 +502,40 @@ func firstVideoTime(t *testing.T, ffprobe, path string) float64 {
 	}
 	return f
 }
+
+// TestSoftwareFitsUpTo1080p: VP9 and AV1 above 1080p are encoded in
+// software only where a child may take 2,048 MiB (docs/05-playback.md,
+// section 4.2). The size is that of the picture as it would be made: turned
+// and scaled.
+func TestSoftwareFitsUpTo1080p(t *testing.T) {
+	uhd := Source{Width: 3840, Height: 2160}
+	for _, c := range []struct {
+		name   string
+		src    Source
+		v      string
+		maxH   int
+		maxRSS int64
+		want   bool
+	}{
+		{"4K to AV1", uhd, "av1", 0, DefaultMaxRSS, false},
+		{"4K to VP9", uhd, "vp9", 0, DefaultMaxRSS, false},
+		{"4K to H.264", uhd, "h264", 0, DefaultMaxRSS, true},
+		{"4K scaled to 1080", uhd, "av1", 1080, DefaultMaxRSS, true},
+		{"4K scaled to 1440", uhd, "av1", 1440, DefaultMaxRSS, false},
+		{"4K with a raised limit", uhd, "av1", 0, 2048 << 20, true},
+		{"4K with a limit just under", uhd, "av1", 0, 2047 << 20, false},
+		{"1080p", Source{Width: 1920, Height: 1080}, "av1", 0, DefaultMaxRSS, true},
+		{"1080p coded as 1088 lines", Source{Width: 1920, Height: 1088}, "vp9", 0, DefaultMaxRSS, true},
+		{"1440p", Source{Width: 2560, Height: 1440}, "vp9", 0, DefaultMaxRSS, false},
+		{"a wide 4K film", Source{Width: 3840, Height: 1600}, "av1", 0, DefaultMaxRSS, false},
+		{"a wide 4K film scaled", Source{Width: 3840, Height: 1600}, "av1", 1080, DefaultMaxRSS, true},
+		{"an upright 1080p phone video", Source{Width: 1920, Height: 1080, Rotation: 90}, "av1", 0, DefaultMaxRSS, true},
+		{"an upright 4K phone video", Source{Width: 3840, Height: 2160, Rotation: 270}, "av1", 0, DefaultMaxRSS, false},
+		{"an upright 4K phone video scaled", Source{Width: 3840, Height: 2160, Rotation: 90}, "av1", 1080, DefaultMaxRSS, true},
+		{"a size not known", Source{}, "av1", 0, DefaultMaxRSS, true},
+	} {
+		if got := softwareFits(c.src, Target{V: c.v, Depth: 8, MaxH: c.maxH}, c.maxRSS); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

@@ -90,6 +90,42 @@ func (s Source) shownHeight() int {
 	return s.Height
 }
 
+// shownWidth is the width of the picture as it is shown, after its turn.
+func (s Source) shownWidth() int {
+	if s.Rotation == 90 || s.Rotation == 270 {
+		return s.Height
+	}
+	return s.Width
+}
+
+// largestSoftware is the most pixels the shorter side of a VP9 or AV1
+// picture may have for it to be encoded in software within the default
+// memory limit of a child: 1080p, which some files code as 1,088 lines.
+const largestSoftware = 1088
+
+// roomyRSS is the memory limit of a child, in bytes, from which a larger one
+// is encoded in software too. At 4K the two took up to 1,355 MiB
+// (docs/05-playback.md, section 4.2).
+const roomyRSS = 2048 << 20
+
+// softwareFits reports whether the software encode of a target keeps within
+// a child's memory limit of maxRSS bytes, as far as the size tells: that of
+// VP9 or AV1 above 1080p does not under 2,048 MiB. A size that is not known
+// is taken to fit.
+func softwareFits(s Source, t Target, maxRSS int64) bool {
+	if t.V != "vp9" && t.V != "av1" || maxRSS >= roomyRSS {
+		return true
+	}
+	w, h := s.shownWidth(), s.shownHeight()
+	if w <= 0 || h <= 0 {
+		return true
+	}
+	if t.MaxH > 0 && h > t.MaxH {
+		w, h = w*t.MaxH/h, t.MaxH // as the scaling makes it
+	}
+	return min(w, h) <= largestSoftware
+}
+
 // AllAudio and NoAudio are the values of Target.Audio other than a stream
 // index.
 const (

@@ -558,7 +558,9 @@ func (t *Transcoder) StartInPlace(ctx context.Context, src Source, tg Target) (*
 
 func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, warm bool) (*Child, error) {
 	hw, sw := t.caps.Last().Can(tg.V, tg.Depth)
-	ladder := Ladder(tg, hw, sw)
+	// A software encode that would be killed for its memory is not tried.
+	tooLarge := sw && !softwareFits(src, tg, t.maxRSS.Load())
+	ladder := Ladder(tg, hw, sw && !tooLarge)
 	if len(ladder) == 0 || t.ffmpeg == "" {
 		return nil, ErrUnsupported
 	}
@@ -623,7 +625,18 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 		t.log.Warn("every rung failed for this file; none is blamed", "codec", src.Codec, "profile", src.Profile,
 			"depth", src.Depth, "v", tg.V, "vdepth", tg.Depth)
 	}
-	return nil, &FailedError{Message: last.Error()}
+	message := last.Error()
+	if tooLarge {
+		message += " (software was not tried: above 1080p it needs a memory limit of 2048 MB; ask for max_h=1080)"
+	}
+	return nil, &FailedError{Message: message}
+}
+
+// TooLarge reports whether a transcode of src to tg would be made in
+// software only if it were smaller: VP9 or AV1 above 1080p, with a child's
+// memory limit under 2,048 MiB. On the GPU it is made whatever its size.
+func (t *Transcoder) TooLarge(src Source, tg Target) bool {
+	return !softwareFits(src, tg, t.maxRSS.Load())
 }
 
 // Failures lists the rungs that transcodes skip now, and why.

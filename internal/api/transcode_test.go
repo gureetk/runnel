@@ -19,6 +19,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -928,5 +929,41 @@ func TestAStopAfterTheEndLeavesTheConnectionAlone(t *testing.T) {
 		if want := map[bool]int{false: 1, true: 0}[finished]; aborted != want {
 			t.Errorf("finished %v: aborted %d times, want %d", finished, aborted, want)
 		}
+	}
+}
+
+// tooLargeAV1 is a transcoder for which AV1 is too large for software
+// unless max_h brings it to 1080.
+type tooLargeAV1 struct{ *play.Transcoder }
+
+func (tooLargeAV1) TooLarge(src play.Source, t play.Target) bool {
+	return t.V == "av1" && src.Height > 0 && t.MaxH != 1080
+}
+
+// TestATooLargeSoftwareEncodeIsRefused: a transcode and its prepare that
+// only software could make, and only at 1080p, are answered 409 at once,
+// saying what to ask for instead. The prepare does not count against the
+// token's next (docs/04-api.md, section 7.3).
+func TestATooLargeSoftwareEncodeIsRefused(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	b.encoders.(*fakeEncoders).res = play.Result{CheckedAt: softwareH264.CheckedAt, Rows: append(slices.Clone(softwareH264.Rows),
+		play.Row{V: "av1", Depth: 8, How: "software", Encoder: "libsvtav1", Works: true})}
+	b.transcodes = tooLargeAV1{tr}
+	long := b.fileOf(t, "Long Water")
+	address := "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=av1&t=" + b.mediaToken(t, b.token)
+
+	rec := b.call(t, "GET", address, "", "", nil, nil)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"unsupported"`) || !strings.Contains(rec.Body.String(), "max_h=1080") ||
+		!strings.Contains(rec.Body.String(), `"max_h":1080`) {
+		t.Errorf("too large: %d %s", rec.Code, rec.Body.String())
+	}
+	if a := b.prepareTranscode(t, b.token, long.ID, map[string]any{"mode": "transcode", "v": "av1"}); a.status != 409 || a.code != "unsupported" {
+		t.Errorf("its prepare: %+v", a)
+	}
+	if a := b.prepareTranscode(t, b.token, long.ID, map[string]any{"mode": "transcode", "v": "h264"}); a.status != 200 {
+		t.Errorf("another at once: %+v", a)
+	}
+	if n := tr.Running(); n != 1 {
+		t.Errorf("%d slots held, want the warm-up's one", n)
 	}
 }
