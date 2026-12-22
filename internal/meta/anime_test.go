@@ -265,3 +265,75 @@ func TestAnimeEmptyDownload(t *testing.T) {
 		})
 	}
 }
+
+// TestAnimeDownloadsRefused: a download that may be part of a file, one
+// larger than a file may be, and one sent from an encrypted address to a
+// plain one each fail, and nothing is held of them (06 §6.4).
+func TestAnimeDownloadsRefused(t *testing.T) {
+	plain := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		io.WriteString(w, animeTitles)
+	}))
+	t.Cleanup(plain.Close)
+	noLength := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		// An answer whose end is the end of the connection.
+		c, buf, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer c.Close()
+		buf.WriteString("HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + animeTitles)
+		buf.Flush()
+	}))
+	t.Cleanup(noLength.Close)
+	downgrade := httptest.NewTLSServer(http.RedirectHandler(plain.URL, http.StatusFound))
+	t.Cleanup(downgrade.Close)
+
+	for name, c := range map[string]struct {
+		url    string
+		limit  int64
+		client *http.Client
+		why    string
+	}{
+		"no length":       {url: noLength.URL, why: "gives no length"},
+		"too large":       {url: plain.URL, limit: int64(len(animeTitles)) - 1, why: "larger than"},
+		"just small":      {url: plain.URL, limit: int64(len(animeTitles))},
+		"off to plain":    {url: downgrade.URL, client: downgrade.Client(), why: "without TLS"},
+		"plain all along": {url: plain.URL},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			d, err := db.Open(ctx, filepath.Join(t.TempDir(), "runnel.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { d.Close() })
+			a := NewAnime(d, slog.New(slog.NewTextHandler(io.Discard, nil)))
+			a.SetURL("anime-offline-database.jsonl", c.url)
+			if c.limit > 0 {
+				a.limit = c.limit
+			}
+			if c.client != nil {
+				a.http = c.client
+			}
+			on := "on"
+			if err := d.SetSetting(ctx, AnimeSetting, &on); err != nil {
+				t.Fatal(err)
+			}
+			err = a.fetch(ctx, AnimeFiles[0])
+			switch {
+			case c.why == "" && err != nil:
+				t.Fatalf("refused: %v", err)
+			case c.why != "" && (err == nil || !strings.Contains(err.Error(), c.why)):
+				t.Fatalf("the error: %v, want %q", err, c.why)
+			}
+			have, err := d.AnimeSources(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if held := have[AnimeFiles[0].Name].Entries > 0; held != (c.why == "") {
+				t.Errorf("held: %+v", have)
+			}
+		})
+	}
+}

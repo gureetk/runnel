@@ -70,6 +70,8 @@ type Anime struct {
 	http *http.Client
 	now  func() time.Time
 	urls map[string]string // a file's address, other than its own in tests
+	// limit is the most a file's download may be.
+	limit int64
 	// Queued, when set, is called after downloads were queued.
 	Queued func()
 	// Changed, when set, is called after a file was read anew while both
@@ -84,7 +86,7 @@ const changedKey = "changed"
 
 // NewAnime makes the downloader.
 func NewAnime(d *db.DB, log *slog.Logger) *Anime {
-	return &Anime{db: d, log: log, now: time.Now, urls: map[string]string{}, http: &http.Client{Timeout: 10 * time.Minute}}
+	return &Anime{db: d, log: log, now: time.Now, urls: map[string]string{}, limit: maxAnimeFile, http: &http.Client{Timeout: 10 * time.Minute}}
 }
 
 // SetURL points a file at another address, for tests.
@@ -192,6 +194,9 @@ func (a *Anime) fetch(ctx context.Context, f AnimeFile) error {
 		if len(via) >= 10 {
 			return errors.New("anime: too many redirects")
 		}
+		if via[0].URL.Scheme == "https" && r.URL.Scheme != "https" {
+			return fmt.Errorf("anime: %s: the download was sent to an address without TLS", f.Name)
+		}
 		if m := releaseTag.FindStringSubmatch(r.URL.Path); m != nil && tag == "" {
 			tag = "tag:" + m[1]
 			if tag == held.Version && held.FetchedAt > 0 {
@@ -214,6 +219,12 @@ func (a *Anime) fetch(ctx context.Context, f AnimeFile) error {
 	case resp.StatusCode != http.StatusOK:
 		return fmt.Errorf("anime: %s: the server answered %d", f.Name, resp.StatusCode)
 	}
+	// Where the end of the connection is the end of the file, a download
+	// cut short reads as a whole file, and would replace what is held with
+	// part of it.
+	if resp.ProtoMajor == 1 && resp.ContentLength < 0 && len(resp.TransferEncoding) == 0 && !resp.Uncompressed {
+		return fmt.Errorf("anime: %s: the answer gives no length, so a download cut short could not be told from a whole file", f.Name)
+	}
 	version := tag
 	if version == "" {
 		version = resp.Header.Get("ETag")
@@ -222,12 +233,17 @@ func (a *Anime) fetch(ctx context.Context, f AnimeFile) error {
 	if err != nil {
 		return err
 	}
-	body := io.LimitReader(resp.Body, maxAnimeFile)
+	// One byte past the limit is read, to tell a file that is too large
+	// from one that ends there.
+	body := &io.LimitedReader{R: resp.Body, N: a.limit + 1}
 	var entries int
 	if f.table == "titles" {
 		entries, err = a.readTitles(ctx, body, gen)
 	} else {
 		entries, err = a.readMap(ctx, body, gen)
+	}
+	if body.N == 0 {
+		return fmt.Errorf("anime: %s: the file is larger than %d bytes", f.Name, a.limit)
 	}
 	if err != nil {
 		return fmt.Errorf("anime: %s: %w", f.Name, err)
