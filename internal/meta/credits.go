@@ -34,7 +34,9 @@ func filmCredits(c tmdb.Credits) []db.CreditIn {
 		if len(out) == MaxCast {
 			break
 		}
-		if seen[p.ID] {
+		// A credit without an id names nobody: it would be one person
+		// with every other such.
+		if p.ID <= 0 || seen[p.ID] {
 			continue
 		}
 		seen[p.ID] = true
@@ -44,7 +46,7 @@ func filmCredits(c tmdb.Credits) []db.CreditIn {
 		jobs := map[int][]string{}
 		var order []tmdb.Person
 		for _, p := range c.Crew {
-			if dept == "Directing" && p.Job != "Director" || dept == "Writing" && p.Department != "Writing" {
+			if p.ID <= 0 || dept == "Directing" && p.Job != "Director" || dept == "Writing" && p.Department != "Writing" {
 				continue
 			}
 			if _, ok := jobs[p.ID]; !ok {
@@ -78,7 +80,7 @@ func seriesCredits(s tmdb.Series, c tmdb.AggregateCredits) []db.CreditIn {
 		if len(out) == MaxCast {
 			break
 		}
-		if seen[p.ID] {
+		if p.ID <= 0 || seen[p.ID] {
 			continue
 		}
 		seen[p.ID] = true
@@ -97,17 +99,22 @@ func seriesCredits(s tmdb.Series, c tmdb.AggregateCredits) []db.CreditIn {
 	}
 	pick := func(keep func(dept, job string) bool) []crew {
 		var list []crew
+		at := map[int]int{}
 		for _, p := range c.Crew {
-			var jobs []string
-			n := 0
 			for _, j := range p.Jobs {
-				if keep(p.Department, j.Job) {
-					jobs = append(jobs, strings.TrimSpace(j.Job))
-					n += j.Episodes
+				if p.ID <= 0 || !keep(p.Department, j.Job) {
+					continue
 				}
-			}
-			if len(jobs) > 0 {
-				list = append(list, crew{p.Person, jobs, n})
+				// A person listed twice is one, with the jobs of both.
+				i, ok := at[p.ID]
+				if !ok {
+					i, at[p.ID] = len(list), len(list)
+					list = append(list, crew{person: p.Person})
+				}
+				if job := strings.TrimSpace(j.Job); !slices.Contains(list[i].jobs, job) {
+					list[i].jobs = append(list[i].jobs, job)
+				}
+				list[i].episodes += j.Episodes
 			}
 		}
 		slices.SortStableFunc(list, func(a, b crew) int { return cmp.Compare(b.episodes, a.episodes) })
@@ -120,7 +127,7 @@ func seriesCredits(s tmdb.Series, c tmdb.AggregateCredits) []db.CreditIn {
 	creators := map[int]bool{}
 	writers := 0
 	for _, p := range s.CreatedBy {
-		if creators[p.ID] || writers == MaxWriters {
+		if p.ID <= 0 || creators[p.ID] || writers == MaxWriters {
 			continue
 		}
 		creators[p.ID] = true

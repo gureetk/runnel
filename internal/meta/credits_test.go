@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -233,5 +234,38 @@ func TestCreditLimits(t *testing.T) {
 		if c.Department == "Directing" && c.Episodes < 3 {
 			t.Errorf("kept a director of %d episodes over those with more", c.Episodes)
 		}
+	}
+}
+
+// TestCreditsWithoutAnIDOrTwice: a credit without an id names nobody, and
+// a person listed twice in a series' crew is credited once, with the jobs
+// of both.
+func TestCreditsWithoutAnIDOrTwice(t *testing.T) {
+	var film tmdb.Credits
+	var series tmdb.AggregateCredits
+	for text, into := range map[string]any{
+		`{"cast":[{"name":"Nobody"},{"id":1,"name":"Invented Person 1"}],
+		  "crew":[{"name":"Nobody","job":"Director","department":"Directing"}]}`: &film,
+		`{"cast":[{"name":"Nobody"}],"crew":[{"name":"Nobody","department":"Writing","jobs":[{"job":"Writer"}]},
+		  {"id":2,"name":"Invented Person 2","department":"Writing","jobs":[{"job":"Story","episode_count":2}]},
+		  {"id":3,"name":"Invented Person 3","department":"Writing","jobs":[{"job":"Writer","episode_count":3}]},
+		  {"id":2,"name":"Invented Person 2","department":"Writing","jobs":[{"job":"Writer","episode_count":4},{"job":"Story","episode_count":1}]}]}`: &series,
+	} {
+		if err := json.Unmarshal([]byte(text), into); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := func(in []db.CreditIn) (out []string) {
+		for _, c := range in {
+			out = append(out, fmt.Sprintf("%s %s %s %d", c.ProviderID, c.Kind, c.Role, c.Episodes))
+		}
+		return out
+	}
+	if g := got(filmCredits(film)); !slices.Equal(g, []string{"1 cast  0"}) {
+		t.Errorf("a film's: %q", g)
+	}
+	nameless := tmdb.Series{CreatedBy: []tmdb.Person{{Name: "Nobody"}}}
+	if g, want := got(seriesCredits(nameless, series)), []string{"2 crew Story, Writer 7", "3 crew Writer 3"}; !slices.Equal(g, want) {
+		t.Errorf("a series': %q, want %q", g, want)
 	}
 }
