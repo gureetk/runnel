@@ -280,3 +280,32 @@ func TestMatchInAMixedLibrary(t *testing.T) {
 		t.Errorf("searches: %d films, %d series", e.asked("/search/movie"), e.asked("/search/tv"))
 	}
 }
+
+// TestMatchNearMisses: with the right title missing from TMDB's answer,
+// what is nearly it is not taken: a sequel, another part, a remake of
+// other years, and a series of a film's name (01 §6, criteria 2 and 3).
+func TestMatchNearMisses(t *testing.T) {
+	e := newFetchEnv(t, "movies")
+	e.withMatcher()
+	for _, c := range []struct {
+		folder, title string
+		year          int
+		answer        []hit
+	}{
+		{"Amber Atlas (2019)", "Amber Atlas", 2019, []hit{{801, "Amber Atlas 2", "", "2019-05-01"}}},
+		{"Night Desk Part 2 (2020)", "Night Desk Part 2", 2020, []hit{{802, "Night Desk Part 1", "", "2020-05-01"}}},
+		{"Copper Tower (2007)", "Copper Tower", 2007, []hit{{803, "Copper Tower", "", "1968-05-01"}}},
+		{"Winter Signal (2021)", "Winter Signal", 2021, nil},
+	} {
+		e.put(c.folder + "/" + c.folder + ".mkv")
+		e.searched(false, c.title, c.year, c.answer...)
+		e.searched(false, c.title, 0, c.answer...)
+	}
+	e.searched(true, "Winter Signal", 2021, hit{804, "Winter Signal", "", "2021-05-01"})
+	e.scan()
+	for _, f := range []string{"Amber Atlas (2019)", "Night Desk Part 2 (2020)", "Copper Tower (2007)", "Winter Signal (2021)"} {
+		if m := e.match(e.itemIn(f).ID); m.State == "matched" || len(m.ExternalIDs) != 0 {
+			t.Errorf("%s: %+v, want no match", f, m)
+		}
+	}
+}
