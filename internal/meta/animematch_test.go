@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"testing"
 
 	"github.com/gureetk/runnel/internal/db"
@@ -224,6 +225,38 @@ func TestMatchByAnimeFiles(t *testing.T) {
 	}
 	if n, _ := e.db.MatchNote(ctx, second.ID); n != "" {
 		t.Errorf("the note once all files map: %s", n)
+	}
+}
+
+// TestAnimeMatchNumbersAtOnce: a series that the anime files match is
+// numbered by its Anime-Lists entry when it is first fetched, not at the
+// next scan: an entry that is a second season would meanwhile show the
+// first season's titles (06 §6.5).
+func TestAnimeMatchNumbersAtOnce(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "shows")
+	e.asAnime()
+	e.withMatcher()
+	e.withRemap()
+	for _, n := range []int{1, 12} {
+		e.put(fmt.Sprintf("Kawa no Michi Ni/[Grp] Kawa no Michi Ni - %02d [1080p].mkv", n))
+	}
+	e.running(800, 24, 24)
+	e.animeFiles(true, inventedAnime...)
+	e.scan()
+	series := e.itemIn("Kawa no Michi Ni")
+	items, err := e.db.LibraryItems(ctx, e.lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[int]string{}
+	for _, it := range items {
+		if it.Type == "episode" && it.SeriesID == series.ID {
+			got[it.Absolute] = fmt.Sprintf("S%dE%d %s", it.Season, it.Episode, it.Title)
+		}
+	}
+	if want := map[int]string{1: "S2E13 Invented S2E13", 12: "S2E24 Invented S2E24"}; !maps.Equal(got, want) {
+		t.Errorf("after the first scan: %v, want %v", got, want)
 	}
 }
 

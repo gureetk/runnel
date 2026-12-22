@@ -299,13 +299,15 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	// (section 6.5 there): new counts build its folder again, which maps
 	// its episodes into seasons, and those seasons are then fetched. So do
 	// new counts that a series numbered by season runs past: without
-	// season folders it is one running count (section 5 there).
+	// season folders it is one running count (section 5 there). And so do
+	// the first counts of a series with an AniDB id, which the anime files
+	// have just matched: a build numbers it by its Anime-Lists entry.
 	counts := s.Counts()
 	changed, err := f.db.SetSeasonCounts(ctx, id, counts)
 	if err != nil {
 		return err
 	}
-	remap := changed && target.Numbering == "absolute"
+	remap := changed && (target.Numbering == "absolute" || target.IDs["anidb"] != "")
 	if changed && !remap {
 		if remap, err = f.db.RunsPast(ctx, id, counts); err != nil {
 			return err
