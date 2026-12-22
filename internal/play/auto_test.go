@@ -829,3 +829,76 @@ func TestWhatAPausedStreamKeeps(t *testing.T) {
 		}
 	}
 }
+
+// TestALoneStreamNotYetMeasured: a stream's ffmpeg is first read as it
+// starts, before its first Cluster has passed, so for a while after the
+// time judged it cannot be told what it takes. With no other stream
+// measured the next one waits, and is not let in unjudged. A stream that
+// has stopped streaming, or is still not measured after twice the time
+// judged, holds nothing back (D76).
+func TestALoneStreamNotYetMeasured(t *testing.T) {
+	keep := 14 * time.Second
+	// stream is a lone transcode whose first byte comes 1.25 s after its
+	// ffmpeg starts. to takes the clock to d after that start, with the
+	// stream held back by its player and moving speed seconds of media a
+	// second until until. Its ffmpeg takes a processor and a half, half of
+	// one is idle, and both are read from the start on.
+	stream := func(speed float64, until time.Duration) (tr *Transcoder, to func(time.Duration)) {
+		clk := &clock{now: time.Unix(1_800_000_000, 0)}
+		tr = NewTranscoder(TranscoderConfig{FFmpeg: "ffmpeg", Machine: plenty()}, softwareOnly)
+		tr.now = clk.Now
+		began := clk.Now()
+		clk.advance(1250 * time.Millisecond)
+		a := tr.stand(clk.Now())
+		fed, ms, read := clk.Now(), int64(0), began
+		return tr, func(d time.Duration) {
+			now := began.Add(d)
+			if end := began.Add(min(d, until)); end.After(fed) {
+				ms = moves(&a.meter, fed, ms, end.Sub(fed), speed, 0.9)
+				fed = end
+				if end.Equal(began.Add(until)) {
+					// Its player pauses: the next write is not taken.
+					a.meter.waits(end)
+				}
+			}
+			for ; !read.After(now); read = read.Add(rssEvery) {
+				s := int64(read.Sub(began) / time.Second)
+				a.cpu.add(read, s*150, 0, keep)
+				tr.idle.add(read, s*50, 0, keep)
+			}
+			clk.advance(now.Sub(clk.Now()))
+		}
+	}
+
+	tr, to := stream(1, time.Hour)
+	// Ten seconds after its first byte, the reading ten seconds old is the
+	// one taken before that byte.
+	to(11750 * time.Millisecond)
+	if why, after := busy(t, tr, false); why != FullStarting || after != rssEvery {
+		t.Errorf("not yet measured: %q, retry after %v, want %q after %v", why, after, FullStarting, rssEvery)
+	}
+	to(12500 * time.Millisecond)
+	if why, _ := busy(t, tr, false); why != FullCPU {
+		t.Errorf("measured: %q, want %q", why, FullCPU)
+	}
+
+	// Paused before it was ever measured: it takes nothing now, and
+	// nothing says what it took.
+	tr, to = stream(1, 5*time.Second)
+	to(30 * time.Second)
+	if why, _ := busy(t, tr, false); why != "" {
+		t.Errorf("paused before it was measured: %q", why)
+	}
+
+	// A trickle too thin to measure by holds the next back for a while,
+	// and not for good.
+	tr, to = stream(0.05, time.Hour)
+	to(16 * time.Second)
+	if why, _ := busy(t, tr, false); why != FullStarting {
+		t.Errorf("a trickle, 15 s in: %q, want %q", why, FullStarting)
+	}
+	to(30 * time.Second)
+	if why, _ := busy(t, tr, false); why != "" {
+		t.Errorf("a trickle, 29 s in: %q", why)
+	}
+}

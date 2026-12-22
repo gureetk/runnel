@@ -359,6 +359,12 @@ const streamsWithin = 2 * time.Second
 // at real time to be worked out from them.
 const minMoved = 1000
 
+// measuredWithin is for how many times the time judged, from when it began,
+// a stream that is not yet measured holds the next one back, where no other
+// is measured either. One that is still not measured by then, such as one
+// whose client takes it a trickle at a time, holds nothing back.
+const measuredWithin = 2
+
 // verdict is what the machine was judged to have room for, and why it had
 // none. The processors' figures are in processors, over the time judged:
 // idle is what was idle, need what the streams that were judged take at
@@ -406,6 +412,9 @@ func (t *Transcoder) full(now time.Time) verdict {
 	var v verdict
 	var kept float64
 	paused, unknown := 0, 0
+	// soon is a stream that is measured within a few readings, and is not
+	// yet.
+	soon := false
 	for p := range t.places {
 		c := p.child
 		if p.since.IsZero() {
@@ -435,9 +444,22 @@ func (t *Transcoder) full(now time.Time) verdict {
 			paused++
 		default:
 			unknown++
+			// It streams, and its ffmpeg and the idle processors are read.
+			// Its first processor readings are older than its first
+			// Cluster, so what it takes is not known until one taken after
+			// that Cluster is the time judged old.
+			soon = soon || now.Sub(p.since) < measuredWithin*t.judging &&
+				(pace.Last.IsZero() || now.Sub(pace.Last) < streamsWithin) &&
+				c.cpu.some() && t.idle.some()
 		}
 	}
-	if n := v.judged + paused; n > 0 {
+	n := v.judged + paused
+	if n == 0 && soon {
+		// With no stream measured there is nothing to judge the processors
+		// by, and there is about to be.
+		return verdict{why: FullStarting, after: t.rssEvery}
+	}
+	if n > 0 {
 		idle, ok := t.idle.rate(now, t.judging)
 		v.idle = idle / ticksPerSecond
 		each := (v.need + kept) / float64(n)
