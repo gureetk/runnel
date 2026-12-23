@@ -191,7 +191,7 @@ func TestAWeightOfZeroRefusesGzip(t *testing.T) {
 	} {
 		r := httptest.NewRequest("GET", "/", nil)
 		r.Header.Set("Accept-Encoding", header)
-		if acceptsGzip(r) != want {
+		if AcceptsGzip(r) != want {
 			t.Errorf("Accept-Encoding %q: %v", header, !want)
 		}
 	}

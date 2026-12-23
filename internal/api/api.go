@@ -370,6 +370,12 @@ func (s *Server) Handler() http.Handler {
 // empty body.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if status >= http.StatusBadRequest {
+		// What was set for the answer asked for is not its refusal's: a
+		// client that kept the tag with a refusal would be answered 304.
+		w.Header().Del("ETag")
+		w.Header().Del("Cache-Control")
+	}
 	if w.Header().Get("Cache-Control") == "" {
 		w.Header().Set("Cache-Control", "no-store")
 	}

@@ -6,8 +6,9 @@ import (
 	"compress/gzip"
 	"io"
 	"net/http"
-	"strings"
 	"sync"
+
+	"github.com/gureetk/runnel/internal/web"
 )
 
 // Writers are kept between requests. At BestSpeed a writer holds a
@@ -57,7 +58,7 @@ func (g *gzipWriter) Unwrap() http.ResponseWriter { return g.ResponseWriter }
 // is never compressed (docs/04-api.md, section 1).
 func gzipJSON(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+		if !web.AcceptsGzip(r) {
 			next.ServeHTTP(w, r)
 			return
 		}

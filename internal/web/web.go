@@ -146,7 +146,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, name string, f f
 	hd.Set("Content-Type", contentType(name))
 	// The compressed answer and the plain one are different bytes, so a
 	// strong ETag names one of them.
-	gzipped := f.gzip && acceptsGzip(r)
+	gzipped := f.gzip && AcceptsGzip(r)
 	etag := f.etag
 	if gzipped {
 		etag = strings.TrimSuffix(etag, `"`) + `-gzip"`
@@ -229,9 +229,9 @@ func contentType(name string) string {
 	return "application/octet-stream"
 }
 
-// acceptsGzip says whether a request takes gzip: named in Accept-Encoding
+// AcceptsGzip says whether a request takes gzip: named in Accept-Encoding
 // with a weight that is not zero.
-func acceptsGzip(r *http.Request) bool {
+func AcceptsGzip(r *http.Request) bool {
 	for _, part := range strings.Split(r.Header.Get("Accept-Encoding"), ",") {
 		coding, params, _ := strings.Cut(strings.TrimSpace(part), ";")
 		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {

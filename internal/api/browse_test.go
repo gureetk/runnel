@@ -298,6 +298,13 @@ func TestGzip(t *testing.T) {
 	if err := json.NewDecoder(zr).Decode(&page); err != nil || len(page.Items) != 4 {
 		t.Fatalf("%v %+v", err, page)
 	}
+	// A client that refuses gzip is not sent it.
+	req.Header.Set("Accept-Encoding", "br, gzip;q=0")
+	rec = httptest.NewRecorder()
+	b.Handler().ServeHTTP(rec, req)
+	if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" {
+		t.Fatalf("gzip refused: %d %v", rec.Code, rec.Header())
+	}
 	// Media is never compressed.
 	f := b.fileOf(t, "Paper Comets")
 	req = httptest.NewRequest("GET", "/api/v1/files/"+strconv.FormatInt(f.ID, 10)+"/raw?t="+b.mediaToken(t, b.token), nil)
@@ -306,6 +313,20 @@ func TestGzip(t *testing.T) {
 	b.Handler().ServeHTTP(rec, req)
 	if rec.Code != 200 || rec.Header().Get("Content-Encoding") != "" {
 		t.Fatalf("raw with gzip asked for: %d %v", rec.Code, rec.Header())
+	}
+}
+
+// TestErrorsCarryNoTag: the tag is of the answer asked for. A refusal that
+// carried it would be answered 304 when asked again (docs/04-api.md,
+// section 1).
+func TestErrorsCarryNoTag(t *testing.T) {
+	b := newBrowse(t)
+	req := httptest.NewRequest("GET", "/api/v1/items/999999", nil)
+	req.Header.Set("Authorization", "Bearer "+b.token)
+	rec := httptest.NewRecorder()
+	b.Handler().ServeHTTP(rec, req)
+	if h := rec.Header(); rec.Code != 404 || h.Get("ETag") != "" || h.Get("Cache-Control") != "no-store" {
+		t.Fatalf("%d %v", rec.Code, h)
 	}
 }
 
