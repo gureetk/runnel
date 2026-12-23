@@ -15,6 +15,15 @@ import (
 // the provider, for seasons 1 and up in order: [season, episodes].
 type SeasonCounts [][2]int
 
+// held is how many episodes each season counted holds.
+func (c SeasonCounts) held() map[int]int {
+	m := map[int]int{}
+	for _, s := range c {
+		m[s[0]] = s[1]
+	}
+	return m
+}
+
 // MapRunning maps episode n of a running count to the provider's season
 // and episode by counting (docs/06-library-and-metadata.md, section 6.5):
 // the episode offset is added to n first, and the count begins at season
@@ -84,10 +93,7 @@ func (d *DB) SetSeasonCounts(ctx context.Context, seriesID int64, counts SeasonC
 // a series numbered by season is then built again with them, as a build
 // may read it as one running count (NumberSeries).
 func (d *DB) RunsPast(ctx context.Context, seriesID int64, counts SeasonCounts) (bool, error) {
-	held := map[int]int{}
-	for _, c := range counts {
-		held[c[0]] = c[1]
-	}
+	held := counts.held()
 	rows, err := d.r.QueryContext(ctx, `SELECT season_number, MAX(COALESCE(episode_number_end, episode_number)) FROM items
 		WHERE series_id = ? AND type = 'episode' AND season_number >= 1 AND episode_number IS NOT NULL AND gone_since IS NULL
 		GROUP BY season_number`, seriesID)
@@ -212,10 +218,11 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 			}
 		}
 	case "":
-		// A series with no season folder, which no match numbers or
-		// offsets, is one running count when a number without a season
-		// token runs past what its season holds at the provider.
-		if !s.Absolute && s.Loose && o.SeasonOffset == 0 && o.EpisodeOffset == 0 && pastCounts(s, counts) {
+		// A series with no season folder, which no match numbers, is one
+		// running count when a number without a season token runs past
+		// what its season holds at the provider, with a match's offsets
+		// added to both.
+		if !s.Absolute && s.Loose && pastCounts(s, counts, o) {
 			s.Absolute = true
 			for i := range s.Episodes {
 				if ep := &s.Episodes[i]; ep.Counted {
@@ -246,7 +253,7 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 	if len(counts) == 0 {
 		return -1
 	}
-	unmapped := 0
+	unmapped, held := 0, counts.held()
 	for i := range s.Episodes {
 		ep := &s.Episodes[i]
 		if ep.Absolute == 0 {
@@ -260,7 +267,12 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 		span := ep.EpisodeEnd - ep.Episode
 		ep.Season, ep.Episode = season, episode
 		if span > 0 {
-			ep.EpisodeEnd = episode + span
+			// A range is of one season: a file that runs past the end of
+			// its own is shown to there.
+			ep.EpisodeEnd = min(episode+span, held[season])
+			if ep.EpisodeEnd == episode {
+				ep.EpisodeEnd = 0
+			}
 		}
 	}
 	return unmapped
@@ -268,14 +280,12 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 
 // pastCounts reports whether an episode of a series, numbered without a
 // season token, runs past the number of episodes its season holds in
-// counts; a season the counts do not list tells nothing.
-func pastCounts(s *DesiredSeries, counts SeasonCounts) bool {
-	held := map[int]int{}
-	for _, c := range counts {
-		held[c[0]] = c[1]
-	}
+// counts, once o's offsets are added to its season and its number; a
+// season the counts do not list tells nothing.
+func pastCounts(s *DesiredSeries, counts SeasonCounts, o Override) bool {
+	held := counts.held()
 	for _, ep := range s.Episodes {
-		if n, ok := held[ep.Season]; ok && ep.Counted && n > 0 && max(ep.Episode, ep.EpisodeEnd) > n {
+		if n, ok := held[ep.Season+o.SeasonOffset]; ok && ep.Counted && n > 0 && max(ep.Episode, ep.EpisodeEnd)+o.EpisodeOffset > n {
 			return true
 		}
 	}

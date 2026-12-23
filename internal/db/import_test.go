@@ -69,6 +69,20 @@ func TestImportMatches(t *testing.T) {
 	if m, _ := d.MatchOf(ctx, ids[0]); m.ExternalIDs["tmdb"] != "5" || m.ExternalIDs["anidb"] != "9" {
 		t.Fatalf("%+v", m)
 	}
+
+	// Ids that the provider cannot be asked by are kept, and match
+	// nothing: the item is still unmatched, and once is enough.
+	exec(t, d, `UPDATE items SET match_state = 'unmatched' WHERE id = ?`, ids[2])
+	only := []ImportMatch{{ItemID: ids[2], IDs: map[string]string{"anidb": "9101", "anilist": "77"}}}
+	if n, err := d.ImportMatches(ctx, only, true); err != nil || n != 1 {
+		t.Fatalf("an AniDB id alone: %d %v", n, err)
+	}
+	if m, _ := d.MatchOf(ctx, ids[2]); m.State != "unmatched" || m.ExternalIDs["anidb"] != "9101" {
+		t.Fatalf("an AniDB id alone: %+v", m)
+	}
+	if n, _ := d.ImportMatches(ctx, only, true); n != 0 {
+		t.Fatalf("again: %d", n)
+	}
 }
 
 func TestImportStates(t *testing.T) {

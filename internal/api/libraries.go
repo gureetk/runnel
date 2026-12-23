@@ -414,7 +414,7 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	var before model.Library
-	if c.Kind != nil {
+	if c.Kind != nil || c.Profile != nil {
 		var err error
 		if before, err = s.db.Library(r.Context(), id); errors.Is(err, db.ErrNotFound) {
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
@@ -464,11 +464,33 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 	// Folders added or moved are scanned, and a library of a new kind is
 	// read again by it: a scan builds its items. So is a library that
 	// lost a folder: its collections are made again from the films it has
-	// left.
-	if s.scans != nil && (len(c.AddRoots) > 0 || len(c.MoveRoots) > 0 || len(c.RemoveRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind)) {
+	// left. So is one whose profile changed, which numbers its series by
+	// Anime-Lists or stops doing so.
+	profile := c.Profile != nil && lib.Profile != before.Profile
+	if s.scans != nil && (len(c.AddRoots) > 0 || len(c.MoveRoots) > 0 || len(c.RemoveRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind) || profile) {
 		s.scans.Request(id)
 	}
+	if profile && lib.Profile == "anime" {
+		s.searchAnime(r.Context(), id)
+	}
 	writeJSON(w, http.StatusOK, adminLibraryJSON(lib))
+}
+
+// searchAnime searches again, the files first, for everything without a
+// match in a library that has just become anime, with the anime files
+// held; without them, their download does that. The change is saved
+// already, so what fails here is only logged.
+func (s *Server) searchAnime(ctx context.Context, libraryID int64) {
+	if s.matches == nil {
+		return
+	}
+	held, err := s.db.AnimeHeld(ctx)
+	if err == nil && held {
+		_, err = s.matches.QueueAnime(ctx, libraryID)
+	}
+	if err != nil {
+		s.log.Error("cannot queue searches after a change of profile", "library", libraryID, "err", err)
+	}
 }
 
 // handleDeleteLibrary is DELETE /admin/libraries/{id}: the library goes,

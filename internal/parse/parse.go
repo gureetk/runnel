@@ -61,6 +61,9 @@ type Episode struct {
 	// item, and the parse report leaves it out, as it leaves out the
 	// extras the scanner tells by their folders and suffixes.
 	Extra bool
+	// Special is set where such a word, as OVA, says that the file is a
+	// special without a number.
+	Special bool
 
 	// lead is the number that begins the name, before a dash, as in
 	// "017 - The Kite", when hasLead is set. ParseEpisodes trusts it when
@@ -193,9 +196,15 @@ func Base(rel string) string {
 }
 
 // SeasonFolder reads a season folder's name: Season and a number, or
-// Specials, which is season 0. Any other name is not a season folder
+// Specials, which is season 0, either with a year after it, as in
+// "Season 1 (2020)" (D80). Any other name is not a season folder
 // (docs/06-library-and-metadata.md, section 4.2).
 func SeasonFolder(dir string) (int, bool) {
+	// A year is read as any folder's is. It is what would otherwise make
+	// the folder above read as a category of titles (section 4.9 there).
+	if title, year := name(dir); year != 0 {
+		dir = title
+	}
 	if m := seasonDir.FindStringSubmatch(dir); m != nil {
 		n, _ := strconv.Atoi(m[1])
 		return n, true
@@ -618,6 +627,7 @@ func ParseEpisode(rel string) Episode {
 	// specials wherever it is.
 	unnumbered := func(decimal float64, special bool, note string) Episode {
 		e.Class, e.Episode, e.EpisodeEnd, e.Decimal = Unnumbered, 0, 0, decimal
+		e.Special = special
 		e.Title = strings.Trim(spaces.ReplaceAllString(strings.ReplaceAll(clean, "_", " "), " "), " -.")
 		if e.Title == "" {
 			e.Title = Base(rel)
@@ -854,4 +864,43 @@ func SortTitle(title string) string {
 		}
 	}
 	return t
+}
+
+// paddedAfterDash is a number with a leading zero after a dash, as release
+// names number episodes: "Title - 01".
+var paddedAfterDash = regexp.MustCompile(`(?i)(?:^|[ _])-[ _]+(?:ep?)?0[0-9]{1,3}(?:v[0-9])?(?:$|[ _.])`)
+
+// Padded reports whether a file's name, without its bracketed groups,
+// gives a number with a leading zero after a dash.
+func Padded(rel string) bool {
+	return paddedAfterDash.MatchString(cleaned(Base(rel)))
+}
+
+// Apart reports whether the names of files that are read as one film look
+// like those of different films: they begin with different words, an
+// article aside, or give different years
+// (docs/06-library-and-metadata.md, section 4.10). The parts of one video
+// are left out.
+func Apart(rels []string) bool {
+	vs := Versions(rels, "")
+	first, year := "", 0
+	for i, rel := range rels {
+		if vs[i].Part != 0 {
+			continue
+		}
+		b := Base(rel)
+		if ws := strings.Fields(SortTitle(normal(cleaned(b)))); len(ws) > 0 {
+			if first != "" && ws[0] != first {
+				return true
+			}
+			first = ws[0]
+		}
+		if _, y := name(b); y != 0 {
+			if year != 0 && y != year {
+				return true
+			}
+			year = y
+		}
+	}
+	return false
 }

@@ -454,7 +454,7 @@ func TestNoWriterReachesAGoneItem(t *testing.T) {
 	if _, err := d.QueueMatches(ctx, 0, true, 1000, 2); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.QueueAnimeMatches(ctx, 2); err != nil {
+	if _, err := d.QueueAnimeMatches(ctx, 0, 2); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, d, `SELECT count(*) FROM tasks WHERE kind IN ('fetch', 'match') AND key LIKE '%777%'`); n != 0 {

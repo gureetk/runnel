@@ -5,6 +5,8 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -12,6 +14,7 @@ import (
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
 	"github.com/gureetk/runnel/internal/meta"
+	"github.com/gureetk/runnel/internal/meta/tmdb"
 )
 
 type reviewPage struct {
@@ -30,17 +33,43 @@ type matchAnswer struct {
 type fakeMatches struct {
 	asked []string
 	cands []meta.Candidate
+	// What the provider answers in place of an answer: it cannot be asked.
+	down error
+	// The provider does not answer before the time it is given runs out.
+	slow bool
+}
+
+func (f *fakeMatches) wait(ctx context.Context) error {
+	if !f.slow {
+		return nil
+	}
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (f *fakeMatches) QueueAnime(ctx context.Context, libraryID int64) (int, error) {
+	f.asked = append(f.asked, "anime "+idStr(libraryID))
+	return 1, nil
+}
+
+// Known: TMDB has every id but 999999.
+func (f *fakeMatches) Known(ctx context.Context, typ, tmdbID string) (bool, error) {
+	f.asked = append(f.asked, "known "+typ+" "+tmdbID)
+	return tmdbID != "999999", f.down
 }
 
 func (f *fakeMatches) Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]meta.Candidate, error) {
 	f.asked = append(f.asked, typ+" "+title+" "+idStr(int64(year)))
-	return f.cands, nil
+	return f.cands, f.wait(ctx)
 }
 
 // SeasonCounts: series 700 has four seasons of 26, 26, 30 and 30
 // episodes; every other id is unknown.
 func (f *fakeMatches) SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error) {
 	f.asked = append(f.asked, "counts "+tmdbID)
+	if err := f.wait(ctx); err != nil {
+		return nil, false, err
+	}
 	if tmdbID != "700" {
 		return nil, false, nil
 	}
@@ -140,6 +169,15 @@ func TestReviewAndMatch(t *testing.T) {
 		}
 	}
 
+	// What is on the list still plays: unmatched and on review.
+	for _, title := range []string{"Paper Comets", "The Salt Road"} {
+		req := httptest.NewRequest("GET", "/api/v1/files/"+idStr(b.fileOf(t, title).ID)+"/raw?t="+b.mediaToken(t, b.token), nil)
+		rec := httptest.NewRecorder()
+		if b.Handler().ServeHTTP(rec, req); rec.Code != 200 || rec.Body.Len() == 0 {
+			t.Errorf("%s, on the list, does not play: %d, %d bytes", title, rec.Code, rec.Body.Len())
+		}
+	}
+
 	// A match by hand.
 	path := func(id int64) string { return "/api/v1/admin/items/" + idStr(id) + "/match" }
 	var m matchAnswer
@@ -212,6 +250,7 @@ func TestReviewAndMatch(t *testing.T) {
 		{film.ID, `{"provider":"tmdb","value":"0101"}`, 400},
 		{film.ID, `{"provider":"tmdb","value":"abc"}`, 400},
 		{film.ID, `{"provider":"tmdb","value":"5","season_offset":1}`, 400},
+		{series.ID, `{"provider":"tmdb","value":"5","season_offset":-1,"numbering":"absolute"}`, 400},
 		{series.ID, `{"provider":"tmdb","value":"5","numbering":"other"}`, 400},
 		{99999, `{"provider":"none"}`, 404},
 	} {
@@ -328,5 +367,163 @@ func TestMatchPreview(t *testing.T) {
 	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(film.ID)+"/match?dry_run=true", b.token, "",
 		json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 400 {
 		t.Errorf("a film's preview: %d", rec.Code)
+	}
+}
+
+// TestMatchByHandAsksForABuild: a match by hand says how a series' files
+// are numbered and takes a film out of its collection, which a build
+// does, so the library is built again at once, for a TMDB id as for none
+// (docs/04-api.md, section 8.4). Without it the numbering and the offsets
+// wait for the next scan, after the preview has shown them applied.
+func TestMatchByHandAsksForABuild(t *testing.T) {
+	b := newBrowse(t)
+	b.fetches = &fakeFetches{}
+	film, other, series := b.film(t, "Paper Comets"), b.film(t, "The Salt Road"), b.series(t)
+	for _, c := range []struct {
+		id      int64
+		library int64
+		body    string
+	}{
+		{series.ID, 2, `{"provider":"tmdb","value":"700","season_offset":1,"numbering":"absolute"}`},
+		{film.ID, 1, `{"provider":"tmdb","value":"101"}`},
+		{other.ID, 1, `{"provider":"none"}`},
+	} {
+		scans := &scansAsked{}
+		b.scans = scans
+		if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(c.id)+"/match", b.token, "", json.RawMessage(c.body), nil); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", c.body, rec.Code, rec.Body.String())
+		}
+		if got := scans.got(); !slices.Equal(got, []int64{c.library}) {
+			t.Errorf("%s: scans asked for %v, want library %d", c.body, got, c.library)
+		}
+	}
+	// A preview writes nothing, and builds nothing.
+	scans := &scansAsked{}
+	b.scans, b.matches = scans, &fakeMatches{}
+	key := "0000invented0000key0000"
+	if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+		t.Fatal(err)
+	}
+	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(series.ID)+"/match?dry_run=true", b.token, "", json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 200 || len(scans.got()) != 0 {
+		t.Errorf("a preview: %d, scans asked for %v", rec.Code, scans.got())
+	}
+}
+
+// TestMatchByHandChecksTheID: an id that TMDB says it does not have is
+// not saved, since the item would leave the review list with what it had
+// before; when TMDB cannot be asked, the id is saved as it is given
+// (docs/04-api.md, section 8.4).
+func TestMatchByHandChecksTheID(t *testing.T) {
+	b := newBrowse(t)
+	b.fetches = &fakeFetches{}
+	fm := &fakeMatches{}
+	b.matches = fm
+	film, series := b.film(t, "Paper Comets"), b.series(t)
+	path := func(id int64) string { return "/api/v1/admin/items/" + idStr(id) + "/match" }
+	for id, want := range map[int64]string{film.ID: "TMDB has no film of that id", series.ID: "TMDB has no series of that id"} {
+		var e apiError
+		rec := b.call(t, "PUT", path(id), b.token, "", json.RawMessage(`{"provider":"tmdb","value":"999999"}`), &e)
+		if rec.Code != 400 || e.Error.Code != "bad_request" || e.Error.Message != want {
+			t.Errorf("an id TMDB has not: %d %+v", rec.Code, e)
+		}
+		if m, err := b.db.MatchOf(context.Background(), id); err != nil || m.State != "unmatched" || len(m.ExternalIDs) != 0 {
+			t.Errorf("after a refused id: %+v %v", m, err)
+		}
+	}
+	if got := strings.Join(fm.asked, "|"); !strings.Contains(got, "known movie 999999") || !strings.Contains(got, "known series 999999") {
+		t.Errorf("asked %v", fm.asked)
+	}
+	var m matchAnswer
+	if rec := b.call(t, "PUT", path(film.ID), b.token, "", json.RawMessage(`{"provider":"tmdb","value":"101"}`), &m); rec.Code != 200 || m.Match.State != "manual" {
+		t.Errorf("an id TMDB has: %d %+v", rec.Code, m)
+	}
+	// Without a key, or while TMDB does not answer, the id is taken as given.
+	for _, down := range []error{tmdb.ErrNoKey, &tmdb.UpstreamError{Msg: "no answer"}, context.DeadlineExceeded} {
+		fm.down = down
+		m = matchAnswer{}
+		if rec := b.call(t, "PUT", path(series.ID), b.token, "", json.RawMessage(`{"provider":"tmdb","value":"999999"}`), &m); rec.Code != 200 || m.Match.State != "manual" {
+			t.Errorf("with TMDB not to be asked (%v): %d %+v", down, rec.Code, m)
+		}
+	}
+	// Leaving a title unmatched names no id.
+	fm.asked, fm.down = nil, nil
+	if rec := b.call(t, "PUT", path(film.ID), b.token, "", json.RawMessage(`{"provider":"none"}`), nil); rec.Code != 200 || len(fm.asked) != 0 {
+		t.Errorf("leaving unmatched: %d, asked %v", rec.Code, fm.asked)
+	}
+}
+
+// TestASlowProvider: the search for candidates and the preview answer 502
+// when the provider does not answer in time, within the route's own
+// deadline, past which nothing can be answered (docs/04-api.md, section
+// 8.4).
+func TestASlowProvider(t *testing.T) {
+	b := newBrowse(t)
+	b.fetches = &fakeFetches{}
+	b.matches = &fakeMatches{slow: true}
+	key := "0000invented0000key0000"
+	if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+		t.Fatal(err)
+	}
+	film, series := b.film(t, "Paper Comets"), b.series(t)
+	b.deadline = 3 * time.Second
+	for _, c := range []struct {
+		method, path, body string
+	}{
+		{"GET", "/api/v1/admin/items/" + idStr(film.ID) + "/candidates", ""},
+		{"PUT", "/api/v1/admin/items/" + idStr(series.ID) + "/match?dry_run=true", `{"provider":"tmdb","value":"700"}`},
+	} {
+		var body any
+		if c.body != "" {
+			body = json.RawMessage(c.body)
+		}
+		var e apiError
+		start := time.Now()
+		rec := b.call(t, c.method, c.path, b.token, "", body, &e)
+		if rec.Code != 502 || e.Error.Code != "upstream" || e.Error.Message != "TMDB did not answer in time" {
+			t.Errorf("%s: %d %s", c.path, rec.Code, rec.Body.String())
+		}
+		if took := time.Since(start); took >= b.deadline {
+			t.Errorf("%s: answered after %v, past the route's %v", c.path, took, b.deadline)
+		}
+	}
+}
+
+// TestProfileChange: a library whose profile changes is built again, and
+// one that becomes anime, with the anime files held, has what has no match
+// searched for again at once (docs/04-api.md, section 8.2).
+func TestProfileChange(t *testing.T) {
+	b := newBrowse(t)
+	ctx := context.Background()
+	change := func(profile string) (scanned []int64, asked []string) {
+		t.Helper()
+		scans, fm := &scansAsked{}, &fakeMatches{}
+		b.scans, b.matches = scans, fm
+		if rec := b.call(t, "PATCH", "/api/v1/admin/libraries/1", b.token, "", map[string]string{"profile": profile}, nil); rec.Code != 200 {
+			t.Fatalf("%s: %d %s", profile, rec.Code, rec.Body.String())
+		}
+		return scans.got(), fm.asked
+	}
+	// Before the files are held, their download searches.
+	if scanned, asked := change("anime"); !slices.Equal(scanned, []int64{1}) || len(asked) != 0 {
+		t.Errorf("without the anime files: scanned %v, asked %v", scanned, asked)
+	}
+	if scanned, asked := change("default"); !slices.Equal(scanned, []int64{1}) || len(asked) != 0 {
+		t.Errorf("back to the default profile: scanned %v, asked %v", scanned, asked)
+	}
+	for name, table := range map[string]string{"anime-offline-database.jsonl": "titles", "anime-list-master.xml": "map"} {
+		gen, err := b.db.BeginAnimeImport(ctx, name, table)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := b.db.FinishAnimeImport(ctx, name, table, gen, "v", 1, 1); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if scanned, asked := change("anime"); !slices.Equal(scanned, []int64{1}) || !slices.Equal(asked, []string{"anime 1"}) {
+		t.Errorf("with the anime files: scanned %v, asked %v", scanned, asked)
+	}
+	// The profile it has already is no change.
+	if scanned, asked := change("anime"); len(scanned) != 0 || len(asked) != 0 {
+		t.Errorf("the same profile: scanned %v, asked %v", scanned, asked)
 	}
 }

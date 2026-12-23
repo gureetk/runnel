@@ -152,12 +152,18 @@ func nullInt(n int64) any {
 	return n
 }
 
+// dateAhead is how far ahead of the server's clock a recording's date may
+// be and still be taken.
+const dateAhead = 48 * time.Hour
+
 // VideoDate is the day a home video is dated by (D49): when its container
 // says it was recorded, or else when its file was last modified, in UTC,
 // as YYYY-MM-DD, with its year.
 func VideoDate(createdAt, mtimeNS int64) (string, int) {
 	t := time.UnixMilli(createdAt).UTC()
-	if createdAt == 0 {
+	// A recording dated further ahead than a clock or a time zone can
+	// account for has a date that says nothing.
+	if createdAt == 0 || t.After(time.Now().Add(dateAhead)) {
 		t = time.Unix(0, mtimeNS).UTC()
 	}
 	return t.Format("2006-01-02"), t.Year()

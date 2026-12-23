@@ -8,7 +8,9 @@
 package tmdb
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -124,12 +126,22 @@ type Client struct {
 func New(d *db.DB, key KeySource, version string, log *slog.Logger) *Client {
 	return &Client{
 		db: d, key: key, log: log,
-		http:  &http.Client{Timeout: 20 * time.Second},
+		http:  &http.Client{Timeout: 20 * time.Second, CheckRedirect: sameHost},
 		base:  DefaultBase,
 		ua:    "runnel/" + version,
 		now:   time.Now,
 		slots: make(chan struct{}, Slots),
 	}
+}
+
+// sameHost follows a redirect only to the scheme and host that the
+// request was sent to. An API key goes in the query, and Go names the
+// address it came from in the Referer of a redirect elsewhere.
+func sameHost(req *http.Request, via []*http.Request) error {
+	if first := via[0].URL; len(via) < 10 && req.URL.Scheme == first.Scheme && req.URL.Host == first.Host {
+		return nil
+	}
+	return http.ErrUseLastResponse
 }
 
 // SetBase points the client at another address: a stand-in, in tests.
@@ -177,7 +189,9 @@ func (c *Client) Get(ctx context.Context, path string, q url.Values, maxAge time
 	if err != nil {
 		return db.Cached{}, err
 	}
-	if found && c.now().UnixMilli()-cached.FetchedAt < maxAge.Milliseconds() {
+	// An answer from later than now, as after the clock was set back, is
+	// of no known age, and is asked for again.
+	if age := c.now().UnixMilli() - cached.FetchedAt; found && age >= 0 && age < maxAge.Milliseconds() {
 		return cached, nil
 	}
 	key, err := c.key(ctx)
@@ -270,6 +284,9 @@ func (c *Client) do(ctx context.Context, key, path string, q url.Values) (int, [
 	if len(body) > maxBody {
 		return 0, nil, &UpstreamError{fmt.Sprintf("GET %s: the answer is larger than %d MiB", path, maxBody>>20)}
 	}
+	if resp.StatusCode == http.StatusOK && !isAnswer(path, body) {
+		return 0, nil, &UpstreamError{"GET " + path + " answered 200 with no answer in it"}
+	}
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusNotFound:
 		c.mu.Lock()
@@ -285,6 +302,35 @@ func (c *Client) do(ctx context.Context, key, path string, q url.Values) (int, [
 	default:
 		return 0, nil, &UpstreamError{"GET " + path + " answered " + strconv.Itoa(resp.StatusCode)}
 	}
+}
+
+// isAnswer reports whether a 200's body is an answer to a request for
+// path: a JSON object that holds something, does not say that it failed
+// and, for what is written onto items, names what it is of. Kept, anything
+// else would be written over what an item has.
+func isAnswer(path string, body []byte) bool {
+	body = bytes.TrimSpace(body)
+	var a struct {
+		Success  *bool           `json:"success"`
+		ID       int             `json:"id"`
+		Cast     json.RawMessage `json:"cast"`
+		Episodes json.RawMessage `json:"episodes"`
+	}
+	if len(body) < 2 || body[0] != '{' || json.Unmarshal(body, &a) != nil {
+		return false
+	}
+	if len(bytes.TrimSpace(body[1:len(body)-1])) == 0 || a.Success != nil && !*a.Success {
+		return false
+	}
+	switch p := strings.Split(strings.Trim(path, "/"), "/"); {
+	case len(p) == 2 && (p[0] == "movie" || p[0] == "tv" || p[0] == "collection"):
+		return a.ID > 0
+	case len(p) == 3 && p[0] == "tv" && p[2] == "aggregate_credits":
+		return len(a.Cast) > 0 && string(a.Cast) != "null"
+	case len(p) == 4 && p[0] == "tv" && p[2] == "season":
+		return len(a.Episodes) > 0 && string(a.Episodes) != "null"
+	}
+	return true
 }
 
 // cause is a transport error without the request's address, which holds
@@ -324,7 +370,8 @@ func (c *Client) pause(retryAfter string) time.Time {
 	now := c.now()
 	var d time.Duration
 	if n, err := strconv.Atoi(strings.TrimSpace(retryAfter)); err == nil && n > 0 {
-		d = time.Duration(n) * time.Second
+		// Cut before it is multiplied, which a large number overflows.
+		d = time.Duration(min(n, int(maxRetry/time.Second))) * time.Second
 	} else if t, err := http.ParseTime(retryAfter); err == nil && t.After(now) {
 		d = t.Sub(now)
 	}

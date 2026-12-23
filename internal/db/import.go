@@ -66,11 +66,20 @@ type ImportMatch struct {
 	IDs    map[string]string
 }
 
+// names reports whether ids name a title that the provider can be asked
+// for: TMDB's own, or IMDb's or TheTVDB's, which /find turns into one.
+func names(ids map[string]string) bool {
+	return ids["tmdb"] != "" || ids["imdb"] != "" || ids["tvdb"] != ""
+}
+
 // ImportMatches writes provider ids and makes the items matched, with write
 // set, and returns how many items it changed, or would change without it.
-// An item matched by hand, or left unmatched on purpose, is left as it is,
-// and so is one that already has these ids and is matched. A changed item
-// is stamped, since its detail changed (docs/03-data-model.md, section 5).
+// Ids that name no title the provider can be asked for, such as AniDB's
+// alone, are written and leave the item's match as it is, so that it is
+// searched for and stays on the review list. An item matched by hand, or
+// left unmatched on purpose, is left as it is, and so is one that the
+// import would not change. A changed item is stamped, since its detail
+// changed (docs/03-data-model.md, section 5).
 func (d *DB) ImportMatches(ctx context.Context, in []ImportMatch, write bool) (int, error) {
 	changed := func(q querier) ([]ImportMatch, error) {
 		var out []ImportMatch
@@ -100,7 +109,7 @@ func (d *DB) ImportMatches(ctx context.Context, in []ImportMatch, write bool) (i
 			if !found || state == "manual" || state == "ignored" || len(m.IDs) == 0 {
 				continue
 			}
-			same := state == "matched"
+			same := state == "matched" || !names(m.IDs)
 			for p, v := range m.IDs {
 				same = same && have[p] == v
 			}
@@ -139,8 +148,10 @@ func (d *DB) ImportMatches(ctx context.Context, in []ImportMatch, write bool) (i
 					return err
 				}
 			}
-			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'matched', match_confidence = NULL, match_note = NULL WHERE id = ?`, m.ItemID); err != nil {
-				return err
+			if names(m.IDs) {
+				if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'matched', match_confidence = NULL, match_note = NULL WHERE id = ?`, m.ItemID); err != nil {
+					return err
+				}
 			}
 			ids = append(ids, m.ItemID)
 		}
