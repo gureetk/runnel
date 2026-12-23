@@ -31,6 +31,10 @@ const (
 	userAgent = "runnel"
 	// maxBody bounds the answer read: 100 releases with their notes.
 	maxBody = 8 << 20
+	// perPage is how many releases a page of the list holds, GitHub's most,
+	// and maxPages how many pages a check reads at most.
+	perPage  = 100
+	maxPages = 10
 
 	// Every is how often the check runs, and Retry how soon after a
 	// failure.
@@ -99,39 +103,24 @@ type release struct {
 	Prerelease bool   `json:"prerelease"`
 }
 
-// Check asks GitHub once and returns how long to wait before the next
-// check.
+// Check asks GitHub once, and for further pages of the list while it has
+// not seen a release that counts, and returns how long to wait before the
+// next check.
 func (c *Checker) Check(ctx context.Context) time.Duration {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.base+"/repos/"+repo+"/releases?per_page=100", nil)
-	if err != nil {
-		return c.fail(err.Error(), Retry)
-	}
-	req.Header.Set("Accept", "application/vnd.github+json")
-	req.Header.Set("X-GitHub-Api-Version", apiVersion)
-	req.Header.Set("User-Agent", userAgent)
-	resp, err := c.client.Do(req)
-	if err != nil {
-		if ctx.Err() != nil && ctx.Err() != context.DeadlineExceeded {
-			return Retry
-		}
-		return c.fail("GitHub could not be reached: "+err.Error(), Retry)
-	}
-	defer resp.Body.Close()
-	switch {
-	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
-		wait := limitWait(resp.Header, c.Now())
-		if wait < Retry {
-			wait = Retry
-		}
-		return c.fail(fmt.Sprintf("GitHub asked the server to wait (HTTP %d)", resp.StatusCode), wait)
-	case resp.StatusCode != http.StatusOK:
-		return c.fail(fmt.Sprintf("GitHub answered HTTP %d", resp.StatusCode), Retry)
-	}
 	var list []release
-	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&list); err != nil {
-		return c.fail("GitHub's list of releases could not be read", Retry)
+	for page := 1; page <= maxPages; page++ {
+		got, wait := c.page(ctx, page)
+		if wait != 0 {
+			return wait
+		}
+		list = append(list, got...)
+		// The list comes with the latest made first: a server on a release
+		// may have to look past a page of pre-releases for one.
+		if len(got) < perPage || pick(list, c.current) != "" {
+			break
+		}
 	}
 	newest := pick(list, c.current)
 	c.mu.Lock()
@@ -140,6 +129,42 @@ func (c *Checker) Check(ctx context.Context) time.Duration {
 	st := c.State()
 	c.log.Info("checked for a newer release", "current", c.current, "newest", newest, "newer", st.Newer != nil && *st.Newer)
 	return Every
+}
+
+// page reads one page of the list. A wait other than 0 says that it was not
+// read, and how long to wait before the next check.
+func (c *Checker) page(ctx context.Context, n int) ([]release, time.Duration) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		fmt.Sprintf("%s/repos/%s/releases?per_page=%d&page=%d", c.base, repo, perPage, n), nil)
+	if err != nil {
+		return nil, c.fail(err.Error(), Retry)
+	}
+	req.Header.Set("Accept", "application/vnd.github+json")
+	req.Header.Set("X-GitHub-Api-Version", apiVersion)
+	req.Header.Set("User-Agent", userAgent)
+	resp, err := c.client.Do(req)
+	if err != nil {
+		if ctx.Err() != nil && ctx.Err() != context.DeadlineExceeded {
+			return nil, Retry
+		}
+		return nil, c.fail("GitHub could not be reached: "+err.Error(), Retry)
+	}
+	defer resp.Body.Close()
+	switch {
+	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests:
+		wait := limitWait(resp.Header, c.Now())
+		if wait < Retry {
+			wait = Retry
+		}
+		return nil, c.fail(fmt.Sprintf("GitHub asked the server to wait (HTTP %d)", resp.StatusCode), wait)
+	case resp.StatusCode != http.StatusOK:
+		return nil, c.fail(fmt.Sprintf("GitHub answered HTTP %d", resp.StatusCode), Retry)
+	}
+	var list []release
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(&list); err != nil {
+		return nil, c.fail("GitHub's list of releases could not be read", Retry)
+	}
+	return list, 0
 }
 
 // fail keeps the message beside the last good answer.
