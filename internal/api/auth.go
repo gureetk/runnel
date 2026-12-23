@@ -7,6 +7,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -285,6 +286,17 @@ func (s *Server) decode(w http.ResponseWriter, r *http.Request, v any) bool {
 // reports false. A body that says it is too large when it is announced is
 // refused without being read.
 func (s *Server) decodeUpTo(w http.ResponseWriter, r *http.Request, v any, limit int64) bool {
+	return s.decodeBody(w, r, v, limit, false)
+}
+
+// decodeOptional is decode for a call whose body may be left out: a body
+// with no bytes in it, however it is framed (a Content-Length of 0, or a
+// chunked one that ends at once), leaves v as it is.
+func (s *Server) decodeOptional(w http.ResponseWriter, r *http.Request, v any) bool {
+	return s.decodeBody(w, r, v, bodyLimit, true)
+}
+
+func (s *Server) decodeBody(w http.ResponseWriter, r *http.Request, v any, limit int64, optional bool) bool {
 	if r.ContentLength > limit {
 		s.tooLarge(w, r, limit)
 		return false
@@ -295,6 +307,9 @@ func (s *Server) decodeUpTo(w http.ResponseWriter, r *http.Request, v any, limit
 		if errors.As(err, &big) {
 			s.tooLarge(w, r, limit)
 			return false
+		}
+		if optional && errors.Is(err, io.EOF) {
+			return true
 		}
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "the body is not the JSON this call takes")
 		return false

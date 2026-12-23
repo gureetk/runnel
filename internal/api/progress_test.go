@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"sync"
 	"testing"
@@ -403,5 +404,127 @@ func TestACloseAndAStopAtOnce(t *testing.T) {
 	}
 	if got := f.listed(t); len(got) != 0 {
 		t.Errorf("sessions listed after their ends: %+v", got)
+	}
+}
+
+// TestThePlaybacksOfOneSessionAreKeptToACap: a signed-in device that reports
+// with a new session each time does not make the server's table grow. The
+// ones that ended go first, and then the ones heard from longest ago; a
+// session that a report holds is not taken from it.
+func TestThePlaybacksOfOneSessionAreKeptToACap(t *testing.T) {
+	f := newProgressFixture(t)
+	for i := 0; i < 3*maxSessionsOf; i++ {
+		f.advance(time.Second)
+		f.mustReport(t, map[string]any{"session": fmt.Sprintf("flood-%d", i), "seq": 1, "position_ms": 0})
+	}
+	f.sessions.mu.Lock()
+	n := len(f.sessions.by) // only ada has reported
+	f.sessions.mu.Unlock()
+	if n > maxSessionsOf {
+		t.Fatalf("%d sessions of one person are kept, at most %d", n, maxSessionsOf)
+	}
+	// What is kept is the newest.
+	f.sessions.mu.Lock()
+	_, newest := f.sessions.by[sessionKey{user: 1, id: fmt.Sprintf("flood-%d", 3*maxSessionsOf-1)}]
+	_, oldest := f.sessions.by[sessionKey{user: 1, id: "flood-0"}]
+	f.sessions.mu.Unlock()
+	if !newest || oldest {
+		t.Errorf("the newest is kept: %v, the oldest is: %v", newest, oldest)
+	}
+
+	// The table as a whole is capped too, whoever's they are, and a session
+	// that is held stays.
+	ss := &sessions{by: map[sessionKey]*session{}}
+	held := ss.hold(sessionKey{user: 1000, id: "held"}, 1)
+	for i := 0; i < 3*maxSessions; i++ {
+		se := ss.hold(sessionKey{user: int64(i % 100), id: fmt.Sprint(i)}, int64(i)+2)
+		ss.mu.Lock()
+		se.taken, se.seen = true, int64(i)+2
+		if i%2 == 0 {
+			se.ended = stoppedByClient
+		}
+		ss.mu.Unlock()
+		ss.release(sessionKey{user: int64(i % 100), id: fmt.Sprint(i)}, se)
+	}
+	ss.mu.Lock()
+	total, stays := len(ss.by), ss.by[sessionKey{user: 1000, id: "held"}] == held
+	ss.mu.Unlock()
+	if total > maxSessions || !stays {
+		t.Errorf("%d sessions are kept, at most %d; the held one stays: %v", total, maxSessions, stays)
+	}
+}
+
+// TestTheSilentLookSweepsWhatIsForgotten: nothing sweeps a table that
+// nothing reports to, but the look for sessions that went silent.
+func TestTheSilentLookSweepsWhatIsForgotten(t *testing.T) {
+	f := newProgressFixture(t)
+	f.mustReport(t, map[string]any{"seq": 1, "position_ms": 0, "state": "stopped"})
+	f.advance(sessionIdle*time.Millisecond - time.Minute)
+	f.closeSilent(context.Background())
+	f.sessions.mu.Lock()
+	n := len(f.sessions.by)
+	f.sessions.mu.Unlock()
+	if n != 1 {
+		t.Fatalf("a session that ended is forgotten after %d sessions in 29 minutes", n)
+	}
+	f.advance(2 * time.Minute)
+	f.closeSilent(context.Background())
+	f.sessions.mu.Lock()
+	n = len(f.sessions.by)
+	f.sessions.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d sessions are kept past sessionIdle with nothing reporting", n)
+	}
+}
+
+// TestAnotherItemInOneSessionIsAPlaybackOfItsOwn: a client that keeps its
+// session id across two items, as one that plays on to the next without a
+// new id does, gets a play and a row of the start-time log for each. Before,
+// the second item's stats replaced the first's row, and a play counted for
+// the first kept the second from counting.
+func TestAnotherItemInOneSessionIsAPlaybackOfItsOwn(t *testing.T) {
+	f := newProgressFixture(t)
+	f.mustReport(t, map[string]any{"seq": 1, "position_ms": 60_000, "stats": map[string]any{"decoder": "first", "dropped_frames": 1}})
+	f.mustReport(t, map[string]any{"seq": 2, "position_ms": 5_990_000, "state": "stopped"})
+	if s := f.state(t, f.token, f.film); !s.Played || s.PlayCount != 1 {
+		t.Fatalf("the film: %+v", s)
+	}
+	clip := map[string]any{"item_id": f.clip, "file_id": f.clipFile}
+	next := func(seq int, position int, state string, stats map[string]any) {
+		t.Helper()
+		body := map[string]any{"seq": seq, "position_ms": position, "state": state}
+		for k, v := range clip {
+			body[k] = v
+		}
+		if stats != nil {
+			body["stats"] = stats
+		}
+		f.mustReport(t, body)
+	}
+	next(3, 0, "playing", map[string]any{"decoder": "second", "dropped_frames": 2})
+	next(4, 19_500, "stopped", map[string]any{"dropped_frames": 99})
+	if s := f.state(t, f.token, f.clip); !s.Played || s.PlayCount != 1 {
+		t.Errorf("the clip played to its end after a film that counted: %+v, want one play", s)
+	}
+	type row struct {
+		ItemID        int64   `json:"item_id"`
+		Decoder       *string `json:"decoder"`
+		DroppedFrames *int64  `json:"dropped_frames"`
+	}
+	var page struct{ Rows []row }
+	if rec := f.call(t, "GET", "/api/v1/admin/playlog", f.token, "", nil, &page); rec.Code != 200 || len(page.Rows) != 2 {
+		t.Fatalf("the log: %d %+v, want a row for each item", rec.Code, page)
+	}
+	for _, r := range page.Rows {
+		switch r.ItemID {
+		case f.film:
+			if *r.Decoder != "first" || *r.DroppedFrames != 1 {
+				t.Errorf("the film's row was written over: %+v", r)
+			}
+		case f.clip:
+			if *r.Decoder != "second" || *r.DroppedFrames != 99 {
+				t.Errorf("the clip's row: %+v", r)
+			}
+		}
 	}
 }

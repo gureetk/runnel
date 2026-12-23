@@ -99,7 +99,10 @@ type Version struct {
 }
 
 // Versions tells the files of one item apart, from their paths below the
-// root: which are parts of one version, and what label each version has.
+// root: which are parts of one version, and what label each version has. A
+// part is of a version only with another part of the same name before it
+// and the same extension: "Film - Part 1.mkv" and "Film - Part 2.mp4" are
+// two versions, as a version of each is one file, and not two parts.
 // folder is the item's own folder name, for a film whose files begin with
 // it, as Jellyfin names versions: "Film (2001) - 1080p" in "Film (2001)".
 // Other names are labelled by what follows the beginning they share. Two
@@ -124,7 +127,8 @@ func Versions(rels []string, folder string) []Version {
 		if parts[i] != 0 {
 			shared := false
 			for j := range rels {
-				if j != i && parts[j] != 0 && parts[j] != parts[i] && strings.EqualFold(rests[i], rests[j]) {
+				if j != i && parts[j] != 0 && parts[j] != parts[i] && strings.EqualFold(rests[i], rests[j]) &&
+					extension(rels[i]) == extension(rels[j]) {
 					shared = true
 				}
 			}
@@ -167,16 +171,32 @@ func Versions(rels []string, folder string) []Version {
 		func(g *group) string { return extension(rels[g.files[0]]) },
 		func(g *group) string { return path.Base(path.Dir(rels[g.files[0]])) },
 	} {
-		count := map[string]int{}
-		for _, l := range labels {
-			count[strings.ToLower(l)]++
+		// What a tied label would be told apart by, for each label: a way
+		// that gives the same word to every one of them tells nothing, and
+		// is not added, so that two files of one extension in two folders
+		// are labelled by their folders and not by "mkv" and a folder.
+		tied := map[string][]int{}
+		for i, l := range labels {
+			tied[strings.ToLower(l)] = append(tied[strings.ToLower(l)], i)
 		}
-		for i, g := range groups {
-			if count[strings.ToLower(labels[i])] > 1 {
+		for _, set := range tied {
+			if len(set) < 2 {
+				continue
+			}
+			differs := false
+			for _, i := range set[1:] {
+				if !strings.EqualFold(tell(groups[i]), tell(groups[set[0]])) {
+					differs = true
+				}
+			}
+			if !differs {
+				continue
+			}
+			for _, i := range set {
 				if labels[i] == "" {
-					labels[i] = tell(g)
+					labels[i] = tell(groups[i])
 				} else {
-					labels[i] += " " + tell(g)
+					labels[i] += " " + tell(groups[i])
 				}
 			}
 		}

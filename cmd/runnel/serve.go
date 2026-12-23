@@ -180,6 +180,11 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Warn("ffmpeg is not on PATH: images in library folders are not shown; set RUNNEL_FFMPEG to its path")
 	}
 	artwork := meta.NewArtwork(database, cfg.DataDir, ffmpeg, ffprobe, log)
+	// Images kept from before their keys had a secret are given new ones,
+	// before anything serves them or makes more (D83).
+	if err := artwork.Rekey(ctx); err != nil {
+		return err
+	}
 	artwork.Queued = queue.Wake
 	queue.Register(artwork.Kind())
 	if probes != nil {
@@ -252,6 +257,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// People's photos are fetched when a client first asks for one, and
 	// never by matching (section 8 there; D33).
 	photos := meta.NewPhotos(artwork, keys, log)
+	photos.Gate = gate
 	importer.Matched = func(ctx context.Context) {
 		if _, err := fetcher.Queue(ctx, 0, false); err != nil && ctx.Err() == nil {
 			log.Error("cannot queue fetches after the import", "err", err)
@@ -393,6 +399,10 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// The check for a newer release (D47): five minutes after the start,
 	// then once a day, unless the environment turns it off.
 	var updates api.Updates
+	// checking ends when the update check has stopped. Nil, which is never
+	// ready to receive from, when there is none: shutdown waits only for
+	// a check that was started.
+	var checking chan struct{}
 	if cfg.UpdateCheck {
 		base, first := update.GitHub, updateFirst
 		if releasesStandIn != "" {
@@ -407,7 +417,11 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}
 		checker := update.New(base, version, log)
 		updates = checker
-		go checker.Run(background, first)
+		checking = make(chan struct{})
+		go func() {
+			defer close(checking)
+			checker.Run(background, first)
+		}()
 	}
 
 	server := api.New(database, log, api.Config{
@@ -487,6 +501,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	<-scanning
 	<-queueing
 	<-watching
+	if checking != nil {
+		<-checking
+	}
 	<-closing
 	log.Debug("background work stopped", "ms", time.Since(start).Milliseconds())
 	if err := database.Close(); err != nil {

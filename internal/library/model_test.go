@@ -240,6 +240,102 @@ func TestEpisodesKeepTheirIDs(t *testing.T) {
 	}
 }
 
+// TestSeasonFoldersThatRestartTheirNumbersAreNoRunningCount: an episode
+// numbered past 99 without a token makes a series one running count
+// (docs/06-library-and-metadata.md, section 5). Season folders that each
+// begin at 1 are no count: reading them as one put the second season's
+// first episode in the first season, as a version of its first.
+func TestSeasonFoldersThatRestartTheirNumbersAreNoRunningCount(t *testing.T) {
+	e := newEnv(t, "shows")
+	e.put("Long Saga (2015)/Season 01/Long Saga - 01 - Dawn.mkv")
+	e.put("Long Saga (2015)/Season 01/Long Saga - 100 - Finale.mkv")
+	e.put("Long Saga (2015)/Season 02/Long Saga - 01 - Return.mkv")
+	e.scan()
+	saga := byTitle(e.items(), "series", "Long Saga")
+	seasons, eps := children(e.items(), saga.ID)
+	if saga.Numbering != "seasons" || len(seasons) != 2 || len(eps) != 3 {
+		t.Fatalf("%+v, %d seasons, episodes %+v", saga, len(seasons), eps)
+	}
+	for _, at := range [][2]int{{1, 1}, {1, 100}, {2, 1}} {
+		if ep := episodeAt(eps, at[0], at[1]); ep == nil || len(ep.Files) != 1 || ep.Absolute != 0 {
+			t.Errorf("season %d episode %d: %+v", at[0], at[1], ep)
+		}
+	}
+
+	// A number that goes on from the season before is a count, whatever
+	// the folders.
+	f := newEnv(t, "shows")
+	f.put("Long Saga (2015)/Season 01/Long Saga - 01 - Dawn.mkv")
+	f.put("Long Saga (2015)/Season 01/Long Saga - 100 - Finale.mkv")
+	f.put("Long Saga (2015)/Season 02/Long Saga - 101 - Return.mkv")
+	f.scan()
+	saga = byTitle(f.items(), "series", "Long Saga")
+	if _, eps := children(f.items(), saga.ID); saga.Numbering != "absolute" || len(eps) != 3 {
+		t.Fatalf("a count that goes on: %+v %+v", saga, eps)
+	}
+
+	// Two files of one number in one folder are versions, as ever.
+	g := newEnv(t, "shows")
+	g.put("Long Saga (2015)/Season 01/Long Saga - 100 - Finale.mkv")
+	g.put("Long Saga (2015)/Season 01/Long Saga - 100 - Finale (alt).mkv")
+	g.put("Long Saga (2015)/Season 02/Long Saga - 101 - Return.mkv")
+	g.scan()
+	saga = byTitle(g.items(), "series", "Long Saga")
+	if _, eps := children(g.items(), saga.ID); saga.Numbering != "absolute" || len(eps) != 2 {
+		t.Fatalf("versions of an episode of a count: %+v %+v", saga, eps)
+	}
+
+	// Set by hand to seasons, the layout that a build once merged is read
+	// as it is: the episodes keep their ids when it is built again.
+	ctx := context.Background()
+	if err := e.db.SetOverride(ctx, saga0(e), db.Override{Provider: "tmdb", Value: "9", Numbering: "seasons"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	before := map[[2]int]int64{}
+	for _, ep := range eps {
+		before[[2]int{ep.Season, ep.Episode}] = ep.ID
+	}
+	e.scan()
+	_, after := children(e.items(), saga0(e))
+	if len(after) != 3 {
+		t.Fatalf("after numbering by hand: %+v", after)
+	}
+	for _, ep := range after {
+		if before[[2]int{ep.Season, ep.Episode}] != ep.ID {
+			t.Errorf("season %d episode %d: id %d, was %d", ep.Season, ep.Episode, ep.ID, before[[2]int{ep.Season, ep.Episode}])
+		}
+	}
+}
+
+// TestARunningCountSetByHandGivesANumberToOneEpisode: a series set to a
+// running count by hand, whose season folders each begin at 1, has two files
+// of each number. The first takes the number, the other keeps its season and
+// its number, and a build of it is the same each time.
+func TestARunningCountSetByHandGivesANumberToOneEpisode(t *testing.T) {
+	e := newEnv(t, "shows")
+	for _, rel := range []string{"Season 01/Saga - 01", "Season 01/Saga - 02", "Season 02/Saga - 01", "Season 02/Saga - 02"} {
+		e.put("Saga (2015)/" + rel + ".mkv")
+	}
+	e.scan()
+	saga := byTitle(e.items(), "series", "Saga")
+	if err := e.db.SetOverride(context.Background(), saga.ID, db.Override{Provider: "tmdb", Value: "9", Numbering: "absolute"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	e.scan()
+	saga = byTitle(e.items(), "series", "Saga")
+	_, eps := children(e.items(), saga.ID)
+	if saga.Numbering != "absolute" || len(eps) != 4 {
+		t.Fatalf("%+v %+v", saga, eps)
+	}
+	for _, at := range []struct{ season, episode, absolute int }{{1, 1, 1}, {1, 2, 2}, {2, 1, 0}, {2, 2, 0}} {
+		if ep := episodeAt(eps, at.season, at.episode); ep == nil || ep.Absolute != at.absolute || len(ep.FileIDs) != 1 {
+			t.Errorf("season %d episode %d: %+v, want running number %d", at.season, at.episode, ep, at.absolute)
+		}
+	}
+}
+
+func saga0(e *env) int64 { return byTitle(e.items(), "series", "Long Saga").ID }
+
 // TestMappedRunningCountKeepsIDs builds a running count as stage 4's
 // mapping will: the same running numbers, shown in the provider's seasons.
 // The episodes keep their ids, because their key is the running number.

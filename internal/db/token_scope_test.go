@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -394,4 +395,85 @@ func TestAPlaybackTokenSignsOutNoFullOne(t *testing.T) {
 	if err := d.SignOut(ctx, ada.ID, 9999, model.ScopePlayback); !errors.Is(err, ErrNotFound) {
 		t.Errorf("a token that is not there: %v", err)
 	}
+}
+
+// TestAPollThatIsNotAnsweredWithATokenTakesNoWriter: the route that polls
+// has no sign-in, so what it asks of the one writer is what anyone on the
+// network may ask. While another write holds the writer, a poll of a pairing
+// that waits, of a wrong secret, of a code nobody has and of one that ran out
+// is answered all the same, and only a poll of an approved pairing waits for
+// it.
+func TestAPollThatIsNotAnsweredWithATokenTakesNoWriter(t *testing.T) {
+	d, _ := openTemp(t)
+	ctx := context.Background()
+	ada, err := d.CreateUser(ctx, "ada", nil, true, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secret := []byte("secret")
+	for _, code := range []string{"WAITIN", "APPROV", "OLDONE"} {
+		if err := d.StartPairing(ctx, code, secret, model.Device{ID: "tv " + code}, 2, 1000, 20); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := d.ApprovePairing(ctx, "APPROV", ada.ID, model.ScopePlayback, 3); err != nil {
+		t.Fatal(err)
+	}
+
+	held, release := make(chan struct{}), make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	released := false
+	defer func() {
+		if !released {
+			close(release)
+		}
+		<-done
+	}()
+
+	errApproved := errors.New("approved")
+	poll := func(code string, secret []byte, now int64) <-chan error {
+		out := make(chan error, 1)
+		go func() {
+			_, _, approved, err := d.ClaimPairing(ctx, code, secret, []byte("token "+code), now)
+			if approved {
+				err = errApproved
+			}
+			out <- err
+		}()
+		return out
+	}
+	answered := func(what string, c <-chan error, want error) {
+		t.Helper()
+		select {
+		case err := <-c:
+			if !errors.Is(err, want) {
+				t.Errorf("%s: %v, want %v", what, err, want)
+			}
+		case <-time.After(2 * time.Second):
+			t.Errorf("%s: waits for the writer", what)
+		}
+	}
+	answered("a pairing that waits", poll("WAITIN", secret, 4), nil)
+	answered("a wrong secret", poll("WAITIN", []byte("wrong"), 4), ErrNotFound)
+	answered("a code nobody has", poll("ZZZZZZ", secret, 4), ErrNotFound)
+	answered("a code that ran out", poll("OLDONE", secret, 2000), ErrExpired)
+
+	approved := poll("APPROV", secret, 5)
+	select {
+	case err := <-approved:
+		t.Fatalf("an approved pairing was claimed while the writer was held: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	released = true
+	close(release)
+	answered("an approved pairing, once the writer is free", approved, errApproved)
 }

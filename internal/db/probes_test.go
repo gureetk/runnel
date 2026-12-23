@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -212,5 +213,28 @@ func TestProbeFactsReadBack(t *testing.T) {
 	d.r.QueryRowContext(ctx, `SELECT start_ms FROM files WHERE id = 1`).Scan(&start)
 	if start.Valid {
 		t.Errorf("start_ms %v, want NULL", start)
+	}
+}
+
+// TestVideoDate: a home video is dated by its recording, or else by its
+// file, and a recording dated in the future says nothing.
+func TestVideoDate(t *testing.T) {
+	recorded := time.Date(2019, 7, 4, 12, 0, 0, 0, time.UTC)
+	written := time.Date(2020, 1, 2, 12, 0, 0, 0, time.UTC)
+	soon := time.Now().Add(24 * time.Hour)
+	for _, c := range []struct {
+		name    string
+		created int64
+		want    time.Time
+	}{
+		{"recorded", recorded.UnixMilli(), recorded},
+		{"not said", 0, written},
+		{"a day ahead", soon.UnixMilli(), soon},
+		{"years ahead", time.Now().Add(1000 * 24 * time.Hour).UnixMilli(), written},
+	} {
+		day, year := VideoDate(c.created, written.UnixNano())
+		if want := c.want.UTC(); day != want.Format("2006-01-02") || year != want.Year() {
+			t.Errorf("%s: %s %d, want %s", c.name, day, year, want.Format("2006-01-02"))
+		}
 	}
 }

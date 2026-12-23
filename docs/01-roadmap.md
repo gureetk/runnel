@@ -298,19 +298,17 @@ Do first:
 - Decide whether the apps live in this repository.
 - The words under which a contribution to the shared core is accepted, in the pull request that creates the core (D69). No pull request from outside is merged into it before.
 
-Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged:
+Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged. Two items that were listed here, images' keys made with a secret of the server's and a person's photo while the provider cannot be reached, are built already (D83):
 
 - Limits on signing in: a try is counted before its password is hashed, and a setup code is checked before anything is hashed; a slower limit for each name; a setting that names the proxies whose word on a client's address is taken; a cap on the pairings one address may have waiting; and a poll for a pairing that reads first and writes only once it is approved.
 - The codes of waiting pairings are no longer in the admin's list of them.
 - Series of one library that share a provider's id are on the review list, each named as the same series as the other.
-- A provider that cannot be reached answers a request for a person's photo with `503` and when to try again, and the photo is not marked failed. Scaling a photo waits while a playback starts, and one ffmpeg run makes every size.
 - The `ETag`s follow a sequence of the person's own and one of the catalogue, so that one person's progress leaves another's cached Home as it was.
 - The Jellyfin import keeps its key in memory only, a restart ends its run as failed, and its requests follow no redirect.
 - The playback log gains a row for a start that failed, a `503`, a fall down the ladder and a stream that died, each with how it ended and ffmpeg's last lines. A session shows its encode speed, and an admin can read the server's last log lines.
 - A cancelled encoder check keeps the last good result. The slow calls of administration have longer limits. The folder browser stops when its request ends and caps what it counts. A library's folder must be readable, not only there.
 - The nightly sweep of image files runs after the drops that orphan them, and a collection that was never fetched expires too.
 - An ffmpeg child is the first process the kernel takes when memory runs out, and the compose file sets a memory limit.
-- An image's key is made with a secret of the server's, and the images already kept are re-keyed once.
 - On a library's first scan an item was added when its file was last changed, not on the day of the scan. The Jellyfin import brings the day each item was added there, and favourites.
 - Accents are folded in sorting and in search, with the standard library or by a decision first (D19). A short search also reads original titles and aliases. A setting gives the provider's language and the country of its age ratings.
 - `hdr` says the transfer, the Dolby Vision profile and HDR10+. A re-encode of a Dolby Vision profile that the server cannot map is refused, with the reason.

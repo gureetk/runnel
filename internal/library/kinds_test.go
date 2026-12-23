@@ -414,12 +414,12 @@ func TestShowsChangedToMixed(t *testing.T) {
 // went to one of them follows its files there.
 func TestSeriesReadThroughAsAGroupingFolder(t *testing.T) {
 	e := newEnv(t, "shows")
-	// One folder without a year, holding two series' folders, neither
-	// with a year or a season folder: a folder of such folders is one
-	// series, as before grouping folders.
-	e.put("series/Glass Harbor/Glass Harbor - S01E01.mkv")
-	e.put("series/Glass Harbor/Glass Harbor - S01E02.mkv")
-	e.put("series/Quiet Station/Quiet Station - S02E01.mkv")
+	// One folder without a year, holding two folders, neither with a
+	// year, a season folder or files named after it: a folder of such
+	// folders is one series, as before grouping folders.
+	e.put("series/Glass Harbor/S01E01.mkv")
+	e.put("series/Glass Harbor/S01E02.mkv")
+	e.put("series/Quiet Station/S02E01.mkv")
 	e.scan()
 	e.fingerprint()
 	ada := e.user()
@@ -436,7 +436,7 @@ func TestSeriesReadThroughAsAGroupingFolder(t *testing.T) {
 
 	// Quiet Station gets a season folder: now a folder in "series" is a
 	// series' by its shape, and "series" is read through.
-	e.move("series/Quiet Station/Quiet Station - S02E01.mkv", "series/Quiet Station/Season 02/Quiet Station - S02E01.mkv")
+	e.move("series/Quiet Station/S02E01.mkv", "series/Quiet Station/Season 02/S02E01.mkv")
 	e.scan()
 	items = e.items()
 	if got := kindsOf(items); !slices.Equal(got, []string{"series series/Glass Harbor", "series series/Quiet Station"}) {
@@ -532,5 +532,76 @@ func TestAFolderChangesKind(t *testing.T) {
 	}
 	if len(ts) != 4 {
 		t.Errorf("tombstones %+v, want the series', its season's and its episodes'", ts)
+	}
+}
+
+// TestFoldersNamedByTheirEpisodes: folders without a year, whose files are
+// named after them and numbered, are series' of their own, and the folder
+// above them makes no item (D82).
+func TestFoldersNamedByTheirEpisodes(t *testing.T) {
+	for _, kind := range []string{"mixed", "shows"} {
+		t.Run(kind, func(t *testing.T) {
+			e := newEnv(t, kind)
+			for _, show := range []string{"Kawa no Michi", "Hoshi no Tsuri"} {
+				e.put("Cartoons/" + show + "/[Grp] " + show + " - 01.mkv")
+				e.put("Cartoons/" + show + "/[Grp] " + show + " - 02.mkv")
+			}
+			e.scan()
+			got := kindsOf(e.items())
+			if want := []string{"series Cartoons/Hoshi no Tsuri", "series Cartoons/Kawa no Michi"}; !slices.Equal(got, want) {
+				t.Errorf("items %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// TestFilmsThatLookMisread: what a mixed library reads as one film, though
+// its names say otherwise, is noted in the parse report, and a film's
+// folder stays a film's with numbered files in a folder of it (D82).
+func TestFilmsThatLookMisread(t *testing.T) {
+	e := newEnv(t, "mixed")
+	e.put("Paper Comets (2019)/Paper Comets (2019).mkv")
+	e.put("Paper Comets (2019)/Bonus/Paper Comets - 01.mkv")
+	e.put("Paper Comets (2019)/Bonus/Paper Comets - 02.mkv")
+	// Loose films in one folder, one film with its opening and a special,
+	// one with a single episode so far, and a collection's folder with a
+	// year.
+	e.put("Weekend Watch/Copper Tower.mkv")
+	e.put("Weekend Watch/Glass Harbor.mkv")
+	e.put("Kawa no Michi (2010)/[Grp] Kawa no Michi - 01.mkv")
+	e.put("Kawa no Michi (2010)/[Grp] Kawa no Michi - NCOP 01.mkv")
+	e.put("Kawa no Michi (2010)/[Grp] Kawa no Michi - OVA 01.mkv")
+	e.put("Lone Lantern (2012)/[Grp] Lone Lantern - 01.mkv")
+	e.put("Amber Atlas Saga (1969)/Amber Atlas (1969)/Amber Atlas (1969).mkv")
+	e.put("Amber Atlas Saga (1969)/Amber Atlas (1975)/Amber Atlas (1975).mkv")
+	// Films as they should be read: no note.
+	e.put("Winter Letters (2018)/Winter Letters (2018) - 1080p.mkv")
+	e.put("Winter Letters (2018)/Winter Letters (2018) - 720p.mkv")
+	e.put("7 Lanterns (2007)/[Grp] 7 Lanterns (BD 1080p).mkv")
+	e.put("Salt Road 2 (2010)/Salt Road 2 (2010).mkv")
+	e.scan()
+
+	items := e.items()
+	if paper := byTitle(items, "movie", "Paper Comets"); paper == nil || byTitle(items, "series", "Paper Comets") != nil {
+		t.Errorf("a film with numbered bonuses: %q", kindsOf(items))
+	}
+	rep := e.report()
+	noted := func(path, note string) {
+		t.Helper()
+		if r := rep[path]; !strings.Contains(r.Note, note) {
+			t.Errorf("%s: note %q, want %q", path, r.Note, note)
+		}
+	}
+	noted("Weekend Watch/Copper Tower.mkv", filmNamesApart)
+	noted("Amber Atlas Saga (1969)/Amber Atlas (1975)/Amber Atlas (1975).mkv", filmNamesApart)
+	noted("Kawa no Michi (2010)/[Grp] Kawa no Michi - 01.mkv", filmNamesAnEpisode)
+	noted("Lone Lantern (2012)/[Grp] Lone Lantern - 01.mkv", filmNamesAnEpisode)
+	noted("Paper Comets (2019)/Paper Comets (2019).mkv", filmLooksLikeEpisodes)
+	for path, r := range rep {
+		for _, quiet := range []string{"Winter Letters", "7 Lanterns", "Salt Road 2"} {
+			if strings.HasPrefix(path, quiet) && r.Note != "" {
+				t.Errorf("%s: noted: %q", path, r.Note)
+			}
+		}
 	}
 }

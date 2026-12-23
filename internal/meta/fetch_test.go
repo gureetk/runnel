@@ -204,7 +204,9 @@ func TestFetchFilms(t *testing.T) {
 	if c, err := e.db.MatchNote(context.Background(), tower.ID); err != nil || json.Unmarshal([]byte(c), &why) != nil {
 		t.Fatalf("Copper Tower's note: %q (%v)", c, err)
 	}
-	if m := e.match(tower.ID); m.State != "review" || why != (note{Reason: "id_not_found", Provider: "tmdb", Value: "404"}) {
+	at := why.At
+	why.At = 0
+	if m := e.match(tower.ID); m.State != "review" || at == 0 || why != (note{Reason: "id_not_found", Provider: "tmdb", Value: "404"}) {
 		t.Errorf("Copper Tower, whose id TMDB has not: %+v %+v", m, why)
 	}
 	if quiet := e.item("movie", "Quiet Station"); quiet.Overview != "" {
@@ -396,5 +398,86 @@ func TestFetchWaits(t *testing.T) {
 	e2.drain()
 	if c := e2.item("movie", "Paper Comets"); c.Overview == "" || e2.q.Paused("fetch") {
 		t.Errorf("after a new key: %+v, paused %v", c, e2.q.Paused("fetch"))
+	}
+}
+
+// TestIDNotFoundStaysOnReview: a title whose name carries an id TMDB does
+// not have stays on the review list through the scans that follow, which
+// stamp nothing; after 30 days a scan makes it matched again, and it is
+// asked again (06 §6.1, §6.3).
+func TestIDNotFoundStaysOnReview(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "movies")
+	// The builds are dated as serve.go dates them.
+	e.s.Built = func(ctx context.Context, id int64, scope db.Scope, _ db.Allowed) error {
+		if _, err := library.BuildIn(ctx, e.db, id, scope, time.Now().UnixMilli()); err != nil {
+			return err
+		}
+		return e.f.Built(ctx, id)
+	}
+	e.put("Copper Tower (2007) [tmdbid-404]/Copper Tower (2007).mkv")
+	note := func(id int64) (n note) {
+		c, err := e.db.MatchNote(ctx, id)
+		if err != nil || json.Unmarshal([]byte(c), &n) != nil {
+			t.Fatalf("the note: %q (%v)", c, err)
+		}
+		return n
+	}
+	// Asked 31 days ago, by the fetcher's clock.
+	e.f.now = func() time.Time { return time.Now().Add(-31 * 24 * time.Hour) }
+	e.scan()
+	tower := e.item("movie", "Copper Tower")
+	old := note(tower.ID).At
+	if m := e.match(tower.ID); m.State != "review" {
+		t.Fatalf("%+v", m)
+	}
+	e.f.now = time.Now
+	e.scan()
+	if m, n := e.match(tower.ID), note(tower.ID); m.State != "review" || n.At <= old {
+		t.Fatalf("after 30 days it was not asked again: %+v, noted at %d, was %d", m, n.At, old)
+	}
+	seq, err := e.db.Seq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		e.scan()
+	}
+	if after, err := e.db.Seq(ctx); err != nil || after != seq {
+		t.Errorf("scans of an unchanged library moved the sequence from %d to %d: %v", seq, after, err)
+	}
+	if m := e.match(tower.ID); m.State != "review" || m.ExternalIDs["tmdb"] != "404" {
+		t.Errorf("%+v", m)
+	}
+	if n := e.requests(); n != 1 {
+		t.Errorf("%d requests, want 1", n)
+	}
+}
+
+// TestIDNotFoundMatchedByHand: a match made by hand whose id TMDB no
+// longer has stays as it is, and asking again stamps nothing.
+func TestIDNotFoundMatchedByHand(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "movies")
+	e.put("Copper Tower (2007)/Copper Tower (2007).mkv")
+	e.scan()
+	tower := e.item("movie", "Copper Tower")
+	if err := e.db.SetOverride(ctx, tower.ID, db.Override{Provider: "tmdb", Value: "404"}, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	seq, err := e.db.Seq(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := e.f.fetch(ctx, tower.ID, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if after, err := e.db.Seq(ctx); err != nil || after != seq {
+		t.Errorf("asking again moved the sequence from %d to %d: %v", seq, after, err)
+	}
+	if m := e.match(tower.ID); m.State != "manual" {
+		t.Errorf("%+v", m)
 	}
 }

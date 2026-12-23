@@ -26,6 +26,11 @@ type Matches interface {
 	Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]meta.Candidate, error)
 	SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error)
 	EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error)
+	// Known reports whether TMDB has a film, or a series, of an id.
+	Known(ctx context.Context, typ, tmdbID string) (bool, error)
+	// QueueAnime queues a search, the anime files first, for everything
+	// without a match in a library with the anime profile.
+	QueueAnime(ctx context.Context, libraryID int64) (int, error)
 }
 
 // candidatesAge is how old a search's answer may be for the dialog: as
@@ -217,7 +222,9 @@ func (s *Server) handleCandidates(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadGateway, "upstream", "this server has no metadata provider")
 		return
 	}
-	cands, err := s.matches.Search(r.Context(), c.Type, title, year, candidatesAge)
+	ctx, cancel := s.providerContext(r.Context())
+	defer cancel()
+	cands, err := s.matches.Search(ctx, c.Type, title, year, candidatesAge)
 	if err != nil {
 		s.providerFailed(w, r, err)
 		return
@@ -235,7 +242,7 @@ func (s *Server) handleCandidates(w http.ResponseWriter, r *http.Request) {
 		if k.Year > 0 {
 			b.Year = &k.Year
 		}
-		if k.PosterPath != "" {
+		if meta.ImagePath(k.PosterPath) {
 			u := s.posters + posterSize + k.PosterPath
 			b.Poster = &u
 		}
@@ -276,9 +283,11 @@ type matchRequest struct {
 // handleMatch is PUT /admin/items/{id}/match (docs/04-api.md, section
 // 8.4): a film or a series matched by hand to a TMDB id, or left
 // unmatched with provider none, kept by its folder; an episode without a
-// number left as it is with none. A match is fetched; leaving one
-// unmatched builds the library again, so that it is titled from its
-// names.
+// number left as it is with none. An id that TMDB says it does not have is
+// refused. Either builds the library again: a match, so that a series is
+// numbered as it says and a film leaves the collection it was in, and
+// leaving one unmatched, so that it is titled from its names. A match is
+// fetched too.
 func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.pathID(w, r, "item")
 	if !ok {
@@ -323,6 +332,10 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "an offset is out of range")
 		return
 	}
+	if req.Numbering == "absolute" && req.SeasonOffset < 0 {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "a running count begins at season 1 or later: its season offset is not negative")
+		return
+	}
 	o := db.Override{Provider: req.Provider, Value: req.Value, SeasonOffset: req.SeasonOffset,
 		EpisodeOffset: req.EpisodeOffset, Numbering: req.Numbering}
 	switch dry, _, ok := flag(r.URL.Query(), "dry_run"); {
@@ -333,8 +346,40 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		s.preview(w, r, c, o)
 		return
 	}
+	if req.Provider == "tmdb" && !s.hasTitle(w, r, c.Type, req.Value) {
+		return
+	}
 	err = s.db.SetOverride(r.Context(), id, o, s.now().UnixMilli())
-	s.matchDone(w, r, id, c.LibraryID, err, req.Provider == "none", req.Provider == "tmdb")
+	s.matchDone(w, r, id, c.LibraryID, err, true, req.Provider == "tmdb")
+}
+
+// hasTitle reports whether a match by hand to TMDB's id may be saved: it
+// answers 400 where TMDB says that it has no film, or series, of that id,
+// and lets the id through where TMDB cannot be asked, without a key or
+// while it does not answer.
+func (s *Server) hasTitle(w http.ResponseWriter, r *http.Request, typ, tmdbID string) bool {
+	if s.matches == nil || (typ != "movie" && typ != "series") {
+		return true
+	}
+	ctx, cancel := s.providerContext(r.Context())
+	defer cancel()
+	found, err := s.matches.Known(ctx, typ, tmdbID)
+	if err != nil || found {
+		return true
+	}
+	what := "film"
+	if typ == "series" {
+		what = "series"
+	}
+	s.fail(w, r, http.StatusBadRequest, "bad_request", "TMDB has no "+what+" of that id")
+	return false
+}
+
+// providerContext bounds how long a JSON route waits on the provider,
+// inside the route's own deadline, so that a slow provider is answered
+// for and the connection is not closed under the client.
+func (s *Server) providerContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(ctx, s.deadline*2/3)
 }
 
 // handleForgetMatch is DELETE /admin/items/{id}/match (docs/04-api.md,
@@ -358,9 +403,9 @@ func (s *Server) handleForgetMatch(w http.ResponseWriter, r *http.Request) {
 }
 
 // matchDone answers a change of match with the item's match. With
-// rebuild set the library is scanned and built again, so that what lost
-// its provider's titles is titled from its names; with fetch set the item
-// is fetched, or searched for, again.
+// rebuild set the library is scanned and built again, which applies a
+// match's numbering and titles from its names what lost its provider's;
+// with fetch set the item is fetched, or searched for, again.
 func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID int64, err error, rebuild, fetch bool) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):
@@ -439,7 +484,10 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		s.internal(w, r, err)
 		return
 	}
-	counts, found, err := s.matches.SeasonCounts(r.Context(), o.Value)
+	// One bound over all the preview asks the provider for.
+	ctx, cancel := s.providerContext(r.Context())
+	defer cancel()
+	counts, found, err := s.matches.SeasonCounts(ctx, o.Value)
 	if err != nil {
 		s.providerFailed(w, r, err)
 		return
@@ -519,7 +567,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 			season, episode := rw.season, rw.episode
 			sample.Season, sample.Episode = &season, &episode
 			if _, ok := titles[season]; !ok {
-				t, err := s.matches.EpisodeTitles(r.Context(), o.Value, season)
+				t, err := s.matches.EpisodeTitles(ctx, o.Value, season)
 				if err != nil {
 					s.providerFailed(w, r, err)
 					return

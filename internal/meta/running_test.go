@@ -311,7 +311,9 @@ func TestNumberByCounts(t *testing.T) {
 		{"by token", series(true, counted(1), explicit), db.Override{}, counts, false},
 		{"not fetched", series(true, counted(1), counted(13)), db.Override{}, nil, false},
 		{"by season by hand", series(true, counted(13)), db.Override{Numbering: "seasons"}, counts, false},
-		{"with offsets", series(true, counted(13)), db.Override{EpisodeOffset: 1}, counts, false},
+		{"past its season with an offset", series(true, counted(12)), db.Override{EpisodeOffset: 1}, counts, true},
+		{"within it with an offset", series(true, counted(13), counted(24)), db.Override{SeasonOffset: 1, EpisodeOffset: -12}, counts, false},
+		{"past a later season", series(true, counted(13)), db.Override{SeasonOffset: 1}, counts, true},
 		{"a season not counted", series(true, db.DesiredEpisode{Season: 3, Episode: 40, Counted: true}), db.Override{}, counts, false},
 	} {
 		s := c.s
@@ -326,5 +328,17 @@ func TestNumberByCounts(t *testing.T) {
 	}
 	if e := s.Episodes; e[0].Absolute != 1 || e[1].Season != 2 || e[1].Episode != 1 || e[2].Absolute != 0 || e[2].Episode != 13 {
 		t.Errorf("mapped: %+v", e)
+	}
+	// A file that runs from one season into the next is shown to the end
+	// of its own.
+	two := func(from, to int) db.DesiredEpisode {
+		return db.DesiredEpisode{Season: 1, Episode: from, EpisodeEnd: to, Counted: true}
+	}
+	s = series(true, two(12, 13), two(11, 13), two(14, 15))
+	db.NumberSeries(&s, db.Override{}, counts)
+	for i, want := range [][3]int{{1, 12, 0}, {1, 11, 12}, {2, 2, 3}} {
+		if e := s.Episodes[i]; e.Season != want[0] || e.Episode != want[1] || e.EpisodeEnd != want[2] {
+			t.Errorf("a file of several: S%dE%d to %d, want %v", e.Season, e.Episode, e.EpisodeEnd, want)
+		}
 	}
 }
