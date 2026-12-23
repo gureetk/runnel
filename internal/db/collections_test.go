@@ -80,6 +80,43 @@ func TestCollectionsKeepToALibrary(t *testing.T) {
 		t.Errorf("a sync that changes nothing moved the sequence from %d to %d", seq, again)
 	}
 
+	// A film that joins or leaves a collection that stays changes its
+	// count, so the collection is stamped with the film.
+	more := films("D", "Lamp 1 (2001)", "Lamp 2 (2002)", "Lamp 3 (2003)")
+	of, _ := d.LibraryItems(ctx, more)
+	set := func(i int, collection string) {
+		t.Helper()
+		ids := map[string]string{"tmdb_collection": collection} // "" takes it away
+		if err := d.ApplyMetadata(ctx, of[i].ID, Metadata{Title: of[i].Title, SortTitle: of[i].SortTitle, IDs: ids}, 7); err != nil {
+			t.Fatal(err)
+		}
+	}
+	sync := func() ItemSummary {
+		t.Helper()
+		if _, err := d.SyncCollections(ctx, more, nil, nil, strings.ToLower, 7); err != nil {
+			t.Fatal(err)
+		}
+		all, _ := d.LibraryItems(ctx, more)
+		for _, it := range all {
+			if it.Type == "collection" {
+				return it
+			}
+		}
+		t.Fatal("no collection")
+		return ItemSummary{}
+	}
+	set(2, "")
+	two := sync()
+	set(2, "900")
+	three := sync()
+	if three.ID != two.ID || three.UpdatedSeq <= two.UpdatedSeq {
+		t.Errorf("a film joined: %+v after %+v, want the collection stamped", three, two)
+	}
+	set(2, "")
+	if again := sync(); again.UpdatedSeq <= three.UpdatedSeq {
+		t.Errorf("a film left: %+v after %+v, want the collection stamped", again, three)
+	}
+
 	// Its details dropped after 180 days without a fetch (D53), it has no
 	// name to fall back to.
 	items, _ := d.LibraryItems(ctx, c)

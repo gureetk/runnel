@@ -106,7 +106,7 @@ func (d *DB) SyncCollections(ctx context.Context, libraryID int64, refs []string
 		if err != nil {
 			return err
 		}
-		type move struct{ film, to int64 }
+		type move struct{ film, from, to int64 }
 		var moves []move
 		for rows.Next() {
 			var f int64
@@ -116,7 +116,7 @@ func (d *DB) SyncCollections(ctx context.Context, libraryID int64, refs []string
 				return err
 			}
 			if at.Int64 != want[f] {
-				moves = append(moves, move{f, want[f]})
+				moves = append(moves, move{f, at.Int64, want[f]})
 			}
 		}
 		rows.Close()
@@ -128,6 +128,12 @@ func (d *DB) SyncCollections(ctx context.Context, libraryID int64, refs []string
 				return err
 			}
 			stamp = append(stamp, m.film)
+			// The collections it left and joined count their films.
+			for _, c := range []int64{m.from, m.to} {
+				if c != 0 && !slices.Contains(stamp, c) {
+					stamp = append(stamp, c)
+				}
+			}
 		}
 		// Collections fewer than two films name go.
 		for _, v := range slices.Sorted(maps.Keys(have)) {
