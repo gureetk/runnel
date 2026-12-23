@@ -45,6 +45,11 @@ type Source struct {
 	Interlaced bool
 	// Subs are the file's subtitle streams, in the order of their indexes.
 	Subs []Sub
+	// DurationMS is the file's length as probed, 0 when not known, and
+	// Fingerprint the scan's of its content, "" when it could not be read.
+	// The command depends on neither.
+	DurationMS  int64
+	Fingerprint string
 }
 
 // Sub is a subtitle stream of a file.

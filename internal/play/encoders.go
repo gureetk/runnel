@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/gureetk/runnel/internal/config"
 )
 
 // encodeTimeout bounds each one-second encode of the check. Four of them
@@ -183,6 +185,7 @@ func (c Check) encoders(ctx context.Context) (map[string]bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.FFmpeg, "-hide_banner", "-encoders")
+	cmd.Env = config.ChildEnv()
 	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
@@ -209,6 +212,7 @@ func (c Check) encode(ctx context.Context, t target) error {
 	args = append(args, "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=24", "-t", "1")
 	args = append(append(args, t.args...), "-f", "null", "-")
 	cmd := exec.CommandContext(ctx, c.FFmpeg, args...)
+	cmd.Env = config.ChildEnv()
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	// Killed, ffmpeg has nothing left that holds its pipe; this bounds the

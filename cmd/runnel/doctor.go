@@ -42,7 +42,9 @@ func doctorCmd(args []string, stdout, stderr io.Writer) int {
 			ok = false
 			return ""
 		}
-		out, err := exec.CommandContext(ctx, path, "-hide_banner", "-version").Output()
+		cmd := exec.CommandContext(ctx, path, "-hide_banner", "-version")
+		cmd.Env = config.ChildEnv()
+		out, err := cmd.Output()
 		if err != nil {
 			fmt.Fprintf(stdout, "%s: %s does not run: %v\n", name, path, err)
 			ok = false

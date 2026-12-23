@@ -72,10 +72,16 @@ type warmup struct {
 	transcode bool
 	ticket    string
 	target    play.Target
+	// fingerprint is the file's as the warm-up was asked for: one that has
+	// been replaced since is not the file the warm-up reads.
+	fingerprint string
 	// started is closed once the start has returned: warm is set then,
 	// or the start failed or was put aside and its slot is free.
 	started chan struct{}
 	warm    *play.Warm // set under warmups.mu, before started is closed
+	// hadSlot is a start that returned no warm-up after it may have held a
+	// slot, as one put aside does. Set before started is closed.
+	hadSlot bool
 }
 
 // stop ends a warm-up that nothing claimed, once it is out of the list: a
@@ -88,14 +94,14 @@ func (w *warmup) stop() (held bool) {
 		return false
 	}
 	<-w.started
-	if w.warm != nil {
-		w.warm.Stop()
-		// Its buffer was megabytes: give them back (docs/02-architecture.md,
-		// section 8).
-		go db.FreeMemory()
-		return true
+	if w.warm == nil {
+		return w.hadSlot
 	}
-	return false
+	held = w.warm.Stop()
+	// Its buffer was megabytes: give them back (docs/02-architecture.md,
+	// section 8).
+	go db.FreeMemory()
+	return held
 }
 
 type warmups struct {
@@ -180,13 +186,14 @@ func (s *Server) handOver(tokenID, fileID int64) bool {
 	return w.stop()
 }
 
-// claim hands a transcode its token's warm-up when the ticket, the file
-// and the target all match, or returns nil (docs/04-api.md, section 7.5).
-// The playback holds the gate itself from here.
-func (s *Server) claim(tokenID int64, ticket string, fileID int64, target play.Target) *play.Warm {
+// claim hands a transcode its token's warm-up when the ticket, the file,
+// its fingerprint and the target all match, or returns nil
+// (docs/04-api.md, section 7.5). The playback holds the gate itself from
+// here.
+func (s *Server) claim(tokenID int64, ticket string, fileID int64, fingerprint string, target play.Target) *play.Warm {
 	s.warm.mu.Lock()
 	w := s.warm.by[tokenID]
-	if w == nil || w.warm == nil || w.ticket != ticket || w.file != fileID || w.target != target {
+	if w == nil || w.warm == nil || w.ticket != ticket || w.file != fileID || w.fingerprint != fingerprint || w.target != target {
 		// A warm-up that is still starting has given out no ticket.
 		s.warm.mu.Unlock()
 		return nil
@@ -200,9 +207,9 @@ func (s *Server) claim(tokenID int64, ticket string, fileID int64, target play.T
 
 // dropTranscodeWarmups ends every transcode's warm-up, those that are
 // still starting too: a transcode that wants a slot comes before them
-// (docs/05-playback.md, section 4.4). It reports whether it ended any.
+// (docs/05-playback.md, section 4.4). It reports whether that freed a slot.
 // Their slots are free when it returns.
-func (s *Server) dropTranscodeWarmups() bool {
+func (s *Server) dropTranscodeWarmups() (freed bool) {
 	s.warm.mu.Lock()
 	var drop []*warmup
 	for token, w := range s.warm.by {
@@ -213,9 +220,9 @@ func (s *Server) dropTranscodeWarmups() bool {
 	}
 	s.warm.mu.Unlock()
 	for _, w := range drop {
-		w.stop()
+		freed = w.stop() || freed
 	}
-	return len(drop) > 0
+	return freed
 }
 
 // readHeadAndTail reads the first warmHead and the last warmTail bytes of
@@ -377,7 +384,7 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	now := s.now().UnixMilli()
 	ctx, cancel := context.WithCancel(context.Background())
 	wu := &warmup{file: id, since: now, cancel: cancel, transcode: true, ticket: newTicket(), target: t,
-		started: make(chan struct{})}
+		fingerprint: src.Fingerprint, started: make(chan struct{})}
 	s.warm.mu.Lock()
 	if wait := s.warm.last[token] + prepareEvery.Milliseconds() - now; wait > 0 {
 		s.warm.mu.Unlock()
@@ -416,17 +423,25 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	defer context.AfterFunc(ctx, stop)()
 	var warm *play.Warm
 	err := ctx.Err()
+	asked := err == nil
 	switch {
-	case err != nil:
+	case !asked:
 	case inPlace:
 		warm, err = s.transcodes.WarmInPlace(start, src, t, play.WarmBuffer)
 	default:
 		warm, err = s.transcodes.Warm(start, src, t, play.WarmBuffer)
 	}
+	// Refused for want of a slot, or of an encoder, it never held one.
+	wu.hadSlot = asked && warm == nil && !errors.Is(err, play.ErrNoSlot) && !errors.Is(err, play.ErrUnsupported)
 	s.warm.mu.Lock()
 	mine := s.warm.by[token] == wu
 	if mine && err != nil {
 		delete(s.warm.by, token)
+	}
+	// A start that was refused a slot ran nothing, so it does not count
+	// against the token's next (docs/04-api.md, section 7.5).
+	if errors.Is(err, play.ErrNoSlot) && s.warm.last[token] == now {
+		delete(s.warm.last, token)
 	}
 	wu.warm = warm
 	s.warm.mu.Unlock()

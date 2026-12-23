@@ -19,6 +19,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/gureetk/runnel/internal/config"
 	"github.com/gureetk/runnel/internal/model"
 )
 
@@ -211,6 +212,7 @@ func (p *Prober) run(ctx context.Context, timeout time.Duration, args ...string)
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, p.ffprobe, args...)
+	cmd.Env = config.ChildEnv()
 	stdout, stderr := &capped{max: maxOutput}, &tail{max: maxComplaint}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
