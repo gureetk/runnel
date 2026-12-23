@@ -223,8 +223,8 @@
     {/snippet}
   </DataTable>
   <p class="t-body-m note">
-    Folders are watched, so a scan is needed only after changes made while the server was off. A folder that is away keeps its items, shown as
-    away until it is back.
+    Folders are watched, and walked again when the server starts and each night, so a scan is rarely needed. A folder that is away keeps its
+    items, shown as away until it is back.
   </p>
 {/if}
 
