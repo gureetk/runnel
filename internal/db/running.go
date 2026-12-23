@@ -196,9 +196,10 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 	case "absolute":
 		if !s.Absolute {
 			s.Absolute = true
+			taken := map[int]bool{}
 			for i := range s.Episodes {
-				if ep := &s.Episodes[i]; ep.Season >= 1 && !ep.Unnumbered && ep.Absolute == 0 {
-					ep.Absolute = ep.Episode
+				if ep := &s.Episodes[i]; ep.Season >= 1 && !ep.Unnumbered && ep.Absolute == 0 && !taken[ep.Episode] {
+					ep.Absolute, taken[ep.Episode] = ep.Episode, true
 				}
 			}
 		}
@@ -210,9 +211,10 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 			}
 		}
 	case "counted":
+		taken := map[int]bool{}
 		for i := range s.Episodes {
-			if ep := &s.Episodes[i]; ep.Counted && ep.Absolute == 0 {
-				s.Absolute, ep.Absolute = true, ep.Episode
+			if ep := &s.Episodes[i]; ep.Counted && ep.Absolute == 0 && !taken[ep.Episode] {
+				s.Absolute, ep.Absolute, taken[ep.Episode] = true, ep.Episode, true
 			}
 		}
 	case "":

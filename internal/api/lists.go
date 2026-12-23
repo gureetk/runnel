@@ -26,6 +26,18 @@ type listCursor struct {
 	I int64  `json:"i"`
 }
 
+// valid reports whether the last row's sort value is what the server gives
+// one: a number or a text, or nothing for a row that has none. A cursor is
+// what a client sends back, and an object or a list in it is none that this
+// server gave.
+func (c listCursor) valid() bool {
+	switch c.V.(type) {
+	case nil, float64, string:
+		return true
+	}
+	return false
+}
+
 // listQuery reads the parameters of a list of films and series
 // (docs/04-api.md, section 4.3): a library's, a genre's across libraries
 // or in one, or what the user has on My list. It answers 400 or 404 and
@@ -158,7 +170,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, limit int) {
 	var after *db.ListKey
 	if v := q.Get("cursor"); v != "" {
 		var c listCursor
-		if !decodeCursor(v, &c) || c.S != lq.Sort || c.D != lq.Desc {
+		if !decodeCursor(v, &c) || c.S != lq.Sort || c.D != lq.Desc || !c.valid() {
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "the cursor is not one this server gave for this list")
 			return
 		}
@@ -370,6 +382,10 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 	text := strings.TrimSpace(q.Get("q"))
 	if text == "" {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "q is needed")
+		return
+	}
+	if strings.ContainsRune(text, 0) {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "q is text, with no NUL in it")
 		return
 	}
 	types := []string{"movie", "series", "video"}

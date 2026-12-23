@@ -109,9 +109,12 @@ func (d *DB) KeysInUse(ctx context.Context, keys []string) (map[string]bool, err
 	return used, rows.Err()
 }
 
+// keyUnused reports whether no image and no person's photo has the key, so
+// that its files can go (as KeysInUse does for many).
 func keyUnused(ctx context.Context, tx *Tx, key string) (bool, error) {
 	var used bool
-	err := tx.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM images WHERE key = ?)`, key).Scan(&used)
+	err := tx.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM images WHERE key = ?1)
+		OR EXISTS (SELECT 1 FROM people WHERE image_key = ?1)`, key).Scan(&used)
 	return !used, err
 }
 

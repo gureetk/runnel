@@ -175,13 +175,40 @@ type ImportState struct {
 	PositionMS     int64
 }
 
+// DryStates is what the calls of one dry run would have written, so that a
+// later call of the same run counts against it as a real run's later call
+// counts against what the earlier ones wrote.
+type DryStates struct{ by map[[2]int64]State }
+
+// NewDryStates makes a dry run's record, which starts empty.
+func NewDryStates() *DryStates { return &DryStates{by: map[[2]int64]State{}} }
+
 // ImportStates writes play states, with write set, and returns how many it
 // wrote, or would write without it. A state that says nothing (unplayed,
 // never played, no position) is left out. So is one where the state here
 // was played later, and one that would change nothing: the import is safe
 // to repeat (docs/06-library-and-metadata.md, section 7). A played item
-// has no position, and the play count is the greater of the two.
+// has no position, and the play count is the greater of the two. Where the
+// dates are the same, an item that either says was played is played, since
+// a date that is the same, or that neither has, does not say which is later.
 func (d *DB) ImportStates(ctx context.Context, in []ImportState, write bool) (int, error) {
+	return d.importStates(ctx, in, write, nil)
+}
+
+// ImportStatesDry counts what ImportStates would write, without writing,
+// and counts it against what the earlier calls with the same dry would have
+// written.
+func (d *DB) ImportStatesDry(ctx context.Context, in []ImportState, dry *DryStates) (int, error) {
+	if dry == nil {
+		dry = NewDryStates()
+	}
+	return d.importStates(ctx, in, false, dry)
+}
+
+func (d *DB) importStates(ctx context.Context, in []ImportState, write bool, dry *DryStates) (int, error) {
+	if !write && dry == nil {
+		dry = NewDryStates()
+	}
 	byUser := map[int64][]ImportState{}
 	for _, s := range in {
 		if s.Played || s.PlayCount > 0 || s.LastPlayedAt > 0 || s.PositionMS > 0 {
@@ -204,13 +231,23 @@ func (d *DB) ImportStates(ctx context.Context, in []ImportState, write bool) (in
 			if err != nil {
 				return nil, err
 			}
+			if dry != nil {
+				for _, id := range ids {
+					if st, ok := dry.by[[2]int64{user, id}]; ok {
+						have[id] = st
+					}
+				}
+			}
 			for _, s := range list {
 				here, ok := have[s.ItemID]
 				if ok && here.LastPlayedAt > s.LastPlayedAt {
 					continue
 				}
 				next := State{ItemID: s.ItemID, Played: s.Played, PlayCount: max(here.PlayCount, s.PlayCount),
-					LastPlayedAt: s.LastPlayedAt, PositionMS: s.PositionMS, FileID: here.FileID}
+					LastPlayedAt: s.LastPlayedAt, PositionMS: max(s.PositionMS, 0), FileID: here.FileID}
+				if ok && here.LastPlayedAt == s.LastPlayedAt && here.Played {
+					next.Played = true
+				}
 				if next.LastPlayedAt == 0 {
 					next.LastPlayedAt = here.LastPlayedAt
 				}
@@ -224,6 +261,9 @@ func (d *DB) ImportStates(ctx context.Context, in []ImportState, write bool) (in
 					continue
 				}
 				have[s.ItemID] = next // a second row for the item here compares with this one
+				if dry != nil {
+					dry.by[[2]int64{user, s.ItemID}] = next
+				}
 				out = append(out, row{user, next})
 			}
 		}

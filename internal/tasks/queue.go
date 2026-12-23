@@ -165,7 +165,7 @@ func (q *Queue) loop(ctx context.Context, untilIdle bool) error {
 		if ctx.Err() != nil {
 			return nil
 		}
-		claimed, idle, err := q.dispatch(ctx, &wg)
+		claimed, idle, gated, err := q.dispatch(ctx, &wg)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil
@@ -178,17 +178,16 @@ func (q *Queue) loop(ctx context.Context, untilIdle bool) error {
 		if untilIdle && idle && err == nil {
 			return nil
 		}
-		q.sleep(ctx, err != nil)
+		q.sleep(ctx, err != nil, gated)
 	}
 }
 
 // sleep waits until something may have changed: a task was queued, a run
-// ended, a waiting task's time came, or the playback gate opened.
-func (q *Queue) sleep(ctx context.Context, failed bool) {
-	var opened <-chan struct{} // nil, which never fires, while the gate is open
-	if !q.gate.Open() {
-		opened = q.gate.opened()
-	}
+// ended, a waiting task's time came, a kind's pause ended, or the playback
+// gate opened. gated is what dispatch was given by a gate that was closed
+// when it left work of a kind alone (nil when it was not), so that a gate
+// which opens after dispatch looked and before sleep does is not missed.
+func (q *Queue) sleep(ctx context.Context, failed bool, gated <-chan struct{}) {
 	wait := time.Hour
 	if failed {
 		wait = 10 * time.Second
@@ -197,13 +196,22 @@ func (q *Queue) sleep(ctx context.Context, failed bool) {
 	if at, err := q.db.NextRunAfter(ctx, q.names(), now); err == nil && at > 0 {
 		wait = min(wait, time.Duration(at-now)*time.Millisecond)
 	}
+	// A kind that was paused by a Pause waits on its own tasks' run_after,
+	// until they are cancelled; its other tasks wait on the pause.
+	q.mu.Lock()
+	for _, k := range q.kinds {
+		if k.until > now {
+			wait = min(wait, time.Duration(k.until-now)*time.Millisecond)
+		}
+	}
+	q.mu.Unlock()
 	t := time.NewTimer(wait)
 	defer t.Stop()
 	select {
 	case <-ctx.Done():
 	case <-q.wake:
 	case <-q.ended:
-	case <-opened:
+	case <-gated:
 	case <-t.C:
 	}
 }
@@ -220,16 +228,29 @@ func (q *Queue) names() []string {
 
 // dispatch takes as many tasks of each kind as may run: of network work
 // always, and of the rest while the gate is open. idle is true when
-// nothing runs and nothing was taken.
-func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle bool, err error) {
+// nothing runs and nothing was taken. gated is the channel that is closed
+// when the gate opens, when dispatch left a kind alone because the gate was
+// closed, and nil when it did not.
+func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle bool, gated <-chan struct{}, err error) {
 	q.mu.Lock()
 	kinds := append([]*kind(nil), q.kinds...)
 	q.mu.Unlock()
 	idle = true
 	now := q.now().UnixMilli()
+	// may looks at the gate once, and keeps the channel of a closed one.
+	may := func(k *kind) bool {
+		if k.Network {
+			return true
+		}
+		open, opened := q.gate.state()
+		if !open {
+			gated = opened
+		}
+		return open
+	}
 	for _, k := range kinds {
 		took := false
-		for err == nil && (k.Network || q.gate.Open()) {
+		for err == nil && may(k) {
 			q.mu.Lock()
 			room := k.running < max(1, k.Limit) && k.until <= now
 			q.mu.Unlock()
@@ -254,7 +275,7 @@ func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle
 			go q.run(ctx, k, t, wg)
 		}
 		q.mu.Lock()
-		end := k.busy && k.running == 0 && !took && (k.Network || q.gate.Open())
+		end := k.busy && k.running == 0 && !took && may(k)
 		if end {
 			k.busy = false
 		}
@@ -266,7 +287,7 @@ func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle
 			k.End()
 		}
 	}
-	return claimed, idle, err
+	return claimed, idle, gated, err
 }
 
 // run does one task and records how it ended.

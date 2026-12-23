@@ -176,6 +176,25 @@ episode	Lantern Quay (2015)/Season 01/Lantern Quay - S01E05 - Preview.mkv	explic
 episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OP 01.mkv	anchored	Lantern Quay	2015	1	1	0
 episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - ED 01.mkv	anchored	Lantern Quay	2015	1	1	0
 episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - OP1.mkv	unnumbered	Lantern Quay	2015	1	0	0
+# Two words that say it together, as OP alone does not (D79): Creditless or
+# Clean before OP, ED, Opening or Ending make an extra; Picture Drama a
+# special without a number. Each was episode 1 in a trusted class.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Creditless OP 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Creditless ED 01.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Clean Ending 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Clean Opening.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Lantern Quay Creditless OP 01 [1080p].mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Lantern Quay.Clean.OP.2.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/Creditless OP 1.mkv	extra	Lantern Quay	2015	-	-	-
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Picture Drama 01.mkv	unnumbered	Lantern Quay	2015	0	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Picture Drama.mkv	unnumbered	Lantern Quay	2015	0	0	0
+# One of the two words alone is no such word, and a dash between them or a
+# number after the episode's own is not either.
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Clean 01.mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - Creditless - 01.mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 - Clean Ending.mkv	anchored	Lantern Quay	2015	1	5	0
+episode	Clean Slate (2018)/Season 01/Clean Slate - 03.mkv	anchored	Clean Slate	2018	1	3	0
+episode	Clean Slate (2018)/Season 01/Clean Slate - Clean Ending 1.mkv	extra	Clean Slate	2018	-	-	-
 # The word as part of a title: the series' own, which step 3 cuts first, or a
 # file's own title before a dash; and a word that more words follow.
 episode	Special Orchard (2019)/Season 01/Special Orchard - 03.mkv	anchored	Special Orchard	2019	1	3	0
@@ -189,7 +208,14 @@ episode	Copper Tower (2007)/Season 01/Copper Tower - Special Lanterns.mkv	unnumb
 film	Special Orchard (1999)/Special Orchard (1999).mkv	explicit	Special Orchard	1999	-	-	-
 film	Lantern Movie (2003)/Lantern Movie (2003).mkv	explicit	Lantern Movie	2003	-	-	-
 # Dates give no number, in the forms 2024-05-17, 2024.05.17, 2024_05_17 and
-# 2024 05 17, with or without the series' title, and with the series' year.
+# 2024 05 17, with or without the series' title, and with the series' year;
+# and the year last, day first or month first: 17.05.2024, 17-05-2024,
+# 05-17-2024 and 17 05 2024.
+episode	Night Desk (2015)/Season 01/Night Desk - 17.05.2024.mkv	unnumbered	Night Desk	2015	1	0	0
+episode	Night Desk (2015)/Season 01/Night Desk - 17-05-2024.mkv	unnumbered	Night Desk	2015	1	0	0
+episode	Night Desk (2015)/Season 01/Night Desk - 05-17-2024.mkv	unnumbered	Night Desk	2015	1	0	0
+episode	Night Desk (2015)/Season 01/Night Desk 17 05 2024.mkv	unnumbered	Night Desk	2015	1	0	0
+episode	Night Desk (2015)/Season 01/Night Desk - 05 - 17.05.2024.mkv	anchored	Night Desk	2015	1	5	0
 episode	Lantern Quay (2015)/Season 01/Lantern Quay - 2024.05.17.mkv	unnumbered	Lantern Quay	2015	1	0	0
 episode	Lantern Quay (2015)/Season 01/Lantern Quay 2024_05_17.mkv	unnumbered	Lantern Quay	2015	1	0	0
 episode	Lantern Quay (2015)/Season 01/Lantern Quay 2024 05 17.mkv	unnumbered	Lantern Quay	2015	1	0	0
@@ -249,7 +275,7 @@ episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - E05-E06.mkv	anchored	Ha
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05-1080p.mkv	anchored	Harbor Lantern	2021	1	5	0
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05-10bit.mkv	anchored	Harbor Lantern	2021	1	5	0
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 12-5.mkv	anchored	Harbor Lantern	2021	1	12	0
-episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05-06-2024.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05-06-2024.mkv	unnumbered	Harbor Lantern	2021	1	0	0
 episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite 05-06.mkv	guess	Harbor Lantern	2021	1	5	6
 episode	Harbor Lantern (2021)/Season 01/Other Name 05~06 720p.mkv	guess	Harbor Lantern	2021	1	5	6
 # The same, with a token: another mark may join the ends.

@@ -190,7 +190,10 @@ func (s *Server) idempotent(h http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		var body []byte
-		if r.ContentLength != 0 {
+		// A DELETE has no body, and one that is sent is not read
+		// (docs/04-api.md, section 1): it is no part of the request that a
+		// key stands for.
+		if r.Method != http.MethodDelete && r.ContentLength != 0 {
 			if r.ContentLength > bodyLimit {
 				s.tooLarge(w, r, bodyLimit)
 				return
@@ -239,7 +242,9 @@ func (s *Server) idempotent(h http.HandlerFunc) http.HandlerFunc {
 				return
 			}
 			if e.ok {
-				w.Header().Set("Content-Type", e.ctype)
+				if e.ctype != "" {
+					w.Header().Set("Content-Type", e.ctype)
+				}
 				w.Header().Set("Cache-Control", "no-store")
 				w.Header().Set("Idempotent-Replayed", "true")
 				w.WriteHeader(e.status)

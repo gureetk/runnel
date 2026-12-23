@@ -128,3 +128,66 @@ func TestImportStates(t *testing.T) {
 		t.Fatalf("%+v", s[ids[0]])
 	}
 }
+
+// TestImportStatesOfOneDate: rows that carry the same date, or none, do not
+// say which is later, and a play is not lost to the one that came after it.
+// A position below nothing is not stored.
+func TestImportStatesOfOneDate(t *testing.T) {
+	ctx := context.Background()
+	for name, order := range map[string][]ImportState{
+		"played first":   {{Played: true, PlayCount: 1}, {PositionMS: 60_000}},
+		"played second":  {{PositionMS: 60_000}, {Played: true, PlayCount: 1}},
+		"same date":      {{Played: true, PlayCount: 1, LastPlayedAt: 4000}, {PositionMS: 60_000, LastPlayedAt: 4000}},
+		"same date, rev": {{PositionMS: 60_000, LastPlayedAt: 4000}, {Played: true, PlayCount: 1, LastPlayedAt: 4000}},
+	} {
+		d, filmsID, _ := adminFixture(t)
+		u, _ := d.CreateUser(ctx, "ada", nil, true, 1)
+		id := itemIDs(t, d, filmsID)[0]
+		in := make([]ImportState, len(order))
+		for i, s := range order {
+			s.UserID, s.ItemID = u.ID, id
+			in[i] = s
+		}
+		if _, err := d.ImportStates(ctx, in, true); err != nil {
+			t.Fatal(err)
+		}
+		got, _ := d.StatesOf(ctx, u.ID, []int64{id})
+		if s := got[id]; !s.Played || s.PositionMS != 0 {
+			t.Errorf("%s: %+v, want played with no position", name, s)
+		}
+	}
+
+	d, filmsID, _ := adminFixture(t)
+	u, _ := d.CreateUser(ctx, "ada", nil, true, 1)
+	id := itemIDs(t, d, filmsID)[0]
+	if _, err := d.ImportStates(ctx, []ImportState{{UserID: u.ID, ItemID: id, PlayCount: 1, LastPlayedAt: 5, PositionMS: -5000}}, true); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := d.StatesOf(ctx, u.ID, []int64{id}); got[id].PositionMS != 0 {
+		t.Errorf("a negative position was stored: %+v", got[id])
+	}
+}
+
+// TestADryRunCountsAgainstItsEarlierCalls: the calls of one dry run see what
+// the earlier ones would have written, as the calls of a real run see what
+// the earlier ones wrote.
+func TestADryRunCountsAgainstItsEarlierCalls(t *testing.T) {
+	ctx := context.Background()
+	d, filmsID, _ := adminFixture(t)
+	u, _ := d.CreateUser(ctx, "ada", nil, true, 1)
+	id := itemIDs(t, d, filmsID)[0]
+	later := []ImportState{{UserID: u.ID, ItemID: id, Played: true, PlayCount: 1, LastPlayedAt: 5000}}
+	older := []ImportState{{UserID: u.ID, ItemID: id, PositionMS: 60_000, LastPlayedAt: 4000}}
+	dry := NewDryStates()
+	a, _ := d.ImportStatesDry(ctx, later, dry)
+	b, _ := d.ImportStatesDry(ctx, older, dry)
+	if a != 1 || b != 0 {
+		t.Fatalf("a dry run counts %d and %d, a real one writes 1 and 0", a, b)
+	}
+	if got, _ := d.StatesOf(ctx, u.ID, []int64{id}); len(got) != 0 {
+		t.Fatalf("a dry run wrote %+v", got)
+	}
+	if n, _ := d.ImportStates(ctx, older, false); n != 1 {
+		t.Fatalf("a dry run on its own: %d", n)
+	}
+}
