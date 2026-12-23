@@ -6,13 +6,14 @@
   import { plus } from '../lib/icons.ts'
   import { session } from '../lib/session.svelte.ts'
   import { here } from '../lib/location.svelte.ts'
+  import { after } from '../lib/router.ts'
   import { theme } from '../lib/theme.svelte.ts'
   import lockupLagoon from '../brand/runnel-lockup-lagoon.svg'
   import lockupPaper from '../brand/runnel-lockup-paper.svg'
 
   function pick(id: number) {
     session.choose(id)
-    here.go(here.query.get('next') ?? '/', { replace: true })
+    here.go(after(here.query.get('next')), { replace: true })
   }
 </script>
 

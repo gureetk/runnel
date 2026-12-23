@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Card, Detail } from './api.ts'
-import { ask, collectionLine, earlier, episodeLine, episodeTitle, facts, mainAction, meta, people, role, seasonChip } from './item.ts'
+import { ask, canMatch, collectionLine, earlier, episodeLine, episodeTitle, facts, mainAction, meta, noDetails, people, role, seasonChip } from './item.ts'
 
 const film: Detail = {
   id: 5031,
@@ -139,4 +139,17 @@ test('collections and questions', () => {
     yes: 'Mark as played',
   })
   assert.equal(ask({ type: 'collection', title: 'Paper Comets Collection', n: 2 }, false).body, 'Both films of Paper Comets Collection will be marked as unplayed, and their progress cleared.')
+})
+
+test('a film or a series without details is offered a match', () => {
+  const bare = { type: 'series' as const, images: undefined, match: { state: 'unmatched' as const } }
+  assert.equal(noDetails(bare), true)
+  assert.equal(noDetails({ ...bare, type: 'movie' }), true)
+  assert.equal(noDetails({ ...bare, type: 'video' }), false)
+  assert.equal(noDetails({ ...bare, match: { state: 'ignored' } }), true)
+  assert.equal(noDetails({ ...bare, match: { state: 'manual' } }), false)
+  assert.equal(noDetails({ ...bare, images: { poster: {} as never } }), false)
+  for (const state of ['unmatched', 'review', 'ignored'] as const) assert.equal(canMatch({ match: { state } }), true, state)
+  assert.equal(canMatch({ match: { state: 'matched' } }), false)
+  assert.equal(canMatch({ match: undefined }), false)
 })

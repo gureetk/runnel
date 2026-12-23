@@ -70,7 +70,7 @@
   let shown: string | null = null
   $effect(() => {
     const at = f.folder
-    if (shown !== null && shown !== at) tick().then(() => heading?.focus())
+    if (shown !== null && shown !== at) tick().then(() => heading?.focus({ preventScroll: true }))
     shown = at
   })
 

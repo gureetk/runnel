@@ -104,7 +104,9 @@ if [ "$mode" = remove ]; then
   as_root rm -f "$bin" "$unit" "$dropins/install-ffmpeg.conf" "$dropins/install-groups.conf"
   if [ -d "$dropins" ]; then as_root rmdir "$dropins" 2>/dev/null || true; fi
   as_root systemctl daemon-reload
-  if id runnel >/dev/null 2>&1; then as_root userdel runnel; fi
+  if id runnel >/dev/null 2>&1; then
+    as_root userdel runnel || say "Warning: the user runnel could not be removed, as when a program of its still runs; sudo userdel runnel removes it."
+  fi
   say "Runnel is removed. Its data is still in $data; to delete that too: sudo rm -rf $data"
   exit 0
 fi
@@ -121,7 +123,7 @@ fi
 semver='
   function pad(s) { return substr("00000000000000000000", length(s) + 1) s }
   function key(t,   v, i, pre, core, a, n, p, ids, k) {
-    if (t !~ /^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/) return ""
+    if (t !~ /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$/) return ""
     v = substr(t, 2); sub(/\+.*/, "", v)
     i = index(v, "-"); pre = ""; core = v
     if (i) { pre = substr(v, i + 1); core = substr(v, 1, i - 1) }
@@ -130,7 +132,13 @@ semver='
     if (pre == "") return k "1\001"
     k = k "0"
     n = split(pre, ids, ".")
-    for (p = 1; p <= n; p++) k = k "\002" (ids[p] ~ /^[0-9]+$/ ? "0" pad(ids[p]) : "1" ids[p])
+    for (p = 1; p <= n; p++) {
+      if (ids[p] !~ /^[0-9]+$/) { k = k "\002" "1" ids[p]; continue }
+      # A number has no leading zero, and may be longer than any integer:
+      # its length first, so that the longer one is the larger.
+      if (ids[p] ~ /^0./) return ""
+      k = k "\002" "0" sprintf("%09d", length(ids[p])) ids[p]
+    }
     return k "\001"
   }
   function ispre(t) { sub(/\+.*/, "", t); return t ~ /-/ }
@@ -203,10 +211,13 @@ if [ "$mode" = release ]; then
   for f in runnel-linux-amd64 runnel.service SHA256SUMS; do
     curl -fsSL -o "$work/$f" "$downloads/$tag/$f" || fail "could not download $f of $tag: is $tag a release?"
   done
-  sums='^[0-9a-f]{64} [ *](runnel-linux-amd64|runnel\.service)$'
+  # Each of the two files has one line of its own: two lines for one of them
+  # would leave the other unchecked.
+  sum='^[0-9a-f]{64} [ *]'
   (
     cd "$work"
-    [ "$(grep -cE "$sums" SHA256SUMS)" = 2 ] && grep -E "$sums" SHA256SUMS | sha256sum --check --quiet >/dev/null 2>&1
+    for f in 'runnel-linux-amd64' 'runnel\.service'; do [ "$(grep -cE "$sum$f\$" SHA256SUMS)" = 1 ] || exit 1; done
+    grep -E "$sum(runnel-linux-amd64|runnel\.service)\$" SHA256SUMS | sha256sum --check --quiet >/dev/null 2>&1
   ) || fail "the files of $tag do not match its SHA256SUMS: nothing was changed"
   mv "$work/runnel-linux-amd64" "$work/runnel"
   chmod 755 "$work/runnel"
@@ -264,7 +275,7 @@ new=$("$work/runnel" version 2>/dev/null | head -n 1) || fail "the new binary do
 
 # Where the server listens: RUNNEL_LISTEN from a drop-in, else :8610, which
 # is reached on 127.0.0.1 from this machine.
-listen=$({ cat "$unit" "$dropins"/*.conf 2>/dev/null || true; } | sed -n 's/^Environment=.*RUNNEL_LISTEN=\([^" ]*\).*/\1/p' | tail -n 1)
+listen=$({ cat "$unit" "$dropins"/*.conf 2>/dev/null || true; } | sed -n "s/^Environment=.*RUNNEL_LISTEN=\([^\"' ]*\).*/\1/p" | tail -n 1)
 listen=${listen:-:8610}
 host=${listen%:*}
 port=${listen##*:}
@@ -284,19 +295,26 @@ if [ -z "$ffprobe" ] && [ -f "$dropins/install-ffmpeg.conf" ]; then
 fi
 [ -n "$ffprobe" ] || ffprobe=$(command -v ffprobe || true)
 [ -z "$ffprobe" ] || [ -x "$ffprobe" ] || fail "$ffprobe is not a program that can be run: nothing was changed"
-case $ffprobe in *[\"\\]*) fail "the path $ffprobe has a quote or a backslash, which this script does not put in a unit: nothing was changed" ;; esac
 ffmpeg=""
 if [ -n "$ffprobe" ] && [ -x "$(dirname "$ffprobe")/ffmpeg" ]; then
   ffmpeg=$(dirname "$ffprobe")/ffmpeg
 else
   ffmpeg=$(command -v ffmpeg || true)
 fi
+# Both go into a unit between quotes, one to a line.
+for path in "$ffprobe" "$ffmpeg"; do
+  case $path in *[\"\\$'\n']*) fail "the path $path has a quote, a backslash or a line end, which this script does not put in a unit: nothing was changed" ;; esac
+done
 
 # Everything is checked. From here on, the script writes.
 first=""
 if ! as_root test -d "$data"; then first=1; fi
 if [ -n "$fresh" ] && [ -z "$first" ]; then
   aside=$data.old-$(date +%Y%m%d-%H%M%S)
+  # Both are seen before the service is stopped: a mount cannot be renamed,
+  # and a move onto a folder that is there would put the data inside it.
+  ! mountpoint -q "$data" 2>/dev/null || fail "$data is a mount of its own, which this script cannot move aside: nothing was changed"
+  ! as_root test -e "$aside" || fail "$aside is there already: nothing was changed"
   confirm "This moves the data directory $data aside to $aside: Runnel starts again with no people, libraries or played marks."
   if [ -n "$active" ]; then
     as_root systemctl stop "$service"

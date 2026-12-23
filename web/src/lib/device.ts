@@ -2,6 +2,7 @@
 // This browser as a device: an id made once and kept, and a name that says
 // what it is, such as "Firefox on Linux" (docs/04-api.md, section 3.2).
 import type { Device } from './api.ts'
+import { lasting } from './storage.ts'
 
 const idKey = 'runnel.device'
 
@@ -14,7 +15,7 @@ export function newDeviceID(): string {
 }
 
 // deviceID is this browser's id, made the first time it is asked for.
-export function deviceID(store: Storage = localStorage): string {
+export function deviceID(store: Storage = lasting): string {
   let id = store.getItem(idKey)
   if (!id || !/^[0-9a-f]{32}$/.test(id)) {
     id = newDeviceID()

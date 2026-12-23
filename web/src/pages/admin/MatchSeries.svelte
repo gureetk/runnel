@@ -9,7 +9,7 @@
   import Dialog from '../../components/Dialog.svelte'
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type Candidate, type MatchChoice, type MatchPreview, type ReviewItem } from '../../lib/api.ts'
-  import { mapped, offset, sample } from '../../lib/reviewadmin.ts'
+  import { mapped, offset, offsetLimits, sample } from '../../lib/reviewadmin.ts'
 
   let {
     open = $bindable(false),
@@ -38,8 +38,8 @@
     { value: 'seasons', label: 'By season' },
     { value: 'absolute', label: 'One running count' },
   ] as const
-  const so = $derived(offset(seasonOffset))
-  const eo = $derived(offset(episodeOffset))
+  const so = $derived(offset(seasonOffset, offsetLimits.season))
+  const eo = $derived(offset(episodeOffset, offsetLimits.episode))
   const valid = $derived(!Number.isNaN(so) && !Number.isNaN(eo))
   const choice = $derived<MatchChoice>({ provider: 'tmdb', value: candidate.id, numbering, season_offset: so, episode_offset: eo })
 
@@ -100,15 +100,16 @@
     <ChoiceChips label="How its files are numbered" options={numberings} bind:value={numbering} />
   </div>
   <div class="offsets">
-    <TextField label="Season offset" bind:value={seasonOffset} width="160px" error={Number.isNaN(so) ? 'A whole number.' : ''} />
-    <TextField label="Episode offset" bind:value={episodeOffset} width="160px" error={Number.isNaN(eo) ? 'A whole number.' : ''} />
+    <TextField label="Season offset" bind:value={seasonOffset} width="160px" error={Number.isNaN(so) ? 'A whole number, -100 to 100.' : ''} />
+    <TextField label="Episode offset" bind:value={episodeOffset} width="160px" error={Number.isNaN(eo) ? 'A whole number, -10,000 to 10,000.' : ''} />
   </div>
   <div class="preview" aria-live="polite">
     {#if problem}
       <p class="t-body-m error">{problem}</p>
     {:else if preview}
       <ul class="t-body-m tnum">
-        {#each preview.samples as s (s.n)}<li>{sample(s)}</li>{/each}
+        <!-- Keyed by place: two files can carry the same number. -->
+        {#each preview.samples as s, i (i)}<li>{sample(s)}</li>{/each}
       </ul>
     {:else}
       <p class="t-body-m ink2">Working out how the files map…</p>

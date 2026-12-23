@@ -44,19 +44,24 @@
   }
 
   async function reset(s: SeriesPrefs) {
+    // The reset and its Undo are this person's, whoever is at the browser
+    // by the time they run.
+    const by = token
+    const who = session.current?.id
     series = series.filter((x) => x.series_id !== s.series_id)
     try {
-      await api.resetSeriesPrefs(token, s.series_id)
+      await api.resetSeriesPrefs(by, s.series_id)
     } catch {
       series = [...series, s].sort((a, b) => a.title.localeCompare(b.title))
       snack.show(`${s.title} could not be reset. Try again.`)
       return
     }
+    if (session.current?.id !== who) return
     snack.show(`${s.title} follows your languages again`, {
       label: 'Undo',
       run: () => {
         api
-          .setSeriesPrefs(token, s.series_id, choiceOf(s))
+          .setSeriesPrefs(by, s.series_id, choiceOf(s))
           .then(() => (series = [...series, s].sort((a, b) => a.title.localeCompare(b.title))))
           .catch(() => snack.show(`${s.title}'s choice could not be put back.`))
       },

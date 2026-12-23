@@ -8,6 +8,8 @@
 # To update: docker compose pull, then docker compose up -d. The data stays
 # in the volume runnel-data. RUNNEL_VERSION, in a file .env beside this one,
 # names a release's tag in place of the newest, such as RUNNEL_VERSION=v0.4.0.
+# A release named that way stays until the line is changed: give it the newer
+# tag to update. A pre-release is run only so.
 services:
   runnel:
     image: ghcr.io/gureetk/runnel:${RUNNEL_VERSION:-latest}

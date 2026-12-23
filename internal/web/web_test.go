@@ -167,6 +167,36 @@ func TestNotModified(t *testing.T) {
 	}
 }
 
+// The compressed answer and the plain one are different bytes, and each has
+// an ETag of its own to be asked about again.
+func TestAnETagForEachEncoding(t *testing.T) {
+	h := newHandler(t)
+	const asset = "/assets/app-1a2b.js"
+	plain := get(h, "GET", asset).Header().Get("ETag")
+	zipped := get(h, "GET", asset, "Accept-Encoding", "gzip").Header().Get("ETag")
+	if plain == "" || zipped == "" || plain == zipped {
+		t.Fatalf("ETags %q and %q", plain, zipped)
+	}
+	if w := get(h, "GET", asset, "Accept-Encoding", "gzip", "If-None-Match", zipped); w.Code != 304 || w.Header().Get("ETag") != zipped {
+		t.Errorf("the compressed one again: %d %q", w.Code, w.Header().Get("ETag"))
+	}
+	if w := get(h, "GET", asset, "If-None-Match", zipped); w.Code != 200 || w.Body.String() != "console.log(1)" {
+		t.Errorf("the plain one, asked with the compressed one's ETag: %d", w.Code)
+	}
+}
+
+func TestAWeightOfZeroRefusesGzip(t *testing.T) {
+	for header, want := range map[string]bool{
+		"gzip": true, "GZIP;q=0.5": true, "br, gzip; q=1": true, "gzip;q=0": false, "gzip;Q=0": false, "gzip; q = 0.000": false, "br": false, "": false,
+	} {
+		r := httptest.NewRequest("GET", "/", nil)
+		r.Header.Set("Accept-Encoding", header)
+		if acceptsGzip(r) != want {
+			t.Errorf("Accept-Encoding %q: %v", header, !want)
+		}
+	}
+}
+
 func TestSecurityHeaders(t *testing.T) {
 	h := newHandler(t)
 	for _, target := range []string{"/", "/assets/app-1a2b.js", "/favicon.svg", "/assets/none.js"} {
@@ -242,6 +272,7 @@ func TestReserved(t *testing.T) {
 	for p, want := range map[string]bool{
 		"/api": true, "/api/v1/server": true, "/api/v2/x": true, "/img": true, "/img/abc/300": true,
 		"/healthz": true, "/healthz/x": true, "/": false, "/apix": false, "/images": false, "/library/1": false,
+		"//api/v1/server": true, "/library/../api": true, "/./img/abc": true,
 	} {
 		if Reserved(p) != want {
 			t.Errorf("Reserved(%q) = %v", p, !want)

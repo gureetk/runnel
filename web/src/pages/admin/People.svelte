@@ -20,8 +20,10 @@
   import { devices as deviceCount, lastAdmin, role, waiting } from '../../lib/peopleadmin.ts'
   import { deviceLine, lastUsed, shortDate } from '../../lib/settings.ts'
   import { session } from '../../lib/session.svelte.ts'
+  import { here } from '../../lib/location.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
   import { more as moreIcon, pair as pairIcon, plus } from '../../lib/icons.ts'
+  import { poll } from '../../lib/poll.ts'
 
   const me = $derived(session.current)
   const token = $derived(me?.token ?? '')
@@ -36,7 +38,7 @@
 
   function load() {
     if (!token || document.hidden) return
-    Promise.all([api.users(token), api.tokens(token), api.pairings(token)])
+    return Promise.all([api.users(token), api.tokens(token), api.pairings(token)])
       .then(([u, d, p]) => {
         users = u.users
         signedIn = d.devices
@@ -47,9 +49,7 @@
   }
   $effect(() => {
     if (!token) return
-    load()
-    const timer = setInterval(load, 5000)
-    return () => clearInterval(timer)
+    return poll(load, 5000)
   })
 
   // What can go wrong when a person is changed, in words.
@@ -136,8 +136,18 @@
     if (!passwordError) passwording = null
   }
   async function setAdmin(u: AdminUser, on: boolean) {
-    const error = await change(u, { is_admin: on }, on ? `${u.name} is an admin now` : `${u.name} is not an admin now`, () => setAdmin(u, !on))
+    // Whoever stops being an admin cannot take it back, so there is no Undo
+    // for that, and it is asked first.
+    const done = on ? `${u.name} is an admin now` : `${u.name} is not an admin now`
+    const error = await change(u, { is_admin: on }, done, !on && u.id === me?.id ? undefined : () => setAdmin(u, !on))
     if (error) snack.show(error)
+  }
+  let stepping = $state<AdminUser | null>(null)
+  async function step() {
+    const u = stepping
+    if (!u || busy) return
+    stepping = null
+    await setAdmin(u, false)
   }
 
   // Remove a person.
@@ -146,16 +156,24 @@
     const u = removing
     if (!u || busy) return
     busy = true
+    const myself = u.id === me?.id
     try {
       await api.removeUser(token, u.id)
+      // Removing oneself signs this browser out: asking the server again
+      // with that token would read as a sign-out from another device.
+      if (myself) {
+        session.forget(u.id)
+        here.go(session.people.length ? '/who' : '/sign-in', { replace: true })
+        return
+      }
       snack.show(`${u.name} removed`)
     } catch (e) {
       snack.show(say(e))
     } finally {
       busy = false
       removing = null
-      load()
     }
+    load()
   }
 
   function openMore(u: AdminUser, ev: MouseEvent) {
@@ -184,7 +202,9 @@
             passwording = u
           },
         },
-        u.is_admin ? { label: 'Make a person', run: () => setAdmin(u, false), disabled: only } : { label: 'Make an admin', run: () => setAdmin(u, true) },
+        u.is_admin
+          ? { label: 'Make a person', run: () => (u.id === me?.id ? (stepping = u) : setAdmin(u, false)), disabled: only }
+          : { label: 'Make an admin', run: () => setAdmin(u, true) },
         { label: 'Remove', run: () => (removing = u), disabled: only },
       ],
     }
@@ -349,6 +369,14 @@
   {#snippet actions()}
     <Button variant="text" onclick={() => (removing = null)}>Cancel</Button>
     <Button variant="danger" {busy} onclick={remove}>Remove</Button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={stepping !== null} title="Make yourself a person?" onclose={() => (stepping = null)}>
+  <p class="t-body-l">You can no longer manage the server, and only another admin can make you an admin again.</p>
+  {#snippet actions()}
+    <Button variant="text" onclick={() => (stepping = null)}>Cancel</Button>
+    <Button variant="danger" {busy} onclick={step}>Make a person</Button>
   {/snippet}
 </Dialog>
 

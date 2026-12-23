@@ -33,6 +33,7 @@ test('languages: the default first, then by name, keeping one not listed', () =>
 test('subtitles and a series choice in words', () => {
   assert.equal(subLine('auto', 'eng'), "Automatic: when the audio isn't English")
   assert.equal(subLine('off', 'eng'), 'Off')
+  assert.equal(subLine('signs' as 'off', 'eng'), 'Another choice')
   assert.equal(seriesLine({ audio_lang: 'jpn', sub_lang: 'eng', sub_mode: 'on' }), 'Japanese audio · English subtitles')
   assert.equal(seriesLine({ audio_lang: 'eng', sub_lang: null, sub_mode: 'off' }), 'English audio · subtitles off')
 })

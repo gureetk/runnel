@@ -80,6 +80,9 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		if providerStandIn != "" {
 			fmt.Fprintln(stdout, "A development build: TMDB is a stand-in at "+providerStandIn)
 		}
+		if releasesStandIn != "" {
+			fmt.Fprintln(stdout, "A development build: GitHub's releases are a stand-in at "+releasesStandIn)
+		}
 		return 0
 	case "help", "-h", "-help", "--help":
 		fmt.Fprint(stdout, usage)

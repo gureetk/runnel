@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { MediaFile } from './api.ts'
-import { chips, clockTime, details, language, resolution, size, versionName, versions } from './facts.ts'
+import { chips, clockTime, details, language, resolution, size, versionName, versions, range } from './facts.ts'
 
 function file(over: Partial<MediaFile> = {}): MediaFile {
   return {
@@ -29,6 +29,8 @@ test('info chips in the order the pages draw them', () => {
   assert.deepEqual(chips([file()]), ['1080p', 'H.264', 'SDR', '5.1', 'Subtitles'])
   const hdr = file({ video: { codec: 'hevc', profile: 'Main 10', width: 3840, height: 1600, bit_depth: 10, fps: 24, hdr: 'hdr10' }, subtitles: [] })
   assert.deepEqual(chips([hdr]), ['4K', 'HEVC', 'HDR10', '5.1'])
+  // The server's names for a range (docs/04-api.md, section 4).
+  assert.deepEqual(['hdr10', 'hlg', 'dv', '', null].map(range), ['HDR10', 'HLG', 'Dolby Vision', 'SDR', 'SDR'])
   assert.deepEqual(chips([file(), file({ id: 2, label: "Director's cut" })]), ['1080p', 'H.264', 'SDR', '5.1', 'Subtitles', '2 versions'])
   assert.deepEqual(chips([]), [])
   // A file of audio alone has no picture chips.

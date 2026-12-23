@@ -22,7 +22,9 @@ func TestOrder(t *testing.T) {
 	in := []string{"v1.0.0-alpha", "v1.0.0-alpha.1", "v1.0.0-alpha.beta", "v1.0.0-beta", "v1.0.0-beta.2", "v1.0.0-beta.11", "v1.0.0-rc.1", "v1.0.0",
 		"v1.0.1", "v1.1.0", "v1.10.0", "v2.0.0"}
 	ours := []string{"v0.4.0-rc.1", "v0.4.0-rc.2", "v0.4.0-rc.10", "v0.4.0", "v0.4.1", "v0.10.0"}
-	for _, list := range [][]string{in, ours} {
+	// Numbers longer than any integer, which still come before words.
+	long := []string{"v1.0.0-2", "v1.0.0-99999999999999999999", "v1.0.0-100000000000000000000", "v1.0.0-100000000000000000001", "v1.0.0-a"}
+	for _, list := range [][]string{in, ours, long} {
 		for i := range list {
 			for j := range list {
 				a, _ := parse(list[i])

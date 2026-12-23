@@ -42,13 +42,12 @@ export function withoutPerson(people: Person[], id: number): Person[] {
   return people.filter((p) => p.id !== id)
 }
 
-// chosen is the person a tab shows: the one it chose, if still signed in;
-// the only one, when there is one; nobody otherwise (the picker asks).
+// chosen is the person a tab shows: the one it chose, while they are signed
+// in; with no choice made, the only one, when there is one; nobody otherwise
+// (the picker asks). A tab whose person has gone does not go over to another
+// by itself, so that nothing is marked as theirs by someone else.
 export function chosen(people: Person[], choice: number | null): Person | null {
-  if (choice !== null) {
-    const p = people.find((x) => x.id === choice)
-    if (p) return p
-  }
+  if (choice !== null) return people.find((x) => x.id === choice) ?? null
   return people.length === 1 ? people[0] : null
 }
 

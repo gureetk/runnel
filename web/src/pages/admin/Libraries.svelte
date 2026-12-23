@@ -22,7 +22,7 @@
     heldLine,
     heldSince,
     items,
-    kindNames,
+    kindName,
     lastScan,
     letThrough,
     removing,
@@ -33,6 +33,7 @@
   import { here } from '../../lib/location.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
   import { more as moreIcon, plus } from '../../lib/icons.ts'
+  import { poll } from '../../lib/poll.ts'
 
   const token = $derived(session.current?.token ?? '')
   let list = $state<AdminLibrary[] | null>(null)
@@ -66,7 +67,7 @@
 
   function load() {
     if (!token || document.hidden) return
-    api
+    return api
       .adminLibraries(token)
       .then((r) => {
         list = r.libraries
@@ -76,13 +77,11 @@
   }
   $effect(() => {
     if (!token) return
-    load()
     api
       .settings(token)
       .then((s) => (animeFiles = s.anime_files.enabled))
       .catch(() => {})
-    const timer = setInterval(load, 5000)
-    return () => clearInterval(timer)
+    return poll(load, 5000)
   })
 
   function edit(library: AdminLibrary | null) {
@@ -204,7 +203,7 @@
   <DataTable label="Libraries" {columns} rows={list}>
     {#snippet cell(l: AdminLibrary, key: string)}
       {#if key === 'library'}
-        <span class="two"><span class="t-title-s">{l.name}</span><span class="sub">{kindNames[l.kind]}{l.profile === 'anime' ? ', as anime' : ''} · {items(l)}</span></span>
+        <span class="two"><span class="t-title-s">{l.name}</span><span class="sub">{kindName(l.kind)}{l.profile === 'anime' ? ', as anime' : ''} · {items(l)}</span></span>
       {:else if key === 'folders'}
         <span class="two">
           {#each l.roots as r (r.id)}<span class="path" class:away={!r.available}>{r.path}{r.available ? '' : ' · away'}</span>{/each}

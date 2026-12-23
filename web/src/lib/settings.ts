@@ -117,6 +117,9 @@ export function subLine(mode: SubMode, audio: string | null): string {
       return audio ? `Automatic: when the audio isn't ${languageName(audio)}` : "Automatic: when the audio isn't the file's default"
     case 'on':
       return 'Always'
+    // A way of showing subtitles that a newer server has (D61).
+    default:
+      return 'Another choice'
   }
 }
 

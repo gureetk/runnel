@@ -169,6 +169,9 @@
   .rail {
     position: sticky;
     top: 0;
+    /* A sticky rail is a layer of its own: without this the page, which
+       comes after it, lies over the menu that opens out of it. */
+    z-index: 10;
     height: 100vh;
     display: flex;
     flex-direction: column;

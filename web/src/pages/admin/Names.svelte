@@ -13,7 +13,7 @@
   import Status from '../../components/Status.svelte'
   import { api, ApiError, type ParseReport } from '../../lib/api.ts'
   import { n } from '../../lib/admin.ts'
-  import { className, classes, classTone, kindNames, readAs, showQuery } from '../../lib/libraryadmin.ts'
+  import { className, classes, classTone, kindName, readAs, showQuery } from '../../lib/libraryadmin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
   import { pageName } from '../../lib/title.svelte.ts'
@@ -36,14 +36,18 @@
     if (!t) return
     failed = false
     limit = 500
+    // An answer that comes after another filter was chosen is dropped.
+    let stale = false
     api
       .parseReport(t, id, q)
-      .then((r) => (report = r))
+      .then((r) => !stale && (report = r))
       .catch((e) => {
+        if (stale) return
         // A library that is not there is said as such, not as a failure.
         if (e instanceof ApiError && e.status === 404) report = { libraries: [], files: [], unreadable: [] }
         else failed = true
       })
+    return () => (stale = true)
   })
 
   const lib = $derived(report?.libraries.find((l) => l.id === id))
@@ -83,7 +87,7 @@
 <div class="head">
   <Button variant="text" onclick={() => here.go('/server/libraries')}><Icon shape={back} size={18} />Libraries</Button>
   <h1 class="t-headline" tabindex="-1">How names were read</h1>
-  {#if lib}<p class="t-body-l ink2">{lib.name} · {kindNames[lib.kind]} · {n(lib.files)} {lib.files === 1 ? 'file' : 'files'}</p>{/if}
+  {#if lib}<p class="t-body-l ink2">{lib.name} · {kindName(lib.kind)} · {n(lib.files)} {lib.files === 1 ? 'file' : 'files'}</p>{/if}
 </div>
 
 {#if failed}

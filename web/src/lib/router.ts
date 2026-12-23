@@ -94,3 +94,12 @@ export function internal(url: URL, origin: string): boolean {
   const p = url.pathname
   return !(p === '/api' || p.startsWith('/api/') || p === '/img' || p.startsWith('/img/') || p.startsWith('/assets/') || p === '/healthz' || /\.[a-z0-9]+$/i.test(p))
 }
+
+// after is the address to go on to after a sign-in or a choice of person:
+// next when it is one of this server's own paths, else Home. A browser drops
+// tabs and line ends from an address, and reads a backslash as a slash, so
+// none of them makes one that leads to another host.
+export function after(next: string | null): string {
+  const at = (next ?? '').replace(/[\t\n\r]/g, '')
+  return /^\/(?![/\\])/.test(at) ? at : '/'
+}

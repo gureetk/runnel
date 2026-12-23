@@ -24,6 +24,7 @@
   import { server } from '../../lib/server.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
   import { check as reviewIcon, importIcon, info as aboutIcon, library as libraryIcon, person as personIcon, play as playIcon, stats as statsIcon } from '../../lib/icons.ts'
+  import { poll } from '../../lib/poll.ts'
 
   let { section, rest }: { section: string; rest: string[] } = $props()
 
@@ -44,7 +45,7 @@
   function counts() {
     const token = session.current?.token
     if (token)
-      api
+      return api
         .review(token, undefined, undefined, 1)
         .then((r) => (waiting = r.counts.unmatched + r.counts.review))
         .catch(() => {})
@@ -52,14 +53,7 @@
   $effect(() => {
     const token = session.current?.token
     if (!token) return
-    const load = () => {
-      if (document.hidden) return
-      api.stats(token).then((s) => (stats = s)).catch(() => {})
-      counts()
-    }
-    load()
-    const timer = setInterval(load, 5000)
-    return () => clearInterval(timer)
+    return poll(() => Promise.all([api.stats(token).then((s) => (stats = s)), counts()]), 5000)
   })
 
   // Which page is open, as a value: a prop read in an effect follows every
@@ -71,7 +65,7 @@
   // address.
   $effect(() => {
     void where
-    if (here.moved) tick().then(() => document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus())
+    if (here.moved) tick().then(() => document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus({ preventScroll: true }))
   })
 
   const href = (key: string) => (key ? `/server/${key}` : '/server')

@@ -16,6 +16,7 @@ import (
 	"io/fs"
 	"net/http"
 	"path"
+	"strconv"
 	"strings"
 )
 
@@ -103,7 +104,10 @@ func (h *Handler) Built() bool { return len(h.files) > 0 }
 
 // Reserved says whether an address is one the web interface never answers:
 // the API's, the images' and the health check's, with anything below them.
+// It is asked of the address as the files are looked up, so that //api/v1
+// does not get the page.
 func Reserved(p string) bool {
+	p = path.Clean("/" + p)
 	for _, r := range []string{"/api", "/img", "/healthz"} {
 		if p == r || strings.HasPrefix(p, r+"/") {
 			return true
@@ -140,7 +144,14 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) serve(w http.ResponseWriter, r *http.Request, name string, f file) {
 	hd := w.Header()
 	hd.Set("Content-Type", contentType(name))
-	hd.Set("ETag", f.etag)
+	// The compressed answer and the plain one are different bytes, so a
+	// strong ETag names one of them.
+	gzipped := f.gzip && acceptsGzip(r)
+	etag := f.etag
+	if gzipped {
+		etag = strings.TrimSuffix(etag, `"`) + `-gzip"`
+	}
+	hd.Set("ETag", etag)
 	if strings.HasPrefix(name, "assets/") {
 		hd.Set("Cache-Control", immutable)
 	} else {
@@ -151,7 +162,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, name string, f f
 	if f.gzip {
 		hd.Add("Vary", "Accept-Encoding")
 	}
-	if match(r.Header.Get("If-None-Match"), f.etag) {
+	if match(r.Header.Get("If-None-Match"), etag) {
 		w.WriteHeader(http.StatusNotModified)
 		return
 	}
@@ -164,7 +175,7 @@ func (h *Handler) serve(w http.ResponseWriter, r *http.Request, name string, f f
 	var body io.Reader = src
 	length := f.length
 	switch {
-	case f.gzip && acceptsGzip(r):
+	case gzipped:
 		hd.Set("Content-Encoding", "gzip")
 	case f.gzip:
 		zr, err := gzip.NewReader(src)
@@ -226,8 +237,12 @@ func acceptsGzip(r *http.Request) bool {
 		if !strings.EqualFold(strings.TrimSpace(coding), "gzip") {
 			continue
 		}
-		q := strings.ReplaceAll(strings.TrimSpace(params), " ", "")
-		return q != "q=0" && q != "q=0.0" && q != "q=0.00" && q != "q=0.000"
+		weight, ok := strings.CutPrefix(strings.ToLower(strings.ReplaceAll(params, " ", "")), "q=")
+		if !ok {
+			return true
+		}
+		q, err := strconv.ParseFloat(weight, 64)
+		return err != nil || q > 0
 	}
 	return false
 }

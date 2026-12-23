@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { internal, route } from './router.ts'
+import { after, internal, route } from './router.ts'
 
 test('addresses name pages', () => {
   assert.deepEqual(route('/'), { page: 'home' })
@@ -53,4 +53,10 @@ test('item, person and My list', () => {
   assert.deepEqual(route('/settings/pair'), { page: 'settings', section: 'pair' })
   assert.deepEqual(route('/pair'), { page: 'pair' })
   assert.deepEqual(route('/pair/K7Q2M9'), { page: 'not-found' })
+})
+
+test('only a path of this server is gone on to', () => {
+  for (const p of ['/', '/library/2?genre=Drama', '/pair?code=ABC']) assert.equal(after(p), p)
+  for (const p of [null, '', 'library/2', 'https://elsewhere.example/', '//elsewhere.example/', '/\\elsewhere.example/', '/\t/elsewhere.example/', 'javascript:alert(1)'])
+    assert.equal(after(p), '/', String(p))
 })

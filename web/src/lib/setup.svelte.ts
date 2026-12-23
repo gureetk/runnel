@@ -5,6 +5,7 @@
 import { api, type AdminLibrary, type Settings } from './api.ts'
 import type { SetupStep } from './router.ts'
 import { server } from './server.svelte.ts'
+import { perTab } from './storage.ts'
 
 export const steps: readonly { step: SetupStep; label: string; href: string }[] = [
   { step: '', label: 'Make the first person', href: '/setup' },
@@ -18,7 +19,7 @@ const passedKey = 'runnel.setup'
 
 function readPassed(): SetupStep[] {
   try {
-    const v = JSON.parse(sessionStorage.getItem(passedKey) ?? '[]')
+    const v = JSON.parse(perTab.getItem(passedKey) ?? '[]')
     return Array.isArray(v) ? v.filter((x): x is SetupStep => typeof x === 'string') : []
   } catch {
     return []
@@ -41,7 +42,7 @@ class Setup {
   pass(step: SetupStep) {
     if (this.passed.includes(step)) return
     this.passed = [...this.passed, step]
-    sessionStorage.setItem(passedKey, JSON.stringify(this.passed))
+    perTab.setItem(passedKey, JSON.stringify(this.passed))
   }
 
   done(step: SetupStep): boolean {

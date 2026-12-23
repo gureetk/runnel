@@ -31,6 +31,8 @@ test('a tab shows its choice, the only person, or asks', () => {
   assert.equal(chosen(two, 2)?.id, 2)
   assert.equal(chosen(two, 7), null)
   assert.equal(chosen([], 1), null)
+  // The person this tab showed has gone: it asks, even with one left.
+  assert.equal(chosen(one, 2), null)
 })
 
 test('a person has the same colour everywhere, and an initial', () => {

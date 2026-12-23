@@ -16,10 +16,11 @@
   import { heldLine } from '../../lib/libraryadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
   import HowToUpdate from './HowToUpdate.svelte'
-  import { encoders, full, how, mb, n, position, progress, taskLine, taskName, taskStates, type Session, type Task } from '../../lib/admin.ts'
+  import { encoders, full, how, mb, n, position, progress, taskLine, taskName, taskState, type Session, type Task } from '../../lib/admin.ts'
   import { session as signedIn } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
   import { refresh } from '../../lib/icons.ts'
+  import { poll } from '../../lib/poll.ts'
 
   let { stats }: { stats: Stats | null } = $props()
 
@@ -34,7 +35,7 @@
 
   function load() {
     if (!token || document.hidden) return
-    Promise.all([api.sessions(token), api.tasks(token), api.adminLibraries(token)])
+    return Promise.all([api.sessions(token), api.tasks(token), api.adminLibraries(token)])
       .then(([s, t, l]) => {
         sessions = s.sessions
         work = t.work
@@ -45,9 +46,7 @@
   }
   $effect(() => {
     if (!token) return
-    load()
-    const timer = setInterval(load, 5000)
-    return () => clearInterval(timer)
+    return poll(load, 5000)
   })
 
   // A newer release, read when the page opens: the server checks once a
@@ -144,7 +143,7 @@
   <div class="banner">
     <Banner kind="info">
       Runnel {update.newest} is out; this server runs {update.current}.
-      <a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new</a>. <HowToUpdate install={update.install} current={update.current} />
+      <a class="link" href={update.url} target="_blank" rel="noopener noreferrer">What is new</a>. <HowToUpdate install={update.install} current={update.current} newest={update.newest} />
     </Banner>
   </div>
 {/if}
@@ -228,7 +227,7 @@
           {#if key === 'name'}
             <span class="two"><span>{taskName(t, libraryName)}</span><span class="sub">{taskLine(t)}</span></span>
           {:else if key === 'state'}
-            <Status kind={taskStates[t.state].tone}>{taskStates[t.state].label}</Status>
+            <Status kind={taskState(t.state).tone}>{taskState(t.state).label}</Status>
           {:else if key === 'progress'}
             {#if t.state === 'failed'}
               <span class="sub">{t.error ?? `${n(t.failed)} failed`}</span>

@@ -21,8 +21,9 @@
     let stop = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const tick = async () => {
-      await setup.load(token).catch(() => {})
-      if (!stop && scanning) timer = setTimeout(tick, 2000)
+      // Nothing is asked while the page is hidden.
+      if (!document.hidden) await setup.load(token).catch(() => {})
+      if (!stop && (scanning || document.hidden)) timer = setTimeout(tick, 2000)
     }
     tick()
     return () => {
