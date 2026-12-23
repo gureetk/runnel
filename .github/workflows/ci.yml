@@ -19,10 +19,12 @@ jobs:
       # Tests that need ffmpeg fail here instead of skipping.
       RUNNEL_TEST_REQUIRE_FFMPEG: "1"
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-go@v5
+      - uses: actions/checkout@v7
+      # The newest patch release of the version go.mod names (D91).
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          check-latest: true
       # The web interface is built first, so that the tests and the binary
       # carry it (docs/02-architecture.md, section 12).
       - uses: actions/setup-node@v7

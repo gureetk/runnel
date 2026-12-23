@@ -36,12 +36,14 @@ jobs:
       # The token is not left in the checkout: the job may write releases and
       # packages, and the steps below run other projects' code. Only the two
       # publishing steps are given it.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v5
+      # The newest patch release of the version go.mod names (D91).
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+          check-latest: true
       # The web interface is built first, and embedded in the binary.
       - uses: actions/setup-node@v7
         with:
