@@ -174,6 +174,8 @@ type Server struct {
 	changesMu   sync.Mutex
 	changesRows int // rows /changes wrote since memory was last handed back
 
+	quiet quiet // hands memory back when no request is being answered
+
 	jellyfinHTTP *http.Client // for the import's calls; nil times out after a minute
 }
 
@@ -229,6 +231,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		pairLookups:   auth.NewLimiter(pairLookupMinute, time.Minute, now),
 		setupCodes:    auth.NewLimiter(setupTries, time.Minute, now),
 		touched:       map[int64]int64{},
+		quiet:         quiet{after: quietAfter, free: db.FreeMemory},
 	}
 	if s.startedAt.IsZero() {
 		s.startedAt = now()
