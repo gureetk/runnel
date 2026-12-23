@@ -218,9 +218,12 @@ func (w *Watcher) flushNow() {
 }
 
 // networkTypes are the file systems on which changes made by another
-// machine are not reported to this one: network file systems, and FUSE
-// file systems that reach another machine.
+// machine are not reported to this one: network file systems, FUSE file
+// systems that reach another machine, and a virtual machine's shared
+// folders, where the host's changes are not known to be reported to the
+// guest (docs/06-library-and-metadata.md, section 2.3).
 var networkTypes = map[string]bool{
+	"virtiofs": true, "vboxsf": true, "vmhgfs": true,
 	"nfs": true, "nfs4": true, "cifs": true, "smb3": true, "smbfs": true, "9p": true, "ceph": true,
 	"glusterfs": true, "afs": true, "davfs": true, "lustre": true, "gpfs": true,
 	"fuse.sshfs": true, "fuse.rclone": true, "fuse.s3fs": true, "fuse.gcsfuse": true, "fuse.davfs2": true,

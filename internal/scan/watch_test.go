@@ -235,6 +235,9 @@ func TestNetworkFS(t *testing.T) {
 		`41 40 0:36 / /srv/media/remote rw,relatime shared:21 - nfs4 nas:/export rw,vers=4.2`,
 		`42 22 0:37 / /mnt/my\040films rw,relatime - cifs //nas/films rw`,
 		`43 22 0:38 / /mnt/cloud rw,relatime - fuse.rclone remote: rw`,
+		`44 22 0:39 / /mnt/host rw,relatime - virtiofs media rw`,
+		`45 22 0:40 / /mnt/vbox rw,relatime - vboxsf media rw`,
+		`46 22 0:41 / /mnt/vmware rw,relatime - vmhgfs .host:/media rw`,
 	}, "\n")
 	for dir, want := range map[string]string{
 		"/srv/media/Films":        "",
@@ -242,6 +245,9 @@ func TestNetworkFS(t *testing.T) {
 		"/srv/mediaX":             "",
 		"/mnt/my films/A":         "cifs",
 		"/mnt/cloud":              "fuse.rclone",
+		"/mnt/host/Films":         "virtiofs",
+		"/mnt/vbox/Films":         "vboxsf",
+		"/mnt/vmware/Films":       "vmhgfs",
 		"/home/someone":           "",
 	} {
 		if got := networkFSIn(strings.NewReader(table), dir); got != want {
