@@ -3,13 +3,16 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"flag"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -681,4 +684,80 @@ func TestTheUsageNamesEachLibraryCommand(t *testing.T) {
 			t.Errorf("the usage of library has no `%s`", sub)
 		}
 	}
+}
+
+// TestAStalledDownloadDoesNotHoldTheShutdown reads the status line of a
+// film's /raw and then no more, as a player that has stopped reading does,
+// and stops the server: it is down within its 5 seconds, which is what
+// docs/02-architecture.md, section 5, says of a stalled client.
+func TestAStalledDownloadDoesNotHoldTheShutdown(t *testing.T) {
+	tm.Tools(t)
+	srv := startServer(t)
+	ctx := context.Background()
+	client, err := newAdminClient(config.Config{Listen: srv.addr, DataDir: srv.data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(t.TempDir(), "films")
+	film := filepath.Join(root, "Invented Film (2001)", "Invented Film (2001).mkv")
+	os.MkdirAll(filepath.Dir(film), 0o755)
+	// A file far larger than what the sockets between the two hold, so that
+	// the server is still writing when the client stops reading.
+	tm.Make(t, film, "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=12", "-c:v", "mjpeg", "-q:v", "1")
+	if st, err := os.Stat(film); err != nil || st.Size() < 24<<20 {
+		t.Fatalf("the film is too small to fill the sockets: %v", err)
+	}
+	tm.Settle(t, root)
+	if err := userAdd(ctx, client, "ada", "correct horse", false, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	if err := libraryAdd(ctx, client, "Films", "movies", "", []string{root}, io.Discard); err != nil {
+		t.Fatal(err)
+	}
+	srv.waitFor(t, `msg="probing done" probed=1 unreadable=0`)
+
+	base := "http://" + srv.addr + "/api/v1"
+	resp, err := http.Post(base+"/auth/login", "application/json",
+		strings.NewReader(`{"name":"ada","password":"correct horse","device":{"id":"test"}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var login struct{ Token string }
+	json.NewDecoder(resp.Body).Decode(&login)
+	resp.Body.Close()
+	get := func(path string, out any) {
+		req, _ := http.NewRequest("GET", base+path, nil)
+		req.Header.Set("Authorization", "Bearer "+login.Token)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		json.NewDecoder(resp.Body).Decode(out)
+	}
+	var page struct{ Items []struct{ ID int64 } }
+	get("/items?library=1", &page)
+	var d struct{ Files []struct{ ID int64 } }
+	get("/items/"+strconv.FormatInt(page.Items[0].ID, 10), &d)
+	if len(d.Files) != 1 {
+		t.Fatalf("%d files", len(d.Files))
+	}
+
+	conn, err := net.Dial("tcp", srv.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	fmt.Fprintf(conn, "GET /api/v1/files/%d/raw HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\n\r\n", d.Files[0].ID, srv.addr, login.Token)
+	line, err := bufio.NewReader(conn).ReadString('\n')
+	if err != nil || !strings.HasPrefix(line, "HTTP/1.1 200") {
+		t.Fatalf("the status line of /raw: %q %v", line, err)
+	}
+	// The client stops reading with the film not yet sent.
+	time.Sleep(500 * time.Millisecond)
+	start := time.Now()
+	if err := srv.stop(); err != nil {
+		t.Fatalf("stop: %v", err)
+	}
+	t.Logf("stopped in %v with a stalled download", time.Since(start).Round(10*time.Millisecond))
 }
