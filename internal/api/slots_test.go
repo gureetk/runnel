@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -313,7 +314,7 @@ func TestASlotIsTakenOverOnce(t *testing.T) {
 
 	for range 3 {
 		token := paused().tokenID
-		if n := together(func() bool { return b.stopStreamsOf(token) }); n != 1 {
+		if n := together(func() bool { return b.stopStreamsOf(token, math.MaxInt64) }); n != 1 {
 			t.Errorf("the device's own stream was given to %d requests", n)
 		}
 		waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })

@@ -158,7 +158,7 @@ func TestSaveProgress(t *testing.T) {
 	}
 
 	// The 1080p version of film 60 runs 95 minutes: 87% of it is not played.
-	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: 5_000_000, Stopped: true, At: 20}); err != nil || saved != (Saved{Changed: true}) {
+	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: 5_000_000, Stopped: true, At: 20}); err != nil || saved != (Saved{Changed: true, Seq: seqNow(t, d)}) {
 		t.Fatalf("a stop: %+v %v", saved, err)
 	}
 	if s := stateOf(t, d, 1, 60); s != (State{ItemID: 60, PositionMS: 5_000_000, LastPlayedAt: 20, FileID: 603}) {
@@ -175,7 +175,7 @@ func TestSaveProgress(t *testing.T) {
 	// The main version is in two parts of 50 minutes: 91 minutes in is the
 	// second part, past 90% of the whole.
 	if saved, err := d.SaveProgress(ctx, 2, Progress{ItemID: 60, FileID: 602, PositionMS: 5_460_000, Stopped: true, At: 30}); err != nil ||
-		saved != (Saved{Changed: true, Counted: true}) {
+		saved != (Saved{Changed: true, Counted: true, Seq: seqNow(t, d)}) {
 		t.Fatalf("a stop past 90%%: %+v %v", saved, err)
 	}
 	if s := stateOf(t, d, 2, 60); s != (State{ItemID: 60, Played: true, PlayCount: 1, LastPlayedAt: 30, FileID: 602}) {
@@ -191,6 +191,38 @@ func TestSaveProgress(t *testing.T) {
 	}
 	if s := stateOf(t, d, 1, 103); s.Played || s.PositionMS != 1_400_000 {
 		t.Fatalf("an unknown runtime: %+v", s)
+	}
+}
+
+// A report with IfSeq writes only while the item's state has that change
+// sequence value, 0 for an item with no state.
+func TestSaveProgressIfSeq(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	save := func(position, ifSeq, at int64) Saved {
+		t.Helper()
+		saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: position, IfSeq: &ifSeq, At: at})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return saved
+	}
+	first := save(600_000, 0, 1) // no state yet
+	if !first.Changed || first.Seq != seqNow(t, d) {
+		t.Fatalf("the first: %+v", first)
+	}
+	second := save(700_000, first.Seq, 2)
+	if !second.Changed || second.Seq <= first.Seq {
+		t.Fatalf("the second: %+v", second)
+	}
+	before := seqNow(t, d)
+	for _, stale := range []int64{0, first.Seq} {
+		if got := save(800_000, stale, 3); got != (Saved{Seq: second.Seq}) {
+			t.Errorf("with the old value %d: %+v", stale, got)
+		}
+	}
+	if s := stateOf(t, d, 1, 60); s.PositionMS != 700_000 || seqNow(t, d) != before {
+		t.Errorf("after stale reports: %+v", s)
 	}
 }
 

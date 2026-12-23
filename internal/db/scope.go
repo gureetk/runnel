@@ -5,12 +5,14 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"unicode/utf8"
 )
 
 // Scope is the part of a library that a build reads
@@ -57,30 +59,48 @@ func (s Scope) Has(root int64, top string) bool {
 	return ok && (tops == nil || slices.Contains(tops, top))
 }
 
-// topOf is the SQL for the top name of a path column.
+// topOf is the SQL for the top name of a path column. It counts bytes, as
+// Top does: a name need not be UTF-8, and SQLite's own characters of one
+// that is not are not Go's.
 func topOf(col string) string {
-	return "CASE WHEN instr(" + col + ", '/') > 0 THEN substr(" + col + ", 1, instr(" + col + ", '/') - 1) ELSE " + col + " END"
+	b := "CAST(" + col + " AS BLOB)"
+	return "CASE WHEN instr(" + b + ", x'2f') > 0 THEN CAST(substr(" + b + ", 1, instr(" + b + ", x'2f') - 1) AS TEXT) ELSE " + col + " END"
 }
 
 // where is the SQL condition that a row with the given root and path
-// columns is in the scope, and its two arguments: the roots read whole,
-// and the root and top pairs.
+// columns is in the scope, and its arguments: the roots read whole, and
+// the root and top pairs. A top name that is not UTF-8 is compared by its
+// bytes, in hexadecimal: JSON, which carries the pairs, would put U+FFFD
+// for every byte that is not, and name another folder.
 func (s Scope) where(root, path string) (string, []any) {
 	whole := []int64{}
 	pairs := [][2]any{}
+	bytes := [][2]any{}
 	for _, r := range slices.Sorted(maps.Keys(s)) {
 		if s[r] == nil {
 			whole = append(whole, r)
 			continue
 		}
 		for _, t := range s[r] {
-			pairs = append(pairs, [2]any{r, t})
+			if utf8.ValidString(t) {
+				pairs = append(pairs, [2]any{r, t})
+			} else {
+				bytes = append(bytes, [2]any{r, strings.ToUpper(hex.EncodeToString([]byte(t)))})
+			}
 		}
 	}
 	w, _ := json.Marshal(whole)
 	p, _ := json.Marshal(pairs)
-	return "(" + root + " IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM json_each(?) p WHERE json_extract(p.value, '$[0]') = " +
-		root + " AND json_extract(p.value, '$[1]') = " + topOf(path) + "))", []any{string(w), string(p)}
+	cond := "(" + root + " IN (SELECT value FROM json_each(?)) OR EXISTS (SELECT 1 FROM json_each(?) p WHERE json_extract(p.value, '$[0]') = " +
+		root + " AND json_extract(p.value, '$[1]') = " + topOf(path) + ")"
+	args := []any{string(w), string(p)}
+	if len(bytes) > 0 {
+		x, _ := json.Marshal(bytes)
+		cond += " OR EXISTS (SELECT 1 FROM json_each(?) p WHERE json_extract(p.value, '$[0]') = " +
+			root + " AND json_extract(p.value, '$[1]') = hex(" + topOf(path) + "))"
+		args = append(args, string(x))
+	}
+	return cond + ")", args
 }
 
 // LibraryFilesIn lists the video files of a library that a scope holds,

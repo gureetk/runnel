@@ -27,6 +27,7 @@ type Scans interface {
 	// without being held, what an admin read on its held build: below
 	// each folder of allow, as many items as it says (D59). It does not
 	// wait.
+	RequestByAdmin(libraryID int64)
 	RequestApply(libraryID int64, allow db.Allowed)
 	// Walking reports whether a scan is going through a library's
 	// folders now, or building its items from them.
@@ -169,7 +170,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		s.log.Info("an admin lets a held build through", "library", id, "allow_removes", *req.AllowRemoves)
 		s.scans.RequestApply(id, allow)
 	default:
-		s.scans.Request(id)
+		s.scans.RequestByAdmin(id)
 	}
 	writeJSON(w, http.StatusAccepted, struct{}{})
 }

@@ -43,6 +43,8 @@ func (s *scansAsked) Request(id int64) {
 	s.mu.Unlock()
 }
 
+func (s *scansAsked) RequestByAdmin(id int64) { s.Request(id) }
+
 // letThrough is a scan asked for with what an admin lets its build do.
 type letThrough struct {
 	library int64

@@ -458,6 +458,10 @@ type audioBody struct {
 	Original   bool    `json:"original"`
 	Dub        bool    `json:"dub"`
 	ExternalID *int64  `json:"external_id"`
+	// InTranscode is whether a transcode's stream carries the track: not a
+	// file beside the video, nor one whose codec cannot be written to it
+	// (docs/04-api.md, section 2.2).
+	InTranscode bool `json:"in_transcode"`
 }
 
 type subtitleBody struct {
@@ -541,7 +545,7 @@ func fileJSON(f db.FileDetail) fileBody {
 		case "audio":
 			b.Audio = append(b.Audio, audioBody{Idx: &s.Index, Codec: &s.Codec, Channels: &s.Channels, Layout: strOrNil(s.ChannelLayout),
 				Lang: strOrNil(s.Lang), Title: strOrNil(s.Title), Default: s.Default, Forced: s.Forced,
-				Comment: s.Comment, Original: s.Original, Dub: s.Dub})
+				Comment: s.Comment, Original: s.Original, Dub: s.Dub, InTranscode: play.AudioInTranscode(s.Codec, f.Container)})
 		case "subtitle":
 			b.Subtitles = append(b.Subtitles, subtitleBody{Idx: &s.Index, Codec: &s.Codec, Lang: strOrNil(s.Lang), Title: strOrNil(s.Title),
 				Default: s.Default, Forced: s.Forced, HearingImpaired: s.HearingImpaired,

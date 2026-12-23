@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -134,8 +136,22 @@ func (p *Probes) run(ctx context.Context, t db.Task) error {
 	if err != nil || fi.Size() != target.Size || fi.ModTime().UnixNano() != target.MtimeNS {
 		return nil
 	}
+	// A file that the server cannot read now, as for want of a permission
+	// or on a share that dropped, says nothing about the file: the task
+	// fails, and the queue tries it again.
+	if err := readable(target.Path); err != nil {
+		return fmt.Errorf("probe %s: %w", target.Path, err)
+	}
 	res, err := p.prober.Probe(ctx, target.Path)
 	var u *probe.UnreadableError
+	if errors.As(err, &u) {
+		if rerr := readable(target.Path); rerr != nil {
+			return fmt.Errorf("probe %s: %w", target.Path, rerr)
+		}
+		if passing(u.Msg) {
+			return fmt.Errorf("probe %s: %s", target.Path, u.Msg)
+		}
+	}
 	switch {
 	case errors.Is(err, probe.ErrNoFFprobe):
 		if !p.noFFprobe.Swap(true) {
@@ -172,6 +188,34 @@ func (p *Probes) run(ctx context.Context, t db.Task) error {
 	p.logStart(ctx)
 	p.probed.Add(1)
 	return nil
+}
+
+// readable reports why the server cannot read a file now: it opens it and
+// reads its first byte.
+func readable(path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Read(make([]byte, 1)); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
+}
+
+// passing reports whether what ffprobe said is the system's reason and not
+// the file's, which the next try may not meet: the words the C library has
+// for a disk, a share or a permission that fails.
+func passing(msg string) bool {
+	for _, reason := range []string{"Permission denied", "Operation not permitted", "Input/output error", "Stale file handle",
+		"Transport endpoint is not connected", "Host is down", "Connection timed out", "No such device",
+		"Resource temporarily unavailable"} {
+		if strings.Contains(msg, reason) {
+			return true
+		}
+	}
+	return false
 }
 
 // claim marks a file as being probed, after any other run of its probe

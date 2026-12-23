@@ -64,6 +64,27 @@ func (d *DB) QueueProbes(ctx context.Context, rootID int64, version int, now int
 	return int(n), nil
 }
 
+// RetryUnreadable marks a library's files that ffprobe could not read, and
+// that are there to probe, as due again, and queues anew its probes that
+// failed: for a scan that an admin asked for, who may have put right what
+// kept them from being read. The next QueueProbes queues the files.
+func (d *DB) RetryUnreadable(ctx context.Context, libraryID int64) error {
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		if _, err := tx.tx.ExecContext(ctx, `UPDATE files SET probe_version = 0
+			WHERE probe_error IS NOT NULL AND missing_since IS NULL AND kind = 'video'
+			  AND root_id IN (SELECT id FROM roots WHERE library_id = ? AND available = 1)`, libraryID); err != nil {
+			return err
+		}
+		_, err := tx.tx.ExecContext(ctx, `UPDATE tasks SET state = 'queued', attempts = 0, run_after = 0, error = NULL
+			WHERE kind = 'probe' AND state = 'failed' AND library_id = ?`, libraryID)
+		return err
+	})
+	if err != nil {
+		return fmt.Errorf("db: retry unreadable files of library %d: %w", libraryID, err)
+	}
+	return nil
+}
+
 // ResetRunning queues again every task left running by a server that
 // stopped. That run is not counted as an attempt.
 func (d *DB) ResetRunning(ctx context.Context) error {

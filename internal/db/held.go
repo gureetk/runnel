@@ -12,6 +12,7 @@ import (
 	"path"
 	"slices"
 	"time"
+	"unicode/utf8"
 )
 
 // KeptFor is how long what is no longer there is kept before it is
@@ -87,6 +88,81 @@ type HeldFolder struct {
 	Root    int64  `json:"root"`
 	Top     string `json:"top"`
 	Removes int    `json:"removes"`
+}
+
+// The names of a record are written as diskName writes them.
+type (
+	heldFolderRow  HeldFolder
+	heldExampleRow HeldExample
+)
+
+func (f HeldFolder) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		heldFolderRow
+		Top diskName `json:"top"`
+	}{heldFolderRow(f), diskName(f.Top)})
+}
+
+func (f *HeldFolder) UnmarshalJSON(b []byte) error {
+	var x struct {
+		heldFolderRow
+		Top diskName `json:"top"`
+	}
+	err := json.Unmarshal(b, &x)
+	*f = HeldFolder(x.heldFolderRow)
+	f.Top = string(x.Top)
+	return err
+}
+
+func (e HeldExample) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		heldExampleRow
+		Key  diskName `json:"key"`
+		Into diskName `json:"into"`
+	}{heldExampleRow(e), diskName(e.Key), diskName(e.Into)})
+}
+
+func (e *HeldExample) UnmarshalJSON(b []byte) error {
+	var x struct {
+		heldExampleRow
+		Key  diskName `json:"key"`
+		Into diskName `json:"into"`
+	}
+	err := json.Unmarshal(b, &x)
+	*e = HeldExample(x.heldExampleRow)
+	e.Key, e.Into = string(x.Key), string(x.Into)
+	return err
+}
+
+// diskName is a name on disk, or a path below a root, as a library's row
+// keeps it in JSON. A name that is UTF-8 is a JSON string. One that is not
+// is kept as its bytes, which a string cannot hold: read back with U+FFFD
+// in it, it would name no folder, and what is held there could not be let
+// through.
+type diskName string
+
+func (n diskName) MarshalJSON() ([]byte, error) {
+	if utf8.ValidString(string(n)) {
+		return json.Marshal(string(n))
+	}
+	return json.Marshal(struct {
+		Bytes []byte `json:"bytes"`
+	}{[]byte(n)})
+}
+
+func (n *diskName) UnmarshalJSON(b []byte) error {
+	if len(b) > 0 && b[0] == '{' {
+		var x struct {
+			Bytes []byte `json:"bytes"`
+		}
+		err := json.Unmarshal(b, &x)
+		*n = diskName(x.Bytes)
+		return err
+	}
+	var s string
+	err := json.Unmarshal(b, &s)
+	*n = diskName(s)
+	return err
 }
 
 // HeldExample is a film, a home video or a series that a held build
@@ -173,6 +249,21 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, filmItems []*ex
 		k := topFolder{t.rootID, Top(t.key)}
 		going[k] = append(going[k], e)
 	}
+	taken, err := b.taken(films, series)
+	if err != nil {
+		return nil, err
+	}
+	for k, list := range taken {
+		going[k] = append(going[k], list...)
+	}
+	// where is the root and the folder an item is counted under: its own,
+	// or for one of another library, where its files lie now.
+	where := func(e *existing) (int64, string) {
+		if at, ok := b.takenAt[e.id]; ok {
+			return at.root, at.name
+		}
+		return e.rootID, e.key
+	}
 	total := 0
 	for k, list := range going {
 		if n := b.allow[k]; n > 0 && len(list) <= n {
@@ -217,7 +308,8 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, filmItems []*ex
 		}
 		for _, list := range going {
 			for _, e := range list {
-				if g, ok := in(e.typ, e.rootID, e.key); ok {
+				root, key := where(e)
+				if g, ok := in(e.typ, root, key); ok {
 					leave[g]++
 				}
 			}
@@ -270,7 +362,8 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, filmItems []*ex
 			}
 			x := examples[t.id]
 			if x == nil {
-				x = &HeldExample{Type: t.typ, Title: t.title, Root: t.rootID, Key: t.key, Into: into[e.lowest]}
+				root, key := where(t)
+				x = &HeldExample{Type: t.typ, Title: t.title, Root: root, Key: key, Into: into[e.lowest]}
 				examples[t.id] = x
 				order = append(order, t.id)
 			}
@@ -309,6 +402,86 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, filmItems []*ex
 	sortHeld(&held)
 	held.Examples = someOf(held.Folders, named)
 	return scope, b.writeHeld(old, &held)
+}
+
+// taken are the titles of other libraries that this build would take
+// every file of without taking them: films read as part of another title
+// here, as when their folders are moved into one of this library that
+// reads as one. They count, and hold the folder their files are in now, as
+// this library's own would (D59). Where each lies is kept in takenAt.
+func (b *builder) taken(films []DesiredFilm, series []DesiredSeries) (map[topFolder][]*existing, error) {
+	b.takenAt = map[int64]topFolder{}
+	wanted := map[int64]topFolder{} // file id -> the folder of the title that would play it
+	for _, f := range films {
+		for _, df := range f.Files {
+			wanted[df.ID] = topFolder{f.RootID, f.Key}
+		}
+	}
+	for _, s := range series {
+		for _, ep := range s.Episodes {
+			for _, df := range ep.Files {
+				wanted[df.ID] = topFolder{s.RootID, s.Key}
+			}
+		}
+	}
+	out := map[topFolder][]*existing{}
+	episodes := map[int64]struct{ all, taken int }{} // foreign series id -> its episodes
+	seriesAt := map[int64]topFolder{}
+	for _, id := range slices.Sorted(maps.Keys(b.items)) {
+		e := b.items[id]
+		if !e.foreign || e.gone || e.typ == "series" || e.typ == "season" {
+			continue
+		}
+		var to topFolder
+		var lowest int64
+		every := len(e.links) > 0 && !e.outside && !e.matched
+		for f := range e.links {
+			t, ok := wanted[f]
+			every = every && ok
+			if ok && (lowest == 0 || f < lowest) {
+				lowest, to = f, t
+			}
+		}
+		if e.typ == "episode" {
+			n := episodes[e.seriesID]
+			n.all++
+			if every {
+				n.taken++
+			}
+			episodes[e.seriesID] = n
+		}
+		if !every {
+			continue
+		}
+		var root int64
+		var rel string
+		if err := b.tx.tx.QueryRowContext(b.ctx, `SELECT root_id, rel_path FROM files WHERE id = ?`, lowest).Scan(&root, &rel); err != nil {
+			return nil, err
+		}
+		// Where the title would be as a folder of its own: the folder
+		// the file is in, when that lies in another, else the file.
+		at := rel
+		if dir := path.Dir(rel); dir != "." && path.Dir(dir) != "." {
+			at = dir
+		}
+		k := topFolder{to.root, Top(to.name)}
+		b.takenAt[id] = topFolder{root, at}
+		out[k] = append(out[k], e)
+		if e.typ == "episode" {
+			if _, ok := seriesAt[e.seriesID]; !ok {
+				seriesAt[e.seriesID] = k
+			}
+		}
+	}
+	// A series all of whose episodes are taken goes with them.
+	for id, k := range seriesAt {
+		s := b.items[id]
+		if n := episodes[id]; s != nil && !s.gone && !s.matched && n.taken == n.all {
+			b.takenAt[id] = topFolder{k.root, k.name}
+			out[k] = append(out[k], s)
+		}
+	}
+	return out, nil
 }
 
 // someOf picks the titles a held build names, heldExamples at most: one

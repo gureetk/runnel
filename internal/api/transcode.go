@@ -10,8 +10,10 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -104,21 +106,84 @@ type transcodeStream struct {
 	// taken is set by the request that ends this stream to have its slot.
 	// A slot is taken over once. transcodeStreams.mu guards it.
 	taken bool
+	// order is its request's (startingStream).
+	order int64
+}
+
+// startingStream is a transcode request whose stream is not listed yet:
+// it is waiting for ffmpeg's first output, or about to ask for it. It is
+// kept from the request's arrival, so that the same device's next request
+// finds it, ends it and takes its slot, as it does a stream that runs
+// (D63).
+type startingStream struct {
+	tokenID int64
+	// order counts the requests as they arrive: a request ends only those
+	// that came before it.
+	order int64
+	// cancel ends the context the start runs under.
+	cancel context.CancelFunc
+	// done is closed once the request has given up its start, and its slot.
+	done chan struct{}
+	once sync.Once
+	// taken is set by the request that ends this one, and held by its own
+	// handler, before done is closed: whether it held a slot.
+	// transcodeStreams.mu guards taken.
+	taken bool
+	held  bool
 }
 
 // transcodeStreams are the transcodes that run, and the last one of each
 // session, kept while its session is (sessionIdle), so that the session's
 // first timed report can log the server's side of its start.
 type transcodeStreams struct {
-	mu      sync.Mutex
-	running map[*transcodeStream]bool
-	last    map[sessionKey]*transcodeStream
-	made    int64 // ids made for streams that have no session of their own
+	mu       sync.Mutex
+	running  map[*transcodeStream]bool
+	starting map[*startingStream]bool
+	order    int64 // of the last request
+	last     map[sessionKey]*transcodeStream
+	made     int64 // ids made for streams that have no session of their own
 }
 
-func (ss *transcodeStreams) add(st *transcodeStream, now int64) {
+// begin lists a token's request whose stream has yet to start, and gives
+// the context to start it under, which ends with parent or when a later
+// request of the token ends this one. The request calls end when it is
+// over, whatever became of it.
+func (ss *transcodeStreams) begin(parent context.Context, tokenID int64) (*startingStream, context.Context) {
+	ctx, cancel := context.WithCancel(parent)
+	p := &startingStream{tokenID: tokenID, cancel: cancel, done: make(chan struct{})}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
+	if ss.starting == nil {
+		ss.starting = map[*startingStream]bool{}
+	}
+	ss.order++
+	p.order = ss.order
+	ss.starting[p] = true
+	return p, ctx
+}
+
+// end takes a request off the list of those starting. Its slot, if it had
+// one, is free by now, or its stream is listed.
+func (ss *transcodeStreams) end(p *startingStream) {
+	p.once.Do(func() {
+		ss.mu.Lock()
+		delete(ss.starting, p)
+		ss.mu.Unlock()
+		p.cancel()
+		close(p.done)
+	})
+}
+
+// add lists the stream that p's start became, and reports whether it did:
+// it does not when a later request has ended p meanwhile.
+func (ss *transcodeStreams) add(st *transcodeStream, p *startingStream, now int64) bool {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	if p.taken {
+		return false
+	}
+	delete(ss.starting, p)
+	st.order = p.order
 	for k, v := range ss.last {
 		if e := v.ended.Load(); e != 0 && now-e > sessionIdle {
 			delete(ss.last, k)
@@ -132,6 +197,7 @@ func (ss *transcodeStreams) add(st *transcodeStream, now int64) {
 	} else {
 		ss.last[st.key] = st
 	}
+	return true
 }
 
 // list copies the transcodes that run. One that was stopped is left out,
@@ -148,20 +214,26 @@ func (ss *transcodeStreams) list() []*transcodeStream {
 	return out
 }
 
-// takeToken takes a token's transcodes that no request has taken yet,
-// those that are being stopped among them: one whose client has just closed
-// it holds its place until its ffmpeg has exited.
-func (ss *transcodeStreams) takeToken(tokenID int64) []*transcodeStream {
+// takeToken takes a token's transcodes that came before the request of
+// order, and that no request has taken yet: those that run, the ones being
+// stopped among them, since one whose client has just closed it holds its
+// place until its ffmpeg has exited, and those that are still starting.
+func (ss *transcodeStreams) takeToken(tokenID, order int64) (running []*transcodeStream, starting []*startingStream) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	var out []*transcodeStream
 	for st := range ss.running {
-		if st.tokenID == tokenID && !st.taken {
+		if st.tokenID == tokenID && st.order < order && !st.taken {
 			st.taken = true
-			out = append(out, st)
+			running = append(running, st)
 		}
 	}
-	return out
+	for p := range ss.starting {
+		if p.tokenID == tokenID && p.order < order && !p.taken {
+			p.taken = true
+			starting = append(starting, p)
+		}
+	}
+	return running, starting
 }
 
 // takeStalled takes the stream whose client has taken no byte for longest,
@@ -235,7 +307,7 @@ func (st *transcodeStream) endedFor() play.End {
 	return st.end
 }
 
-func (ss *transcodeStreams) end(st *transcodeStream, now int64) {
+func (ss *transcodeStreams) drop(st *transcodeStream, now int64) {
 	st.ended.Store(now)
 	ss.mu.Lock()
 	delete(ss.running, st)
@@ -299,8 +371,12 @@ func transcodeTarget(q url.Values, video play.Source, audio map[int]bool) (play.
 		t.Audio = play.NoAudio
 	default:
 		n, err := strconv.Atoi(v)
-		if err != nil || !audio[n] {
+		carried, there := audio[n]
+		if err != nil || !there {
 			return t, "audio is all, none, or the index of one of the file's audio streams"
+		}
+		if !carried {
+			return t, "a transcode cannot carry that audio track: its in_transcode is false"
 		}
 		t.Audio = n
 	}
@@ -376,12 +452,18 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c := callerOf(r.Context())
+	// Listed as starting from here, so that the device's next request finds
+	// this one before its stream does.
+	pending, ctx := s.streams.begin(r.Context(), c.tokenID)
+	defer s.streams.end(pending)
 	q := r.URL.Query()
 	src, t, ok := s.transcodeRequest(w, r, id, q)
 	if !ok {
 		s.handOver(c.tokenID, id)
 		return
 	}
+	// A later request of the device has ended this one while it started.
+	replaced := func() bool { return ctx.Err() != nil && r.Context().Err() == nil }
 
 	// The token's warm-up, when the ticket matches; otherwise one of the
 	// same file is of no more use.
@@ -394,39 +476,54 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	}
 	handed := s.handOver(c.tokenID, id)
 	if child == nil {
-		child, err = s.transcodes.Start(r.Context(), src, t)
+		child, err = s.transcodes.Start(ctx, src, t)
 		// A device's new request, a seek or a change of track, comes
 		// before its own stream, which it is leaving and which may not have
-		// noticed yet; a playback comes before a warm-up; and someone who
-		// waits comes before a stream whose client has taken nothing for a
-		// minute (D63). A stream that is being read is never ended for
-		// another's sake. What is ended, the request takes the place of,
-		// unjudged: it does what the one ended would have done. A warm-up
-		// or a stalled stream is ended only when it holds what was lacking,
-		// a place, memory or its share of the processors, and never for a
-		// stream that is behind or one that is starting (D76). The device's
-		// own warm-up of the file, put aside above, counts as its own
-		// stream: the request does what claiming it would have done.
-		if errors.Is(err, play.ErrNoSlot) {
-			if ended := s.stopStreamsOf(c.tokenID); ended || handed {
-				child, err = s.transcodes.StartInPlace(r.Context(), src, t)
+		// noticed yet, or may not have started yet; a playback comes before
+		// a warm-up; and someone who waits comes before a stream whose
+		// client has taken nothing for a minute (D63). A stream that is
+		// being read is never ended for another's sake. What is ended, the
+		// request takes the place of, unjudged: it does what the one ended
+		// would have done. A warm-up or a stalled stream is ended only when
+		// it holds what was lacking, a place, memory or its share of the
+		// processors, and never for a stream that is behind or one that is
+		// starting (D76). The device's own warm-up of the file, put aside
+		// above, counts as its own stream: the request does what claiming it
+		// would have done.
+		if errors.Is(err, play.ErrNoSlot) && !replaced() {
+			if ended := s.stopStreamsOf(c.tokenID, pending.order); ended || handed {
+				child, err = s.transcodes.StartInPlace(ctx, src, t)
 			}
 		}
-		if freedByEnding(err) && s.dropTranscodeWarmups() {
-			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
+		if freedByEnding(err) && !replaced() && s.dropTranscodeWarmups() {
+			child, err = s.transcodes.StartInPlace(ctx, src, t)
 		}
-		if freedByEnding(err) && s.evictStalled() {
-			child, err = s.transcodes.StartInPlace(r.Context(), src, t)
+		if freedByEnding(err) && !replaced() && s.evictStalled() {
+			child, err = s.transcodes.StartInPlace(ctx, src, t)
 		}
 	}
-	if s.startFailed(w, r, id, t, err) {
+	// What a request that ends this one is told: whether its slot is free
+	// because this one had it.
+	held := child != nil || !errors.Is(err, play.ErrNoSlot) && !errors.Is(err, play.ErrUnsupported)
+	// gaveUp frees the slot and lets go whoever ended this request.
+	gaveUp := func() {
+		if child != nil {
+			child.Stop()
+		}
+		pending.held = held
+		s.streams.end(pending)
+	}
+	if replaced() {
+		gaveUp()
+		s.busy(w, r, &play.BusyError{Reason: play.FullSlots})
 		return
 	}
-	defer child.Stop()
-	// The client's going ends the stream at once, wherever it is.
-	stopWhenGone := context.AfterFunc(r.Context(), func() { child.StopFor(play.EndClient) })
-	defer stopWhenGone()
-
+	if err != nil {
+		gaveUp()
+	}
+	if s.startFailed(w, r, id, t, src.Path, err) {
+		return
+	}
 	rc := http.NewResponseController(w)
 	conn := connOf(r)
 	reset := resetter(conn)
@@ -437,12 +534,22 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: q.Get("session")}, child: child, tokenID: c.tokenID, fileID: id,
 		target: t, encoder: child.Encoder, warmed: warmed, started: arrived, conn: conn, abort: abort}
 	st.firstByteMS.Store(-1)
-	s.streams.add(st, s.now().UnixMilli())
+	if !s.streams.add(st, pending, s.now().UnixMilli()) {
+		// Ended between its start and here.
+		gaveUp()
+		s.busy(w, r, &play.BusyError{Reason: play.FullSlots})
+		return
+	}
+	defer child.Stop()
+	// The client's going ends the stream at once, wherever it is.
+	stopWhenGone := context.AfterFunc(r.Context(), func() { child.StopFor(play.EndClient) })
+	defer stopWhenGone()
+
 	// Listed until its slot is free, so that the device's next request
 	// can always find what holds it.
 	defer func() {
 		child.Stop()
-		s.streams.end(st, s.now().UnixMilli())
+		s.streams.drop(st, s.now().UnixMilli())
 	}()
 
 	_ = rc.SetWriteDeadline(time.Time{})
@@ -586,16 +693,25 @@ func freedByEnding(err error) bool {
 	return false
 }
 
-// stopStreamsOf ends a token's transcodes, and reports whether there were
-// any. Their slots are free when it returns. One that is already being
-// stopped counts, and is waited for: a client that closes its stream and
-// asks again at once takes its place as one that asks first does. One that
-// another request of the token has taken does not count.
-func (s *Server) stopStreamsOf(tokenID int64) bool {
+// stopStreamsOf ends a token's transcodes that came before the request of
+// order, and reports whether there was one that held a slot. Their slots
+// are free when it returns. One that is already being stopped counts, and
+// is waited for: a client that closes its stream and asks again at once
+// takes its place as one that asks first does. One that another request of
+// the token has taken does not count.
+func (s *Server) stopStreamsOf(tokenID, order int64) bool {
+	running, starting := s.streams.takeToken(tokenID, order)
+	for _, p := range starting {
+		p.cancel()
+	}
 	stopped := false
-	for _, st := range s.streams.takeToken(tokenID) {
+	for _, st := range running {
 		st.stop(play.EndReplaced)
 		stopped = stopped || !st.child.Slotless()
+	}
+	for _, p := range starting {
+		<-p.done
+		stopped = stopped || p.held
 	}
 	return stopped
 }
@@ -671,6 +787,16 @@ func (s *Server) busy(w http.ResponseWriter, r *http.Request, why *play.BusyErro
 	}
 }
 
+// withoutPath is what ffmpeg said with the file's name in place of its
+// path: paths are for admins (docs/04-api.md, section 5), and whoever plays
+// reads this. The log keeps the whole.
+func withoutPath(message, path string) string {
+	if path == "" {
+		return message
+	}
+	return strings.ReplaceAll(message, path, filepath.Base(path))
+}
+
 // transcodeRequest finds a transcode's file and reads its parameters,
 // for GET /files/{id}/transcode.mkv and a transcode's prepare. It answers
 // the request itself, and returns false, when the transcode cannot be.
@@ -693,7 +819,7 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 		s.internal(w, r, err)
 		return play.Source{}, play.Target{}, false
 	}
-	src := play.Source{Path: f.Path, DurationMS: d.DurationMS, Fingerprint: d.Fingerprint}
+	src := play.Source{Path: f.Path, DurationMS: d.DurationMS, Fingerprint: d.Fingerprint, Container: d.Container}
 	audio := map[int]bool{}
 	hasVideo := false
 	for _, st := range d.Streams {
@@ -706,7 +832,8 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 			src.Video, src.Codec, src.Profile, src.Depth = st.Index, st.Codec, st.Profile, st.BitDepth
 			src.Width, src.Height, src.Rotation, src.Interlaced = st.Width, st.Height, st.Rotation, st.FieldOrder != ""
 		case st.Kind == "audio":
-			audio[st.Index] = true
+			audio[st.Index] = play.AudioInTranscode(st.Codec, d.Container)
+			src.Audio = append(src.Audio, play.Sound{Index: st.Index, Codec: st.Codec, Channels: st.Channels})
 		case st.Kind == "subtitle":
 			src.Subs = append(src.Subs, play.Sub{Index: st.Index, Codec: st.Codec})
 		}
@@ -735,7 +862,7 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 
 // startFailed answers a transcode, or a warm-up, that could not start, and
 // reports whether there was such an error.
-func (s *Server) startFailed(w http.ResponseWriter, r *http.Request, id int64, t play.Target, err error) bool {
+func (s *Server) startFailed(w http.ResponseWriter, r *http.Request, id int64, t play.Target, path string, err error) bool {
 	var failed *play.FailedError
 	var input *play.InputError
 	switch {
@@ -755,10 +882,10 @@ func (s *Server) startFailed(w http.ResponseWriter, r *http.Request, id int64, t
 		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file cannot be opened")
 	case errors.As(err, &input):
 		s.log.Warn("a transcode could not open its file", "file", id, "err", input.Message)
-		s.fail(w, r, http.StatusInternalServerError, "encode_failed", input.Message)
+		s.fail(w, r, http.StatusInternalServerError, "encode_failed", withoutPath(input.Message, path))
 	case errors.As(err, &failed):
 		s.log.Warn("a transcode could not start", "file", id, "v", t.V, "depth", t.Depth, "err", failed.Message)
-		s.fail(w, r, http.StatusInternalServerError, "encode_failed", failed.Message)
+		s.fail(w, r, http.StatusInternalServerError, "encode_failed", withoutPath(failed.Message, path))
 	case r.Context().Err() != nil:
 		// The client went before the first output.
 	default:

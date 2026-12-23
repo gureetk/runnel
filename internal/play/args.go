@@ -45,8 +45,13 @@ type Source struct {
 	// Interlaced is video whose field order the probe found. Every rung
 	// deinterlaces it.
 	Interlaced bool
-	// Subs are the file's subtitle streams, in the order of their indexes.
-	Subs []Sub
+	// Subs are the file's subtitle streams, and Audio its audio streams, in
+	// the order of their indexes.
+	Subs  []Sub
+	Audio []Sound
+	// Container is the file's, as the probe names it (probe.Container). It
+	// decides what a transcode can do with its sound.
+	Container string
 	// DurationMS is the file's length as probed, 0 when not known, and
 	// Fingerprint the scan's of its content, "" when it could not be read.
 	// The command depends on neither.
@@ -59,6 +64,61 @@ type Sub struct {
 	Index int
 	Codec string // as ffprobe names it
 }
+
+// Sound is an audio stream of a file.
+type Sound struct {
+	Index    int
+	Codec    string // as ffprobe names it, "" for one that it does not know
+	Channels int
+}
+
+// audioCodec is what a transcode does with an audio stream of a codec, as
+// ffprobe names it, in a file of a container: "copy" for one that Matroska
+// holds, the name of ffmpeg's encoder for one it encodes again, and "" for
+// one it leaves out (docs/05-playback.md, section 4.1). One track that
+// cannot be written stops the whole stream, so what is not listed here is
+// left out. ffmpeg 6.1.1 copied into a transcode's stream the codecs it
+// could make to try; the rest are those Matroska's muxer names.
+func audioCodec(codec, container string) string {
+	switch codec {
+	case "aac":
+		// A transport or program stream carries AAC without the description
+		// that Matroska's header needs, and it is not known when the header
+		// is written: ffmpeg stopped with "unable to determine samplerate",
+		// also with the filter that makes it. Encoded again, it starts.
+		if container == "mpegts" || container == "mpeg" {
+			return "aac"
+		}
+		return "copy"
+	case "aac_latm", "ac3", "eac3", "dts", "truehd", "mlp", "flac", "alac", "opus", "vorbis",
+		"mp1", "mp2", "mp3", "wavpack", "tta",
+		"pcm_s16le", "pcm_s24le", "pcm_s32le", "pcm_s64le", "pcm_f32le", "pcm_f64le", "pcm_u8",
+		"pcm_alaw", "pcm_mulaw", "pcm_s16be", "pcm_s24be", "pcm_s32be",
+		"adpcm_ms", "adpcm_ima_wav", "adpcm_swf", "adpcm_yamaha", "adpcm_g722", "adpcm_g726",
+		"g723_1", "gsm_ms", "amr_nb", "amr_wb", "speex",
+		"wmav1", "wmav2", "wmapro", "wmalossless", "wmavoice",
+		"ra_144", "ra_288", "cook", "atrac1", "atrac3", "sipr", "qdm2", "qdmc", "dfpwm":
+		return "copy"
+	case "gsm", "nellymoser", "mp4als", "atrac3p", "atrac9", "musepack7", "musepack8", "ape",
+		"shorten", "mace3", "mace6", "qcelp", "evrc", "s302m":
+		return "flac"
+	}
+	// The PCM and ADPCM that Matroska has no name for, as a Blu-ray's and a
+	// DVD's: as FLAC they lose nothing, or nothing more.
+	if strings.HasPrefix(codec, "pcm_") || strings.HasPrefix(codec, "adpcm_") {
+		return "flac"
+	}
+	return ""
+}
+
+// AudioInTranscode reports whether a transcode carries an audio stream of
+// this codec, as ffprobe names it, in a file of this container: copied or
+// encoded again. The others are left out (docs/04-api.md, section 2.2).
+func AudioInTranscode(codec, container string) bool { return audioCodec(codec, container) != "" }
+
+// aacPerChannel is the bit rate, per channel, of AAC that is encoded again:
+// a proposal.
+const aacPerChannel = 96_000
 
 // subtitleCodec is what a transcode does with a subtitle stream of a codec,
 // as ffprobe names it: "copy" for one that Matroska holds, "srt" for one it
@@ -283,19 +343,49 @@ func Args(src Source, t Target, hw Hardware, r Rung) []string {
 		a = append(a, "-display_rotation:"+v, "0")
 	}
 	a = append(a, "-i", src.Path, "-map", "0:"+v)
-	switch t.Audio {
-	case AllAudio:
-		// A file may have no audio: without the question mark ffmpeg
-		// stops at once.
+	// Sound one by one, by codec, as subtitles are: a track that Matroska
+	// cannot hold would stop the whole stream.
+	var convert []string
+	sounds := src.Audio
+	if t.Audio != AllAudio {
+		sounds = slices.DeleteFunc(slices.Clone(sounds), func(s Sound) bool { return s.Index != t.Audio })
+	}
+	switch {
+	case t.Audio == NoAudio:
+	case len(sounds) == 0 && t.Audio == AllAudio:
+		// A probe that found no sound leaves none to choose by. A file may
+		// have none: without the question mark ffmpeg stops at once.
 		a = append(a, "-map", "0:a?")
-	case NoAudio:
-	default:
+	case len(sounds) == 0:
 		a = append(a, "-map", "0:"+strconv.Itoa(t.Audio))
+	default:
+		n := 0
+		for _, s := range sounds {
+			c := audioCodec(s.Codec, src.Container)
+			if c == "" {
+				continue
+			}
+			m := "0:" + strconv.Itoa(s.Index)
+			if t.Audio == AllAudio {
+				// One that is gone from a file replaced since its probe
+				// does not fail the rest.
+				m += "?"
+			}
+			a = append(a, "-map", m)
+			switch c {
+			case "copy":
+			case "aac":
+				convert = append(convert, "-c:a:"+strconv.Itoa(n), c,
+					"-b:a:"+strconv.Itoa(n), strconv.Itoa(aacPerChannel*max(s.Channels, 1)))
+			default:
+				convert = append(convert, "-c:a:"+strconv.Itoa(n), c)
+			}
+			n++
+		}
 	}
 	// Subtitles one by one, by codec: one that Matroska cannot hold would
 	// stop the whole stream. The question mark keeps a stream that is gone
 	// from a file replaced since its probe from failing it.
-	var convert []string
 	if t.Subs {
 		n := 0
 		for _, s := range src.Subs {
@@ -364,6 +454,10 @@ func video(src Source, t Target, r Rung) []string {
 		f := filters(src, false)
 		if scale > 0 {
 			f = append(f, fmt.Sprintf("scale=-2:%d", scale))
+		} else if t.V != "vp9" && (src.Width|src.Height)&1 == 1 {
+			// x264 and SVT-AV1 need an even width and height: an odd row or
+			// column is cut off.
+			f = append(f, "crop=trunc(iw/2)*2:trunc(ih/2)*2")
 		}
 		if len(f) > 0 {
 			a = append(a, "-vf", strings.Join(f, ","))

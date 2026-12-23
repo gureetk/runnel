@@ -44,7 +44,7 @@ var features = []string{
 	"prepare_limit",   // a token starts one transcode warm-up every 3 s (429 too_many); only its own next prepare replaces it
 	"progress_seq",    // seq orders a session's progress reports; a stop's stats replace the start's in play_log (D64)
 	"extracts",        // GET /files/{id}/attachments/{idx} and /subs/{idx}.ass with files[].fingerprint; a warm-up never carries fonts
-	"in_transcode",    // files[].subtitles[].in_transcode; a transcode maps subtitles by codec, is upright and progressive, and counts from the file's start
+	"in_transcode",    // files[].subtitles[].in_transcode and files[].audio[].in_transcode; a transcode maps sound and subtitles by codec, is upright and progressive, and counts from the file's start
 	"epoch",           // the feed takes and returns an epoch, with the instance id, and carries a copy on over a clean restart; GET /server and the ETags carry it
 	"media_token",     // POST /auth/media-token; ?t= takes a media token and no device's token (D62)
 	"token_scope",     // a token is full or playback: scope in sign-ins, device lists and POST /auth/pair/approve, and 403 playback_only
