@@ -239,11 +239,26 @@ episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 - The Kite Festiva
 episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay - 05 END [1080p].mkv	anchored	Lantern Quay	2015	1	5	0
 episode	Lantern Quay (2015)/Season 02/[Grp] Lantern Quay S2 - 05 [1080p].mkv	anchored	Lantern Quay	2015	2	5	0
 episode	Lantern Quay (2015)/Season 02/[Grp] Lantern Quay 2nd Season - 05 [1080p].mkv	anchored	Lantern Quay	2015	2	5	0
+# A season written before the number, where no season folder says one.
+episode	Lantern Quay (2015)/[Grp] Lantern Quay - 01 [1080p].mkv	anchored	Lantern Quay	2015	1	1	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay S2 - 01 [1080p].mkv	anchored	Lantern Quay	2015	2	1	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay 2nd Season - 01 [1080p].mkv	anchored	Lantern Quay	2015	2	1	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay Season 3 - 04v2.mkv	anchored	Lantern Quay	2015	3	4	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay Second Season - 02.mkv	anchored	Lantern Quay	2015	2	2	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay Season 2 Episode 03.mkv	anchored	Lantern Quay	2015	2	3	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay (Season 2) - 06 [1080p].mkv	anchored	Lantern Quay	2015	2	6	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay S2 - 05-06.mkv	anchored	Lantern Quay	2015	2	5	6
+episode	Lantern Quay (2015)/[Grp] Toro Kashi S2 - 07.mkv	dash	Lantern Quay	2015	2	7	0
+episode	Lantern Quay (2015)/[Grp] Lantern Quay S2 - 08.5.mkv	unnumbered	Lantern Quay	2015	2	0	0
+episode	Lantern Quay (2015)/Season 01/[Grp] Lantern Quay S2 - 09.mkv	anchored	Lantern Quay	2015	1	9	0
 # Episodes without a number (D51): in a series' folder, a name with no number or only a decimal.
 episode	Quiet Station (2012)/Season 00/[Grp] Quiet Station S1 - S02.mkv	unnumbered	Quiet Station	2012	0	0	0
 episode	Copper Tower (2007)/Season 01/[Grp]Copper Tower_-_08.5_(1080p).mkv	unnumbered	Copper Tower	2007	1	0	0
 episode	Copper Tower (2007)/Copper Tower - Behind the Lighthouse.mkv	unnumbered	Copper Tower	2007	0	0	0
 episode	Copper Tower (2007)/Copper Tower - 08.5.mkv	unnumbered	Copper Tower	2007	1	0	0
+episode	Copper Tower (2007)/Season 01/Copper Tower - S01E08.5.mkv	unnumbered	Copper Tower	2007	1	0	0
+episode	Copper Tower (2007)/Season 01/Copper.Tower.S01E08.720p.mkv	explicit	Copper Tower	2007	1	8	0
+episode	Copper Tower (2007)/Season 01/Copper.Tower.S01E08.5.1.mkv	explicit	Copper Tower	2007	1	8	0
 episode	Lone File.mkv	none		0	-	-	-
 # Parts of a name that describe the file hold numbers that are not the
 # episode's: a video codec (H.264), a bit depth, the channels of an audio

@@ -97,7 +97,14 @@ var (
 	rangeNum   = regexp.MustCompile(`^[-~](\d{1,3})`)
 	rangeToken = regexp.MustCompile(`(?i)^ ?- ?S(\d{1,4})[ ._-]{0,3}E(\d{1,4})`)
 
-	seasonDir = regexp.MustCompile(`(?i)^season[ ._-]*(\d{1,4})$`)
+	// seasonBefore is a season and then the episode's number, as "S2 - 05",
+	// "Season 2 - 05", "2nd Season - 05" and "Second Season - 05" write
+	// them. seasonAside is a season in round brackets, which cleaned drops.
+	seasonBefore = regexp.MustCompile(`(?i)(?:^|[\s_.])(?:s(\d{1,2})|season[\s_.]+(\d{1,2})|(\d{1,2}(?:st|nd|rd|th)|second|third|fourth|fifth)[\s_.]+season)` +
+		`[\s_.]+(?:-[\s_.]+)?(?:(?:episode|ep|e)[\s_.]*)?(\d{1,4})(?:v\d+)?(?:$|[\s_~+&-]|\.\d{1,2}(?:$|[^\d])|\.[^\d])`)
+	seasonAside   = regexp.MustCompile(`(?i)\(season[\s_.]*(\d{1,2})\)`)
+	leadingDigits = regexp.MustCompile(`^\d+`)
+	seasonDir     = regexp.MustCompile(`(?i)^season[ ._-]*(\d{1,4})$`)
 	// A number after " - ": the dash between spaces or underscores. E and EP
 	// before the number are read as "episode".
 	afterDash = regexp.MustCompile(`(?i)(?:^|[\s_])-[\s_]+(?:ep?)?(\d{1,4})(?:v\d+)?(?:[\s_]|$)`)
@@ -601,20 +608,7 @@ func ParseEpisode(rel string) Episode {
 		}
 	}
 
-	// 2. An SxxEyy token, with the end of a range after it for a file that
-	// holds several episodes.
 	masked := technical(clean)
-	if m := token.FindStringSubmatchIndex(clean); m != nil {
-		s, _ := strconv.Atoi(clean[m[4]:m[5]])
-		e.Episode, _ = strconv.Atoi(clean[m[6]:m[7]])
-		e.EpisodeEnd = rangeEnd(masked[m[3]:], s, e.Episode)
-		if folderSeason >= 0 && folderSeason != s {
-			notes = append(notes, "the name says season "+clean[m[4]:m[5]]+", its folder season "+strconv.Itoa(folderSeason))
-		}
-		e.Season = s
-		return done(Explicit)
-	}
-
 	// The numbers below are read from the name without the parts that
 	// describe the file (technical). Its title is not: it keeps them.
 	f := readName(masked)
@@ -639,6 +633,25 @@ func ParseEpisode(rel string) Episode {
 		e.Note = strings.Join(append(slices.Clip(notes), note), "; ")
 		return e
 	}
+	// 2. An SxxEyy token, with the end of a range after it for a file that
+	// holds several episodes.
+	if m := token.FindStringSubmatchIndex(clean); m != nil {
+		s, _ := strconv.Atoi(clean[m[4]:m[5]])
+		// As in the steps for bare numbers (pick): "S01E05.5" is no
+		// episode 5.
+		if d, ok := dec[m[6]]; ok {
+			e.Season = s
+			return unnumbered(d, false, "a decimal episode number: an episode without a number, after episode "+strconv.Itoa(int(d)))
+		}
+		e.Episode, _ = strconv.Atoi(clean[m[6]:m[7]])
+		e.EpisodeEnd = rangeEnd(masked[m[3]:], s, e.Episode)
+		if folderSeason >= 0 && folderSeason != s {
+			notes = append(notes, "the name says season "+clean[m[4]:m[5]]+", its folder season "+strconv.Itoa(folderSeason))
+		}
+		e.Season = s
+		return done(Explicit)
+	}
+
 	// pick takes the number at word w, unless it is part of a decimal, which
 	// is not read: it would join the episode of its whole part.
 	pick := func(w word, n int, class string, note ...string) Episode {
@@ -692,6 +705,39 @@ func ParseEpisode(rel string) Episode {
 			return word{start: from + m[2], end: from + m[3]}, at, n, true
 		}
 		return word{}, -1, 0, false
+	}
+
+	// A season written before the number is the file's season where no
+	// season folder says one: "Title S2 - 05", "Title 2nd Season - 05",
+	// "Title Season 2 - 05". Read otherwise, a second season in the series
+	// folder itself would join the first's episodes as other versions of
+	// them.
+	if folderSeason < 0 {
+		if m := seasonAside.FindStringSubmatch(Base(rel)); m != nil {
+			e.Season = seasonNumber(m[1])
+		}
+		title := strings.Fields(normal(e.SeriesTitle))
+		at, class := 0, Dash
+		if len(title) > 0 && len(ws) > len(title) && sameWords(ws[:len(title)], title) {
+			at, class = ws[len(title)-1].end, Anchored
+		}
+		if m := seasonBefore.FindStringSubmatchIndex(masked[at:]); m != nil {
+			season := 0
+			for _, g := range []int{2, 4, 6} {
+				if m[g] >= 0 {
+					season = seasonNumber(masked[at+m[g] : at+m[g+1]])
+				}
+			}
+			number := word{start: at + m[8], end: at + m[9]}
+			n, _ := strconv.Atoi(masked[number.start:number.end])
+			e.Season = season
+			for _, w := range ws {
+				if w.start <= number.start && number.start < w.end && isYear(w) {
+					return unnumbered(0, false, "a year, not an episode number: an episode without a number, after the season's numbered ones")
+				}
+			}
+			return pick(number, n, class)
+		}
 	}
 
 	// 3. The name starts with the series' own title: the first number that
@@ -772,6 +818,15 @@ func ParseEpisode(rel string) Episode {
 		return unnumbered(0, false, "a date, not an episode number: an episode without a number, after the season's numbered ones")
 	}
 	return unnumbered(0, false, "no episode number in the name: an episode without a number, after the season's numbered ones")
+}
+
+// seasonNumber reads a season as seasonBefore takes it: a number, perhaps
+// with the letters of its place, or the word for it.
+func seasonNumber(s string) int {
+	if n, err := strconv.Atoi(leadingDigits.FindString(s)); err == nil {
+		return n
+	}
+	return 2 + slices.Index([]string{"second", "third", "fourth", "fifth"}, strings.ToLower(s))
 }
 
 // cleaned is a file's base name without its bracketed groups: [Group],

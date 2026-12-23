@@ -31,6 +31,8 @@ type env struct {
 	// allow lets the next scans' builds make these items go, as an admin
 	// would (letThrough).
 	allow db.Allowed
+	// now is the time the next scans' builds are given, 1 without one.
+	now int64
 }
 
 func newEnv(t *testing.T, kind string) *env { return newEnvRoots(t, kind, 1) }
@@ -64,13 +66,14 @@ func newEnvRoots(t *testing.T, kind string, folders int) *env {
 		if allow == nil {
 			allow = e.allow
 		}
-		res, err := BuildWith(ctx, d, id, db.BuildOptions{Scope: scope, Allow: allow}, 1)
+		now := max(e.now, 1)
+		res, err := BuildWith(ctx, d, id, db.BuildOptions{Scope: scope, Allow: allow}, now)
 		if err != nil {
 			return err
 		}
 		e.built = res
 		before := e.seq()
-		full, err := Build(ctx, d, id, 1)
+		full, err := Build(ctx, d, id, now)
 		if err != nil || full.Added+full.Changed+full.Removed != 0 || e.seq() != before || (res.Held > 0 && full.Held == 0) {
 			t.Errorf("a full build after the build of %v, which did %+v, did %+v (%v), from sequence %d to %d",
 				scope, res, full, err, before, e.seq())

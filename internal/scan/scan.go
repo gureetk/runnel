@@ -37,7 +37,7 @@ const nightlyAt = 4
 // files of its title from taking the places of theirs (reunite): a
 // folder that is being moved is not split while the last of it is on its
 // way. After that the file was deleted, and the rest go on without it.
-const settleFor = 10 * time.Minute
+const settleFor = db.SettleFor
 
 // Scanner is the one scanner of the server. It scans one root at a time,
 // writes what it found, and queues probes for the files that need one.

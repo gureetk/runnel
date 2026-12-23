@@ -23,6 +23,11 @@ import (
 // were deleted goes when their rows do, and is deleted 30 days after.
 const KeptFor = 30 * 24 * time.Hour
 
+// SettleFor is how long a file is missing before it is taken not to be on
+// its way somewhere: a move between two file systems is a copy and then a
+// delete (docs/06-library-and-metadata.md, sections 2.1 and 5).
+const SettleFor = 10 * time.Minute
+
 // A build that is held (D59; docs/06-library-and-metadata.md, section 5).
 
 // HoldAbove is how many items one build may make go while their files

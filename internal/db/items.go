@@ -61,6 +61,32 @@ func (d *DB) LibraryFiles(ctx context.Context, libraryID int64) ([]LibraryFile, 
 	return scanLibraryFiles(rows)
 }
 
+// FilmsPlaying is the films that play any of the files given, each with
+// every file it plays.
+func (d *DB) FilmsPlaying(ctx context.Context, files []int64) (map[int64][]int64, error) {
+	list, err := json.Marshal(files)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := d.r.QueryContext(ctx, `SELECT l.item_id, l.file_id FROM item_files l JOIN items i ON i.id = l.item_id
+		WHERE i.type = 'movie' AND i.gone_since IS NULL
+		AND l.item_id IN (SELECT item_id FROM item_files WHERE file_id IN (SELECT value FROM json_each(?)))
+		ORDER BY l.item_id, l.file_id`, string(list))
+	if err != nil {
+		return nil, fmt.Errorf("db: read the films that play files: %w", err)
+	}
+	defer rows.Close()
+	out := map[int64][]int64{}
+	for rows.Next() {
+		var item, file int64
+		if err := rows.Scan(&item, &file); err != nil {
+			return nil, fmt.Errorf("db: read the films that play files: %w", err)
+		}
+		out[item] = append(out[item], file)
+	}
+	return out, rows.Err()
+}
+
 // DesiredFile is a file of an item, and how it plays the item.
 type DesiredFile struct {
 	ID    int64
