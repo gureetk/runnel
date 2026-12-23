@@ -129,13 +129,19 @@ type ScanChanges struct {
 func (d *DB) ApplyScan(ctx context.Context, rootID int64, c ScanChanges, now, purgeBefore int64) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		ins, err := tx.tx.PrepareContext(ctx,
-			`INSERT INTO files (root_id, rel_path, kind, size, mtime_ns, first_seen_at) VALUES (?, ?, ?, ?, ?, ?)`)
+			`INSERT INTO files (id, root_id, rel_path, kind, size, mtime_ns, first_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			return err
 		}
 		defer ins.Close()
 		for _, f := range c.New {
-			if _, err := ins.ExecContext(ctx, rootID, f.RelPath, f.Kind, f.Size, f.MtimeNS, now); err != nil {
+			// Never a removed file's id: a card or a player's address
+			// may still hold it.
+			id, err := tx.newID(ctx, "last_file_id", "files")
+			if err != nil {
+				return err
+			}
+			if _, err := ins.ExecContext(ctx, id, rootID, f.RelPath, f.Kind, f.Size, f.MtimeNS, now); err != nil {
 				return fmt.Errorf("new file %q: %w", f.RelPath, err)
 			}
 		}

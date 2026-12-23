@@ -599,6 +599,12 @@ Migration `0015_awaits_build.sql`, for a change of match by hand (D86; `06-libra
 ALTER TABLE items ADD COLUMN awaits_build INTEGER;  -- 1 until a build has read the item after its match changed
 ```
 
+Migration `0016_file_ids.sql`: a file's id is no longer given again (section 4), so the counter of ids given starts at the highest id there is:
+
+```sql
+INSERT INTO meta (key, value) SELECT 'last_file_id', COALESCE(max(id), 0) FROM files;
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -641,7 +647,7 @@ ALTER TABLE items ADD COLUMN awaits_build INTEGER;  -- 1 until a build has read 
 - **A held build** (D59) is kept on its library as `libraries.held`, JSON: when it was first held, how many items would go below each top folder of the library's roots that it held, and up to 5 titles with where their files would go. A held build writes nothing else below those top folders, and writes this only when it differs, without a sequence value; what it read outside them it builds (`06-library-and-metadata.md`, section 5). A later build that reads a held top folder and holds it no more takes the folder out of the record, and the record is NULL when none is left. A record that cannot be read counts as none. `GET /admin/libraries` reads it (`04-api.md`, section 8.2).
 - `items.stray` is 1 on a film or a series whose folder, in a grouping folder, fits none of its rules (`06-library-and-metadata.md`, section 4.9). The build sets and clears it, without a sequence value: only the review list reads it.
 - Taking a folder out of a library, and removing a library, delete the items built from it, gone or not, as before: a tombstone for each item of a folder that was there, none for a library (section 5). A held build of a folder that is taken out goes with it.
-- An item's id is never given again once the item is gone, and neither is the id of a library, a library folder, a user, a token or a person. SQLite gives a new row the highest id plus one, so the id of a row that had the highest would come back. A client that missed the removal, work queued for the old row, or a call made from a page loaded before would take the new one for it. `meta.last_item_id`, `last_library_id`, `last_root_id`, `last_user_id`, `last_token_id` and `last_person_id` hold the highest ids given. They are rows of the database, so they go back with it when a copy is put back (section 7), or when a power cut takes its last transactions: an id given since is then given again, to another row. The change feed's epoch is what keeps a client from taking the one for the other (below).
+- An item's id is never given again once the item is gone, and neither is the id of a file, a library, a library folder, a user, a token or a person. SQLite gives a new row the highest id plus one, so the id of a row that had the highest would come back. A client that missed the removal, work queued for the old row, or a call made from a page loaded before would take the new one for it. `meta.last_item_id`, `last_file_id`, `last_library_id`, `last_root_id`, `last_user_id`, `last_token_id` and `last_person_id` hold the highest ids given. They are rows of the database, so they go back with it when a copy is put back (section 7), or when a power cut takes its last transactions: an id given since is then given again, to another row. The change feed's epoch is what keeps a client from taking the one for the other (below).
 - A collection is an item of type `collection`. It has a library and no folder: its `root_id` and `path_key` are NULL.
 
 **Metadata on items**
