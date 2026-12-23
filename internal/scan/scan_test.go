@@ -586,3 +586,31 @@ func TestWalkedFollowsAWalkOfEveryLibrary(t *testing.T) {
 		t.Errorf("at start: ran %q, want %q", order, want)
 	}
 }
+
+// A panic while one library is scanned or built is that library's failure:
+// the scanner goes on to the others.
+func TestAPanicInOneLibraryLeavesTheOthers(t *testing.T) {
+	e := newEnv(t, "movies")
+	ctx := context.Background()
+	other := t.TempDir()
+	second, err := e.db.CreateLibrary(ctx, "Other", "movies", "default", []string{other}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var built []int64
+	e.s.Built = func(_ context.Context, id int64, _ db.Scope, _ db.Allowed) error {
+		if id == e.lib.ID {
+			panic("a name nobody thought of")
+		}
+		built = append(built, id)
+		return nil
+	}
+	e.s.Request(0)
+	e.s.runAsked(ctx)
+	if !slices.Equal(built, []int64{second.ID}) {
+		t.Fatalf("built %v, want only %d", built, second.ID)
+	}
+	if e.s.Walking(e.lib.ID) {
+		t.Error("the library that panicked is still shown as being scanned")
+	}
+}
