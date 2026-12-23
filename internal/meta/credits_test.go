@@ -94,7 +94,7 @@ func TestFilmCredits(t *testing.T) {
 	}
 	e.drain()
 	list, _ := e.db.Credits(ctx, before.ID)
-	if len(list) != 1 || list[0].PhotoKey != providerKey("tmdb", "/person25-new.jpg") {
+	if len(list) != 1 || list[0].PhotoKey != keyOf(t, e.db, "tmdb:/person25-new.jpg") {
 		t.Errorf("after the change: %+v", list)
 	}
 	if after := e.item("movie", "Paper Comets"); after.Seq == before.Seq {

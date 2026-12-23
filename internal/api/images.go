@@ -43,8 +43,8 @@ func validKey(key string) bool {
 // handleImage is GET /img/{key}/{w} (docs/04-api.md, section 6): the
 // image at the width asked for, or the nearest stored one above it, or
 // the widest. It takes no token: what a key names is artwork. A key is
-// 128 bits of a hash of the provider's path or of the file's fingerprint,
-// so it cannot be made up, though one who knows the path can make it. A
+// 128 bits made with a secret of the server's (D83), so it cannot be made
+// up, and knowing a title's picture at the provider gives no way to it. A
 // changed image has a new key, so the answer can be cached forever.
 func (s *Server) handleImage(w http.ResponseWriter, r *http.Request) {
 	key := r.PathValue("key")

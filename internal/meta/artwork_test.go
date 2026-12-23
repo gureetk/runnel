@@ -28,6 +28,7 @@ type env struct {
 	art  *Artwork
 	s    *scan.Scanner
 	q    *tasks.Queue
+	path string // the database's file
 	root string
 	lib  model.Library
 }
@@ -36,7 +37,8 @@ func newEnv(t *testing.T, kind string) *env {
 	t.Helper()
 	ffmpeg, ffprobe := tm.Tools(t)
 	ctx := context.Background()
-	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "runnel.db"))
+	path := filepath.Join(t.TempDir(), "runnel.db")
+	d, err := db.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -48,7 +50,7 @@ func newEnv(t *testing.T, kind string) *env {
 		t.Fatal(err)
 	}
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	e := &env{t: t, db: d, root: root, lib: lib}
+	e := &env{t: t, db: d, path: path, root: root, lib: lib}
 	e.art = NewArtwork(d, t.TempDir(), ffmpeg, ffprobe, log)
 	e.q = tasks.New(d, tasks.NewGate(), log)
 	e.q.Register(e.art.Kind())
@@ -85,6 +87,16 @@ func (e *env) scan() {
 	if err := e.q.Drain(context.Background()); err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// keyOf is the key the server gives the image made from from.
+func keyOf(t *testing.T, d *db.DB, from string) string {
+	t.Helper()
+	key, err := d.ImageKey(context.Background(), from)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
 }
 
 // images lists the stored images by item title and kind.

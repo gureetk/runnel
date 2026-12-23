@@ -142,7 +142,7 @@ func TestProviderArtwork(t *testing.T) {
 			}
 		}
 	}
-	if got["poster"].Key != providerKey("tmdb", "/p.jpg") {
+	if got["poster"].Key != keyOf(t, e.db, "tmdb:/p.jpg") {
 		t.Errorf("the poster's key is %q, want the provider's path's", got["poster"].Key)
 	}
 	slices.Sort(imgs.asked)
@@ -165,19 +165,19 @@ func TestProviderArtwork(t *testing.T) {
 	tm.Make(t, posterFile, "-f", "lavfi", "-i", "testsrc2=size=600x900:rate=1", "-frames:v", "1")
 	tm.Settle(t, e.root)
 	e.scan()
-	if im := e.images(c.ID)["poster"]; im.Key == providerKey("tmdb", "/p.jpg") || im.Key == "" {
+	if im := e.images(c.ID)["poster"]; im.Key == keyOf(t, e.db, "tmdb:/p.jpg") || im.Key == "" {
 		t.Errorf("with a local poster the card shows %+v", im)
 	}
 	if err := e.f.Refresh(ctx, c.ID, e.lib.ID); err != nil {
 		t.Fatal(err)
 	}
 	e.drain()
-	if im := e.images(c.ID)["poster"]; im.Key == providerKey("tmdb", "/p.jpg") {
+	if im := e.images(c.ID)["poster"]; im.Key == keyOf(t, e.db, "tmdb:/p.jpg") {
 		t.Errorf("a refresh put the provider's poster over the local one")
 	}
 	os.Remove(posterFile)
 	e.scan()
-	if im := e.images(c.ID)["poster"]; im.Key != providerKey("tmdb", "/p.jpg") {
+	if im := e.images(c.ID)["poster"]; im.Key != keyOf(t, e.db, "tmdb:/p.jpg") {
 		t.Errorf("after the local poster went the card shows %+v, want the provider's", im)
 	}
 
@@ -333,14 +333,14 @@ func TestPhotoQueue(t *testing.T) {
 	for i := range photoQueue {
 		e.p.active[fmt.Sprint(i)] = &photoCall{done: make(chan struct{})}
 	}
-	if ok, wait := e.p.Photo(ctx, photoKey(1)); ok || wait != busyRetry {
+	if ok, wait := e.p.Photo(ctx, e.photoKey(1)); ok || wait != busyRetry {
 		t.Errorf("with the queue full: %v %v", ok, wait)
 	}
 	if got := e.downloads(); len(got) != 0 {
 		t.Errorf("downloads: %v", got)
 	}
 	clear(e.p.active)
-	if ok, _ := e.p.Photo(ctx, photoKey(1)); !ok {
+	if ok, _ := e.p.Photo(ctx, e.photoKey(1)); !ok {
 		t.Error("with room again: not fetched")
 	}
 }

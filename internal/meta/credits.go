@@ -151,7 +151,7 @@ func credit(p tmdb.Person, kind, role, dept string, episodes int) db.CreditIn {
 	c := db.CreditIn{ProviderID: strconv.Itoa(p.ID), Name: strings.TrimSpace(p.Name), KnownFor: p.KnownFor,
 		Kind: kind, Role: role, Department: dept, Episodes: episodes}
 	if p.ProfilePath != "" {
-		c.PhotoRef, c.PhotoKey = p.ProfilePath, providerKey("tmdb", p.ProfilePath)
+		c.PhotoRef = p.ProfilePath
 	}
 	return c
 }

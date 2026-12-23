@@ -585,6 +585,14 @@ ALTER TABLE users ADD COLUMN sub_title      TEXT;
 ALTER TABLE users ADD COLUMN sub_forced     INTEGER;
 ```
 
+Migration `0014_image_secret.sql`, for images' keys (D83; `06-library-and-metadata.md`, section 8): a key is made with a secret of the server's, which is kept in `meta` as `image_secret` and made when it is first needed. The keys made before it are made anew by the server as it next starts, since it has to rename their files too; the migration asks for that with `image_rekey` in `meta`, which goes in the transaction that changes the rows. A database that holds no image asks nothing. The schema does not change:
+
+```sql
+INSERT INTO meta (key, value)
+SELECT 'image_rekey', '1'
+ WHERE EXISTS (SELECT 1 FROM images) OR EXISTS (SELECT 1 FROM people WHERE image_key IS NOT NULL);
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -740,7 +748,7 @@ ALTER TABLE users ADD COLUMN sub_forced     INTEGER;
 **Settings and sign-in**
 
 - What the server needs in order to start is a flag or an environment variable, and is not in the database (D17).
-- `meta` holds, besides its counters and the change feed's `epoch`, `epoch_before` and `epoch_stopped` (above): `instance_id` (made at the first start), `setup_code` (only while no user exists), `server_name`, `tmdb_key`, `tmdb_key_ok` and `tmdb_key_checked_at` (D34, D35). `tmdb_key_ok` is `1` or `0`, from the last request made with the key, of the key in `meta` or of the environment's; it is written when it changes, and `tmdb_key_checked_at` with it, or at most every ten minutes otherwise. Removing the key deletes all three.
+- `meta` holds, besides its counters and the change feed's `epoch`, `epoch_before` and `epoch_stopped` (above): `instance_id` (made at the first start), `setup_code` (only while no user exists), `server_name`, `tmdb_key`, `tmdb_key_ok` and `tmdb_key_checked_at` (D34, D35), `image_secret` (the secret images' keys are made with, from when the first key is made) and `image_rekey` (only until the keys kept from before the secret are made anew; D83). `tmdb_key_ok` is `1` or `0`, from the last request made with the key, of the key in `meta` or of the environment's; it is written when it changes, and `tmdb_key_checked_at` with it, or at most every ten minutes otherwise. Removing the key deletes all three.
 - A value that the environment sets is used as it is and is never written to `meta`.
 - `tmdb_key` is stored in plain text. Whoever can read the database file can read it. The API never returns it.
 - `setup_code` is made at a start without users and kept by later ones, and is deleted in the transaction that makes the first user, whichever call makes them.

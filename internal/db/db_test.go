@@ -134,6 +134,7 @@ var frozen = map[string]string{
 	"0011_probe_facts.sql":   "14818bcaba1fe4c6aa5d266bdd60fb1c8fb57a0f6f4ca2e62fb3b86079192655",
 	"0012_token_scope.sql":   "365e0b6ee6a9c270ca409b93db0b08ea21b36a54e00fe8c5088ca7e776038aa8",
 	"0013_track_flags.sql":   "3f4412c389ba85aaf3c9561d747e1d472b19580dc7abb6448c586d9f70006f5f",
+	"0014_image_secret.sql":  "3d577d1a4e4f0863dd49d1e24dcf6c826c3e2ea7b86368d71e2e7543583f75f6",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {
@@ -160,7 +161,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 13 || SchemaVersion() != 13 {
+	if err != nil || v != 14 || SchemaVersion() != 14 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -180,7 +181,7 @@ func TestSchema(t *testing.T) {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "13", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "14", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)

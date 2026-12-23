@@ -250,7 +250,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if err := f.db.ApplyMetadata(ctx, id, filmMetadata(m), now); err != nil {
 			return err
 		}
-		if err := f.db.ApplyCredits(ctx, id, "tmdb", filmCredits(m.Credits)); err != nil {
+		if err := f.applyCredits(ctx, id, filmCredits(m.Credits)); err != nil {
 			return err
 		}
 		if err := f.wantAll(ctx, target.LibraryID, id, m.PosterPath, m.BackdropPath, m.Images.Logo()); err != nil {
@@ -292,7 +292,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			}
 		}
 	}
-	if err := f.db.ApplyCredits(ctx, id, "tmdb", seriesCredits(s, *credits)); err != nil {
+	if err := f.applyCredits(ctx, id, seriesCredits(s, *credits)); err != nil {
 		return err
 	}
 	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo()); err != nil {
@@ -390,6 +390,23 @@ func (f *Fetcher) Collections(ctx context.Context, libraryID int64, refs []strin
 		f.Queued()
 	}
 	return nil
+}
+
+// applyCredits keeps an item's credits, each photo with the key it is
+// served by.
+func (f *Fetcher) applyCredits(ctx context.Context, id int64, credits []db.CreditIn) error {
+	for i := range credits {
+		c := &credits[i]
+		if c.PhotoRef == "" {
+			continue
+		}
+		key, err := f.db.ImageKey(ctx, "tmdb:"+c.PhotoRef)
+		if err != nil {
+			return err
+		}
+		c.PhotoKey = key
+	}
+	return f.db.ApplyCredits(ctx, id, "tmdb", credits)
 }
 
 // fetchCollection reads a collection's details, its title, overview,

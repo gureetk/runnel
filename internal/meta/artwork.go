@@ -8,8 +8,6 @@ package meta
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -136,11 +134,10 @@ type task struct {
 	File   int64  `json:"file,omitempty"`   // a frame's file
 }
 
-// providerKey is a provider's image's key: 128 bits of the SHA-256 of the
-// provider and its path (section 8 there).
-func providerKey(source, ref string) string {
-	sum := sha256.Sum256([]byte(source + ":" + ref))
-	return hex.EncodeToString(sum[:16])
+// providerKey is the key of a provider's image, by the provider and its
+// path (section 8 there).
+func (a *Artwork) providerKey(ctx context.Context, source, ref string) (string, error) {
+	return a.db.ImageKey(ctx, source+":"+ref)
 }
 
 // Want queues the download of a provider's image of an item, unless the
@@ -151,7 +148,11 @@ func (a *Artwork) Want(ctx context.Context, libraryID, itemID int64, kind, ref s
 	if ref == "" {
 		return nil
 	}
-	wanted, set, err := a.db.ImageWanted(ctx, itemID, kind, providerKey("tmdb", ref))
+	image, err := a.providerKey(ctx, "tmdb", ref)
+	if err != nil {
+		return err
+	}
+	wanted, set, err := a.db.ImageWanted(ctx, itemID, kind, image)
 	if err != nil || !wanted && (set.Key == "" || a.filesThere(set, kind)) {
 		return err
 	}
@@ -266,7 +267,11 @@ func (a *Artwork) wantFrames(ctx context.Context, rootID, fileID int64, keep fun
 		if keep != nil && !keep(w) {
 			continue
 		}
-		if w.FrameKey == frameKey(w.Fingerprint) && a.filesThere(db.ImageSet{Key: w.FrameKey, Widths: w.FrameWidths}, "thumb") {
+		frame, err := a.frameKey(ctx, w.Fingerprint)
+		if err != nil {
+			return err
+		}
+		if w.FrameKey == frame && a.filesThere(db.ImageSet{Key: w.FrameKey, Widths: w.FrameWidths}, "thumb") {
 			continue
 		}
 		payload, _ := json.Marshal(task{Item: w.ItemID, Kind: "thumb", Source: "frame", File: w.FileID})
@@ -284,9 +289,8 @@ func (a *Artwork) wantFrames(ctx context.Context, rootID, fileID int64, keep fun
 }
 
 // frameKey is the key of a frame of a file with this fingerprint.
-func frameKey(fingerprint string) string {
-	sum := sha256.Sum256([]byte("frame:" + fingerprint))
-	return hex.EncodeToString(sum[:16])
+func (a *Artwork) frameKey(ctx context.Context, fingerprint string) (string, error) {
+	return a.db.ImageKey(ctx, "frame:"+fingerprint)
 }
 
 // FramePlace is how far into a video its frame is taken: a tenth of its
@@ -312,7 +316,10 @@ func (a *Artwork) runFrame(ctx context.Context, job task) error {
 	if w == nil {
 		return nil
 	}
-	key := frameKey(w.Fingerprint)
+	key, err := a.frameKey(ctx, w.Fingerprint)
+	if err != nil {
+		return err
+	}
 	if w.FrameKey == key && a.filesThere(db.ImageSet{Key: key, Widths: w.FrameWidths}, "thumb") {
 		return nil
 	}
@@ -549,8 +556,10 @@ func (a *Artwork) run(ctx context.Context, t db.Task) error {
 	if err != nil {
 		return nil
 	}
-	sum := sha256.Sum256([]byte("local:" + fp))
-	key := hex.EncodeToString(sum[:16])
+	key, err := a.db.ImageKey(ctx, "local:"+fp)
+	if err != nil {
+		return err
+	}
 	src := db.LocalSource{Root: job.Root, Path: job.Path, Size: fi.Size(), MtimeNS: fi.ModTime().UnixNano()}
 
 	set, ok, err := a.db.ImageOfItem(ctx, job.Item, job.Kind, key)
@@ -578,7 +587,10 @@ func (a *Artwork) run(ctx context.Context, t db.Task) error {
 // of that kind. One the provider does not have leaves nothing to do; one
 // the item no longer wants is not downloaded.
 func (a *Artwork) runProvider(ctx context.Context, job task) error {
-	key := providerKey(job.Source, job.Ref)
+	key, err := a.providerKey(ctx, job.Source, job.Ref)
+	if err != nil {
+		return err
+	}
 	// The path is added to the provider's address: one that is not a file's
 	// name below the size is not asked for.
 	if !ImagePath(job.Ref) {
