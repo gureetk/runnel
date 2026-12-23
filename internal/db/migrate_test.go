@@ -316,7 +316,7 @@ func TestBackupsKept(t *testing.T) {
 	for _, n := range names {
 		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600)
 	}
-	pruneBackups(dir)
+	pruneBackups(dir, "")
 	var left []string
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {
