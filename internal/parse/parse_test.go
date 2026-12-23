@@ -376,6 +376,21 @@ func TestPartsAreOfOneExtension(t *testing.T) {
 // Two files of one name in two folders are told apart by their folders. The
 // extension is added only where it tells one from the other: before, it was
 // added whatever the two files' extensions, and left in front of the folder.
+// A version's name has no half of a pair of brackets.
+func TestVersionNamesKeepTheirBrackets(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"01 [1080p]", "01 [1080p]"},
+		{"[1080p] - ", "1080p"},
+		{" (4K) HDR", "4K HDR"},
+		{"1080p] extended", "1080p extended"},
+		{"Cut (Director's) [x264", "Cut (Director's) [x264]"},
+	} {
+		if got := trimLabel(c.in); got != c.want {
+			t.Errorf("%q: %q, want %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestVersionsInFoldersAreLabelledByTheFolders(t *testing.T) {
 	for _, c := range []struct {
 		name string

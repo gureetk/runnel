@@ -97,14 +97,14 @@ func memAvailable() (int64, bool) {
 	return 0, false
 }
 
-// ticks are readings of a counter of clock ticks over time, oldest first,
-// kept for a window and one reading before it.
 // ticksPerSecond is the unit of the CPU times in /proc: USER_HZ, which is
 // 100 on the architectures the server is built for. It is not read at run
 // time. Admission compares figures in the same unit, so only what is logged
 // depends on it.
 const ticksPerSecond = 100
 
+// ticks are readings of a counter of clock ticks over time, oldest first,
+// kept for a window and one reading before it.
 type ticks struct {
 	mu   sync.Mutex
 	at   []time.Time
