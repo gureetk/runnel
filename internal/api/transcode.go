@@ -25,6 +25,10 @@ type Transcodes interface {
 	// Start takes a slot and starts ffmpeg on the first rung of the ladder
 	// that produces output (play.Transcoder).
 	Start(ctx context.Context, src play.Source, t play.Target) (*play.Child, error)
+	// TooLarge reports a target that is too large to be encoded in
+	// software within a child's memory limit (docs/05-playback.md,
+	// section 4.2).
+	TooLarge(src play.Source, t play.Target) bool
 	// Warm starts one as Start does, and holds up to limit bytes of its
 	// output for the request that claims it.
 	Warm(ctx context.Context, src play.Source, t play.Target, limit int) (*play.Warm, error)
@@ -249,17 +253,16 @@ func (ss *transcodeStreams) of(key sessionKey) *transcodeStream {
 // 7.3) and gives them their defaults. A message means a bad parameter.
 func transcodeTarget(q url.Values, video play.Source, audio map[int]bool) (play.Target, string) {
 	t := play.Target{Audio: play.AllAudio, Subs: true, Fonts: true}
-	switch t.V = q.Get("v"); t.V {
-	case "hevc", "h264":
-	case "":
-		return t, "v is needed: hevc or h264"
-	default:
-		return t, "v is hevc or h264"
+	switch t.V = q.Get("v"); {
+	case t.V == "":
+		return t, "v is needed: hevc, h264, vp9 or av1"
+	case !slices.Contains(play.Codecs, t.V):
+		return t, "v is hevc, h264, vp9 or av1"
 	}
 	switch q.Get("depth") {
 	case "":
 		t.Depth = 8
-		if t.V == "hevc" && video.Depth >= 10 {
+		if play.TenBit(t.V) && video.Depth >= 10 {
 			t.Depth = 10
 		}
 	case "8":
@@ -323,6 +326,12 @@ func transcodeTarget(q url.Values, video play.Source, audio map[int]bool) (play.
 // unsupported answers 409 for a target this server cannot encode, with
 // what it can (docs/04-api.md, section 7.3).
 func (s *Server) unsupported(w http.ResponseWriter, message string) {
+	s.unsupportedAbove(w, message, 0)
+}
+
+// unsupportedAbove is unsupported for a codec that the server encodes, and
+// not at this size: maxH, when not 0, is the max_h to ask with instead.
+func (s *Server) unsupportedAbove(w http.ResponseWriter, message string, maxH int) {
 	video, depth10 := s.lastEncoders().Video()
 	var b struct {
 		errorBody
@@ -330,9 +339,11 @@ func (s *Server) unsupported(w http.ResponseWriter, message string) {
 			Video   []string `json:"video"`
 			Depth10 []string `json:"depth10"`
 		} `json:"supported"`
+		MaxH int `json:"max_h,omitempty"`
 	}
 	b.Error.Code, b.Error.Message = "unsupported", message
 	b.Supported.Video, b.Supported.Depth10 = video, depth10
+	b.MaxH = maxH
 	writeJSON(w, http.StatusConflict, b)
 }
 
@@ -712,6 +723,8 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 		s.unsupported(w, "the file has no video to encode")
 	case s.transcodes == nil || !hw && !sw:
 		s.unsupported(w, "this server cannot encode "+t.V+" at "+strconv.Itoa(t.Depth)+" bits")
+	case !hw && s.transcodes.TooLarge(src, t):
+		s.unsupportedAbove(w, "this server encodes "+t.V+" in software up to 1080p only: ask for max_h=1080, or raise RUNNEL_FFMPEG_MAX_RSS_MB to 2048", 1080)
 	case !f.Available:
 		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file is missing or its disk is away")
 	default:

@@ -178,6 +178,12 @@ test('playback and about as an admin reads them', async () => {
   const hevc = { v: 'hevc' as const, depth: 10, how: 'hardware' as const, encoder: 'hevc_vaapi', works: true, error: null }
   assert.equal(s.target(hevc), 'HEVC, 10-bit')
   assert.equal(s.encoderHow(hevc), 'Hardware (VAAPI)')
+  // VP9 and AV1 have a row for each depth, so their depth is said; H.264 has one.
+  const h264 = { v: 'h264' as const, depth: 8, how: 'software' as const, encoder: 'libx264', works: true, error: null }
+  assert.equal(s.target(h264), 'H.264')
+  assert.equal(s.target({ ...hevc, v: 'vp9', encoder: 'libvpx-vp9' }), 'VP9, 10-bit')
+  assert.equal(s.target({ ...h264, v: 'av1', encoder: 'libsvtav1' }), 'AV1, 8-bit')
+  assert.deepEqual((['hevc', 'h264', 'vp9', 'av1'] as const).map(s.codecName), ['HEVC', 'H.264', 'VP9', 'AV1'])
   assert.equal(s.encoderHow({ ...hevc, how: 'software', encoder: 'libx265' }), 'Software')
   const l = s.limits({ slots: 1, slots_auto: false, warmups: 1, child_memory: 1_073_741_824 })
   assert.deepEqual(l.map((x) => x.value), ['1', '1', '1,024 MB'])
