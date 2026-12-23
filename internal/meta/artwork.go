@@ -8,8 +8,6 @@ package meta
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -46,6 +44,11 @@ var providerSize = map[string]string{"poster": "w500", "backdrop": "w1280", "log
 
 // maxImage is the most an image's download may be.
 const maxImage = 32 << 20
+
+// maxPixels is the most an image that is scaled may hold: more than a
+// camera's or a scanner's picture needs, and less than a small file can
+// be made to decode to.
+var maxPixels int64 = 100_000_000
 
 // kindsFor are the kinds of local image each type of item takes.
 var kindsFor = map[string][]string{
@@ -96,6 +99,15 @@ func extension(kind string) string {
 	return ".jpg"
 }
 
+// codecOf is the codec of the files kept for a kind of image, as ffprobe
+// names it.
+func codecOf(kind string) string {
+	if kind == "logo" {
+		return "png"
+	}
+	return "mjpeg"
+}
+
 // slot is an item's image of one kind.
 type slot struct {
 	item int64
@@ -122,11 +134,10 @@ type task struct {
 	File   int64  `json:"file,omitempty"`   // a frame's file
 }
 
-// providerKey is a provider's image's key: 128 bits of the SHA-256 of the
-// provider and its path (section 8 there).
-func providerKey(source, ref string) string {
-	sum := sha256.Sum256([]byte(source + ":" + ref))
-	return hex.EncodeToString(sum[:16])
+// providerKey is the key of a provider's image, by the provider and its
+// path (section 8 there).
+func (a *Artwork) providerKey(ctx context.Context, source, ref string) (string, error) {
+	return a.db.ImageKey(ctx, source+":"+ref)
 }
 
 // Want queues the download of a provider's image of an item, unless the
@@ -137,7 +148,11 @@ func (a *Artwork) Want(ctx context.Context, libraryID, itemID int64, kind, ref s
 	if ref == "" {
 		return nil
 	}
-	wanted, set, err := a.db.ImageWanted(ctx, itemID, kind, providerKey("tmdb", ref))
+	image, err := a.providerKey(ctx, "tmdb", ref)
+	if err != nil {
+		return err
+	}
+	wanted, set, err := a.db.ImageWanted(ctx, itemID, kind, image)
 	if err != nil || !wanted && (set.Key == "" || a.filesThere(set, kind)) {
 		return err
 	}
@@ -252,7 +267,11 @@ func (a *Artwork) wantFrames(ctx context.Context, rootID, fileID int64, keep fun
 		if keep != nil && !keep(w) {
 			continue
 		}
-		if w.FrameKey == frameKey(w.Fingerprint) && a.filesThere(db.ImageSet{Key: w.FrameKey, Widths: w.FrameWidths}, "thumb") {
+		frame, err := a.frameKey(ctx, w.Fingerprint)
+		if err != nil {
+			return err
+		}
+		if w.FrameKey == frame && a.filesThere(db.ImageSet{Key: w.FrameKey, Widths: w.FrameWidths}, "thumb") {
 			continue
 		}
 		payload, _ := json.Marshal(task{Item: w.ItemID, Kind: "thumb", Source: "frame", File: w.FileID})
@@ -270,9 +289,8 @@ func (a *Artwork) wantFrames(ctx context.Context, rootID, fileID int64, keep fun
 }
 
 // frameKey is the key of a frame of a file with this fingerprint.
-func frameKey(fingerprint string) string {
-	sum := sha256.Sum256([]byte("frame:" + fingerprint))
-	return hex.EncodeToString(sum[:16])
+func (a *Artwork) frameKey(ctx context.Context, fingerprint string) (string, error) {
+	return a.db.ImageKey(ctx, "frame:"+fingerprint)
 }
 
 // FramePlace is how far into a video its frame is taken: a tenth of its
@@ -298,7 +316,10 @@ func (a *Artwork) runFrame(ctx context.Context, job task) error {
 	if w == nil {
 		return nil
 	}
-	key := frameKey(w.Fingerprint)
+	key, err := a.frameKey(ctx, w.Fingerprint)
+	if err != nil {
+		return err
+	}
 	if w.FrameKey == key && a.filesThere(db.ImageSet{Key: key, Widths: w.FrameWidths}, "thumb") {
 		return nil
 	}
@@ -321,10 +342,19 @@ func (a *Artwork) runFrame(ctx context.Context, job task) error {
 	}
 	frame := filepath.Join(a.dir, key[:2], fmt.Sprintf("%s.frame%x.jpg", key, rand.Uint64()))
 	defer os.Remove(frame)
-	at := strconv.FormatFloat(float64(w.DurationMS/FramePlace)/1000, 'f', 3, 64)
 	// 0:V:0 is the first video stream that is not a cover picture.
-	if _, err := a.ffrun(ctx, a.ffmpeg, "-v", "error", "-nostdin", "-y", "-ss", at, "-i", file,
-		"-map", "0:V:0", "-frames:v", "1", "-q:v", "2", frame); err != nil {
+	take := func(from ...string) error {
+		args := append([]string{"-v", "error", "-nostdin", "-y"}, from...)
+		_, err := a.ffrun(ctx, a.ffmpeg, append(args, "-i", file, "-map", "0:V:0", "-frames:v", "1", "-q:v", "2", frame)...)
+		return err
+	}
+	err = take("-ss", strconv.FormatFloat(float64(w.DurationMS/FramePlace)/1000, 'f', 3, 64))
+	// A video of one frame, or of a few, may have none that far in: its
+	// first is taken.
+	if fi, serr := os.Stat(frame); serr != nil || fi.Size() == 0 {
+		err = take()
+	}
+	if err != nil {
 		return err
 	}
 	set, err := a.scale(ctx, frame, key, "thumb", true)
@@ -526,8 +556,10 @@ func (a *Artwork) run(ctx context.Context, t db.Task) error {
 	if err != nil {
 		return nil
 	}
-	sum := sha256.Sum256([]byte("local:" + fp))
-	key := hex.EncodeToString(sum[:16])
+	key, err := a.db.ImageKey(ctx, "local:"+fp)
+	if err != nil {
+		return err
+	}
 	src := db.LocalSource{Root: job.Root, Path: job.Path, Size: fi.Size(), MtimeNS: fi.ModTime().UnixNano()}
 
 	set, ok, err := a.db.ImageOfItem(ctx, job.Item, job.Kind, key)
@@ -555,7 +587,16 @@ func (a *Artwork) run(ctx context.Context, t db.Task) error {
 // of that kind. One the provider does not have leaves nothing to do; one
 // the item no longer wants is not downloaded.
 func (a *Artwork) runProvider(ctx context.Context, job task) error {
-	key := providerKey(job.Source, job.Ref)
+	key, err := a.providerKey(ctx, job.Source, job.Ref)
+	if err != nil {
+		return err
+	}
+	// The path is added to the provider's address: one that is not a file's
+	// name below the size is not asked for.
+	if !ImagePath(job.Ref) {
+		a.log.Warn("image: the provider's path is not one of an image", "item", job.Item, "kind", job.Kind)
+		return nil
+	}
 	wanted, set, err := a.db.ImageWanted(ctx, job.Item, job.Kind, key)
 	if err != nil {
 		return err
@@ -653,7 +694,7 @@ func (a *Artwork) filesThere(set db.ImageSet, kind string) bool {
 // already of a width and in the kind's format is kept as it is: a
 // provider's download, which needs no encoding again.
 func (a *Artwork) scale(ctx context.Context, file, key, kind string, asIs bool) (db.ImageSet, error) {
-	w, h, err := a.size(ctx, file)
+	w, h, codec, err := a.size(ctx, file)
 	if err != nil {
 		return db.ImageSet{}, err
 	}
@@ -674,7 +715,7 @@ func (a *Artwork) scale(ctx context.Context, file, key, kind string, asIs bool) 
 		tmp := fmt.Sprintf("%s.tmp%x%s", out, rand.Uint64(), extension(kind))
 		// A file already of that width and format is kept as it is, not
 		// encoded again.
-		if asIs && width == w && strings.EqualFold(path.Ext(file), extension(kind)) {
+		if asIs && width == w && codec == codecOf(kind) {
 			if err := copyFile(file, tmp); err != nil {
 				os.Remove(tmp)
 				return db.ImageSet{}, err
@@ -722,19 +763,32 @@ func copyFile(from, to string) error {
 	return out.Close()
 }
 
-// size reads an image's width and height with ffprobe.
-func (a *Artwork) size(ctx context.Context, file string) (int, int, error) {
-	out, err := a.ffrun(ctx, a.ffprobe, "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", file)
+// size is an image's width and height, and the codec that its content is,
+// whatever its name says. One of more than maxPixels is refused before
+// anything decodes it whole.
+func (a *Artwork) size(ctx context.Context, file string) (width, height int, codec string, err error) {
+	out, err := a.ffrun(ctx, a.ffprobe, "-v", "error", "-select_streams", "v:0",
+		"-show_entries", "stream=codec_name,width,height", "-of", "default=noprint_wrappers=1", file)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, "", err
 	}
-	w, h, ok := strings.Cut(strings.TrimSpace(string(out)), ",")
-	width, err1 := strconv.Atoi(w)
-	height, err2 := strconv.Atoi(strings.TrimSpace(h))
-	if !ok || err1 != nil || err2 != nil || width <= 0 || height <= 0 {
-		return 0, 0, fmt.Errorf("image %s: ffprobe read no size", file)
+	for _, line := range strings.Fields(string(out)) {
+		switch k, v, _ := strings.Cut(line, "="); k {
+		case "codec_name":
+			codec = v
+		case "width":
+			width, _ = strconv.Atoi(v)
+		case "height":
+			height, _ = strconv.Atoi(v)
+		}
 	}
-	return width, height, nil
+	if width <= 0 || height <= 0 {
+		return 0, 0, "", fmt.Errorf("image %s: ffprobe read no size", file)
+	}
+	if int64(width)*int64(height) > maxPixels {
+		return 0, 0, "", fmt.Errorf("image %s: %d by %d pixels is more than is scaled", file, width, height)
+	}
+	return width, height, codec, nil
 }
 
 // ffrun runs ffmpeg or ffprobe for at most a minute, and returns what it

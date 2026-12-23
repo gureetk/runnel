@@ -69,8 +69,7 @@ func (w *Warm) leaveWhenGone() {
 	select {
 	case <-w.claimed:
 	case <-w.c.exited:
-		w.c.slotless.Store(true)
-		w.c.release()
+		w.c.vacate()
 	}
 }
 
@@ -124,6 +123,7 @@ func (w *Warm) Claim() *Child {
 	<-w.done
 	w.mu.Lock()
 	w.c.first, w.chunks = w.chunks, nil
+	w.c.ahead = true
 	w.mu.Unlock()
 	// It streams from now, and is judged from now (D76).
 	w.c.streaming()

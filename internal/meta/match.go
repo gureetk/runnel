@@ -67,14 +67,15 @@ func (m *Matcher) Queue(ctx context.Context, libraryID int64, again bool) (int, 
 }
 
 // QueueAnime queues a search for every film and series of a library with
-// the anime profile that may be searched for, whatever was searched for
-// before (db.QueueAnimeMatches): after the anime files were read anew.
-// Without a key it queues nothing, as Queue. It returns how many it queued.
-func (m *Matcher) QueueAnime(ctx context.Context) (int, error) {
+// the anime profile, or of every such library with 0, that may be searched
+// for, whatever was searched for before (db.QueueAnimeMatches): after the
+// anime files were read anew, or a library took the profile. Without a key
+// it queues nothing, as Queue. It returns how many it queued.
+func (m *Matcher) QueueAnime(ctx context.Context, libraryID int64) (int, error) {
 	if key, err := m.key(ctx); err != nil || key == "" {
 		return 0, err
 	}
-	n, err := m.db.QueueAnimeMatches(ctx, m.now().UnixMilli())
+	n, err := m.db.QueueAnimeMatches(ctx, libraryID, m.now().UnixMilli())
 	if err == nil && n > 0 && m.Queued != nil {
 		m.Queued()
 	}
@@ -220,15 +221,18 @@ func round3(x float64) float64 { return math.Round(x*1000) / 1000 }
 // Search asks the provider for the titles of a type that a title and a
 // year may name, from its cache while its answer is younger than age, and
 // scores them, best first. With a year it asks first for titles of that
-// year; when none of them is within a year of it, it asks again without
-// the year, so that a title dated otherwise at the provider is found.
+// year; when none of them would be taken, it asks again without the year,
+// so that a title dated otherwise at the provider is found.
 func (m *Matcher) Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]Candidate, error) {
 	path, query := tmdb.MovieSearchPath, tmdb.MovieSearchQuery
 	if typ == "series" {
 		path, query = tmdb.SeriesSearchPath, tmdb.SeriesSearchQuery
 	}
 	cands, err := m.ask(ctx, path, query(title, year), title, year, age)
-	if err != nil || year == 0 || slices.ContainsFunc(cands, func(c Candidate) bool { return c.Year >= year-1 && c.Year <= year+1 }) {
+	// Only an answer that would be taken stops here: another title of
+	// about the same year says nothing about what the year's search left
+	// out.
+	if err != nil || year == 0 || slices.ContainsFunc(cands, func(c Candidate) bool { return c.Year != 0 && c.Score >= Accept }) {
 		return cands, err
 	}
 	more, err := m.ask(ctx, path, query(title, 0), title, year, age)
@@ -285,6 +289,21 @@ func (m *Matcher) ask(ctx context.Context, path string, q url.Values, title stri
 		return 0
 	})
 	return cands, nil
+}
+
+// Known reports whether TMDB has a film, or a series, of an id, reading
+// the cache while younger than 30 days: what a match by hand is checked
+// against before it is saved.
+func (m *Matcher) Known(ctx context.Context, typ, tmdbID string) (bool, error) {
+	path, query := tmdb.MoviePath, tmdb.MovieQuery
+	if typ == "series" {
+		path, query = tmdb.SeriesPath, tmdb.SeriesQuery
+	}
+	ans, err := m.provider.Get(ctx, path(tmdbID), query(), Every)
+	if err != nil {
+		return false, err
+	}
+	return ans.Status != http.StatusNotFound, nil
 }
 
 // SeasonCounts reads how many episodes each season of a TMDB series holds,

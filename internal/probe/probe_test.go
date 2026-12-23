@@ -235,7 +235,7 @@ func ffprobeChildren(t *testing.T, paths []string) int {
 // for a slot, and ending the context kills them all.
 func TestChildrenAreLimitedAndKilled(t *testing.T) {
 	p := newProber(t)
-	p.depthsOnce.Do(func() { p.depths = p.loadDepths(context.Background()) })
+	p.pixelDepths(context.Background())
 	dir := t.TempDir()
 	var fifos []string
 	for _, name := range []string{"a.mkv", "b.mkv", "c.mkv"} {
@@ -374,5 +374,37 @@ func TestCreatedAt(t *testing.T) {
 		if got := mapOutput(out, "/x/clip.mp4", nil).CreatedAt; got != c.want {
 			t.Errorf("format {%s} stream {%s}: %d, want %d", c.format, c.stream, got, c.want)
 		}
+	}
+}
+
+// A first probe whose context has ended before ffprobe could list the pixel
+// formats does not leave the prober without the table for good.
+func TestTheTableOfBitDepthsIsAskedAgainAfterAFailure(t *testing.T) {
+	p := newProber(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if got := p.pixelDepths(ctx); got != nil {
+		t.Fatalf("a stopped context gave a table of %d formats", len(got))
+	}
+	got := p.pixelDepths(context.Background())
+	if got["yuv420p10le"] != 10 || got["rgb48le"] != 16 {
+		t.Fatalf("the next probe did not get the table: %d formats, yuv420p10le %d, rgb48le %d", len(got), got["yuv420p10le"], got["rgb48le"])
+	}
+}
+
+// A file that holds only a cover picture has nothing to play. It is
+// unreadable, as a file with no stream is, and not a healthy probe with an
+// empty list of streams.
+func TestAFileOfOnlyACoverPictureIsUnreadable(t *testing.T) {
+	p := newProber(t)
+	path := filepath.Join(t.TempDir(), "cover.mp4")
+	tm.Make(t, path, "-f", "lavfi", "-i", "color=c=red:s=64x64", "-frames:v", "1", "-c:v", "mjpeg", "-disposition:v", "attached_pic")
+	_, err := p.Probe(context.Background(), path)
+	var bad *UnreadableError
+	if !errors.As(err, &bad) {
+		t.Fatalf("got %v, want an unreadable file", err)
+	}
+	if !strings.Contains(bad.Msg, "no video, audio or subtitle stream") {
+		t.Fatalf("message %q", bad.Msg)
 	}
 }

@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"fmt"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -416,6 +417,43 @@ func TestFolderBrowser(t *testing.T) {
 	if rec := ts.call(t, "GET", "/api/v1/admin/fs?path="+many, ts.adminToken, local, nil, &body); rec.Code != 200 ||
 		!body.Truncated || len(body.Folders) != fsMaxFolders || body.Folders[0].Name != "f0000" {
 		t.Fatalf("a folder of %d folders: %d, %d listed, truncated %v", fsMaxFolders+1, rec.Code, len(body.Folders), body.Truncated)
+	}
+}
+
+// TestFolderBrowserCountsToACapAndStopsWhenTheRequestEnds: a folder with
+// more entries than the cap says the cap, and a request that was ended is not
+// read on: the folders after the one it was at are not opened.
+func TestFolderBrowserCountsToACapAndStopsWhenTheRequestEnds(t *testing.T) {
+	ts := newTestServer(t)
+	root := t.TempDir()
+	for _, d := range []string{"big", "small"} {
+		os.Mkdir(filepath.Join(root, d), 0o755)
+	}
+	for i := range 12 {
+		os.WriteFile(filepath.Join(root, "big", fmt.Sprintf("f%02d", i)), nil, 0o644)
+	}
+	os.WriteFile(filepath.Join(root, "small", "one"), nil, 0o644)
+	was := fsCountCap
+	fsCountCap = 5
+	defer func() { fsCountCap = was }()
+	var body fsBody
+	if rec := ts.call(t, "GET", "/api/v1/admin/fs?path="+root, ts.adminToken, local, nil, &body); rec.Code != 200 ||
+		len(body.Folders) != 2 || *body.Folders[0].Entries != 5 || *body.Folders[1].Entries != 1 {
+		t.Fatalf("%d %+v", rec.Code, body)
+	}
+
+	// A request whose client has gone is not answered, and nothing is counted
+	// for it.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if n, err := countEntries(ctx, filepath.Join(root, "big"), 100); err == nil || n != 0 {
+		t.Errorf("a count for a request that ended: %d, %v", n, err)
+	}
+	req := httptest.NewRequest("GET", "/api/v1/admin/fs?path="+root, nil).WithContext(ctx)
+	rec := httptest.NewRecorder()
+	ts.handleFS(rec, req)
+	if rec.Body.Len() != 0 {
+		t.Errorf("an answer was written for a request that ended: %s", rec.Body.String())
 	}
 }
 

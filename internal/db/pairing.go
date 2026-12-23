@@ -148,13 +148,22 @@ func (d *DB) ApprovePairing(ctx context.Context, code string, userID int64, scop
 // approved without a scope, as one approved before migration 0012 is,
 // gives the smaller one. A wrong secret is ErrNotFound, as is an unknown
 // code; a code that ran out or was spent is ErrExpired.
+//
+// Nothing is written until the pairing is approved, so a poll that is not
+// answered with a token does not take the one writer: it is answered from
+// the read pool, and only a pairing that was approved goes on to write. A
+// device that asks without a right to ask costs a read, however often.
 func (d *DB) ClaimPairing(ctx context.Context, code string, secretHash, tokenHash []byte, now int64) (model.User, model.Scope, bool, error) {
 	var u model.User
 	scope := model.ScopePlayback
 	approved := false
-	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+	// claimable reads the pairing with q, and reports what it holds: an
+	// error for a pairing that cannot be claimed, false for one that waits.
+	claimable := func(q interface {
+		QueryRowContext(context.Context, string, ...any) *sql.Row
+	}) (Pairing, string, bool, error) {
 		var stored []byte
-		row := tx.tx.QueryRowContext(ctx, `SELECT `+pairingColumns+`, secret_hash, approved_scope FROM pairings WHERE code = ?`, code)
+		row := q.QueryRowContext(ctx, `SELECT `+pairingColumns+`, secret_hash, approved_scope FROM pairings WHERE code = ?`, code)
 		var p Pairing
 		var name, client, given sql.NullString
 		var by, claimed sql.NullInt64
@@ -162,22 +171,35 @@ func (d *DB) ClaimPairing(ctx context.Context, code string, secretHash, tokenHas
 		p.Device.Name, p.Device.Client, p.ApprovedUserID, p.ClaimedAt = name.String, client.String, by.Int64, claimed.Int64
 		switch {
 		case errors.Is(err, sql.ErrNoRows) || (err == nil && p.forgotten(now)):
-			return ErrNotFound
+			return p, "", false, ErrNotFound
 		case err != nil:
-			return err
+			return p, "", false, err
 		case subtle.ConstantTimeCompare(stored, secretHash) != 1:
-			return ErrNotFound
+			return p, "", false, ErrNotFound
 		case !p.open(now):
-			return ErrExpired
-		case p.ApprovedUserID == 0:
-			return nil
+			return p, "", false, ErrExpired
+		}
+		return p, given.String, p.ApprovedUserID != 0, nil
+	}
+	switch _, _, ready, err := claimable(d.r); {
+	case errors.Is(err, ErrNotFound), errors.Is(err, ErrExpired):
+		return model.User{}, "", false, err
+	case err != nil:
+		return model.User{}, "", false, fmt.Errorf("db: collect a pairing's token: %w", err)
+	case !ready:
+		return u, scope, false, nil
+	}
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		p, given, ready, err := claimable(tx.tx)
+		if err != nil || !ready {
+			return err
 		}
 		approved = true
 		if err := tx.tx.QueryRowContext(ctx, `SELECT id, name, is_admin FROM users WHERE id = ?`, p.ApprovedUserID).
 			Scan(&u.ID, &u.Name, &u.IsAdmin); err != nil {
 			return err
 		}
-		scope = model.ScopeOf(given.String)
+		scope = model.ScopeOf(given)
 		if err := tx.putToken(ctx, u.ID, p.Device, tokenHash, scope, now); err != nil {
 			return err
 		}

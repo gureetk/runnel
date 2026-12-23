@@ -585,6 +585,14 @@ ALTER TABLE users ADD COLUMN sub_title      TEXT;
 ALTER TABLE users ADD COLUMN sub_forced     INTEGER;
 ```
 
+Migration `0014_image_secret.sql`, for images' keys (D83; `06-library-and-metadata.md`, section 8): a key is made with a secret of the server's, which is kept in `meta` as `image_secret` and made when it is first needed. The keys made before it are made anew by the server as it next starts, since it has to rename their files too; the migration asks for that with `image_rekey` in `meta`, which goes in the transaction that changes the rows. A database that holds no image asks nothing. The schema does not change:
+
+```sql
+INSERT INTO meta (key, value)
+SELECT 'image_rekey', '1'
+ WHERE EXISTS (SELECT 1 FROM images) OR EXISTS (SELECT 1 FROM people WHERE image_key IS NOT NULL);
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -740,7 +748,7 @@ ALTER TABLE users ADD COLUMN sub_forced     INTEGER;
 **Settings and sign-in**
 
 - What the server needs in order to start is a flag or an environment variable, and is not in the database (D17).
-- `meta` holds, besides its counters and the change feed's `epoch`, `epoch_before` and `epoch_stopped` (above): `instance_id` (made at the first start), `setup_code` (only while no user exists), `server_name`, `tmdb_key`, `tmdb_key_ok` and `tmdb_key_checked_at` (D34, D35). `tmdb_key_ok` is `1` or `0`, from the last request made with the key, of the key in `meta` or of the environment's; it is written when it changes, and `tmdb_key_checked_at` with it, or at most every ten minutes otherwise. Removing the key deletes all three.
+- `meta` holds, besides its counters and the change feed's `epoch`, `epoch_before` and `epoch_stopped` (above): `instance_id` (made at the first start), `setup_code` (only while no user exists), `server_name`, `tmdb_key`, `tmdb_key_ok` and `tmdb_key_checked_at` (D34, D35), `image_secret` (the secret images' keys are made with, from when the first key is made) and `image_rekey` (only until the keys kept from before the secret are made anew; D83). `tmdb_key_ok` is `1` or `0`, from the last request made with the key, of the key in `meta` or of the environment's; it is written when it changes, and `tmdb_key_checked_at` with it, or at most every ten minutes otherwise. Removing the key deletes all three.
 - A value that the environment sets is used as it is and is never written to `meta`.
 - `tmdb_key` is stored in plain text. Whoever can read the database file can read it. The API never returns it.
 - `setup_code` is made at a start without users and kept by later ones, and is deleted in the transaction that makes the first user, whichever call makes them.
@@ -785,6 +793,7 @@ Clients keep a local copy of the library and ask "what changed since I last look
 - Tombstones older than 90 days are pruned, at start and each night before the walk at 04:00, and `meta.tombstone_floor` moves up to the highest pruned value. A client whose S is below the floor is told to start again from a full copy. The same pruning deletes the rows of `user_list` taken off and of `series_prefs` reset at or below the floor (section 4).
 - A transaction may take a value and stamp no row, when what changed shows only through other rows: a user's track defaults, which a detail's `prefs` applies. That moves the `ETag`s (`04-api.md`, section 1).
 - An image change, a genre change, a credits change or a file change bumps the `updated_seq` of the item it belongs to. That includes a file going missing or coming back, and a probe, which changes what a card plays (`04-api.md`, section 2.1). A new episode also bumps its season and series, because their counts changed.
+- **A card shows more than its own row**, and a change to what it shows stamps it. A file that goes missing, comes back or moves also stamps the season, the series and the collection of its items, whose `available` follows their files. A file purged after 30 days stamps the items that keep another version of it, whose `play.versions` is fewer, and so does a folder or a library that is removed. A series whose title changes, by a build or by a provider's answer, stamps its seasons and episodes, which show it as `series_title`. A folder removed from a library stamps the collections of the films that went. An item that moves to another library is stamped with the rows of `user_state`, `user_list` and `series_prefs` that name it, as one that comes back is: a client that dropped its old library, and the item with it, reads them again with the item.
 - A file that is deleted stamps the rows of `user_state` that name it, which it sets to no file (section 4).
 - A root going away or coming back bumps its library, not the items under it.
 - Removing a library writes no tombstones. `/changes` lists the libraries that exist, and a client drops a removed library together with its items.

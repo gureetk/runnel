@@ -53,11 +53,13 @@ func (g *Gate) Open() bool {
 	return g.n == 0
 }
 
-// opened is closed once the gate is open: at once while it is.
-func (g *Gate) opened() <-chan struct{} {
+// state reports whether the gate is open, and the channel that is closed
+// once it is: both from one look, so that a caller who finds the gate closed
+// is told when it opens, whatever happens between its look and its wait.
+func (g *Gate) state() (open bool, opened <-chan struct{}) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	return g.open
+	return g.n == 0, g.open
 }
 
 // Wait returns once the gate is open, or with ctx's error when ctx ends

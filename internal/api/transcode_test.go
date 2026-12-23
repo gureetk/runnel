@@ -146,6 +146,8 @@ func TestTranscodeParameters(t *testing.T) {
 		{long.ID, "v=h264&max_h=0", 400, "bad_request"},
 		{long.ID, "v=h264&max_h=tall", 400, "bad_request"},
 		{long.ID, "v=h264&start_ms=-1", 400, "bad_request"},
+		{long.ID, "v=h264&start_ms=61000", 400, "bad_request"}, // the file is a minute long
+		{long.ID, "v=h264&start_ms=999000&seek=exact", 400, "bad_request"},
 		{long.ID, "v=h264&seek=nearest", 400, "bad_request"},
 		{long.ID, "v=h264&audio=0", 400, "bad_request"}, // the video stream
 		{long.ID, "v=h264&audio=7", 400, "bad_request"},
@@ -309,6 +311,84 @@ func TestATranscodeStreams(t *testing.T) {
 		log.Rows[0].Encoder == nil || *log.Rows[0].Encoder != "libx264" || log.Rows[0].Mode != "transcode" || log.Rows[0].Warmed {
 		t.Fatalf("playlog %+v", log.Rows)
 	}
+
+	// A session's last transcode is not the server's side of a playback
+	// that is not it: of the same file played as it is, or of another file.
+	for _, c := range []struct {
+		session, title, mode string
+	}{
+		{"then-direct", "Long Water", "direct"},
+		{"then-another", "Paper Comets", "transcode"},
+	} {
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&start_ms=58000&session=" + c.session + "&t=" + b.mediaToken(t, b.token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %v", c.session, resp.StatusCode, err)
+		}
+		waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+		b.call(t, "POST", "/api/v1/progress", b.token, "", map[string]any{"session": c.session, "item_id": b.film(t, c.title).ID,
+			"file_id": b.fileOf(t, c.title).ID, "position_ms": 1000, "state": "playing", "mode": c.mode,
+			"timings": map[string]any{"pressed_to_loaded_ms": 300, "pressed_to_playing_ms": 450}}, nil)
+		b.call(t, "GET", "/api/v1/admin/playlog", b.adminToken, local, nil, &log)
+		if row := log.Rows[0]; row.Mode != c.mode || row.ServerFirstByte != nil || row.Encoder != nil {
+			t.Errorf("%s: %+v", c.session, row)
+		}
+	}
+}
+
+// TestAFailedStreamHoldsNoSlot: a stream whose ffmpeg was killed while its
+// player was paused gives the slot to the next request, and is not named
+// as a holder.
+func TestAFailedStreamHoldsNoSlot(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+	long := b.fileOf(t, "Long Water")
+	path := filepath.Join(b.films, longFilm)
+	stream := "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token)
+
+	status, first := readStream(t, addr, stream, false, 64<<10)
+	if status != 200 {
+		t.Fatalf("%d", status)
+	}
+	var pid int
+	waitUntil(t, "ffmpeg runs", func() bool {
+		dirs, _ := os.ReadDir("/proc")
+		for _, d := range dirs {
+			cmd, err := os.ReadFile("/proc/" + d.Name() + "/cmdline")
+			if err == nil && bytes.Contains(cmd, []byte(path)) && bytes.Contains(cmd, []byte("pipe:1")) {
+				pid, _ = strconv.Atoi(d.Name())
+				return true
+			}
+		}
+		return false
+	})
+	waitsOnItsPipe(t, pid)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+
+	status, second := readStream(t, addr, stream+"&session=next", false, 64<<10)
+	if status != 200 {
+		t.Fatalf("the next request: %d", status)
+	}
+	var busy struct {
+		Holders []holderBody `json:"holders"`
+	}
+	noor := b.signIn(t, "noor", false, "tv")
+	rec := b.call(t, "GET", "/api/v1/files/"+idStr(long.ID)+"/transcode.mkv?v=h264", noor, "", nil, &busy)
+	if rec.Code != 503 || len(busy.Holders) != 1 {
+		t.Errorf("%d, holders %+v", rec.Code, busy.Holders)
+	}
+	b.call(t, "DELETE", "/api/v1/admin/sessions/next", b.adminToken, local, nil, nil)
+	first()
+	second()
 }
 
 // TestTranscodeSlotsAndDisconnects: a second transcode while the slot is

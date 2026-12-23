@@ -255,6 +255,19 @@ func (m *meter) relayed(now time.Time, p []byte, keep time.Duration) {
 	})
 }
 
+// restart follows the stream from now on. What a warm-up held goes out at
+// once, and says nothing of how fast the stream moves.
+func (m *meter) restart(now time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.newest.at.IsZero() {
+		return
+	}
+	m.began = now
+	m.newest = sample{at: now, ms: m.newest.ms, waited: m.waited}
+	m.samples = append(m.samples[:0], m.newest)
+}
+
 // moved is how much media the stream moved from one time to another, in
 // milliseconds, by where it was at each (placeAt); false when it was not
 // followed at both.

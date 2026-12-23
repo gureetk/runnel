@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"slices"
 	"strconv"
+	"strings"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
@@ -88,7 +89,7 @@ func (s *Server) handleParseReport(w http.ResponseWriter, r *http.Request) {
 	case slices.Contains(parse.Classes, c):
 		listed, withNote = []string{c}, false
 	case c != "":
-		s.fail(w, r, http.StatusBadRequest, "bad_request", "class is explicit, anchored, dash, guess, none or all")
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "class is "+strings.Join(parse.Classes, ", ")+" or all")
 		return
 	}
 	notedOnly, _, ok := flag(q, "noted")
@@ -104,6 +105,13 @@ func (s *Server) handleParseReport(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.internal(w, r, err)
 		return
+	}
+	if len(rows) >= freeAfterRows {
+		// Rows for every file of the libraries were held to answer, as a
+		// build holds them: the memory they took goes back when the answer
+		// is written, as after a long sync (docs/02-architecture.md,
+		// section 8).
+		defer db.FreeMemory()
 	}
 	body := struct {
 		Libraries  []reportLibrary    `json:"libraries"`

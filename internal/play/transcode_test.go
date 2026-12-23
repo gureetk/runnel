@@ -97,7 +97,7 @@ func TestATranscodeStreamsToTheEnd(t *testing.T) {
 	}
 	var out bytes.Buffer
 	flushes := 0
-	if err := c.Relay(&out, func() { flushes++ }); err != nil {
+	if err := c.Relay(&out, func() error { flushes++; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	c.Stop()
@@ -373,7 +373,7 @@ func TestARungThatGivesNoOutputIsKilled(t *testing.T) {
 		t.Errorf("remembered %+v", got)
 	}
 	var out bytes.Buffer
-	if err := c.Relay(&out, func() {}); err != nil || !bytes.HasPrefix(out.Bytes(), []byte{0x1a, 0x45, 0xdf, 0xa3}) || out.Len() < 100<<10 {
+	if err := c.Relay(&out, func() error { return nil }); err != nil || !bytes.HasPrefix(out.Bytes(), []byte{0x1a, 0x45, 0xdf, 0xa3}) || out.Len() < 100<<10 {
 		t.Errorf("%d bytes, %v", out.Len(), err)
 	}
 }
@@ -405,7 +405,7 @@ func TestTheMemoryLimit(t *testing.T) {
 	// and says why.
 	tr.maxRSS.Store(4 << 20)
 	done := make(chan error, 1)
-	go func() { done <- c.Relay(io.Discard, func() {}) }()
+	go func() { done <- c.Relay(io.Discard, func() error { return nil }) }()
 	select {
 	case err := <-done:
 		if EndOf(err) != EndMemory {
@@ -521,7 +521,7 @@ func TestAnMP4sTimedTextIsConverted(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := child.Relay(f, func() {}); err != nil {
+	if err := child.Relay(f, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	f.Close()
@@ -567,7 +567,7 @@ func TestAHeaderThatStopsIsAFailedStart(t *testing.T) {
 			t.Fatalf("%s: without subtitles: %v", c.name, err)
 		}
 		var out bytes.Buffer
-		if err := child.Relay(&out, func() {}); err != nil || out.Len() < 20<<10 {
+		if err := child.Relay(&out, func() error { return nil }); err != nil || out.Len() < 20<<10 {
 			t.Errorf("%s: without subtitles: %d bytes, %v", c.name, out.Len(), err)
 		}
 		child.Stop()
@@ -620,7 +620,7 @@ func TestRelaySaysWhyAStreamEnded(t *testing.T) {
 	src := film(t)
 	slow := func(c *Child, w io.Writer) chan error {
 		done := make(chan error, 1)
-		go func() { done <- c.Relay(w, func() {}) }()
+		go func() { done <- c.Relay(w, func() error { return nil }) }()
 		return done
 	}
 	wait := func(t *testing.T, done chan error) error {
@@ -676,17 +676,27 @@ func TestRelaySaysWhyAStreamEnded(t *testing.T) {
 	}
 	pr, pw := io.Pipe()
 	pr.Close()
-	err = child.Relay(pw, func() {})
+	err = child.Relay(pw, func() error { return nil })
 	child.Stop()
 	if EndOf(err) != EndClient || !errors.Is(err.(*Ended).Err, io.ErrClosedPipe) {
 		t.Errorf("a write that fails: %v", err)
+	}
+	// So is a flush that fails: a short write waits in a buffer until then.
+	child, err = tr.Start(context.Background(), src, h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = child.Relay(io.Discard, func() error { return syscall.EPIPE })
+	child.Stop()
+	if EndOf(err) != EndClient || !errors.Is(err.(*Ended).Err, syscall.EPIPE) {
+		t.Errorf("a flush that fails: %v", err)
 	}
 	// The file's end.
 	child, err = tr.Start(context.Background(), src, h264)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := child.Relay(io.Discard, func() {}); err != nil || EndOf(err) != EndEOF {
+	if err := child.Relay(io.Discard, func() error { return nil }); err != nil || EndOf(err) != EndEOF {
 		t.Errorf("the file's end: %v", err)
 	}
 	child.Stop()
@@ -745,7 +755,7 @@ func TestVP9AndAV1Stream(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := c.Relay(f, func() {}); err != nil {
+			if err := c.Relay(f, func() error { return nil }); err != nil {
 				t.Fatal(err)
 			}
 			f.Close()
@@ -823,5 +833,156 @@ func TestFFmpegIsNotGivenTheServersSettings(t *testing.T) {
 			name, _, _ := strings.Cut(kv, "=")
 			t.Error("ffmpeg was given", name)
 		}
+	}
+}
+
+// stuck relays c to a player that takes one byte and no more, as a paused
+// one does: the write waits until drain is called, which returns how the
+// stream ended.
+func stuck(t *testing.T, c *Child) (drain func() error) {
+	t.Helper()
+	pr, pw := io.Pipe()
+	done := make(chan error, 1)
+	go func() { done <- c.Relay(pw, func() error { return nil }) }()
+	if _, err := pr.Read(make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	return func() error {
+		t.Helper()
+		go io.Copy(io.Discard, pr)
+		defer pw.Close()
+		select {
+		case err := <-done:
+			return err
+		case <-time.After(10 * time.Second):
+			t.Fatal("the stream did not end")
+		}
+		return nil
+	}
+}
+
+// TestAStreamWhoseFFmpegFailedHoldsNoSlot: one that is killed while a
+// write waits on a paused player runs no more, and its slot is free before
+// the player reads again. One that ended well keeps its slot until its
+// stream is over.
+func TestAStreamWhoseFFmpegFailedHoldsNoSlot(t *testing.T) {
+	src := film(t)
+	tr, _ := newTranscoder(t, softwareOnly, 1)
+	c, err := tr.Start(context.Background(), src, h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain := stuck(t, c)
+	if err := syscall.Kill(c.PID(), syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	for deadline := time.Now().Add(5 * time.Second); tr.Running() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("the slot is still held")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if !c.Slotless() {
+		t.Error("the child is not marked")
+	}
+	if err := drain(); EndOf(err) != EndFailed {
+		t.Errorf("it ended with %v", err)
+	}
+	c.Stop()
+
+	short := h264
+	short.MaxH, short.StartMS = 90, 19500
+	c, err = tr.Start(context.Background(), src, short)
+	if err != nil {
+		t.Fatal(err)
+	}
+	drain = stuck(t, c)
+	select {
+	case <-c.Ended():
+	case <-time.After(5 * time.Second):
+		t.Fatal("ffmpeg did not end by itself")
+	}
+	time.Sleep(100 * time.Millisecond)
+	if tr.Running() != 1 || c.Slotless() {
+		t.Errorf("after ffmpeg ended well: running %d", tr.Running())
+	}
+	if err := drain(); err != nil {
+		t.Errorf("it ended with %v", err)
+	}
+	c.Stop()
+}
+
+// TestNothingIsStartedForARequestThatHasEnded: a client that has gone, as
+// one can between two rungs, has no ffmpeg started for it.
+func TestNothingIsStartedForARequestThatHasEnded(t *testing.T) {
+	// Starting this ffmpeg would fail, and say so.
+	tr := NewTranscoder(TranscoderConfig{FFmpeg: filepath.Join(t.TempDir(), "ffmpeg"), Slots: 1}, softwareOnly)
+	defer tr.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := tr.Start(ctx, Source{Path: "/nowhere.mkv"}, h264); !errors.Is(err, context.Canceled) || tr.Running() != 0 {
+		t.Errorf("%v, running %d", err, tr.Running())
+	}
+}
+
+// TestAChildThatCloseKilledBlamesNoRung: the server stopping while a rung
+// starts is not the rung failing.
+func TestAChildThatCloseKilledBlamesNoRung(t *testing.T) {
+	slow := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(slow, []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	logs := &logBuf{}
+	tr := NewTranscoder(TranscoderConfig{FFmpeg: slow, Slots: 1, Log: slog.New(slog.NewTextHandler(logs, nil))}, gpuThatFails)
+	done := make(chan error, 1)
+	go func() {
+		_, err := tr.Start(context.Background(), Source{Path: "/nowhere.mkv", Codec: "h264", Depth: 8}, h264)
+		done <- err
+	}()
+	for deadline := time.Now().Add(5 * time.Second); ; {
+		tr.mu.Lock()
+		n := len(tr.children)
+		tr.mu.Unlock()
+		if n == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no ffmpeg started")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	tr.Close()
+	if err := <-done; !errors.Is(err, ErrClosed) {
+		t.Errorf("%v", err)
+	}
+	if len(tr.Failures()) != 0 || strings.Contains(logs.String(), "a transcode failed before its first output") {
+		t.Errorf("remembered %+v, log:\n%s", tr.Failures(), logs)
+	}
+}
+
+// TestAFileThatMayNotBeLookedAtIsThere: a folder the server is not allowed
+// into does not make its files missing.
+func TestAFileThatMayNotBeLookedAtIsThere(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "closed")
+	path := filepath.Join(dir, "Invented Film (2022).mkv")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c := &Child{stderr: &tail{}}
+	if missing, failed := c.inputFailed(Source{Path: path + ".none"}); !missing || !failed {
+		t.Errorf("a file that is not there: missing %v, failed %v", missing, failed)
+	}
+	if err := os.Chmod(dir, 0); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Chmod(dir, 0o755) })
+	if _, err := os.Stat(path); err == nil {
+		t.Skip("this user may look anywhere, as root may")
+	}
+	if missing, failed := c.inputFailed(Source{Path: path}); missing || !failed {
+		t.Errorf("missing %v, failed %v", missing, failed)
 	}
 }

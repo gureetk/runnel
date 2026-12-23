@@ -258,6 +258,43 @@ func TestImport(t *testing.T) {
 	}
 }
 
+// Jellyfin lists for a user only what that user may see. Noor, whose name
+// sorts first, cannot see Salt Road; Ada can, and has played it. The film
+// still joins, takes its provider ids, and gives Ada's state, and the dry
+// run counts it as the real run does.
+func TestAFilmTheFirstUserCannotSeeStillJoins(t *testing.T) {
+	ctx := context.Background()
+	for _, dry := range []bool{true, false} {
+		e := newImportEnv(t)
+		for i, it := range e.jf.Items {
+			if it.ID == "a2" {
+				e.jf.Items[i].HiddenFrom = []string{noorJF}
+				e.jf.Items[i].UserData = map[string]standin.UserData{
+					adaJF: {Played: true, PlayCount: 3, LastPlayedDate: "2026-10-01T20:00:00Z"}}
+			}
+		}
+		rep := e.run(e.request(dry))
+		checkCounts(t, rep, 3, 4, 1)
+		for _, m := range rep.Missing {
+			if m.Path == "/media/films/Salt Road (2004)/Salt Road (2004).mkv" {
+				t.Errorf("dry=%v: Salt Road is listed as not joined: %+v", dry, m)
+			}
+		}
+		salt := e.itemOfPath["Salt Road (2004)/Salt Road (2004).mkv"]
+		states, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{salt})
+		match, err := e.db.MatchOf(ctx, salt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		switch {
+		case dry && (states[salt].Played || match.State == "matched"):
+			t.Errorf("a dry run wrote: %+v %+v", states[salt], match)
+		case !dry && (!states[salt].Played || states[salt].PlayCount != 3 || match.State != "matched" || match.ExternalIDs["tmdb"] != "102"):
+			t.Errorf("Salt Road after the import: %+v %+v", states[salt], match)
+		}
+	}
+}
+
 func TestImportRefusals(t *testing.T) {
 	e := newImportEnv(t)
 	ctx := context.Background()
@@ -296,8 +333,8 @@ func TestImportRefusals(t *testing.T) {
 	e.im.gate = waits
 	release()
 	e.drain()
-	if waits.n != 2 {
-		t.Fatalf("%d waits at the gate, want one before each person's one page", waits.n)
+	if waits.n != 3 {
+		t.Fatalf("%d waits at the gate, want one before the key's one page and each person's", waits.n)
 	}
 	if rep, _ := e.im.Report(ctx, false); rep.State != "done" {
 		t.Fatalf("after the gate opened: %+v", rep)
@@ -376,9 +413,49 @@ func TestRewrite(t *testing.T) {
 		"/data/d.mkv":          "/srv/data/d.mkv",
 		"/media":               "/srv/media",
 		"/elsewhere/media/x.y": "/elsewhere/media/x.y",
+		"/media/shows/s/":      "/srv/media/shows/s",
+		"/elsewhere/s/":        "/elsewhere/s",
+		"/elsewhere//s/./t":    "/elsewhere/s/t",
+		"":                     "",
 	} {
 		if got := Rewrite(in, maps); got != want {
 			t.Errorf("%s: %s, want %s", in, got, want)
+		}
+	}
+}
+
+// TestTwoJellyfinUsersOfOnePersonCountAsTheImportWrites: a dry run counts
+// what a real one writes when two Jellyfin users are one person here. The
+// second user's older play is not counted, since the first's, which the real
+// run has written by then, is later.
+func TestTwoJellyfinUsersOfOnePersonCountAsTheImportWrites(t *testing.T) {
+	// Whichever of the two is listed second has the older play, in one run
+	// or in the other.
+	for _, adaIsLater := range []bool{false, true} {
+		var counts [2]map[string]int
+		for i, dry := range []bool{true, false} {
+			e := newImportEnv(t)
+			if adaIsLater {
+				ada, noor := e.jf.Items[0].UserData[adaJF], e.jf.Items[0].UserData[noorJF]
+				e.jf.Items[0].UserData[adaJF], e.jf.Items[0].UserData[noorJF] = noor, ada
+			}
+			req := e.request(dry)
+			req.Users = map[string]string{"Ada": "ada", "Noor": "ada"}
+			rep := e.run(req)
+			if rep.State != "done" || rep.Error != nil {
+				t.Fatalf("dry %v: %+v", dry, rep)
+			}
+			counts[i] = rep.States
+			if !dry {
+				low := e.itemOfPath["Low Water (2001)/Low Water (2001).mkv"]
+				s, _ := e.db.StatesOf(context.Background(), e.ada.ID, []int64{low})
+				if s[low].LastPlayedAt != time.Date(2026, 10, 2, 20, 0, 0, 0, time.UTC).UnixMilli() {
+					t.Errorf("the later play was not kept: %+v", s[low])
+				}
+			}
+		}
+		if len(counts[0]) == 0 || fmt.Sprint(counts[0]) != fmt.Sprint(counts[1]) {
+			t.Fatalf("Ada's play is later %v: a dry run counts %v, a real one writes %v", adaIsLater, counts[0], counts[1])
 		}
 	}
 }

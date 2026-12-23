@@ -61,6 +61,9 @@ type Episode struct {
 	// item, and the parse report leaves it out, as it leaves out the
 	// extras the scanner tells by their folders and suffixes.
 	Extra bool
+	// Special is set where such a word, as OVA, says that the file is a
+	// special without a number.
+	Special bool
 
 	// lead is the number that begins the name, before a dash, as in
 	// "017 - The Kite", when hasLead is set. ParseEpisodes trusts it when
@@ -140,6 +143,14 @@ var (
 var (
 	extraWords   = map[string]bool{"ncop": true, "nced": true, "pv": true, "cm": true, "menu": true, "trailer": true, "preview": true}
 	specialWords = map[string]bool{"ova": true, "oad": true, "special": true, "sp": true, "movie": true, "recap": true, "extra": true, "bonus": true}
+	// Two words that say it together and neither alone: "Creditless OP" is
+	// an opening without credits, where "OP" alone is also an opus (D71,
+	// D79). Keyed by the two words in lower case, with a space between.
+	extraPhrases = map[string]bool{
+		"creditless op": true, "creditless ed": true, "creditless opening": true, "creditless ending": true,
+		"clean op": true, "clean ed": true, "clean opening": true, "clean ending": true,
+	}
+	specialPhrases = map[string]bool{"picture drama": true}
 	// Words that may stand between such a word and its number, as in
 	// "OVA Episode 2".
 	episodeWords = map[string]bool{"e": true, "ep": true, "episode": true}
@@ -185,9 +196,15 @@ func Base(rel string) string {
 }
 
 // SeasonFolder reads a season folder's name: Season and a number, or
-// Specials, which is season 0. Any other name is not a season folder
+// Specials, which is season 0, either with a year after it, as in
+// "Season 1 (2020)" (D80). Any other name is not a season folder
 // (docs/06-library-and-metadata.md, section 4.2).
 func SeasonFolder(dir string) (int, bool) {
+	// A year is read as any folder's is. It is what would otherwise make
+	// the folder above read as a category of titles (section 4.9 there).
+	if title, year := name(dir); year != 0 {
+		dir = title
+	}
 	if m := seasonDir.FindStringSubmatch(dir); m != nil {
 		n, _ := strconv.Atoi(m[1])
 		return n, true
@@ -258,25 +275,40 @@ func readName(clean string) fileName {
 	f := fileName{clean: clean, ws: words(clean)}
 	f.date = make([]bool, len(f.ws))
 	// A date: a year, a month and a day, with the same mark between each,
-	// 2024-05-17, 2024.05.17, 2024_05_17 or 2024 05 17.
+	// 2024-05-17, 2024.05.17, 2024_05_17 or 2024 05 17; or the day, the
+	// month and the year, or the month, the day and the year, 17.05.2024
+	// and 05-17-2024.
 	for i := 0; i+2 < len(f.ws); i++ {
-		y, m, d := f.ws[i], f.ws[i+1], f.ws[i+2]
-		if !isYear(y) || len(m.text) != 2 || len(d.text) != 2 {
+		a, b, c := f.ws[i], f.ws[i+1], f.ws[i+2]
+		sep := clean[a.end:b.start]
+		if len(sep) != 1 || !strings.Contains("-._ ", sep) || clean[b.end:c.start] != sep {
 			continue
 		}
-		sep := clean[y.end:m.start]
-		if len(sep) != 1 || !strings.Contains("-._ ", sep) || clean[m.end:d.start] != sep {
-			continue
-		}
-		mm, err1 := strconv.Atoi(m.text)
-		dd, err2 := strconv.Atoi(d.text)
-		if err1 != nil || err2 != nil || mm < 1 || mm > 12 || dd < 1 || dd > 31 {
+		switch {
+		case isYear(a) && twoDigits(b) && twoDigits(c) && monthAndDay(b, c):
+		case isYear(c) && twoDigits(a) && twoDigits(b) && (monthAndDay(a, b) || monthAndDay(b, a)):
+		default:
 			continue
 		}
 		f.date[i], f.date[i+1], f.date[i+2] = true, true, true
 		i += 2
 	}
 	return f
+}
+
+// twoDigits reports whether a word is two digits, as a month and a day are
+// written in a date.
+func twoDigits(w word) bool {
+	_, err := strconv.Atoi(w.text)
+	return len(w.text) == 2 && err == nil
+}
+
+// monthAndDay reports whether the words m and d, two digits each, are a
+// month from 1 to 12 and a day from 1 to 31.
+func monthAndDay(m, d word) bool {
+	mm, _ := strconv.Atoi(m.text)
+	dd, _ := strconv.Atoi(d.text)
+	return mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31
 }
 
 // num reads word i as a number: one that stands alone, as numberOf reads
@@ -305,9 +337,9 @@ func (f fileName) dashedAfter(i int) bool {
 	return strings.Contains(f.clean[f.ws[i].end:end], "-")
 }
 
-// notEpisode finds the word, of extraWords and specialWords, that says the
-// file is not an episode: the index of the word that holds it, or -1.
-// label gives the word. from is the first word after the series'
+// notEpisode finds the word, of extraWords and specialWords, or the first of
+// the two of extraPhrases and specialPhrases, that says the file is not an
+// episode: the index of the word that holds it, or -1. label gives it. from is the first word after the series'
 // title and its year, or 0 for a name that does not begin with the title;
 // at are the words that hold the numbers the step reads. The word counts
 // where it stands:
@@ -325,7 +357,6 @@ func (f fileName) dashedAfter(i int) bool {
 //   - as the first word after the title, followed by a dash or nothing
 //     ("Title OVA - The Lost Lantern", "NCED").
 func (f fileName) notEpisode(from int, at ...int) int {
-	listed := func(s string) bool { return extraWords[s] || specialWords[s] }
 	for _, i := range at {
 		if i < from || i >= len(f.ws) {
 			continue
@@ -337,10 +368,11 @@ func (f fileName) notEpisode(from int, at ...int) int {
 			if from == 0 && f.dashedAfter(j) {
 				break
 			}
-			if w := f.ws[j].text; episodeWords[w] {
+			if episodeWords[f.ws[j].text] {
 				continue
-			} else if listed(w) && (from > 0 || j == 0 || f.dashedAfter(j-1)) {
-				return j
+			}
+			if k := f.listedEnding(j); k >= from && (from > 0 || k == 0 || f.dashedAfter(k-1)) {
+				return k
 			}
 			break
 		}
@@ -367,21 +399,59 @@ func (f fileName) notEpisode(from int, at ...int) int {
 			if f.ws[k].start < start+loc[1] {
 				continue
 			}
-			if _, label, ok := f.num(k); (ok && label != "") || (listed(f.ws[k].text) && followed(k)) {
+			if _, label, ok := f.num(k); ok && label != "" {
+				return k
+			}
+			if last := f.listedAt(k); last >= 0 && followed(last) {
 				return k
 			}
 			break
 		}
 	}
-	if from < len(f.ws) && listed(f.ws[from].text) && (from+1 == len(f.ws) || f.dashedAfter(from)) {
+	if last := f.listedAt(from); last >= 0 && (last+1 == len(f.ws) || f.dashedAfter(last)) {
 		return from
 	}
 	return -1
 }
 
+// listedAt gives the index of the last word of the listing that begins at
+// word i, a word of extraWords or specialWords or two of the phrases, or -1
+// when none begins there. The two words of a phrase have only spaces, dots
+// or underscores between.
+func (f fileName) listedAt(i int) int {
+	if i < 0 || i >= len(f.ws) {
+		return -1
+	}
+	if w := f.ws[i].text; extraWords[w] || specialWords[w] {
+		return i
+	}
+	if i+1 < len(f.ws) && !f.dashedAfter(i) {
+		if p := f.ws[i].text + " " + f.ws[i+1].text; extraPhrases[p] || specialPhrases[p] {
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// listedEnding gives the index of the first word of the listing that ends
+// at word j, or -1 when none does.
+func (f fileName) listedEnding(j int) int {
+	if f.listedAt(j) == j {
+		return j
+	}
+	if j > 0 && f.listedAt(j-1) == j {
+		return j - 1
+	}
+	return -1
+}
+
 // label is the word of extraWords or specialWords that word i holds, in
-// lower case and as the name writes it: "ncop" and "NCOP" for NCOP1.
+// lower case and as the name writes it: "ncop" and "NCOP" for NCOP1. For
+// the first word of a phrase it is both words: "clean op" and "Clean.OP".
 func (f fileName) label(i int) (lower, as string) {
+	if last := f.listedAt(i); last > i {
+		return f.ws[i].text + " " + f.ws[last].text, f.clean[f.ws[i].start:f.ws[last].end]
+	}
 	lower = f.ws[i].text
 	if m := glued.FindStringSubmatch(lower); m != nil {
 		lower = m[1]
@@ -557,6 +627,7 @@ func ParseEpisode(rel string) Episode {
 	// specials wherever it is.
 	unnumbered := func(decimal float64, special bool, note string) Episode {
 		e.Class, e.Episode, e.EpisodeEnd, e.Decimal = Unnumbered, 0, 0, decimal
+		e.Special = special
 		e.Title = strings.Trim(spaces.ReplaceAllString(strings.ReplaceAll(clean, "_", " "), " "), " -.")
 		if e.Title == "" {
 			e.Title = Base(rel)
@@ -590,7 +661,7 @@ func ParseEpisode(rel string) Episode {
 	// extra, which makes no item, or a special without a number.
 	marked := func(i int) Episode {
 		label, as := f.label(i)
-		if extraWords[label] {
+		if extraWords[label] || extraPhrases[label] {
 			e.Class, e.Episode, e.EpisodeEnd, e.Extra = None, 0, 0, true
 			e.dirNotes = notes
 			e.Note = strings.Join(append(slices.Clip(notes), "the word "+strconv.Quote(as)+": an extra of the series, which makes no item"), "; ")
@@ -793,4 +864,43 @@ func SortTitle(title string) string {
 		}
 	}
 	return t
+}
+
+// paddedAfterDash is a number with a leading zero after a dash, as release
+// names number episodes: "Title - 01".
+var paddedAfterDash = regexp.MustCompile(`(?i)(?:^|[ _])-[ _]+(?:ep?)?0[0-9]{1,3}(?:v[0-9])?(?:$|[ _.])`)
+
+// Padded reports whether a file's name, without its bracketed groups,
+// gives a number with a leading zero after a dash.
+func Padded(rel string) bool {
+	return paddedAfterDash.MatchString(cleaned(Base(rel)))
+}
+
+// Apart reports whether the names of files that are read as one film look
+// like those of different films: they begin with different words, an
+// article aside, or give different years
+// (docs/06-library-and-metadata.md, section 4.10). The parts of one video
+// are left out.
+func Apart(rels []string) bool {
+	vs := Versions(rels, "")
+	first, year := "", 0
+	for i, rel := range rels {
+		if vs[i].Part != 0 {
+			continue
+		}
+		b := Base(rel)
+		if ws := strings.Fields(SortTitle(normal(cleaned(b)))); len(ws) > 0 {
+			if first != "" && ws[0] != first {
+				return true
+			}
+			first = ws[0]
+		}
+		if _, y := name(b); y != 0 {
+			if year != 0 && y != year {
+				return true
+			}
+			year = y
+		}
+	}
+	return false
 }

@@ -159,6 +159,12 @@ func (c Check) Run(ctx context.Context) Result {
 			hwReason = "no render device at " + c.Device
 		} else if fi.Mode()&os.ModeCharDevice == 0 {
 			hwReason = c.Device + " is not a device"
+		} else if f, err := os.OpenFile(c.Device, os.O_RDWR, 0); err != nil {
+			// As ffmpeg opens it, and said once rather than by each
+			// encode.
+			hwReason = err.Error()
+		} else {
+			f.Close()
 		}
 	}
 	// What timed out: "hardware", or a software encoder. A GPU that hangs
@@ -231,6 +237,7 @@ func (e errSlow) Error() string {
 // encode makes one second of a 720p test pattern with a target's encoder,
 // as docs/05-playback.md, section 8, gives it.
 func (c Check) encode(ctx context.Context, t target) error {
+	whole := ctx
 	ctx, cancel := context.WithTimeout(ctx, c.timeout())
 	defer cancel()
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
@@ -249,6 +256,10 @@ func (c Check) encode(ctx context.Context, t target) error {
 	err := cmd.Run()
 	if err == nil {
 		return nil
+	}
+	if err := whole.Err(); err != nil {
+		// The check was ended, and this encode with it: it was not slow.
+		return err
 	}
 	if ctx.Err() != nil {
 		return errSlow(c.timeout())
@@ -281,14 +292,21 @@ func NewEncoders(c Check) *Encoders {
 }
 
 // Check runs the check and keeps its result. It is refused with ErrBusy
-// while a transcode runs: the encodes would compete with it for the GPU.
+// while a transcode runs: the encodes would compete with it for the GPU. A
+// check whose ctx ends before it does answers ctx's error, and the result
+// before it stands.
 func (e *Encoders) Check(ctx context.Context) (Result, error) {
+	e.running.Lock()
+	defer e.running.Unlock()
+	// Asked once it is this check's turn: a transcode may have started
+	// while it waited for one before it.
 	if e.Busy != nil && e.Busy() {
 		return Result{}, ErrBusy
 	}
-	e.running.Lock()
-	defer e.running.Unlock()
 	res := e.check.Run(ctx)
+	if err := ctx.Err(); err != nil {
+		return Result{}, err
+	}
 	e.mu.Lock()
 	e.last = res
 	e.mu.Unlock()

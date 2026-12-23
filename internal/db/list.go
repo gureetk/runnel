@@ -10,9 +10,9 @@ import (
 	"fmt"
 )
 
-// ErrNotListable is returned for an item that is not a film or a series:
-// only those go on My list (docs/04-api.md, section 4.7).
-var ErrNotListable = errors.New("db: only films and series go on My list")
+// ErrNotListable is returned for an item that is not a film, a series or
+// a home video: only those go on My list (docs/04-api.md, section 4.7).
+var ErrNotListable = errors.New("db: only films, series and home videos go on My list")
 
 // SetListed puts an item on a user's list at the time at, or with listed
 // false takes it off. A row taken off stays, with listed_at null and a new

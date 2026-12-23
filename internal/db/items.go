@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // LibraryFile is a video file of a library, as item building reads it.
@@ -310,6 +311,7 @@ type builder struct {
 	firstSeen    map[int64]int64       // file id -> first_seen_at
 	written      map[int64]bool        // items stamped in this build
 	touched      map[int64]bool        // seasons and series whose episodes changed
+	retitled     map[int64]bool        // series whose title changed: their seasons and episodes show it
 	overrides    map[string]Override   // "root|key" -> the manual match kept for that folder; nil until read
 	wanted       map[string]bool       // the keys of the series the build is asked for, as byKey has them
 	profile      string                // the library's profile; "" until read
@@ -360,6 +362,7 @@ func (b *builder) load() error {
 	b.firstSeen = map[int64]int64{}
 	b.written = map[int64]bool{}
 	b.touched = map[int64]bool{}
+	b.retitled = map[int64]bool{}
 
 	// A film or a series is in the scope by its folder, a season or an
 	// episode by its series'. The items that are gone are read with the
@@ -1116,6 +1119,12 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			}
 		}
 	}
+	// Its seasons and episodes show the title of their series.
+	for _, id := range slices.Sorted(maps.Keys(b.retitled)) {
+		if err := b.stampBelow(id); err != nil {
+			return err
+		}
+	}
 	return b.release()
 }
 
@@ -1231,19 +1240,29 @@ func (b *builder) moveOverride(fromRoot int64, from string, toRoot int64, to str
 	return nil
 }
 
+// notFoundKept is how long a build leaves an item on the review list for
+// an id the provider said it does not have, before making it matched so
+// that it is asked again: as long as the provider's answer is read from
+// the cache (docs/06-library-and-metadata.md, section 6.3).
+const notFoundKept = 30 * 24 * time.Hour
+
 // nameIDs writes the providers' ids that a film's or a series' names
 // carry, and makes it matched (docs/06-library-and-metadata.md, sections 4.5
 // and 6.1). An item matched by hand, or left unmatched on purpose, is left
-// as it is. Ids that only add to what the item has are added. Ids that
-// differ from the item's name another title: they replace every id the
-// item has, and what was fetched for the old title is fetched anew. An item
-// that changes is stamped, since its detail did.
+// as it is, and so is one just put on the review list because the provider
+// has no title of these ids. Ids that only add to what the item has are
+// added. Ids that differ from the item's name another title: they replace
+// every id the item has, and what was fetched for the old title is fetched
+// anew. An item that changes is stamped, since its detail did.
 func (b *builder) nameIDs(id int64, want map[string]string) error {
 	if len(want) == 0 {
 		return nil
 	}
 	var state string
-	if err := b.tx.tx.QueryRowContext(b.ctx, `SELECT match_state FROM items WHERE id = ?`, id).Scan(&state); err != nil {
+	var notFound int64 // when the provider said it has no title of the ids
+	if err := b.tx.tx.QueryRowContext(b.ctx, `SELECT match_state,
+		COALESCE(CASE WHEN json_extract(match_note, '$.reason') = 'id_not_found' THEN json_extract(match_note, '$.at') END, 0)
+		FROM items WHERE id = ?`, id).Scan(&state, &notFound); err != nil {
 		return err
 	}
 	if state == "manual" || state == "ignored" {
@@ -1272,7 +1291,7 @@ func (b *builder) nameIDs(id int64, want map[string]string) error {
 		differs = differs || ok && h != v
 		adds = adds || !ok
 	}
-	if state == "matched" && !differs && !adds {
+	if !differs && !adds && (state == "matched" || state == "review" && b.now-notFound < notFoundKept.Milliseconds()) {
 		return nil
 	}
 	if differs {
@@ -1296,6 +1315,24 @@ func (b *builder) nameIDs(id int64, want map[string]string) error {
 	if !b.written[id] {
 		b.res.Changed++
 		return b.stamp(id)
+	}
+	return nil
+}
+
+// stampBelow stamps the seasons and episodes of a series that this build
+// has not written.
+func (b *builder) stampBelow(seriesID int64) error {
+	ids, err := b.tx.belowSeries(b.ctx, seriesID)
+	if err != nil {
+		return err
+	}
+	for _, id := range ids {
+		if b.written[id] {
+			continue
+		}
+		if err := b.stamp(id); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -1424,6 +1461,9 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		if err := b.index(f.typ, e.id, f.title, true); err != nil {
 			return 0, err
 		}
+		if f.typ == "series" {
+			b.retitled[e.id] = true
+		}
 	}
 	if err := b.link(e.id, e.links, f.links); err != nil {
 		return 0, err
@@ -1440,6 +1480,12 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		return e.id, b.comesBack(e)
 	}
 	b.res.Changed++
+	if e.foreign {
+		// A client that has read the page that removes its library, and
+		// not yet the page that moves the item, drops the item with what
+		// hangs on it, and is sent that again with the item.
+		return e.id, b.stampUserRows(e)
+	}
 	return e.id, nil
 }
 
@@ -1455,6 +1501,12 @@ func (b *builder) comesBack(e *existing) error {
 			return err
 		}
 	}
+	return b.stampUserRows(e)
+}
+
+// stampUserRows stamps every row of watch state, of My list and of track
+// choices that hangs on an item.
+func (b *builder) stampUserRows(e *existing) error {
 	for _, t := range []struct{ table, item string }{{"user_state", "item_id"}, {"user_list", "item_id"}, {"series_prefs", "series_id"}} {
 		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? ORDER BY user_id`, e.id)
 		if err != nil {

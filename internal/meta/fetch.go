@@ -187,11 +187,14 @@ func (f *Fetcher) run(ctx context.Context, t db.Task) error {
 	return tmdb.AsPause(err, f.now())
 }
 
-// note is why an item is on the review list, as match_note holds it.
+// note is why an item is on the review list, as match_note holds it. At
+// is when the provider said it, in Unix milliseconds: a build leaves the
+// item there while that is recent (db.nameIDs).
 type note struct {
 	Reason   string `json:"reason"`
 	Provider string `json:"provider"`
 	Value    string `json:"value"`
+	At       int64  `json:"at"`
 }
 
 func (n note) String() string { b, _ := json.Marshal(n); return string(b) }
@@ -236,7 +239,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	}
 	if ans.Status == http.StatusNotFound {
 		f.log.Info("TMDB has no title of an item's id; it is on the review list", "item", id, "tmdb", tmdbID)
-		return f.db.MarkReview(ctx, id, note{Reason: "id_not_found", Provider: "tmdb", Value: tmdbID}.String())
+		return f.db.MarkReview(ctx, id, note{Reason: "id_not_found", Provider: "tmdb", Value: tmdbID, At: f.now().UnixMilli()}.String())
 	}
 	now := f.now().UnixMilli()
 	if target.Type == "movie" {
@@ -247,7 +250,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if err := f.db.ApplyMetadata(ctx, id, filmMetadata(m), now); err != nil {
 			return err
 		}
-		if err := f.db.ApplyCredits(ctx, id, "tmdb", filmCredits(m.Credits)); err != nil {
+		if err := f.applyCredits(ctx, id, filmCredits(m.Credits)); err != nil {
 			return err
 		}
 		if err := f.wantAll(ctx, target.LibraryID, id, m.PosterPath, m.BackdropPath, m.Images.Logo()); err != nil {
@@ -289,7 +292,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			}
 		}
 	}
-	if err := f.db.ApplyCredits(ctx, id, "tmdb", seriesCredits(s, *credits)); err != nil {
+	if err := f.applyCredits(ctx, id, seriesCredits(s, *credits)); err != nil {
 		return err
 	}
 	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo()); err != nil {
@@ -299,13 +302,15 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	// (section 6.5 there): new counts build its folder again, which maps
 	// its episodes into seasons, and those seasons are then fetched. So do
 	// new counts that a series numbered by season runs past: without
-	// season folders it is one running count (section 5 there).
+	// season folders it is one running count (section 5 there). And so do
+	// the first counts of a series with an AniDB id, which the anime files
+	// have just matched: a build numbers it by its Anime-Lists entry.
 	counts := s.Counts()
 	changed, err := f.db.SetSeasonCounts(ctx, id, counts)
 	if err != nil {
 		return err
 	}
-	remap := changed && target.Numbering == "absolute"
+	remap := changed && (target.Numbering == "absolute" || target.IDs["anidb"] != "")
 	if changed && !remap {
 		if remap, err = f.db.RunsPast(ctx, id, counts); err != nil {
 			return err
@@ -385,6 +390,23 @@ func (f *Fetcher) Collections(ctx context.Context, libraryID int64, refs []strin
 		f.Queued()
 	}
 	return nil
+}
+
+// applyCredits keeps an item's credits, each photo with the key it is
+// served by.
+func (f *Fetcher) applyCredits(ctx context.Context, id int64, credits []db.CreditIn) error {
+	for i := range credits {
+		c := &credits[i]
+		if c.PhotoRef == "" {
+			continue
+		}
+		key, err := f.db.ImageKey(ctx, "tmdb:"+c.PhotoRef)
+		if err != nil {
+			return err
+		}
+		c.PhotoKey = key
+	}
+	return f.db.ApplyCredits(ctx, id, "tmdb", credits)
 }
 
 // fetchCollection reads a collection's details, its title, overview,
@@ -484,7 +506,7 @@ func (f *Fetcher) find(ctx context.Context, t db.FetchTarget) (string, error) {
 	var n note
 	for _, p := range []string{"imdb", "tvdb"} {
 		if v := t.IDs[p]; v != "" {
-			n = note{Reason: "id_not_found", Provider: p, Value: v}
+			n = note{Reason: "id_not_found", Provider: p, Value: v, At: f.now().UnixMilli()}
 			break
 		}
 	}

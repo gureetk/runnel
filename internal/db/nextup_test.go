@@ -252,3 +252,51 @@ func TestUnnumberedEpisodesAreNotUnplayed(t *testing.T) {
 		t.Fatalf("a series of unnumbered episodes: %v %v, want its season to count its own and the series none", both, err)
 	}
 }
+
+// The episodes of a series, paged from its first, come in the order of
+// each of its seasons, and the order Neighbours gives: where two episodes
+// of a season have one place and one title, the lower running number goes
+// first, whichever way they are read.
+func TestTheEpisodesOfASeriesAreInTheOrderOfItsSeasons(t *testing.T) {
+	d := nextUpFixture(t)
+	ctx := context.Background()
+	// Three episodes with no number of their own in a season of Copper
+	// Tower, with one title and running numbers that disagree with their
+	// ids, so that only the running number puts them in order.
+	exec(t, d, `INSERT INTO items (id, library_id, type, parent_id, series_id, season_number, episode_number, absolute_number, root_id, path_key,
+		  title, sort_title, added_at, updated_seq) VALUES
+		(2201, 1, 'episode', 21, 20, 1, NULL, 9, NULL, NULL, 'Special', 'special', 1, 0),
+		(2202, 1, 'episode', 21, 20, 1, NULL, 7, NULL, NULL, 'Special', 'special', 1, 0),
+		(2203, 1, 'episode', 21, 20, 1, NULL, 8, NULL, NULL, 'Special', 'special', 1, 0)`)
+
+	var bySeason []int64
+	cards, err := d.EpisodesOfSeason(ctx, 21, NumberKey{Place: -1}, 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range cards {
+		bySeason = append(bySeason, c.ID)
+	}
+
+	// One at a time, as a client with a small page reads them.
+	var bySeries []int64
+	key := EpisodeKey{Season: -1 << 31, Place: -1e18}
+	for range 20 {
+		page, err := d.EpisodesOfSeries(ctx, 20, key, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(page) == 0 {
+			break
+		}
+		c := page[0]
+		bySeries = append(bySeries, c.ID)
+		key = EpisodeKey{Specials: c.Season == 0, Season: c.Season, Place: c.Place, Absolute: c.Absolute, Sort: c.SortTitle, ID: c.ID}
+	}
+	if !slices.Equal(bySeries, bySeason) {
+		t.Fatalf("the series gives %v and its season %v", bySeries, bySeason)
+	}
+	if want := []int64{2101, 2102, 2103, 2202, 2203, 2201}; !slices.Equal(bySeries, want) {
+		t.Fatalf("got %v, want %v", bySeries, want)
+	}
+}

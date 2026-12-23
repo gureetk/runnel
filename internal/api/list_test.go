@@ -3,6 +3,8 @@
 package api
 
 import (
+	"encoding/base64"
+	"fmt"
 	"testing"
 	"time"
 )
@@ -104,10 +106,28 @@ func TestMyList(t *testing.T) {
 		{"GET", "/api/v1/items?list=true&sort=views", 400},
 		{"GET", "/api/v1/items?list=true&cursor=junk", 400},
 		{"GET", "/api/v1/items?library=1&sort=listed", 400},
+		{"GET", "/api/v1/search?q=abc%00def", 400},
+		{"GET", "/api/v1/search?q=%00", 400},
 	} {
 		var e apiError
 		if rec := b.call(t, c.method, c.target, b.token, "", nil, &e); rec.Code != c.want {
 			t.Errorf("%s %s: %d %+v, want %d", c.method, c.target, rec.Code, e, c.want)
+		}
+	}
+}
+
+// TestACursorOfAnotherShapeIsRefused: the last row's sort value in a cursor
+// is a number or a text. An object or a list in its place is no cursor this
+// server gave, and was a 500 on the sorts that compare it in SQL.
+func TestACursorOfAnotherShapeIsRefused(t *testing.T) {
+	b := newBrowse(t)
+	for _, sort := range []string{"title", "added", "date", "rating"} {
+		for value, want := range map[string]int{`{}`: 400, `[]`: 400, `true`: 400, `"x"`: 200, `5`: 200, `null`: 200} {
+			raw := fmt.Sprintf(`{"s":%q,"v":%s,"t":"","i":1}`, sort, value)
+			cursor := base64.RawURLEncoding.EncodeToString([]byte(raw))
+			if rec := b.call(t, "GET", "/api/v1/items?library=1&limit=2&order=asc&sort="+sort+"&cursor="+cursor, b.token, "", nil, nil); rec.Code != want {
+				t.Errorf("sort %s, v %s: %d, want %d", sort, value, rec.Code, want)
+			}
 		}
 	}
 }

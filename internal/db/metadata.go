@@ -215,7 +215,14 @@ func (d *DB) ApplyMetadata(ctx context.Context, id int64, m Metadata, now int64)
 			return err
 		}
 		if !sameShown(old, next) {
-			return tx.stampItems(ctx, []int64{id})
+			if err := tx.stampItems(ctx, []int64{id}); err != nil {
+				return err
+			}
+			// A series' title is on the card of each of its seasons and
+			// episodes.
+			if typ == "series" && old.title != next.title {
+				return tx.stampBelow(ctx, id)
+			}
 		}
 		return nil
 	})

@@ -71,7 +71,7 @@ func (d *DB) LogPlay(ctx context.Context, p PlayStart) (int64, error) {
 		case err != nil:
 			return err
 		case typ == "episode":
-			detail.Title = loggedEpisode(series.String, season.Int64, episode.Int64, end.Int64)
+			detail.Title = loggedEpisode(series.String, title, season, episode, end)
 		default:
 			detail.Title = title
 		}
@@ -216,11 +216,20 @@ func ptrOf(n sql.NullInt64) *int64 {
 }
 
 // loggedEpisode is how the start-time log names an episode, as
-// docs/04-api.md, section 8.7, shows it: "Harbor Lantern · S1 E5".
-func loggedEpisode(series string, season, episode, end int64) string {
-	t := series + " · S" + strconv.FormatInt(season, 10) + " E" + strconv.FormatInt(episode, 10)
-	if end > episode {
-		t += "–" + strconv.FormatInt(end, 10)
+// docs/04-api.md, section 8.7, shows it: "Harbor Lantern · S1 E5". An
+// episode without a number (D51) has no E: it is named by its title,
+// "Harbor Lantern · S1 · Behind the Lantern".
+func loggedEpisode(series, title string, season, episode, end sql.NullInt64) string {
+	t := series
+	if season.Valid {
+		t += " · S" + strconv.FormatInt(season.Int64, 10)
+	}
+	if !episode.Valid {
+		return t + " · " + title
+	}
+	t += " E" + strconv.FormatInt(episode.Int64, 10)
+	if end.Valid && end.Int64 > episode.Int64 {
+		t += "–" + strconv.FormatInt(end.Int64, 10)
 	}
 	return t
 }
@@ -304,7 +313,7 @@ func (d *DB) PlayingOf(ctx context.Context, tokenID, itemID, fileID int64) (Play
 	case err != nil:
 		return p, fmt.Errorf("db: read what plays: %w", err)
 	case typ == "episode":
-		p.ItemID, p.Title = itemID, loggedEpisode(series.String, season.Int64, episode.Int64, end.Int64)
+		p.ItemID, p.Title = itemID, loggedEpisode(series.String, title, season, episode, end)
 	default:
 		p.ItemID, p.Title = itemID, title
 	}

@@ -115,7 +115,7 @@ func TestTheClusterClockOnFFmpegsStream(t *testing.T) {
 		t.Fatal(err)
 	}
 	var out bytes.Buffer
-	if err := c.Relay(&out, func() {}); err != nil {
+	if err := c.Relay(&out, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	c.Stop()
@@ -557,7 +557,7 @@ func TestABusyRefusalSaysWhy(t *testing.T) {
 func relayTo(c *Child, w io.Writer) chan error {
 	done := make(chan error, 1)
 	go func() {
-		err := c.Relay(w, func() {})
+		err := c.Relay(w, func() error { return nil })
 		c.Stop()
 		done <- err
 	}()
@@ -631,7 +631,7 @@ func TestAStreamIsStartingFromItsFirstByte(t *testing.T) {
 	}
 	defer c.Stop()
 	clk.advance(4 * time.Second) // what its first output took
-	if err := c.Relay(io.Discard, func() {}); err != nil {
+	if err := c.Relay(io.Discard, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	clk.advance(8 * time.Second)
@@ -902,5 +902,57 @@ func TestALoneStreamNotYetMeasured(t *testing.T) {
 	to(30 * time.Second)
 	if why, _ := busy(t, tr, false); why != "" {
 		t.Errorf("a trickle, 29 s in: %q", why)
+	}
+}
+
+// TestWhatAWarmUpHeldIsNotSpeed: the seconds a warm-up held go out at
+// once. A stream that then runs at half real time is judged behind, not
+// fast, once it has been watched for the time judged from there.
+func TestWhatAWarmUpHeldIsNotSpeed(t *testing.T) {
+	var m meter
+	t0 := time.UnixMilli(1795000000000)
+	m.relayed(t0, streamHead(), 12*time.Second)
+	for i := range 161 {
+		m.relayed(t0.Add(time.Duration(i)*250*time.Microsecond), cluster(int64(i)*100), 12*time.Second)
+	}
+	after := t0.Add(50 * time.Millisecond)
+	m.restart(after)
+	if p := m.pace(t0.Add(10_020*time.Millisecond), DefaultJudging); p.Judged {
+		t.Errorf("judged before it was watched for the time judged: %+v", p)
+	}
+	moves(&m, after.Add(sampleEvery), 16125, 10*time.Second, 0.5, 0)
+	p := m.pace(after.Add(10*time.Second+sampleEvery), DefaultJudging)
+	if !p.Judged || !p.Behind || p.Speed < 0.4 || p.Speed > 0.6 {
+		t.Errorf("%+v", p)
+	}
+}
+
+// slowFirst is a writer whose first write takes a while.
+type slowFirst struct{ done time.Time }
+
+func (w *slowFirst) Write(p []byte) (int, error) {
+	if w.done.IsZero() {
+		time.Sleep(200 * time.Millisecond)
+		w.done = time.Now()
+	}
+	return len(p), nil
+}
+
+// TestAClaimedWarmUpIsFollowedFromAfterWhatItHeld.
+func TestAClaimedWarmUpIsFollowedFromAfterWhatItHeld(t *testing.T) {
+	src := film(t)
+	tr, _ := newTranscoder(t, softwareOnly, 1)
+	w, err := tr.Warm(context.Background(), src, h264, 96<<10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := w.Claim()
+	defer c.Stop()
+	var out slowFirst
+	if err := c.Relay(&out, func() error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if c.meter.began.Before(out.done) {
+		t.Errorf("followed from %v before what was held had gone", out.done.Sub(c.meter.began))
 	}
 }
