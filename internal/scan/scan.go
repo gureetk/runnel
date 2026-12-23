@@ -1052,6 +1052,12 @@ func (s *Scanner) reunite(ctx context.Context, lib model.Library) error {
 	if err != nil || len(copies) == 0 {
 		return err
 	}
+	// A copy that is a title of its own, with something of a person's on
+	// it, is left as it is, and does not stand in front of another.
+	bound, err := s.db.Bound(ctx, orphans, copies)
+	if err != nil {
+		return err
+	}
 	bySize := map[int64][]*db.FileCopy{}
 	for i := range copies {
 		bySize[copies[i].Size] = append(bySize[copies[i].Size], &copies[i])
@@ -1076,7 +1082,7 @@ func (s *Scanner) reunite(ctx context.Context, lib model.Library) error {
 			}
 			var as []*db.FileCopy // the copies that are as near as this
 			for _, c := range bySize[o.Size] {
-				if !taken[c.ID] && c.Nearness(o) == near {
+				if !taken[c.ID] && c.Nearness(o) == near && !bound(o.ID, c.ID) {
 					as = append(as, c)
 				}
 			}

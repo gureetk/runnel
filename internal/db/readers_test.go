@@ -36,6 +36,7 @@ var readsGone = map[string]struct {
 	"builder.nameIDs":      {1, "the state of an item the build writes, by id"},
 	"builder.override":     {1, "as nameIDs"},
 	"builder.otherTitle":   {1, "as nameIDs: an item the build writes, which it may be taking back"},
+	"Bound":                {1, "through item_files: a gone item plays no file"},
 	"Tx.stillOf":           {1, "a write by id: what was fetched for a title that went meanwhile is kept with it"},
 	"forgetImages":         {1, "the downloads for a season or an episode that is gone go too"},
 	"builder.noteUnmapped": {1, "as nameIDs"},
