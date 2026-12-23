@@ -89,7 +89,8 @@ internal/web/          the handler that serves the web interface, and dist/, the
 internal/testmedia/    small media files made with ffmpeg's test sources, for tests only
 internal/meta/jellyfin/standin/  a stand-in Jellyfin server that answers the import's calls, for tests only
 web/                   the web interface's source: src/ (components, pages, styles, fonts, brand files), public/ (files with fixed names), scripts/ (packing and checks) (stage 5)
-deploy/                the systemd unit
+internal/update/       the daily check for a newer release (section 12.1)
+deploy/                the systemd unit, the install script, and the container's files
 docs/                  these documents, in their public editions
 ```
 

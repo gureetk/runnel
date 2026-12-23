@@ -212,7 +212,7 @@ State on 4 December 2026: built (D48). Everything on the list is merged, and the
 
 ## 7a. The hardening pass
 
-Between stages 5 and 6. Fixes to the server as built, and nothing new. Five stages were built one after another, each checked against its own criteria, and before the first app was written against the server it was read again as a whole, documents and code. This is what that reading found that would lose a household's data, leave a hole open, or be baked into every app. It is numbered 7a so that the sections after it keep their numbers.
+Between stages 5 and 6. Built: all twenty-one lines are merged. Fixes to the server as built, and nothing new. Five stages were built one after another, each checked against its own criteria, and before the first app was written against the server it was read again as a whole, documents and code. This is what that reading found that would lose a household's data, leave a hole open, or be baked into every app. It is numbered 7a so that the sections after it keep their numbers.
 
 Do first: the decisions it builds from, D59 to D69 in `08-decisions.md`. Each fix follows the entry it cites. D71, D72 and D73 were written with the fixes they are for, lines 17, 10 and 6, D74 with the change that keeps line 8 inside the memory budget, and D76 with line 21.
 
@@ -301,15 +301,15 @@ Do first:
 - Decide whether the apps live in this repository.
 - The words under which a contribution to the shared core is accepted, in the pull request that creates the core (D69). No pull request from outside is merged into it before.
 
-Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged. Two items that were listed here, images' keys made with a secret of the server's and a person's photo while the provider cannot be reached, are built already (D83):
+Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged. What was listed here and is built already is left out: images' keys made with a secret of the server's and a person's photo while the provider cannot be reached (D83), a poll for a pairing that reads first, the folder browser's limits, and an encoder check that keeps the last good result when it is cancelled.
 
-- Limits on signing in: a try is counted before its password is hashed, and a setup code is checked before anything is hashed; a slower limit for each name; a setting that names the proxies whose word on a client's address is taken; a cap on the pairings one address may have waiting; and a poll for a pairing that reads first and writes only once it is approved.
+- Limits on signing in: a try is counted before its password is hashed, and a setup code is checked before anything is hashed; a slower limit for each name; a setting that names the proxies whose word on a client's address is taken; and a cap on the pairings one address may have waiting.
 - The codes of waiting pairings are no longer in the admin's list of them.
 - Series of one library that share a provider's id are on the review list, each named as the same series as the other.
 - The `ETag`s follow a sequence of the person's own and one of the catalogue, so that one person's progress leaves another's cached Home as it was.
 - The Jellyfin import keeps its key in memory only, a restart ends its run as failed, and its requests follow no redirect.
 - The playback log gains a row for a start that failed, a `503`, a fall down the ladder and a stream that died, each with how it ended and ffmpeg's last lines. A session shows its encode speed, and an admin can read the server's last log lines.
-- A cancelled encoder check keeps the last good result. The slow calls of administration have longer limits. The folder browser stops when its request ends and caps what it counts. A library's folder must be readable, not only there.
+- The slow calls of administration have longer limits. A library's folder must be readable, not only there.
 - The nightly sweep of image files runs after the drops that orphan them, and a collection that was never fetched expires too.
 - An ffmpeg child is the first process the kernel takes when memory runs out, and the compose file sets a memory limit.
 - On a library's first scan an item was added when its file was last changed, not on the day of the scan. The Jellyfin import brings the day each item was added there, and favourites.
