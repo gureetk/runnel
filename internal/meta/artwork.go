@@ -844,6 +844,14 @@ func (a *Artwork) Sweep(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	// Nothing is swept for a while after images were given new keys: their
+	// files under the old keys are no image's, and are wanted still (Rekey).
+	// A time far ahead, from a clock that was wrong, does not count.
+	if at, err := a.db.ImagesRekeyedAt(ctx); err != nil {
+		return 0, err
+	} else if at != 0 && a.now().Sub(time.UnixMilli(at)).Abs() < oldKeysKept {
+		return 0, nil
+	}
 	old := a.now().Add(-sweepAge)
 	deleted := 0
 	for _, d := range dirs {
