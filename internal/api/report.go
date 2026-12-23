@@ -106,6 +106,13 @@ func (s *Server) handleParseReport(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
+	if len(rows) >= freeAfterRows {
+		// Rows for every file of the libraries were held to answer, as a
+		// build holds them: the memory they took goes back when the answer
+		// is written, as after a long sync (docs/02-architecture.md,
+		// section 8).
+		defer db.FreeMemory()
+	}
 	body := struct {
 		Libraries  []reportLibrary    `json:"libraries"`
 		Files      []reportFile       `json:"files"`
