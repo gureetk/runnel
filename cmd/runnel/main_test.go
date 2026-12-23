@@ -578,6 +578,20 @@ func TestANewFileIsPlayableSoon(t *testing.T) {
 			var d struct{ Files []struct{ ID int64 } }
 			get("/items/"+strconv.FormatInt(it.ID, 10), &d)
 			if len(d.Files) == 1 {
+				// Playable is a first piece of the file that comes: the
+				// detail lists the file, and its bytes are read.
+				req, _ := http.NewRequest("GET", base+"/files/"+strconv.FormatInt(d.Files[0].ID, 10)+"/raw", nil)
+				req.Header.Set("Authorization", "Bearer "+login.Token)
+				req.Header.Set("Range", "bytes=0-1023")
+				resp, err := http.DefaultClient.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				piece, _ := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if resp.StatusCode != http.StatusPartialContent || len(piece) != 1024 {
+					t.Fatalf("the first kilobyte of the file: %d, %d bytes", resp.StatusCode, len(piece))
+				}
 				took := time.Since(start)
 				t.Logf("playable after %v", took.Round(10*time.Millisecond))
 				if took > 15*time.Second {
