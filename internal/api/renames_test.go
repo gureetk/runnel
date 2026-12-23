@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gureetk/runnel/internal/parse"
 	"github.com/gureetk/runnel/internal/play"
 )
 
@@ -220,6 +221,23 @@ func TestAMarkTakesAnIdempotencyKey(t *testing.T) {
 		t.Errorf("the retry of a 204: %d %v", rec.Code, rec.Header())
 	}
 
+	// A replayed 204 has no Content-Type, as the first had none.
+	if rec := keyed(b.token, "mark-2", "PUT", "/api/v1/items/"+idStr(eps[3].ID)+"/played", nil); rec.Header()["Content-Type"] != nil {
+		t.Errorf("a replayed 204 has a Content-Type: %q", rec.Header()["Content-Type"])
+	}
+	// A DELETE has no body, and one that is sent is not read: a retry with
+	// another is the same request.
+	del := "/api/v1/items/" + idStr(eps[3].ID) + "/played"
+	if rec := keyed(b.token, "unmark-1", "DELETE", del, nil); rec.Code != 204 || rec.Header()["Content-Type"] != nil {
+		t.Fatalf("the first DELETE: %d %v", rec.Code, rec.Header())
+	}
+	for _, body := range [][]byte{[]byte("{}"), []byte(strings.Repeat("x", bodyLimit+1))} {
+		if rec := keyed(b.token, "unmark-1", "DELETE", del, body); rec.Code != 204 || rec.Header().Get("Idempotent-Replayed") != "true" ||
+			rec.Header()["Content-Type"] != nil {
+			t.Errorf("a DELETE retried with a body of %d bytes: %d %v", len(body), rec.Code, rec.Header())
+		}
+	}
+
 	// Ten minutes later the key is forgotten.
 	b.advance(idempotencyLife + time.Second)
 	if rec := keyed(b.token, "mark-1", "PUT", target, nil); rec.Code != 200 || rec.Header().Get("Idempotent-Replayed") != "" {
@@ -415,6 +433,8 @@ func TestABooleanIsTrueOrFalse(t *testing.T) {
 		{"/api/v1/admin/parse-report?library=1&noted=true", 200},
 		{"/api/v1/admin/parse-report?library=1&noted=false", 200},
 		{"/api/v1/admin/parse-report?library=1&noted=1", 400},
+		{"/api/v1/admin/parse-report?class=unnumbered", 200},
+		{"/api/v1/admin/parse-report?class=other", 400},
 		{"/api/v1/admin/import/jellyfin?full=1", 400},
 		{"/api/v1/admin/import/jellyfin?full=true", 404}, // no import has run
 		{"/api/v1/admin/import/jellyfin?full=false", 404},
@@ -551,5 +571,20 @@ func TestAnEpisodeCardNamesItsSeason(t *testing.T) {
 	}
 	if len(counts) != 1 || counts["episode"] != 4 {
 		t.Errorf("cards of the feed with season_id, by type: %v, want the four episodes only", counts)
+	}
+}
+
+// TestTheParseReportNamesEveryClass: the message for a class that is none
+// names each one the report has, "unnumbered" too.
+func TestTheParseReportNamesEveryClass(t *testing.T) {
+	b := newBrowse(t)
+	var e apiError
+	if rec := b.call(t, "GET", "/api/v1/admin/parse-report?class=other", b.adminToken, local, nil, &e); rec.Code != 400 {
+		t.Fatalf("%d", rec.Code)
+	}
+	for _, class := range parse.Classes {
+		if !strings.Contains(e.Error.Message, class) {
+			t.Errorf("%q does not name %q", e.Error.Message, class)
+		}
 	}
 }

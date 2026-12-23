@@ -344,7 +344,10 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 			}
 		}
 		slices.Sort(stamp)
-		return tx.stampItems(ctx, slices.Compact(stamp))
+		// A file that is there again, or that a copy no longer is, changes
+		// whether the items that play it are available, and so does it for
+		// the season, the series and the collection that count them.
+		return tx.stampWithParents(ctx, slices.Compact(stamp))
 	})
 	if err != nil {
 		return Reunions{}, fmt.Errorf("db: reunite files with their copies: %w", err)

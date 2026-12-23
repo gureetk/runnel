@@ -133,6 +133,29 @@ func TestTasksAPI(t *testing.T) {
 		t.Fatalf("an empty retry: %v, woken %d", n, work.woken)
 	}
 
+	// The anime profile's download is work of a kind that is no library's: a
+	// failed one is listed, retried and cancelled like any other.
+	ts.db.AddTask(ctx, "anime", "file:anime-list-master.xml", 0, "", 50)
+	animeTask, _, _ := ts.db.ClaimTask(ctx, "anime", 60)
+	ts.db.FinishTask(ctx, animeTask, db.Failed, 0, "the download answered 503")
+	var list struct {
+		Work []workBody `json:"work"`
+	}
+	ts.call(t, "GET", "/api/v1/admin/tasks", ts.adminToken, local, nil, &list)
+	listed := false
+	for _, w := range list.Work {
+		listed = listed || (w.Kind == "anime" && w.LibraryID == nil && w.State == "failed")
+	}
+	if !listed {
+		t.Fatalf("a failed anime download is not listed: %+v", list.Work)
+	}
+	if rec := ts.call(t, "POST", "/api/v1/admin/tasks/retry", ts.adminToken, local, map[string]any{"kind": "anime"}, &n); rec.Code != 200 || n["count"] != 1 {
+		t.Fatalf("retry of anime: %d %v", rec.Code, n)
+	}
+	if rec := ts.call(t, "POST", "/api/v1/admin/tasks/cancel", ts.adminToken, local, map[string]any{"kind": "anime"}, &n); rec.Code != 200 || n["count"] != 1 {
+		t.Fatalf("cancel of anime: %d %v", rec.Code, n)
+	}
+
 	var e apiError
 	for _, body := range []any{map[string]any{"kind": "music"}, map[string]any{}, "probe"} {
 		if rec := ts.call(t, "POST", "/api/v1/admin/tasks/cancel", ts.adminToken, local, body, &e); rec.Code != 400 {

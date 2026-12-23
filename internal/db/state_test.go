@@ -749,3 +749,56 @@ func TestPlayLog(t *testing.T) {
 		t.Fatalf("a page before %d: %+v", rows[1].ID, older)
 	}
 }
+
+// TestAnEpisodeWithoutANumberIsNamedByItsTitle: an episode that has no
+// number (D51) is no "E0". The start-time log and the list of live sessions
+// name it by its title, and a double episode by its two numbers.
+func TestAnEpisodeWithoutANumberIsNamedByItsTitle(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	exec(t, d, `INSERT INTO items (id, library_id, type, parent_id, series_id, season_number, episode_number, episode_number_end,
+		  root_id, path_key, title, sort_title, added_at, updated_seq) VALUES
+		(104, 1, 'episode', 11, 10, 1, NULL, NULL, NULL, NULL, 'Behind the Lantern', 'behind the lantern', 1, 0),
+		(105, 1, 'episode', 11, 10, 1, 4, 5, NULL, NULL, 'Episodes 4 and 5', 'episodes 4 and 5', 1, 0)`)
+	for item, want := range map[int64]string{
+		104: "Harbor Lantern · S1 · Behind the Lantern",
+		105: "Harbor Lantern · S1 E4–5",
+		102: "Harbor Lantern · S1 E2",
+	} {
+		if _, err := d.LogPlay(ctx, PlayStart{At: 1000, UserID: 1, TokenID: 7, ItemID: item, FileID: 1103, Mode: "direct"}); err != nil {
+			t.Fatal(err)
+		}
+		if rows, err := d.PlayLog(ctx, 0, 1); err != nil || rows[0].Title != want {
+			t.Errorf("item %d in the log: %+v (%v), want %q", item, rows, err, want)
+		}
+		if p, err := d.PlayingOf(ctx, 7, item, 1103); err != nil || p.Title != want {
+			t.Errorf("item %d playing: %q (%v), want %q", item, p.Title, err, want)
+		}
+	}
+}
+
+// TestAKeyThatAPersonsPhotoHasIsInUse: when an item's image goes, its files
+// go with it only if no person's photo has the same key.
+func TestAKeyThatAPersonsPhotoHasIsInUse(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	const shared, other = "0123456789abcdef0123456789abcdef", "fedcba9876543210fedcba9876543210"
+	set := func(key string) []string {
+		t.Helper()
+		gone, err := d.SetProviderImage(ctx, 50, "poster", "tmdb", ImageSet{Key: key, Widths: []int{342}}, "/"+key+".jpg")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return gone
+	}
+	set(shared)
+	exec(t, d, `INSERT INTO people (id, provider, provider_id, name, image_key, image_ref) VALUES (1, 'tmdb', '1', 'Pat Hale', '`+shared+`', '/p.jpg')`)
+	if gone := set(other); len(gone) != 0 {
+		t.Fatalf("the files of a key that a photo still has can go: %v", gone)
+	}
+	exec(t, d, `UPDATE people SET image_key = NULL, image_ref = NULL WHERE id = 1`)
+	set(shared)
+	if gone := set(other); len(gone) != 1 || gone[0] != shared {
+		t.Fatalf("a key that nothing has: %v, want it to go", gone)
+	}
+}

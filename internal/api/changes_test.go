@@ -375,6 +375,21 @@ func TestFirstSyncOfTwentyThousandItems(t *testing.T) {
 		}
 		b.call(t, "PUT", "/api/v1/items/played", b.token, "", map[string]any{"ids": []int64{c.ID}}, nil)
 	}
+	// Playback: a film played to a position, paused and stopped, and
+	// another left playing.
+	for i, state := range []string{"playing", "paused", "stopped"} {
+		film := page.Items[1]
+		report := map[string]any{"session": "kept", "seq": i + 1, "item_id": film.ID, "file_id": probedFileOf(t, ts, films, film.ID),
+			"state": state, "mode": "direct", "position_ms": 30_000 + 1000*i}
+		if code := b.call(t, "POST", "/api/v1/progress", b.token, "", report, nil).Code; code != 204 {
+			t.Fatalf("progress %s: %d", state, code)
+		}
+	}
+	left := page.Items[2]
+	if code := b.call(t, "POST", "/api/v1/progress", b.token, "", map[string]any{"session": "left", "seq": 1, "item_id": left.ID,
+		"file_id": probedFileOf(t, ts, films, left.ID), "state": "playing", "mode": "direct", "position_ms": 5000}, nil).Code; code != 204 {
+		t.Fatalf("progress: %d", code)
+	}
 	b.call(t, "PUT", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", map[string]any{"audio_lang": "eng", "sub_mode": "on"}, nil)
 	b.call(t, "DELETE", "/api/v1/items/"+idStr(series.ID)+"/prefs", b.token, "", nil, nil)
 	b.call(t, "PUT", "/api/v1/items/"+idStr(other.ID)+"/prefs", b.token, "", map[string]any{"sub_mode": "off"}, nil)
@@ -614,4 +629,37 @@ func TestSyncedCountsRows(t *testing.T) {
 	if ts.changesRows != 0 {
 		t.Fatalf("after handing back: %d", ts.changesRows)
 	}
+}
+
+// probedFileOf gives the id of the first file of an item of a library, after
+// saving a probe for it as the queue would: a progress report names a file
+// that is offered for playback.
+func probedFileOf(t *testing.T, ts *testServer, lib model.Library, item int64) int64 {
+	t.Helper()
+	ctx := context.Background()
+	items, err := ts.db.LibraryItems(ctx, lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var id int64
+	for _, it := range items {
+		if it.ID == item && len(it.FileIDs) > 0 {
+			id = it.FileIDs[0]
+		}
+	}
+	known, err := ts.db.KnownFiles(ctx, lib.Roots[0].ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range known {
+		if f.ID == id {
+			p := model.Probe{Container: "matroska", DurationMS: 60_000, Streams: []model.Stream{{Kind: "video", Codec: "h264", Profile: "High", BitDepth: 8}}}
+			if _, err := ts.db.SaveProbe(ctx, db.ProbeTarget{FileID: f.ID, Size: f.Size, MtimeNS: f.MtimeNS}, p, "", 1, 1); err != nil {
+				t.Fatal(err)
+			}
+			return id
+		}
+	}
+	t.Fatalf("no file for item %d", item)
+	return 0
 }

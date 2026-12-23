@@ -349,6 +349,104 @@ func TestPauseHoldsTheKind(t *testing.T) {
 	}
 }
 
+// TestAGateThatOpensAfterDispatchLookedWakesTheQueue: dispatch finds the gate
+// closed and leaves a probe alone, the gate opens, and only then does the
+// queue go to sleep. The queue must not sleep for an hour with the gate open
+// and a task queued.
+func TestAGateThatOpensAfterDispatchLookedWakesTheQueue(t *testing.T) {
+	e := newEnv(t)
+	e.q.Register(Kind{Name: "probe", Limit: 1, Run: func(ctx context.Context, t db.Task) error { return nil }})
+	e.add("probe", "file:1", e.libs[0])
+	release := e.gate.Hold()
+	var wg sync.WaitGroup
+	claimed, _, gated, err := e.q.dispatch(context.Background(), &wg)
+	if claimed || err != nil || gated == nil {
+		t.Fatalf("claimed %v, gated %v, %v: a closed gate leaves a probe alone, and says when it opens", claimed, gated != nil, err)
+	}
+	release() // after dispatch looked, before sleep does
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	start := time.Now()
+	e.q.sleep(ctx, false, gated)
+	if ctx.Err() != nil || time.Since(start) > time.Second {
+		t.Fatalf("sleep waited %v for a gate that was open", time.Since(start))
+	}
+	// An open gate leaves nothing waiting on it.
+	if _, _, gated, _ := e.q.dispatch(context.Background(), &wg); gated != nil {
+		t.Fatal("dispatch waits on a gate that is open")
+	}
+	wg.Wait()
+}
+
+// TestARunningQueueRunsWhatTheGateHeld runs the loop itself with a gate that
+// opens as the queue goes to sleep, many times, at moments around it.
+func TestARunningQueueRunsWhatTheGateHeld(t *testing.T) {
+	trials := 60
+	if testing.Short() {
+		trials = 10
+	}
+	for i := 0; i < trials; i++ {
+		e := newEnv(t)
+		e.q.now = time.Now
+		var ran atomic.Int32
+		e.q.Register(Kind{Name: "probe", Limit: 1, Run: func(ctx context.Context, t db.Task) error { ran.Add(1); return nil }})
+		release := e.gate.Hold()
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { e.q.loop(ctx, false); close(done) }()
+		time.Sleep(10 * time.Millisecond)
+		e.add("probe", "file:1", e.libs[0])
+		e.q.Wake()
+		time.Sleep(time.Duration(i%20) * 25 * time.Microsecond)
+		release()
+		waitFor(t, func() bool { return ran.Load() == 1 })
+		cancel()
+		<-done
+	}
+}
+
+// TestAPausedKindWakesTheQueueWhenItsPauseEnds: a run returns a Pause, the
+// task that was delayed is cancelled, and another is queued. The other has
+// no run_after, so only the pause itself can wake the queue for it.
+func TestAPausedKindWakesTheQueueWhenItsPauseEnds(t *testing.T) {
+	e := newEnv(t)
+	e.q.now = time.Now
+	var mu sync.Mutex
+	first := true
+	ranAt := make(chan time.Time, 4)
+	e.q.Register(Kind{Name: "probe", Limit: 1, Run: func(ctx context.Context, tk db.Task) error {
+		mu.Lock()
+		defer mu.Unlock()
+		if first {
+			first = false
+			return &Pause{Err: errors.New("ffprobe cannot be run"), For: 300 * time.Millisecond}
+		}
+		ranAt <- time.Now()
+		return nil
+	}})
+	e.add("probe", "file:1", e.libs[0])
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { e.q.Run(ctx); close(done) }()
+	waitFor(t, func() bool { return e.q.Paused("probe") })
+	paused := time.Now()
+	if _, err := e.db.CancelWork(context.Background(), "probe", e.libs[0]); err != nil {
+		t.Fatal(err)
+	}
+	e.add("probe", "file:2", e.libs[0])
+	e.q.Wake()
+	select {
+	case at := <-ranAt:
+		if at.Sub(paused) < 100*time.Millisecond {
+			t.Errorf("a task ran %v into a pause of 300 ms", at.Sub(paused))
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("a task queued during a pause never ran after it")
+	}
+	cancel()
+	<-done
+}
+
 func TestPanicIsAFailedRun(t *testing.T) {
 	e := newEnv(t)
 	e.q.Register(Kind{Name: "image", Limit: 1, Run: func(ctx context.Context, t db.Task) error {

@@ -3,6 +3,7 @@
 package api
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -127,7 +128,7 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 		LibraryID    *int64 `json:"library_id"`
 		AllowRemoves *int   `json:"allow_removes"`
 	}
-	if r.ContentLength != 0 && !s.decode(w, r, &req) {
+	if !s.decodeOptional(w, r, &req) {
 		return
 	}
 	if req.AllowRemoves != nil && (req.LibraryID == nil || *req.AllowRemoves < 1) {
@@ -461,8 +462,10 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		s.scans.Forget(gone)
 	}
 	// Folders added or moved are scanned, and a library of a new kind is
-	// read again by it: a scan builds its items.
-	if s.scans != nil && (len(c.AddRoots) > 0 || len(c.MoveRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind)) {
+	// read again by it: a scan builds its items. So is a library that
+	// lost a folder: its collections are made again from the films it has
+	// left.
+	if s.scans != nil && (len(c.AddRoots) > 0 || len(c.MoveRoots) > 0 || len(c.RemoveRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind)) {
 		s.scans.Request(id)
 	}
 	writeJSON(w, http.StatusOK, adminLibraryJSON(lib))
@@ -489,8 +492,12 @@ func (s *Server) handleDeleteLibrary(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// fsMaxFolders is the most folders GET /admin/fs lists.
+// fsMaxFolders is the most folders GET /admin/fs lists, and fsCountCap how
+// many entries of one it counts: a folder with more says fsCountCap. A
+// variable, for a test to lower.
 const fsMaxFolders = 500
+
+var fsCountCap = 100_000
 
 type fsFolderBody struct {
 	Name     string `json:"name"`
@@ -523,7 +530,10 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "not a folder on the server")
 		return
 	}
-	names, err := folderNames(p)
+	names, err := folderNames(r.Context(), p)
+	if r.Context().Err() != nil {
+		return
+	}
 	if err != nil {
 		s.fail(w, r, http.StatusNotFound, "not_found", "the server cannot read this folder")
 		return
@@ -543,12 +553,18 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 		names, body.Truncated = names[:fsMaxFolders], true
 	}
 	for _, name := range names {
+		if r.Context().Err() != nil {
+			return // the request is over: nobody reads the rest
+		}
 		child := filepath.Join(p, name)
 		f := fsFolderBody{Name: name, Path: child}
-		if n, err := countEntries(child); err == nil {
+		if n, err := countEntries(r.Context(), child, fsCountCap); err == nil {
 			f.Entries, f.Readable = &n, true
 		}
 		body.Folders = append(body.Folders, f)
+	}
+	if r.Context().Err() != nil {
+		return
 	}
 	writeJSON(w, http.StatusOK, body)
 }
@@ -556,7 +572,7 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 // folderNames lists the folders in dir, and the links to folders, leaving
 // out names that begin with a dot. It reads the folder in batches, so a
 // large one is never held whole.
-func folderNames(dir string) ([]string, error) {
+func folderNames(ctx context.Context, dir string) ([]string, error) {
 	f, err := os.Open(dir)
 	if err != nil {
 		return nil, err
@@ -564,6 +580,9 @@ func folderNames(dir string) ([]string, error) {
 	defer f.Close()
 	var names []string
 	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		batch, err := f.ReadDir(256)
 		for _, e := range batch {
 			name := e.Name()
@@ -588,8 +607,9 @@ func folderNames(dir string) ([]string, error) {
 	}
 }
 
-// countEntries counts what is directly inside a folder, in batches.
-func countEntries(dir string) (int, error) {
+// countEntries counts what is directly inside a folder, in batches, up to
+// limit entries, and stops when ctx ends.
+func countEntries(ctx context.Context, dir string, limit int) (int, error) {
 	f, err := os.Open(dir)
 	if err != nil {
 		return 0, err
@@ -597,8 +617,14 @@ func countEntries(dir string) (int, error) {
 	defer f.Close()
 	n := 0
 	for {
+		if err := ctx.Err(); err != nil {
+			return 0, err
+		}
 		batch, err := f.Readdirnames(256)
 		n += len(batch)
+		if n >= limit {
+			return limit, nil
+		}
 		if errors.Is(err, io.EOF) {
 			return n, nil
 		}

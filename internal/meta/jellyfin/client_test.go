@@ -169,3 +169,13 @@ func TestUpstreamErrors(t *testing.T) {
 		other.Close()
 	}
 }
+
+// TestAPositionBelowNothingIsNothing: a negative count of ticks is no
+// position, and must not be stored as one.
+func TestAPositionBelowNothingIsNothing(t *testing.T) {
+	for ticks, want := range map[int64]int64{-50_000_000: 0, 0: 0, 9_999: 0, 123_450_000: 12345} {
+		if got := (UserData{PositionTicks: ticks}).PositionMS(); got != want {
+			t.Errorf("%d ticks: %d ms, want %d", ticks, got, want)
+		}
+	}
+}

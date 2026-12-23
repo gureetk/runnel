@@ -113,11 +113,15 @@ type warmups struct {
 }
 
 // holdForPrepare holds the gate for a prepare: until release, or
-// prepareHold.
+// prepareHold. Releasing it also stops the timer, so that a prepare that a
+// later one replaces leaves nothing waiting for the rest of prepareHold.
 func (s *Server) holdForPrepare() (release func()) {
-	release = s.gate.Hold()
-	time.AfterFunc(s.prepareHold, release)
-	return release
+	hold := s.gate.Hold()
+	timer := time.AfterFunc(s.prepareHold, hold)
+	return func() {
+		timer.Stop()
+		hold()
+	}
 }
 
 // listWarmup makes w the token's warm-up, and puts aside the one it had,
