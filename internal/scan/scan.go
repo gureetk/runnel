@@ -528,6 +528,11 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 		if err := s.db.RootUnavailable(ctx, root.ID, r); err != nil {
 			return model.ScanResult{}, err
 		}
+		// Folders that were asked for are still built, from what is
+		// known of them: a change of match waits for that (D86).
+		for _, f := range folders {
+			s.touched.Add(root.ID, db.Top(f))
+		}
 		s.log.Warn("scan: the folder is away; nothing under it is marked missing", "root", root.Path, "reason", away)
 		if s.Checked != nil {
 			root.Available = false

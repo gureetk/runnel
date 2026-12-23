@@ -138,8 +138,11 @@ func genresOf(ctx context.Context, q querier, id int64) ([]string, error) {
 // search index takes its title, its original title and its alternative
 // titles. The item is stamped when anything that a client sees changed
 // (docs/03-data-model.md, section 5). ErrNotFound: no such item.
-func (d *DB) ApplyMetadata(ctx context.Context, id int64, m Metadata, now int64) error {
+func (d *DB) ApplyMetadata(ctx context.Context, id int64, m Metadata, now int64, of ...Title) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		if err := tx.stillOf(ctx, of); err != nil {
+			return err
+		}
 		typ, old, err := readShown(ctx, tx.tx, id)
 		if err == sql.ErrNoRows {
 			return ErrNotFound
@@ -260,10 +263,13 @@ func reindex(ctx context.Context, tx *Tx, id int64, title, original string, alia
 // a number (D51), and the episodes of a series numbered in one running
 // count, which wait for its mapping to seasons (section 6.5 there), are
 // left as they are. A series that holds no such season is left as it is.
-func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, sortTitle func(string) string, now int64) (SeasonWritten, error) {
+func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, sortTitle func(string) string, now int64, of ...Title) (SeasonWritten, error) {
 	out := SeasonWritten{Stills: map[int64]string{}}
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		out = SeasonWritten{Stills: map[int64]string{}}
+		if err := tx.stillOf(ctx, of); err != nil {
+			return err
+		}
 		var seasonID int64
 		err := tx.tx.QueryRowContext(ctx, `SELECT id FROM items WHERE parent_id = ? AND type = 'season' AND season_number = ?
 			AND gone_since IS NULL`, seriesID, m.Number).Scan(&seasonID)

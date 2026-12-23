@@ -132,7 +132,13 @@ type DesiredEpisode struct {
 // those it marked gone (Removed). Held is how many items it would have
 // made go below the top folders it held, where it wrote nothing; the
 // other three count what it built of the rest.
-type BuildResult struct{ Added, Changed, Removed, Held int }
+type BuildResult struct {
+	Added, Changed, Removed, Held int
+	// Settled is how many films and series that waited for a build after
+	// a change of their match it read, and queued a search or a fetch for
+	// (settle).
+	Settled int
+}
 
 type link struct {
 	label string
@@ -800,6 +806,9 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	// that played the files and would follow them (empty): it was made
 	// of a copy of them, found before the originals were deleted, and
 	// the files have taken the copies' places since (Reunite).
+	// read is the films and series this build writes: what waits for a
+	// build is let go once it is one of them.
+	var read []int64
 	wantedFilm := map[string]bool{}
 	for _, f := range films {
 		wantedFilm[keyOf(f.typ(), f.RootID, f.Key)] = true
@@ -1027,6 +1036,11 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	}
 
 	for i, f := range films {
+		if !f.Video {
+			if err := b.retitle(filmItems[i], f.RootID, f.Key, f.IDs); err != nil {
+				return err
+			}
+		}
 		id, err := b.put(filmItems[i], fields{typ: f.typ(), rootID: f.RootID, key: f.Key, title: f.Title,
 			sort: b.sortTitle(f.Title), year: f.Year, date: f.Date, runtime: f.RuntimeMS, addedAt: b.addedAt(f.Files),
 			links: linksOf(f.Files), stray: f.Stray})
@@ -1043,6 +1057,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if err := b.nameIDs(id, f.IDs); err != nil {
 			return err
 		}
+		read = append(read, id)
 	}
 
 	for i, s := range series {
@@ -1059,6 +1074,9 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if s.Absolute {
 			numbering = "absolute"
 		}
+		if err := b.retitle(seriesItems[i], s.RootID, s.Key, s.IDs); err != nil {
+			return err
+		}
 		seriesID, err := b.put(seriesItems[i], fields{typ: "series", rootID: s.RootID, key: s.Key, title: s.Title,
 			sort: b.sortTitle(s.Title), year: s.Year, numbering: numbering, addedAt: newest, stray: s.Stray})
 		if err != nil {
@@ -1070,6 +1088,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if err := b.nameIDs(seriesID, s.IDs); err != nil {
 			return err
 		}
+		read = append(read, seriesID)
 		if err := b.noteUnmapped(seriesID, max(unmapped[i], 0)); err != nil {
 			return err
 		}
@@ -1139,7 +1158,13 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			return err
 		}
 	}
-	return b.release()
+	if err := b.release(); err != nil {
+		return err
+	}
+	// What waited for a build to title it from its names has that now.
+	settled, err := b.tx.settle(b.ctx, read, b.now)
+	b.res.Settled += settled
+	return err
 }
 
 func seasonTitle(n int) string {
@@ -1423,8 +1448,7 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 			e.absolute != f.absolute || e.unnumbered != f.unnumbered)
 		if !renumbered {
 			f.title, f.sort, f.year = e.title, e.sort, e.year
-		} else if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET overview = NULL, release_date = NULL, runtime_ms = NULL,
-			rating = NULL, refreshed_at = NULL WHERE id = ?`, e.id); err != nil {
+		} else if err := b.forgetEpisode(e.id); err != nil {
 			return 0, err
 		}
 	}

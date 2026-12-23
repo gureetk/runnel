@@ -27,8 +27,9 @@ type MatchTarget struct {
 // (docs/06-library-and-metadata.md, section 6.1): a film or a series that
 // is unmatched or on the review list, whose names gave no id, that the
 // import gave none, and whose folder has no row in overrides. An item that
-// is gone is not searched for (D59).
-const searchable = `i.gone_since IS NULL AND i.type IN ('movie', 'series') AND i.match_state IN ('unmatched', 'review')
+// is gone is not searched for (D59), nor one that waits for a build after
+// its match was forgotten (D86).
+const searchable = `i.gone_since IS NULL AND i.awaits_build IS NULL AND i.type IN ('movie', 'series') AND i.match_state IN ('unmatched', 'review')
 	AND NOT EXISTS (SELECT 1 FROM external_ids e WHERE e.item_id = i.id AND e.provider IN ('tmdb', 'imdb', 'tvdb'))
 	AND NOT EXISTS (SELECT 1 FROM overrides o WHERE o.root_id = i.root_id AND o.path_key = i.path_key)`
 

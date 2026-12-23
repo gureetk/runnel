@@ -119,7 +119,8 @@ type RootMove struct {
 
 // ChangeLibrary renames a library, sets its profile, makes a films or a
 // shows library mixed, and adds, removes and moves folders, all in one
-// transaction, and returns the library as it is then. A removed folder
+// transaction, and returns the library as it is then. A folder that is
+// both removed and added is left as it is. A removed folder
 // takes what was built from it: its items are deleted, each with a
 // tombstone, children before their parents, as a build deletes them
 // (docs/03-data-model.md, sections 4 and 5). A moved folder is the same
@@ -201,7 +202,17 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 			}
 			removed[rid] = true
 		}
-		if left := len(own) - len(removed) + len(c.AddRoots); left < 1 || left > MaxRoots {
+		// A folder that is removed and added again in one request is as
+		// it was: removing it would delete what everyone has watched of
+		// everything in it.
+		add := slices.Clone(c.AddRoots)
+		for _, rid := range slices.Sorted(maps.Keys(removed)) {
+			if i := slices.IndexFunc(add, func(p string) bool { return filepath.Clean(p) == own[rid] }); i >= 0 {
+				add = slices.Delete(add, i, i+1)
+				delete(removed, rid)
+			}
+		}
+		if left := len(own) - len(removed) + len(add); left < 1 || left > MaxRoots {
 			return ErrRootCount
 		}
 		// The paths that every library scans once this is done, by
@@ -243,7 +254,7 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 			moved[m.ID], paths[m.ID] = p, p
 		}
 		var added []string
-		for _, r := range c.AddRoots {
+		for _, r := range add {
 			p := filepath.Clean(r)
 			for _, other := range paths {
 				if overlaps(p, other) {

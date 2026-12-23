@@ -31,6 +31,9 @@ type Scans interface {
 	// each folder of allow, as many items as it says (D59). It does not
 	// wait.
 	RequestApply(libraryID int64, allow db.Allowed)
+	// RequestFolders asks for a scan of some folders of a root, given
+	// relative to it. It does not wait.
+	RequestFolders(rootID int64, folders []string)
 	// Walking reports whether a scan is going through a library's
 	// folders now, or building its items from them.
 	Walking(libraryID int64) bool
@@ -456,8 +459,10 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 	}
 	// A folder that was removed is watched no more, and neither is the
 	// path a moved folder had: the scan that follows watches it where it
-	// is now.
-	gone := slices.Clone(c.RemoveRoots)
+	// is now. One that was added again as it was removed is still there.
+	gone := slices.DeleteFunc(slices.Clone(c.RemoveRoots), func(rid int64) bool {
+		return slices.ContainsFunc(lib.Roots, func(r model.Root) bool { return r.ID == rid })
+	})
 	for _, m := range c.MoveRoots {
 		gone = append(gone, m.ID)
 	}

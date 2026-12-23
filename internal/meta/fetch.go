@@ -57,7 +57,7 @@ type Fetcher struct {
 	// Images, when set, is asked for the provider's images of what was
 	// fetched (docs/06-library-and-metadata.md, section 8).
 	Images interface {
-		Want(ctx context.Context, libraryID, itemID int64, kind, ref string) error
+		Want(ctx context.Context, libraryID, itemID int64, kind, ref string, of ...db.Title) error
 	}
 	// Match, when set, searches for what has no match: whatever queues
 	// fetches queues searches too, and an item's refresh searches again
@@ -68,12 +68,13 @@ type Fetcher struct {
 	Remap func(ctx context.Context, libraryID, seriesID int64) error
 }
 
-// want asks for an item's provider image of a kind.
-func (f *Fetcher) want(ctx context.Context, libraryID, itemID int64, kind, ref string) error {
+// want asks for an item's provider image of a kind. of is the title it
+// was fetched for, where that can change.
+func (f *Fetcher) want(ctx context.Context, libraryID, itemID int64, kind, ref string, of ...db.Title) error {
 	if f.Images == nil || itemID == 0 {
 		return nil
 	}
-	return f.Images.Want(ctx, libraryID, itemID, kind, ref)
+	return f.Images.Want(ctx, libraryID, itemID, kind, ref, of...)
 }
 
 // NewFetcher makes the fetcher, which asks p with the key that key gives.
@@ -179,6 +180,10 @@ func (f *Fetcher) run(ctx context.Context, t db.Task) error {
 	}
 	err := f.fetch(ctx, db.ItemOfKey(t.Key), p.Force)
 	switch {
+	case errors.Is(err, db.ErrMatchChanged):
+		// Matched to another title while it was fetched: nothing of the
+		// old one was written, and it is fetched as it is now.
+		return tasks.Again
 	case errors.Is(err, tmdb.ErrNoKey):
 		return nil
 	case errors.Is(err, tmdb.ErrBadKey):
@@ -222,6 +227,10 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			return err
 		}
 	}
+	// What is fetched from here is written only while the item is still
+	// the title that is asked for: it can be matched to another while the
+	// provider answers.
+	of := db.Title{Item: id, Provider: "tmdb", ID: tmdbID}
 	age := Every
 	if target.Airing {
 		age = Airing
@@ -239,7 +248,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	}
 	if ans.Status == http.StatusNotFound {
 		f.log.Info("TMDB has no title of an item's id; it is on the review list", "item", id, "tmdb", tmdbID)
-		return f.db.MarkReview(ctx, id, note{Reason: "id_not_found", Provider: "tmdb", Value: tmdbID, At: f.now().UnixMilli()}.String())
+		return f.db.MarkReview(ctx, id, note{Reason: "id_not_found", Provider: "tmdb", Value: tmdbID, At: f.now().UnixMilli()}.String(), of)
 	}
 	now := f.now().UnixMilli()
 	if target.Type == "movie" {
@@ -247,13 +256,13 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if err := json.Unmarshal(ans.Body, &m); err != nil {
 			return fmt.Errorf("fetch: TMDB's details of film %s: %w", tmdbID, err)
 		}
-		if err := f.db.ApplyMetadata(ctx, id, filmMetadata(m), now); err != nil {
+		if err := f.db.ApplyMetadata(ctx, id, filmMetadata(m), now, of); err != nil {
 			return err
 		}
-		if err := f.applyCredits(ctx, id, filmCredits(m.Credits)); err != nil {
+		if err := f.applyCredits(ctx, id, filmCredits(m.Credits), of); err != nil {
 			return err
 		}
-		if err := f.wantAll(ctx, target.LibraryID, id, m.PosterPath, m.BackdropPath, m.Images.Logo()); err != nil {
+		if err := f.wantAll(ctx, target.LibraryID, id, m.PosterPath, m.BackdropPath, m.Images.Logo(), of); err != nil {
 			return err
 		}
 		// Only the collections the film named before and names now
@@ -275,7 +284,9 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err := json.Unmarshal(ans.Body, &s); err != nil {
 		return fmt.Errorf("fetch: TMDB's details of series %s: %w", tmdbID, err)
 	}
-	if err := f.db.ApplyMetadata(ctx, id, seriesMetadata(s), now); err != nil {
+	// The ids that the answer gives are written with it: the guard is the
+	// TMDB id, which they never change.
+	if err := f.db.ApplyMetadata(ctx, id, seriesMetadata(s), now, of); err != nil {
 		return err
 	}
 	credits := s.AggregateCredits
@@ -292,10 +303,10 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			}
 		}
 	}
-	if err := f.applyCredits(ctx, id, seriesCredits(s, *credits)); err != nil {
+	if err := f.applyCredits(ctx, id, seriesCredits(s, *credits), of); err != nil {
 		return err
 	}
-	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo()); err != nil {
+	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo(), of); err != nil {
 		return err
 	}
 	// A running count is mapped to the provider's seasons by counting
@@ -306,7 +317,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	// the first counts of a series with an AniDB id, which the anime files
 	// have just matched: a build numbers it by its Anime-Lists entry.
 	counts := s.Counts()
-	changed, err := f.db.SetSeasonCounts(ctx, id, counts)
+	changed, err := f.db.SetSeasonCounts(ctx, id, counts, of)
 	if err != nil {
 		return err
 	}
@@ -332,7 +343,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if !s.HasSeason(n) {
 			// The provider lists no such season: the season and its
 			// episodes keep their titles until the series' next refresh.
-			if _, err := f.db.ApplySeason(ctx, id, db.SeasonMetadata{Number: n}, parse.SortTitle, now); err != nil {
+			if _, err := f.db.ApplySeason(ctx, id, db.SeasonMetadata{Number: n}, parse.SortTitle, now, of); err != nil {
 				return err
 			}
 			continue
@@ -354,15 +365,15 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 				return fmt.Errorf("fetch: TMDB's season %d of series %s: %w", n, tmdbID, err)
 			}
 		}
-		written, err := f.db.ApplySeason(ctx, id, seasonMetadata(n, se), parse.SortTitle, now)
+		written, err := f.db.ApplySeason(ctx, id, seasonMetadata(n, se), parse.SortTitle, now, of)
 		if err != nil {
 			return err
 		}
-		if err := f.want(ctx, target.LibraryID, written.SeasonID, "poster", se.PosterPath); err != nil {
+		if err := f.want(ctx, target.LibraryID, written.SeasonID, "poster", se.PosterPath, of); err != nil {
 			return err
 		}
 		for _, ep := range slices.Sorted(maps.Keys(written.Stills)) {
-			if err := f.want(ctx, target.LibraryID, ep, "thumb", written.Stills[ep]); err != nil {
+			if err := f.want(ctx, target.LibraryID, ep, "thumb", written.Stills[ep], of); err != nil {
 				return err
 			}
 		}
@@ -394,7 +405,7 @@ func (f *Fetcher) Collections(ctx context.Context, libraryID int64, refs []strin
 
 // applyCredits keeps an item's credits, each photo with the key it is
 // served by.
-func (f *Fetcher) applyCredits(ctx context.Context, id int64, credits []db.CreditIn) error {
+func (f *Fetcher) applyCredits(ctx context.Context, id int64, credits []db.CreditIn, of ...db.Title) error {
 	for i := range credits {
 		c := &credits[i]
 		if c.PhotoRef == "" {
@@ -406,7 +417,7 @@ func (f *Fetcher) applyCredits(ctx context.Context, id int64, credits []db.Credi
 		}
 		c.PhotoKey = key
 	}
-	return f.db.ApplyCredits(ctx, id, "tmdb", credits)
+	return f.db.ApplyCredits(ctx, id, "tmdb", credits, of...)
 }
 
 // fetchCollection reads a collection's details, its title, overview,
@@ -441,9 +452,9 @@ func (f *Fetcher) fetchCollection(ctx context.Context, target db.FetchTarget, fo
 }
 
 // wantAll asks for a film's or a series' poster, backdrop and logo.
-func (f *Fetcher) wantAll(ctx context.Context, libraryID, id int64, poster, backdrop, logo string) error {
+func (f *Fetcher) wantAll(ctx context.Context, libraryID, id int64, poster, backdrop, logo string, of ...db.Title) error {
 	for _, im := range [][2]string{{"poster", poster}, {"backdrop", backdrop}, {"logo", logo}} {
-		if err := f.want(ctx, libraryID, id, im[0], im[1]); err != nil {
+		if err := f.want(ctx, libraryID, id, im[0], im[1], of...); err != nil {
 			return err
 		}
 	}
@@ -500,7 +511,7 @@ func (f *Fetcher) find(ctx context.Context, t db.FetchTarget) (string, error) {
 		}
 		if id != 0 {
 			tmdbID := strconv.Itoa(id)
-			return tmdbID, f.db.SetMatchID(ctx, t.ID, "tmdb", tmdbID)
+			return tmdbID, f.db.SetMatchID(ctx, t.ID, "tmdb", tmdbID, db.Title{Item: t.ID, Provider: src.provider, ID: v})
 		}
 	}
 	var n note
@@ -515,7 +526,7 @@ func (f *Fetcher) find(ctx context.Context, t db.FetchTarget) (string, error) {
 		return "", nil
 	}
 	f.log.Info("TMDB finds no title for an item's id; it is on the review list", "item", t.ID, "provider", n.Provider, "id", n.Value)
-	return "", f.db.MarkReview(ctx, t.ID, n.String())
+	return "", f.db.MarkReview(ctx, t.ID, n.String(), db.Title{Item: t.ID, Provider: n.Provider, ID: n.Value})
 }
 
 // rating is TMDB's average of its users' votes, to one decimal, or 0 when

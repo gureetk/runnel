@@ -246,15 +246,16 @@ func (d *DB) Tasks(ctx context.Context) ([]TaskRow, error) {
 // QueueTask queues a task to run no earlier than runAfter, a time in
 // Unix milliseconds: the queue takes the earliest first, so a task queued
 // to run after 1 waits behind every one queued to run after 0. A task of
-// that kind and key that is queued, done or failed takes the new payload
-// and time; one that runs is left to finish.
+// that kind and key takes the new payload and time. One that runs with the
+// same payload is left to finish; one that runs with another, as an image
+// of a title the item no longer is, is queued again with the new one.
 func (d *DB) QueueTask(ctx context.Context, kind, key string, libraryID int64, payload string, runAfter, now int64) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		_, err := tx.tx.ExecContext(ctx,
 			`INSERT INTO tasks (kind, key, library_id, payload, run_after, created_at) VALUES (?, ?, ?, ?, ?, ?)
 			 ON CONFLICT (kind, key) DO UPDATE SET state = 'queued', attempts = 0, run_after = excluded.run_after, error = NULL,
 			   payload = excluded.payload, library_id = excluded.library_id
-			 WHERE tasks.state <> 'running'`,
+			 WHERE tasks.state <> 'running' OR tasks.payload IS NOT excluded.payload`,
 			kind, key, nullInt(libraryID), nullString(payload), runAfter, now)
 		return err
 	})

@@ -181,10 +181,11 @@ func (d *DB) SetLocalImage(ctx context.Context, itemID int64, kind string, set I
 // SetProviderImage makes a provider's image an item's image of a kind, in
 // place of the provider's other image of that kind, and bumps the item's
 // sequence, unless the item has a local image of that kind, which comes
-// first: then nothing is written. ref is the provider's path of the image.
-// It returns the keys that no image has any more, this one's among them
-// when it was not written.
-func (d *DB) SetProviderImage(ctx context.Context, itemID int64, kind, source string, set ImageSet, ref string) ([]string, error) {
+// first: then nothing is written. Nor is it where the item's title is no
+// longer of, the one the image was wanted for. ref is the provider's path
+// of the image. It returns the keys that no image has any more, this one's
+// among them when it was not written.
+func (d *DB) SetProviderImage(ctx context.Context, itemID int64, kind, source string, set ImageSet, ref string, of ...Title) ([]string, error) {
 	widths, _ := json.Marshal(set.Widths)
 	var gone []string
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
@@ -193,7 +194,11 @@ func (d *DB) SetProviderImage(ctx context.Context, itemID int64, kind, source st
 			EXISTS (SELECT 1 FROM images WHERE item_id = ? AND kind = ? AND source = 'local')`, itemID, itemID, kind).Scan(&exists, &local); err != nil {
 			return err
 		}
-		if !exists || local {
+		still := tx.stillOf(ctx, of)
+		if still != nil && !errors.Is(still, ErrMatchChanged) {
+			return still
+		}
+		if !exists || local || still != nil {
 			if unused, err := keyUnused(ctx, tx, set.Key); err != nil {
 				return err
 			} else if unused {

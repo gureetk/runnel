@@ -51,8 +51,11 @@ type Person struct {
 // shown, and the people they name, from provider. The item is stamped
 // when what its credits show changed. A person's photo key changes only
 // with its path; a new one is fetched again when first asked for.
-func (d *DB) ApplyCredits(ctx context.Context, itemID int64, provider string, credits []CreditIn) error {
+func (d *DB) ApplyCredits(ctx context.Context, itemID int64, provider string, credits []CreditIn, of ...Title) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		if err := tx.stillOf(ctx, of); err != nil {
+			return err
+		}
 		old, err := creditsOf(ctx, tx.tx, itemID)
 		if err != nil {
 			return err

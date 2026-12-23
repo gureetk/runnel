@@ -350,7 +350,7 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = s.db.SetOverride(r.Context(), id, o, s.now().UnixMilli())
-	s.matchDone(w, r, id, c.LibraryID, err, true, req.Provider == "tmdb")
+	s.matchDone(w, r, id, c.LibraryID, err)
 }
 
 // hasTitle reports whether a match by hand to TMDB's id may be saved: it
@@ -399,14 +399,15 @@ func (s *Server) handleForgetMatch(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	s.matchDone(w, r, id, c.LibraryID, s.db.ForgetMatch(r.Context(), id), true, true)
+	s.matchDone(w, r, id, c.LibraryID, s.db.ForgetMatch(r.Context(), id))
 }
 
-// matchDone answers a change of match with the item's match. With
-// rebuild set the library is scanned and built again, which applies a
-// match's numbering and titles from its names what lost its provider's;
-// with fetch set the item is fetched, or searched for, again.
-func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID int64, err error, rebuild, fetch bool) {
+// matchDone answers a change of match with the item's match, and asks for
+// its folder to be scanned and built again, which applies a match's
+// numbering and titles from its names what lost its provider's. That build
+// queues the fetch, or the search: one that ran before it would see the
+// item as the old title (D86).
+func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID int64, err error) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
@@ -418,13 +419,16 @@ func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID
 		s.internal(w, r, err)
 		return
 	}
-	if rebuild && s.scans != nil {
-		s.scans.Request(libraryID)
-	}
-	if fetch && s.fetches != nil {
-		if err := s.fetches.Refresh(r.Context(), id, libraryID); err != nil {
+	if s.scans != nil {
+		root, folder, err := s.db.ItemFolder(r.Context(), id)
+		if err != nil {
 			s.internal(w, r, err)
 			return
+		}
+		if root != 0 && folder != "" {
+			s.scans.RequestFolders(root, []string{folder})
+		} else {
+			s.scans.Request(libraryID)
 		}
 	}
 	m, err := s.db.MatchOf(r.Context(), id)

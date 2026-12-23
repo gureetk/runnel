@@ -182,8 +182,12 @@ func TestReviewAndMatch(t *testing.T) {
 	path := func(id int64) string { return "/api/v1/admin/items/" + idStr(id) + "/match" }
 	var m matchAnswer
 	if rec := b.call(t, "PUT", path(film.ID), b.token, "", json.RawMessage(`{"provider":"tmdb","value":"101"}`), &m); rec.Code != 200 ||
-		m.Match.State != "manual" || m.ExternalIDs["tmdb"] != "101" || len(f.refreshed) != 1 || f.refreshed[0] != film.ID {
-		t.Fatalf("a match by hand: %d %+v %v", rec.Code, m, f.refreshed)
+		m.Match.State != "manual" || m.ExternalIDs["tmdb"] != "101" {
+		t.Fatalf("a match by hand: %d %+v", rec.Code, m)
+	}
+	// Nothing is fetched before a build has read the item (06 §6.1).
+	if got := b.claimed(t, "fetch"); len(got) != 0 || len(f.refreshed) != 0 {
+		t.Errorf("fetched before the build: %v, refreshed %v", got, f.refreshed)
 	}
 	// Left unmatched on purpose.
 	m = matchAnswer{}
@@ -217,6 +221,11 @@ func TestReviewAndMatch(t *testing.T) {
 	if mm, _ := b.db.MatchOf(ctx, other.ID); mm.State != "ignored" {
 		t.Errorf("left unmatched, after a build: %+v", mm)
 	}
+	// The build asks for the film's fetch, and for nothing of the one left
+	// unmatched.
+	if got := b.claimed(t, "fetch"); !slices.Equal(got, []string{db.ItemKey(film.ID)}) {
+		t.Errorf("fetches after the build: %v, want the film's", got)
+	}
 
 	// Forgetting a match puts the item back, searched for again.
 	f.refreshed = nil
@@ -226,8 +235,21 @@ func TestReviewAndMatch(t *testing.T) {
 			t.Fatalf("forget %d: %d %+v", id, rec.Code, m)
 		}
 	}
-	if p := b.review(t, ""); len(p.Items) != 6 || len(f.refreshed) != 3 {
-		t.Errorf("after forgetting: %+v, refreshed %v", p.Items, f.refreshed)
+	if p := b.review(t, ""); len(p.Items) != 6 {
+		t.Errorf("after forgetting: %+v", p.Items)
+	}
+	// The search waits for the build too: before it, the film is still
+	// titled as the match that was forgotten.
+	if got := b.claimed(t, "match"); len(got) != 0 || len(f.refreshed) != 0 {
+		t.Errorf("searched before the build: %v, refreshed %v", got, f.refreshed)
+	}
+	for _, lib := range []int64{1, 2} {
+		if _, err := library.BuildIn(ctx, b.db, lib, nil, 3); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := b.claimed(t, "match"); !slices.Equal(got, []string{db.ItemKey(film.ID), db.ItemKey(other.ID)}) {
+		t.Errorf("searches after the build: %v, want the two films'", got)
 	}
 	if got := b.film(t, "Paper Comets"); got.ID != film.ID {
 		t.Errorf("forgetting gave the film id %d", got.ID)
@@ -370,31 +392,57 @@ func TestMatchPreview(t *testing.T) {
 	}
 }
 
+// claimed takes every task of a kind that may run off the queue, as done,
+// and returns their keys in order.
+func (b *browse) claimed(t *testing.T, kind string) []string {
+	t.Helper()
+	ctx := context.Background()
+	var keys []string
+	for {
+		task, ok, err := b.db.ClaimTask(ctx, kind, time.Now().Add(time.Hour).UnixMilli())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !ok {
+			slices.Sort(keys)
+			return keys
+		}
+		keys = append(keys, task.Key)
+		if err := b.db.FinishTask(ctx, task, db.Done, 0, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestMatchByHandAsksForABuild: a match by hand says how a series' files
 // are numbered and takes a film out of its collection, which a build
-// does, so the library is built again at once, for a TMDB id as for none
-// (docs/04-api.md, section 8.4). Without it the numbering and the offsets
-// wait for the next scan, after the preview has shown them applied.
+// does, so the title's folder is built again at once, for a TMDB id as
+// for none (docs/04-api.md, section 8.4). Without it the numbering and the
+// offsets wait for the next scan, after the preview has shown them
+// applied.
 func TestMatchByHandAsksForABuild(t *testing.T) {
 	b := newBrowse(t)
 	b.fetches = &fakeFetches{}
 	film, other, series := b.film(t, "Paper Comets"), b.film(t, "The Salt Road"), b.series(t)
 	for _, c := range []struct {
-		id      int64
-		library int64
-		body    string
+		id   int64
+		body string
 	}{
-		{series.ID, 2, `{"provider":"tmdb","value":"700","season_offset":1,"numbering":"absolute"}`},
-		{film.ID, 1, `{"provider":"tmdb","value":"101"}`},
-		{other.ID, 1, `{"provider":"none"}`},
+		{series.ID, `{"provider":"tmdb","value":"700","season_offset":1,"numbering":"absolute"}`},
+		{film.ID, `{"provider":"tmdb","value":"101"}`},
+		{other.ID, `{"provider":"none"}`},
 	} {
+		root, folder, err := b.db.ItemFolder(context.Background(), c.id)
+		if err != nil || root == 0 || folder == "" {
+			t.Fatalf("the folder of %d: %d %q %v", c.id, root, folder, err)
+		}
 		scans := &scansAsked{}
 		b.scans = scans
 		if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(c.id)+"/match", b.token, "", json.RawMessage(c.body), nil); rec.Code != 200 {
 			t.Fatalf("%s: %d %s", c.body, rec.Code, rec.Body.String())
 		}
-		if got := scans.got(); !slices.Equal(got, []int64{c.library}) {
-			t.Errorf("%s: scans asked for %v, want library %d", c.body, got, c.library)
+		if got, want := scans.gotFolders(), []string{idStr(root) + ":" + folder}; !slices.Equal(got, want) || len(scans.got()) != 0 {
+			t.Errorf("%s: folders asked for %v and libraries %v, want %v alone", c.body, got, scans.got(), want)
 		}
 	}
 	// A preview writes nothing, and builds nothing.
@@ -404,8 +452,8 @@ func TestMatchByHandAsksForABuild(t *testing.T) {
 	if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
 		t.Fatal(err)
 	}
-	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(series.ID)+"/match?dry_run=true", b.token, "", json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 200 || len(scans.got()) != 0 {
-		t.Errorf("a preview: %d, scans asked for %v", rec.Code, scans.got())
+	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(series.ID)+"/match?dry_run=true", b.token, "", json.RawMessage(`{"provider":"tmdb","value":"700"}`), nil); rec.Code != 200 || len(scans.got())+len(scans.gotFolders()) != 0 {
+		t.Errorf("a preview: %d, scans asked for %v %v", rec.Code, scans.got(), scans.gotFolders())
 	}
 }
 

@@ -285,6 +285,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			return err
 		}
 		logBuild(log, libraryID, scope, allow, res, time.Since(start))
+		if res.Settled > 0 {
+			queue.Wake()
+		}
 		if err := fetcher.Built(ctx, libraryID); err != nil && ctx.Err() == nil {
 			log.Error("cannot sync collections or queue fetches after a build", "library", libraryID, "err", err)
 		}

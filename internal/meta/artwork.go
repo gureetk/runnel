@@ -132,6 +132,9 @@ type task struct {
 	Source string `json:"source,omitempty"` // the provider: tmdb; or frame, a frame of a home video
 	Ref    string `json:"ref,omitempty"`    // the provider's path of the image
 	File   int64  `json:"file,omitempty"`   // a frame's file
+	// Of is the title a provider's image was wanted for: it is written
+	// onto the item only while the item is still that one.
+	Of *db.Title `json:"of,omitempty"`
 }
 
 // providerKey is the key of a provider's image, by the provider and its
@@ -144,7 +147,7 @@ func (a *Artwork) providerKey(ctx context.Context, source, ref string) (string, 
 // item has a local image of that kind, which comes first, or has this one
 // already with its files. A thumb waits behind every other image, until
 // its season is opened (Hurry).
-func (a *Artwork) Want(ctx context.Context, libraryID, itemID int64, kind, ref string) error {
+func (a *Artwork) Want(ctx context.Context, libraryID, itemID int64, kind, ref string, of ...db.Title) error {
 	if ref == "" {
 		return nil
 	}
@@ -156,7 +159,13 @@ func (a *Artwork) Want(ctx context.Context, libraryID, itemID int64, kind, ref s
 	if err != nil || !wanted && (set.Key == "" || a.filesThere(set, kind)) {
 		return err
 	}
-	payload, _ := json.Marshal(task{Item: itemID, Kind: kind, Source: "tmdb", Ref: ref})
+	job := task{Item: itemID, Kind: kind, Source: "tmdb", Ref: ref}
+	if len(of) > 0 {
+		title := of[0]
+		title.Item = itemID
+		job.Of = &title
+	}
+	payload, _ := json.Marshal(job)
 	var runAfter int64
 	if kind == "thumb" {
 		runAfter = 1
@@ -619,7 +628,11 @@ func (a *Artwork) runProvider(ctx context.Context, job task) error {
 	if set, err = a.scale(ctx, file, key, job.Kind, true); err != nil {
 		return err
 	}
-	gone, err := a.db.SetProviderImage(ctx, job.Item, job.Kind, job.Source, set, job.Ref)
+	var of []db.Title
+	if job.Of != nil {
+		of = append(of, *job.Of)
+	}
+	gone, err := a.db.SetProviderImage(ctx, job.Item, job.Kind, job.Source, set, job.Ref, of...)
 	if err != nil {
 		return err
 	}

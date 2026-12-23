@@ -23,6 +23,7 @@ type scansAsked struct {
 	walking int64
 	forgot  []int64      // roots
 	applied []letThrough // a library, and what its build may make go
+	folders []string     // each folder asked for, as root:folder
 }
 
 func (s *scansAsked) Forget(ids []int64) {
@@ -44,6 +45,20 @@ func (s *scansAsked) Request(id int64) {
 }
 
 func (s *scansAsked) RequestByAdmin(id int64) { s.Request(id) }
+
+func (s *scansAsked) RequestFolders(root int64, folders []string) {
+	s.mu.Lock()
+	for _, f := range folders {
+		s.folders = append(s.folders, idStr(root)+":"+f)
+	}
+	s.mu.Unlock()
+}
+
+func (s *scansAsked) gotFolders() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.folders...)
+}
 
 // letThrough is a scan asked for with what an admin lets its build do.
 type letThrough struct {
