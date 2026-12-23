@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/gureetk/runnel/internal/model"
@@ -35,7 +36,11 @@ type NewLibrary struct {
 func (d *DB) AddLibrary(ctx context.Context, n NewLibrary, now int64) (model.Library, error) {
 	name, kind, profile, roots := n.Name, n.Kind, n.Profile, n.Roots
 	lib := model.Library{Name: name, Kind: kind, Profile: profile, NewOnHome: n.NewOnHome}
-	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+	to, err := d.folderLinks(ctx, roots)
+	if err != nil {
+		return model.Library{}, err
+	}
+	err = d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var taken bool
 		if err := tx.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM libraries WHERE name = ?)`, name).Scan(&taken); err != nil {
 			return err
@@ -51,7 +56,7 @@ func (d *DB) AddLibrary(ctx context.Context, n NewLibrary, now int64) (model.Lib
 		for _, r := range roots {
 			p := filepath.Clean(r)
 			for _, other := range append(existing, clean...) {
-				if overlaps(p, other) {
+				if to.overlap(p, other) {
 					return ErrRootOverlap
 				}
 			}
@@ -109,6 +114,53 @@ func rootPaths(ctx context.Context, tx *Tx) ([]string, error) {
 		out = append(out, p)
 	}
 	return out, rows.Err()
+}
+
+// links is where folders' paths lead once every symbolic link in them is
+// followed, for the paths that could be followed.
+type links map[string]string
+
+// folderLinks follows the paths of the libraries' folders that are there,
+// and of those asked for. It reads the disk, so it is called before a
+// write begins, never inside one.
+func (d *DB) folderLinks(ctx context.Context, asked []string) (links, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT path FROM roots WHERE available = 1`)
+	if err != nil {
+		return nil, fmt.Errorf("db: read folders: %w", err)
+	}
+	defer rows.Close()
+	paths := slices.Clone(asked)
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, fmt.Errorf("db: read folders: %w", err)
+		}
+		paths = append(paths, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("db: read folders: %w", err)
+	}
+	to := links{}
+	for _, p := range paths {
+		p = filepath.Clean(p)
+		if real, err := filepath.EvalSymlinks(p); err == nil {
+			to[p] = real
+		}
+	}
+	return to, nil
+}
+
+// overlap reports whether two folders are one, or one inside the other, as
+// their cleaned paths are written or where those lead: one folder under two
+// names would have everything in it twice.
+func (l links) overlap(a, b string) bool {
+	real := func(p string) string {
+		if r, ok := l[p]; ok {
+			return r
+		}
+		return p
+	}
+	return overlaps(a, b) || overlaps(real(a), real(b))
 }
 
 // overlaps reports whether one of two cleaned absolute paths is the other
