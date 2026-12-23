@@ -23,11 +23,13 @@ type Scans interface {
 	// Request asks for a scan of a library, or of all with 0. It does
 	// not wait.
 	Request(libraryID int64)
+	// RequestByAdmin is Request for a scan that an admin asked for: what
+	// could not be read is tried again.
+	RequestByAdmin(libraryID int64)
 	// RequestApply asks for a scan of a library whose build may make go,
 	// without being held, what an admin read on its held build: below
 	// each folder of allow, as many items as it says (D59). It does not
 	// wait.
-	RequestByAdmin(libraryID int64)
 	RequestApply(libraryID int64, allow db.Allowed)
 	// Walking reports whether a scan is going through a library's
 	// folders now, or building its items from them.
