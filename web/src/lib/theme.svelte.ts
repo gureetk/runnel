@@ -3,6 +3,8 @@
 // it is light, unless this browser chose one in Settings, which sets
 // data-theme on the root (docs/18-web-interface.md, section 3).
 
+import { lasting } from './storage.ts'
+
 export type ThemeChoice = 'system' | 'lagoon' | 'paper'
 const key = 'runnel.theme'
 
@@ -24,7 +26,7 @@ function apply(c: ThemeChoice) {
 
 // The first choice is applied from its own value, before the first page is
 // drawn; the state follows it from there.
-const first = read(localStorage.getItem(key))
+const first = read(lasting.getItem(key))
 let choice = $state<ThemeChoice>(first)
 apply(first)
 // Another tab chose.
@@ -43,8 +45,8 @@ export const theme = {
   },
   set choice(c: ThemeChoice) {
     choice = c
-    if (c === 'system') localStorage.removeItem(key)
-    else localStorage.setItem(key, c)
+    if (c === 'system') lasting.removeItem(key)
+    else lasting.setItem(key, c)
     apply(c)
   },
 }

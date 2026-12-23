@@ -155,7 +155,8 @@
 {#if done}
   <div class="done">
     <span class="tick" aria-hidden="true"><Icon shape={check} /></span>
-    <h2 class="t-headline" tabindex="-1" data-done>{done.device} is signed in</h2>
+    <!-- On its own page it is the page's heading: the one above has gone. -->
+    <svelte:element this={page ? 'h1' : 'h2'} class="t-headline" tabindex="-1" data-done>{done.device} is signed in</svelte:element>
     <p class="t-body-l ink2">{done.as}{page ? ' You can close this page.' : ''}</p>
     {#if !page}<Button onclick={again}>Let another device sign in</Button>{/if}
   </div>
@@ -316,7 +317,7 @@
     align-items: flex-start;
     gap: var(--space-4);
   }
-  .done h2 {
+  .done :global([data-done]) {
     margin: 0;
     outline: none;
   }

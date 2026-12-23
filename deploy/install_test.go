@@ -132,6 +132,8 @@ func TestInstall(t *testing.T) {
 		before := m.everything()
 		m.fails("the files of v0.3.9 do not match its SHA256SUMS: nothing was changed", "--tag", "v0.3.9")
 		m.nothingChanged(t, before)
+		m.fails("the files of v0.3.8 do not match its SHA256SUMS: nothing was changed", "--tag", "v0.3.8")
+		m.nothingChanged(t, before)
 
 		// Nor on an update: the installed release keeps running.
 		m.ok("--tag", "v0.4.0")
@@ -139,6 +141,16 @@ func TestInstall(t *testing.T) {
 		m.fails("do not match its SHA256SUMS", "--tag", "v0.3.9")
 		if m.read(t, "usr/local/bin/runnel") != bin || m.version() != "v0.4.0" {
 			t.Error("a bad download changed the installed release")
+		}
+	})
+
+	t.Run("RUNNEL_LISTEN in single quotes", func(t *testing.T) {
+		// Both quotings are systemd's, and the script asks the server
+		// whether it started at the address either names.
+		m := newMachine(t, gh)
+		m.write(t, "etc/systemd/system/runnel.service.d/listen.conf", "[Service]\nEnvironment='RUNNEL_LISTEN="+m.addr+"'\n")
+		if out := m.ok(); !strings.Contains(out, "Runnel v0.4.1 is running.") {
+			t.Errorf("an install with the address in single quotes:\n%s", out)
 		}
 	})
 
@@ -217,7 +229,13 @@ func TestInstall(t *testing.T) {
 		if err := os.WriteFile(quoted, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		m.fails("has a quote or a backslash, which this script does not put in a unit: nothing was changed", "--ffprobe", quoted)
+		const refused = "has a quote, a backslash or a line end, which this script does not put in a unit: nothing was changed"
+		m.fails(refused, "--ffprobe", quoted)
+		lines := filepath.Join(t.TempDir(), "an ffprobe\nof two lines")
+		if err := os.WriteFile(lines, []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		m.fails(refused, "--ffprobe", lines)
 		// A % in a unit is a specifier unless doubled (systemd.unit(5)).
 		tools := filepath.Join(t.TempDir(), "ff 100%")
 		if err := os.Mkdir(tools, 0o755); err != nil {
@@ -307,6 +325,17 @@ func TestInstall(t *testing.T) {
 		m.ok("--remove", "--yes")
 		if m.exists("etc/systemd/system/runnel.service.d") {
 			t.Error("--remove left an empty drop-in folder")
+		}
+
+		// A user that cannot be removed, as when a program of its still
+		// runs, does not stop the rest.
+		m.ok()
+		m.write(t, ".standin/userdel-fails", "")
+		if out = m.ok("--remove", "--yes"); !strings.Contains(out, "Warning: the user runnel could not be removed") || !strings.Contains(out, "Runnel is removed.") {
+			t.Errorf("--remove with a userdel that fails:\n%s", out)
+		}
+		if m.exists("usr/local/bin/runnel") {
+			t.Error("--remove left the binary")
 		}
 	})
 
@@ -498,6 +527,9 @@ func newestCases() []newestCase {
 		newestCase{"a stable release and a newer pre-release", []release{{Tag: "v0.6.0"}, {Tag: "v0.6.1"}, {Tag: "v0.7.0-rc.1", Prerelease: true}}, "v0.6.1", "v0.7.0-rc.1"},
 		newestCase{"only pre-releases", []release{{Tag: "v0.7.0-rc.1", Prerelease: true}, {Tag: "v0.7.0-rc.2", Prerelease: true}, {Tag: "v0.6.9-rc.3", Prerelease: true}}, "v0.7.0-rc.2", "v0.7.0-rc.2"},
 		newestCase{"a pre-release and a draft", []release{{Tag: "v0.5.0", Draft: true}, {Tag: "v0.5.0-rc.1"}}, "v0.5.0-rc.1", "v0.5.0-rc.1"},
+		// Tags the server's own check leaves out too.
+		newestCase{"other forms", []release{{Tag: "v1.0.0"}, {Tag: "v02.0.0"}, {Tag: "v2.0.0-01"}, {Tag: "v2.0.0-rc..1"}, {Tag: "v2.0.0+"}, {Tag: "v2.0"}}, "v1.0.0", "v1.0.0"},
+		newestCase{"long numbers", []release{{Tag: "v1.0.0-100000000000000000000"}, {Tag: "v1.0.0-99999999999999999999"}, {Tag: "v1.0.0-2"}}, "v1.0.0-100000000000000000000", "v1.0.0-100000000000000000000"},
 		newestCase{"none", nil, "", ""},
 		newestCase{"only drafts", []release{{Tag: "v1.0.0", Draft: true}}, "", ""},
 	)
@@ -550,6 +582,10 @@ func newGitHub(t *testing.T) *gitHub {
 		serve(tag, tag, false)
 	}
 	serve("v0.3.9", "v0.4.0", true)
+	// A list that names the unit twice and the binary not at all.
+	serve("v0.3.8", "v0.4.0", false)
+	twice := fmt.Sprintf("%x  runnel.service\n", sha256.Sum256(unit))
+	gh.files["/download/v0.3.8/SHA256SUMS"] = []byte(twice + twice)
 	gh.lists["releases"] = []release{
 		{Tag: "v0.4.0", Body: `Notes that quote JSON: "tag_name":"v9.0.0", "draft":false.`},
 		{Tag: "v0.9.0", Draft: true},

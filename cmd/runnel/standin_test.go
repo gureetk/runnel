@@ -3,11 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -111,6 +113,10 @@ func TestTheUpdateCheck(t *testing.T) {
 	releasesStandIn = gh.URL
 	updateFirst = 10 * time.Millisecond
 	t.Cleanup(func() { releasesStandIn, updateFirst = "", update.First })
+	var said bytes.Buffer
+	if code := run([]string{"version"}, os.Stdin, &said, io.Discard); code != 0 || !strings.Contains(said.String(), "GitHub's releases are a stand-in at "+gh.URL) {
+		t.Errorf("version of a build with a stand-in: %d %q", code, said.String())
+	}
 
 	type state struct {
 		Check   bool    `json:"check"`

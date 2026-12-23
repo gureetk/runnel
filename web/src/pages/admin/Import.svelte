@@ -20,6 +20,7 @@
   import { day, clock } from '../../lib/words.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { close as closeIcon, plus } from '../../lib/icons.ts'
+  import { poll } from '../../lib/poll.ts'
 
   const token = $derived(session.current?.token ?? '')
   let url = $state('')
@@ -59,7 +60,7 @@
   function loadReport() {
     if (!token) return
     const mine = ++ticket
-    api
+    return api
       .importReport(token)
       .then((r) => {
         if (mine !== ticket) return
@@ -83,8 +84,7 @@
   })
   $effect(() => {
     if (!running) return
-    const timer = setInterval(loadReport, 2000)
-    return () => clearInterval(timer)
+    return poll(loadReport, 2000)
   })
 
   async function find() {
@@ -113,7 +113,10 @@
 
   const pathErrors = $derived(rows.map(pathProblem))
 
+  // One at a time: a second press would be answered that an import is
+  // running already.
   async function start(dry: boolean) {
+    if (starting) return
     problem = ''
     if (pathErrors.some(Boolean)) return
     starting = true
@@ -196,7 +199,7 @@
     {#if problem}<Banner kind="error">{problem}</Banner>{/if}
     <div class="actions">
       <Button variant="primary" busy={starting} disabled={running} onclick={() => start(true)}>Try it: dry run</Button>
-      <Button disabled={!canImport || running} onclick={() => start(false)}>Import</Button>
+      <Button disabled={!canImport || running || starting} onclick={() => start(false)}>Import</Button>
     </div>
     {#if !canImport}<p class="t-body-m ink2">Import is offered once a dry run of this form has been seen.</p>{/if}
   {:else if problem}
@@ -235,7 +238,7 @@
         {#if report.missing_more}<p class="t-body-m ink2">And {n(report.missing_more)} more, in the full report.</p>{/if}
       {/if}
       <div class="actions">
-        {#if report.dry_run && found}<Button variant="primary" disabled={!canImport} onclick={() => start(false)}>Import</Button>{/if}
+        {#if report.dry_run && found}<Button variant="primary" disabled={!canImport || starting} onclick={() => start(false)}>Import</Button>{/if}
         <Button variant="text" onclick={download}>Download the full report</Button>
       </div>
     {:else}

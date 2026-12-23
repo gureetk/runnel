@@ -1,9 +1,10 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- The server's own folders, for choosing a library's: the folder shown,
      with a button up, and the folders in it, each with what it holds. A
-     list to the keyboard: the arrows choose, Enter or the right arrow goes
-     in, the left arrow or Backspace goes up. A click chooses, a double
-     click or the chevron goes in. -->
+     list to the keyboard: the arrows choose, passing over the folders that
+     cannot be read, Enter or the right arrow goes in, the left arrow or
+     Backspace goes up. A click chooses, a double click or the chevron goes
+     in. -->
 <script lang="ts">
   import { tick } from 'svelte'
   import Icon from './Icon.svelte'
@@ -11,6 +12,7 @@
   import { api, ApiError, type Folders } from '../lib/api.ts'
   import { chevL, chevR, folder } from '../lib/icons.ts'
   import { entries } from '../lib/words.ts'
+  import { nextFolder } from '../lib/libraryadmin.ts'
 
   let {
     token,
@@ -27,8 +29,12 @@
   // folder, or the folder just left when going up.
   let after: string | null = null
 
-  // The folder the keyboard is on: the chosen one, or the first.
-  const at = $derived(Math.max(0, shown?.folders.findIndex((f) => f.path === chosen) ?? 0))
+  // The folder the keyboard is on: the chosen one, or the first that can be.
+  const at = $derived.by(() => {
+    const folders = shown?.folders ?? []
+    const i = folders.findIndex((f) => f.path === chosen)
+    return i >= 0 ? i : Math.max(0, nextFolder(folders, 0, 1))
+  })
 
   $effect(() => {
     open(path)
@@ -39,7 +45,7 @@
     const to = after
     after = null
     if (to) chosen = to
-    tick().then(() => (list?.querySelector<HTMLElement>('[aria-selected="true"]') ?? list?.querySelector<HTMLElement>('[role="option"]'))?.focus())
+    tick().then(() => (list?.querySelector<HTMLElement>('[aria-selected="true"]') ?? list?.querySelector<HTMLElement>('[role="option"][tabindex="0"]'))?.focus())
   })
 
   async function open(p: string) {
@@ -82,20 +88,20 @@
   }
 
   function key(e: KeyboardEvent, i: number) {
-    const n = shown?.folders.length ?? 0
-    const f = shown?.folders[i]
+    const folders = shown?.folders ?? []
+    const f = folders[i]
     switch (e.key) {
       case 'ArrowDown':
-        choose(Math.min(n - 1, i + 1))
+        choose(nextFolder(folders, i + 1, 1))
         break
       case 'ArrowUp':
-        choose(Math.max(0, i - 1))
+        choose(nextFolder(folders, i - 1, -1))
         break
       case 'Home':
-        choose(0)
+        choose(nextFolder(folders, 0, 1))
         break
       case 'End':
-        choose(n - 1)
+        choose(nextFolder(folders, folders.length - 1, -1))
         break
       case 'Enter':
       case 'ArrowRight':

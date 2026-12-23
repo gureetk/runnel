@@ -7,9 +7,10 @@
 <script lang="ts">
   import Head from './Head.svelte'
   import Actions from './Actions.svelte'
+  import MatchIt from './MatchIt.svelte'
+  import Bare from './Bare.svelte'
   import Backdrop from '../../components/Backdrop.svelte'
   import Art from '../../components/Art.svelte'
-  import Button from '../../components/Button.svelte'
   import IconButton from '../../components/IconButton.svelte'
   import Card from '../../components/Card.svelte'
   import PersonCard from '../../components/PersonCard.svelte'
@@ -18,9 +19,8 @@
   import { api, type Card as CardT, type Detail } from '../../lib/api.ts'
   import { back } from '../../lib/icons.ts'
   import { chips } from '../../lib/facts.ts'
-  import { facts, meta, noPlayer, people } from '../../lib/item.ts'
+  import { facts, meta, noDetails, noPlayer, people } from '../../lib/item.ts'
   import { libraries } from '../../lib/libraries.svelte.ts'
-  import { session } from '../../lib/session.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
 
   let { detail, full, token }: { detail: Detail; full: boolean; token: string } = $props()
@@ -31,8 +31,7 @@
 
   const video = $derived(detail.type === 'video')
   const away = $derived(libraries.away(detail))
-  const bare = $derived(!video && !detail.images?.poster && !detail.images?.backdrop && detail.match?.state !== 'matched' && detail.match?.state !== 'manual')
-  const unmatched = $derived(!!detail.match && ['unmatched', 'review', 'ignored'].includes(detail.match.state))
+  const bare = $derived(noDetails(detail))
   const note = $derived(away ? 'The disk holding this file is away.' : noPlayer)
   const crew = $derived(full ? people(detail) : [])
 
@@ -57,16 +56,14 @@
     </Head>
   </div>
 {:else if bare}
-  <div class="bar"><IconButton icon={back} label="Back" onclick={() => here.back()} /></div>
-  <div class="bare">
-    <span class="tile"><Art image={undefined} ratio="2 / 3" sizes="200px" title="" {away} /></span>
+  <Bare {away}>
     <Head title={detail.title} meta={meta(detail)} chips={full ? chips(detail.files ?? [], version) : null} onchips={() => (open = true)} {note} warn={away}>
       {#snippet actions()}
         <Actions {detail} />
-        {#if unmatched && session.current?.is_admin}<Button onclick={() => here.go(`/server/review/${detail.id}`)}>Match it</Button>{/if}
+        <MatchIt {detail} {token} />
       {/snippet}
     </Head>
-  </div>
+  </Bare>
 {:else}
   <Backdrop image={detail.images?.backdrop} {away} />
   <div class="over">
@@ -132,15 +129,6 @@
     max-width: 100%;
     flex: none;
   }
-  .bare {
-    display: flex;
-    gap: 40px;
-    align-items: flex-start;
-  }
-  .tile {
-    width: 200px;
-    flex: none;
-  }
   @media (max-width: 1099px) {
     .video {
       flex-direction: column;
@@ -153,13 +141,6 @@
   @media (max-width: 599px) {
     .over {
       padding-top: calc(min(540px, 56vw) - 48px);
-    }
-    .bare {
-      flex-direction: column;
-      gap: var(--space-4);
-    }
-    .tile {
-      width: 120px;
     }
   }
 </style>

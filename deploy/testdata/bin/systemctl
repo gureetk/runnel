@@ -59,6 +59,8 @@ start() {
     fi
     line=${line#\"}
     line=${line%\"}
+    line=${line#\'}
+    line=${line%\'}
     env+=("${line//"%%"/%}")
   done < <(settings | sed -n 's/^Environment=//p')
   env+=("RUNNEL_DATA=$root/var/lib/runnel" "RUNNEL_UPDATE_CHECK=off")

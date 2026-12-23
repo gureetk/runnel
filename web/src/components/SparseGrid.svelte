@@ -56,20 +56,23 @@
     }
   }
 
-  // Ask for a hole's page when it comes near the screen.
+  // Ask for a hole's page when it comes near the screen. The observer is
+  // made by the first hole: a hole's action runs before the component's
+  // effects, so an observer made in one would miss every hole drawn with the
+  // grid.
   let io: IntersectionObserver | undefined
-  $effect(() => {
-    io = new IntersectionObserver(
+  function observer(): IntersectionObserver {
+    return (io ??= new IntersectionObserver(
       (es) => {
         for (const e of es) if (e.isIntersecting) page(Math.floor(Number((e.target as HTMLElement).dataset.slot) / pageSize))
       },
       { rootMargin: '600px 0px' },
-    )
-    return () => io?.disconnect()
-  })
+    ))
+  }
+  $effect(() => () => io?.disconnect())
 
   function hole(node: HTMLElement) {
-    io?.observe(node)
+    observer().observe(node)
     return { destroy: () => io?.unobserve(node) }
   }
 

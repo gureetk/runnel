@@ -152,13 +152,19 @@ func (c *Checker) fail(msg string, wait time.Duration) time.Duration {
 }
 
 // limitWait is how long GitHub asked for: retry-after's seconds, or until
-// x-ratelimit-reset when x-ratelimit-remaining is 0.
+// x-ratelimit-reset when x-ratelimit-remaining is 0. No answer puts the next
+// check further off than one that succeeds would.
 func limitWait(h http.Header, now time.Time) time.Duration {
 	if s, err := strconv.Atoi(h.Get("Retry-After")); err == nil && s > 0 {
-		return time.Duration(s) * time.Second
+		// Capped as seconds: a large number would overflow as a duration.
+		return time.Duration(min(s, int(Every/time.Second))) * time.Second
 	}
 	if h.Get("X-Ratelimit-Remaining") == "0" {
 		if r, err := strconv.ParseInt(h.Get("X-Ratelimit-Reset"), 10, 64); err == nil {
+			// Compared as seconds: the furthest do not fit a time.
+			if r >= now.Add(Every).Unix() {
+				return Every
+			}
 			if d := time.Unix(r, 0).Sub(now); d > 0 {
 				return d
 			}

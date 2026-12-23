@@ -2,8 +2,11 @@
 <!-- A filter chip that opens a menu of one choice among several, such as a
      genre or a sort. Filled while it holds a choice other than its first.
      With the keyboard: Enter or Down opens it on the chosen item; the
-     arrows, Home and End move; Enter chooses; Escape closes. -->
+     arrows, Home and End move; Enter chooses; Escape closes. The menu is
+     placed on the screen, not in the chip's row: on a phone the row scrolls
+     sideways, and would cut the menu to its own height. -->
 <script lang="ts" generics="V extends string">
+  import { tick } from 'svelte'
   import Icon from './Icon.svelte'
   import { check, chevD } from '../lib/icons.ts'
 
@@ -24,6 +27,8 @@
   let open = $state(false)
   let button = $state<HTMLButtonElement>()
   let menu = $state<HTMLUListElement>()
+  let left = $state(0)
+  let top = $state(0)
   const set = $derived(value !== options[0]?.value)
   const id = `menu-${Math.random().toString(36).slice(2, 8)}`
 
@@ -31,9 +36,21 @@
     return menu ? [...menu.querySelectorAll<HTMLElement>('[role=menuitemradio]')] : []
   }
 
+  // place puts the menu under the chip, kept within the window: it opens up
+  // where there is no room under it.
+  function place() {
+    if (!button || !menu) return
+    const chip = button.getBoundingClientRect()
+    const { offsetWidth: width, offsetHeight: height } = menu
+    left = Math.max(8, Math.min(chip.left, innerWidth - width - 8))
+    const under = chip.bottom + 4
+    top = under + height > innerHeight - 8 ? Math.max(8, Math.min(under, chip.top - 4 - height)) : under
+  }
+
   async function show() {
     open = true
-    await Promise.resolve()
+    await tick()
+    place()
     const i = options.findIndex((o) => o.value === value)
     items()[Math.max(0, i)]?.focus()
   }
@@ -68,7 +85,12 @@
   }
 </script>
 
-<svelte:window onclick={(e) => open && !button?.parentElement?.contains(e.target as Node) && hide(false)} />
+<!-- The menu follows its chip when the page or the chip's row scrolls. -->
+<svelte:window
+  onclick={(e) => open && !button?.parentElement?.contains(e.target as Node) && hide(false)}
+  onscrollcapture={() => open && place()}
+  onresize={() => open && place()}
+/>
 
 <div class="wrap">
   <button
@@ -92,7 +114,7 @@
     <Icon shape={chevD} size={18} />
   </button>
   {#if open}
-    <ul class="menu" role="menu" aria-label={label} {id} bind:this={menu} onkeydown={keys}>
+    <ul class="menu" role="menu" aria-label={label} {id} bind:this={menu} style:left="{left}px" style:top="{top}px" onkeydown={keys}>
       {#each options as o (o.value)}
         <li role="none">
           <button class="item t-body-m" type="button" role="menuitemradio" aria-checked={o.value === value} tabindex="-1" onclick={() => choose(o.value)}>
@@ -107,7 +129,6 @@
 
 <style>
   .wrap {
-    position: relative;
     flex: none;
   }
   .chip {
@@ -144,13 +165,12 @@
     color: var(--on-primary-c);
   }
   .menu {
-    position: absolute;
+    position: fixed;
     z-index: 20;
-    top: calc(100% + 4px);
-    left: 0;
     display: flex;
     flex-direction: column;
     min-width: 220px;
+    max-width: calc(100vw - 16px);
     max-height: min(60vh, 420px);
     overflow-y: auto;
     margin: 0;

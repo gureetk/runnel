@@ -33,7 +33,12 @@ jobs:
       CC: musl-gcc
       STATIC: -linkmode external -extldflags -static
     steps:
+      # The token is not left in the checkout: the job may write releases and
+      # packages, and the steps below run other projects' code. Only the two
+      # publishing steps are given it.
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -117,7 +122,8 @@ jobs:
           cat SHA256SUMS
       # Before the release, so that a release is seen only with its image. With
       # the workflow's own token, as GitHub's documentation for the Container
-      # registry shows; latest only for a release without a suffix.
+      # registry shows; latest only for a release without a suffix, and only
+      # for the highest of them: a fix to an older line leaves it where it is.
       - name: Publish the image
         if: github.ref_type == 'tag'
         env:
@@ -130,8 +136,11 @@ jobs:
           case "$VERSION" in
             *-*) ;;
             *)
-              docker tag "runnel:$VERSION" ghcr.io/gureetk/runnel:latest
-              docker push ghcr.io/gureetk/runnel:latest
+              released="$(gh release list --exclude-drafts --exclude-pre-releases --limit 1000 --json tagName --jq '.[].tagName')"
+              if [ "$(printf '%s\n' "$released" "$VERSION" | sort -V | tail -n 1)" = "$VERSION" ]; then
+                docker tag "runnel:$VERSION" ghcr.io/gureetk/runnel:latest
+                docker push ghcr.io/gureetk/runnel:latest
+              fi
               ;;
           esac
       - name: Publish

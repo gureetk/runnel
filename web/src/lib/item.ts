@@ -39,6 +39,18 @@ export function mainAction(d: Detail, resumeCard?: Pick<Card, 'runtime_ms' | 'st
 }
 
 // rating says the provider's rating with one decimal.
+// noDetails is a film or a series with nothing of a provider's to draw: no
+// artwork, and no match made. A home video has none to have.
+export function noDetails(d: Pick<Detail, 'type' | 'images' | 'match'>): boolean {
+  return d.type !== 'video' && !d.images?.poster && !d.images?.backdrop && d.match?.state !== 'matched' && d.match?.state !== 'manual'
+}
+
+// canMatch is whether an admin is offered "Match it": the item waits for a
+// match, or was left without one.
+export function canMatch(d: Pick<Detail, 'match'>): boolean {
+  return !!d.match && ['unmatched', 'review', 'ignored'].includes(d.match.state)
+}
+
 export function rating(r: number | undefined): string | null {
   return r ? r.toFixed(1) : null
 }

@@ -7,6 +7,8 @@
   import { untrack } from 'svelte'
   import Head from './Head.svelte'
   import Confirm from './Confirm.svelte'
+  import MatchIt from './MatchIt.svelte'
+  import Bare from './Bare.svelte'
   import Backdrop from '../../components/Backdrop.svelte'
   import Button from '../../components/Button.svelte'
   import ChoiceChips from '../../components/ChoiceChips.svelte'
@@ -21,7 +23,7 @@
   import { check, listAdd, listOn, play, restart } from '../../lib/icons.ts'
   import { episodeCode, played } from '../../lib/cards.ts'
   import { chips } from '../../lib/facts.ts'
-  import { ask as asking, earlier, episodeTitle, facts, mainAction, meta, noPlayer, people, seasonChip, type Ask } from '../../lib/item.ts'
+  import { ask as asking, earlier, episodeTitle, facts, mainAction, meta, noDetails, noPlayer, people, seasonChip, type Ask } from '../../lib/item.ts'
   import { marks, setListed, setPlayed } from '../../lib/marks.svelte.ts'
   import { libraries } from '../../lib/libraries.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
@@ -51,6 +53,14 @@
   let version = $state(0)
 
   const away = $derived(libraries.away(detail))
+  const bare = $derived(noDetails(detail))
+  const note = $derived(away ? 'The disk holding its files is away.' : noPlayer)
+  const shown = $derived(next ? chips(next.files ?? []) : null)
+  function fileDetails() {
+    files = next?.files ?? []
+    version = 0
+    open = true
+  }
   const done = $derived(played(detail))
   const listed = $derived(!!detail.listed_at)
   const crew = $derived(full ? people(detail) : [])
@@ -150,44 +160,53 @@
   }
 </script>
 
-<Backdrop image={detail.images?.backdrop} {away} />
-<div class="over">
-  <Head
-    title={detail.title}
-    meta={meta(detail)}
-    stars={detail.rating}
-    chips={next ? chips(next.files ?? []) : null}
-    onchips={() => {
-      files = next?.files ?? []
-      version = 0
-      open = true
-    }}
-    note={away ? 'The disk holding its files is away.' : noPlayer}
-    warn={away}
-    overview={detail.overview}
-    facts={facts(detail)}
-  >
-    {#snippet actions()}
-      <Button variant="primary" disabled><Icon shape={play} size={20} />{mainAction(detail, next)}</Button>
-      <IconButton
-        icon={listed ? listOn : listAdd}
-        label={listed ? 'On My list' : 'Add to My list'}
-        variant="tonal"
-        pressed={listed}
-        busy={busy === 'list'}
-        onclick={() => run('list', () => setListed(detail.id, !listed))}
-      />
-      <IconButton
-        icon={check}
-        label="Mark the series as played"
-        variant="tonal"
-        pressed={done}
-        onclick={() =>
-          (question = { ...asking({ type: 'series', title: detail.title, n: detail.counts?.episodes ?? 0 }, !done), run: () => setPlayed(detail.id, !done, detail.title) })}
-      />
-      <IconButton icon={restart} label="Play from the first episode" variant="tonal" disabled />
-    {/snippet}
-  </Head>
+{#snippet buttons()}
+  <Button variant="primary" disabled><Icon shape={play} size={20} />{mainAction(detail, next)}</Button>
+  <IconButton
+    icon={listed ? listOn : listAdd}
+    label={listed ? 'On My list' : 'Add to My list'}
+    variant="tonal"
+    pressed={listed}
+    busy={busy === 'list'}
+    onclick={() => run('list', () => setListed(detail.id, !listed))}
+  />
+  <IconButton
+    icon={check}
+    label="Mark the series as played"
+    variant="tonal"
+    pressed={done}
+    onclick={() =>
+      (question = { ...asking({ type: 'series', title: detail.title, n: detail.counts?.episodes ?? 0 }, !done), run: () => setPlayed(detail.id, !done, detail.title) })}
+  />
+  <IconButton icon={restart} label="Play from the first episode" variant="tonal" disabled />
+{/snippet}
+
+{#if !bare}<Backdrop image={detail.images?.backdrop} {away} />{/if}
+<div class:over={!bare}>
+  {#if bare}
+    <Bare {away}>
+      <Head title={detail.title} meta={meta(detail)} chips={shown} onchips={fileDetails} {note} warn={away}>
+        {#snippet actions()}
+          {@render buttons()}
+          <MatchIt {detail} {token} />
+        {/snippet}
+      </Head>
+    </Bare>
+  {:else}
+    <Head
+      title={detail.title}
+      meta={meta(detail)}
+      stars={detail.rating}
+      chips={shown}
+      onchips={fileDetails}
+      {note}
+      warn={away}
+      overview={detail.overview}
+      facts={facts(detail)}
+    >
+      {#snippet actions()}{@render buttons()}{/snippet}
+    </Head>
+  {/if}
 
   {#if seasons.length}
     <section class="episodes" aria-labelledby="episodes-h">

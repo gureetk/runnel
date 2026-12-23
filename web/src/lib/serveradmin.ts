@@ -84,7 +84,9 @@ export function median(values: (number | null | undefined)[]): number | null {
 export function today(rows: PlayRow[], now: number = Date.now()): PlayRow[] {
   const d = new Date(now)
   const start = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
-  return rows.filter((r) => r.at >= start && r.at < start + 86_400_000)
+  // To the next midnight: a day the clocks change is not 24 hours long.
+  const end = new Date(d.getFullYear(), d.getMonth(), d.getDate() + 1).getTime()
+  return rows.filter((r) => r.at >= start && r.at < end)
 }
 
 // medians is today's line: "Today, 12 starts: 640 ms to the picture, the
@@ -151,16 +153,25 @@ export const isPrerelease = (version: string): boolean => /^v?\d+\.\d+\.\d+-/.te
 // howToUpdate is what an admin does to update, as the server was
 // installed (D46, D57): the server never replaces itself (D47). The install
 // script takes full releases unless it is given --pre, so a server that runs
-// a pre-release is updated with it (D66).
-export function howToUpdate(install: UpdateState['install'], current = ''): Part[] {
+// a pre-release is updated with it (D66). A container whose compose file
+// names a release in RUNNEL_VERSION stays on it until the line is changed,
+// and one that runs a pre-release always does: latest never names one.
+export function howToUpdate(install: UpdateState['install'], current = '', newest = ''): Part[] {
   const never = { text: ' The server never replaces itself.' }
   if (install === 'container') {
+    const image = 'To update, start the container again from the newer image: with Runnel\'s compose file, '
+    const tag: Part = newest ? { code: `RUNNEL_VERSION=${newest}` } : { text: 'the newer release\'s tag in RUNNEL_VERSION' }
+    if (isPrerelease(current)) {
+      return [{ text: `${image}set ` }, tag, { text: ' in the file .env beside it, then ' }, { code: 'docker compose up -d' }, { text: '.' }, never]
+    }
     return [
-      { text: 'To update, start the container again from the newer image: with Runnel\'s compose file, ' },
+      { text: image },
       { code: 'docker compose pull' },
       { text: ', then ' },
       { code: 'docker compose up -d' },
-      { text: '.' },
+      { text: '. Where the file .env beside it names a release, set ' },
+      tag,
+      { text: ' there first.' },
       never,
     ]
   }

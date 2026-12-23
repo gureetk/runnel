@@ -9,6 +9,7 @@
   import { theme } from '../lib/theme.svelte.ts'
   import { session } from '../lib/session.svelte.ts'
   import { here } from '../lib/location.svelte.ts'
+  import { after } from '../lib/router.ts'
   import lockupLagoon from '../brand/runnel-lockup-lagoon.svg'
   import lockupPaper from '../brand/runnel-lockup-paper.svg'
 
@@ -52,8 +53,7 @@
       const signed = await api.login(name.trim(), password, thisBrowser(server.version))
       password = ''
       session.add(signed)
-      const next = back ?? here.query.get('next')
-      here.go(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', { replace: true })
+      here.go(after(back ?? here.query.get('next')), { replace: true })
     } catch (err) {
       if (err instanceof ApiError && err.code === 'wrong_login') {
         wrong = true

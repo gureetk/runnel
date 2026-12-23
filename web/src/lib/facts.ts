@@ -56,7 +56,7 @@ export function channels(n: number | null | undefined, layout?: string | null): 
 // range names a picture's dynamic range.
 export function range(hdr: string | null | undefined): string {
   if (!hdr) return 'SDR'
-  return ({ hdr10: 'HDR10', hdr10plus: 'HDR10+', dolby_vision: 'Dolby Vision', hlg: 'HLG' } as Record<string, string>)[hdr] ?? hdr.toUpperCase()
+  return ({ hdr10: 'HDR10', hdr10plus: 'HDR10+', dv: 'Dolby Vision', hlg: 'HLG' } as Record<string, string>)[hdr] ?? hdr.toUpperCase()
 }
 
 // chips are the info chips of an item's main version, in the order the

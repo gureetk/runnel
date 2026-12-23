@@ -63,10 +63,14 @@ export function mapped(p: Pick<MatchPreview, 'files' | 'mapped' | 'unmapped'>): 
   return `${files}: ${n(p.mapped)} map, ${n(p.unmapped)} do not`
 }
 
-// offset reads an offset field: a whole number, possibly negative, or
-// nothing for 0. NaN when it is not one.
-export function offset(v: string): number {
+// The furthest the server takes each offset, either way (docs/04-api.md,
+// section 8.4).
+export const offsetLimits = { season: 100, episode: 10_000 }
+
+// offset reads an offset field: a whole number, possibly negative, no
+// further from 0 than most, or nothing for 0. NaN when it is not one.
+export function offset(v: string, most: number): number {
   const t = v.trim()
   if (!t) return 0
-  return /^-?\d{1,4}$/.test(t) ? Number(t) : NaN
+  return /^-?\d+$/.test(t) && Math.abs(Number(t)) <= most ? Number(t) : NaN
 }

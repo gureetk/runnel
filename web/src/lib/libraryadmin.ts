@@ -8,6 +8,18 @@ import { ago, n } from './admin.ts'
 
 export const kindNames: Record<Library['kind'], string> = { movies: 'Films', shows: 'Shows', mixed: 'Films and shows', videos: 'Home videos' }
 
+// kindName names a library's kind. A newer server may have kinds this page
+// does not know, and they read as a library like any other (D61).
+export const kindName = (kind: Library['kind']): string => kindNames[kind] ?? 'Library'
+
+// nextFolder is the first folder that can be chosen from index i on, going
+// down (1) or up (-1), or -1 for none: the arrows of the folder browser pass
+// over the folders the server cannot read.
+export function nextFolder(folders: readonly { readable: boolean }[], i: number, step: 1 | -1): number {
+  for (; i >= 0 && i < folders.length; i += step) if (folders[i].readable) return i
+  return -1
+}
+
 type Profile = AdminLibrary['profile']
 
 // canBeAnime is whether a library of that kind can have the anime profile
@@ -51,7 +63,7 @@ const itemWords: Record<Library['kind'], [string, string]> = {
 
 // items is "1,284 films", "1 series", "41 films and series".
 export function items(l: Pick<AdminLibrary, 'kind' | 'items'>): string {
-  const [one, many] = itemWords[l.kind]
+  const [one, many] = itemWords[l.kind] ?? ['item', 'items']
   return `${n(l.items)} ${l.items === 1 ? one : many}`
 }
 

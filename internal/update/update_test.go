@@ -165,6 +165,9 @@ func TestFailures(t *testing.T) {
 		{403, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {strconv.FormatInt(now.Add(2*time.Hour).Unix(), 10)}}, `{}`, 2 * time.Hour},
 		// A secondary limit: retry-after's seconds.
 		{429, http.Header{"Retry-After": {"10800"}}, `{}`, 3 * time.Hour},
+		// One that asks for more than a day waits a day, however large.
+		{429, http.Header{"Retry-After": {"9223372036854775807"}}, `{}`, Every},
+		{403, http.Header{"X-Ratelimit-Remaining": {"0"}, "X-Ratelimit-Reset": {"9223372036854775807"}}, `{}`, Every},
 		// A limit that asks for less than an hour still waits an hour.
 		{429, http.Header{"Retry-After": {"60"}}, `{}`, Retry},
 		{403, nil, `{}`, Retry},

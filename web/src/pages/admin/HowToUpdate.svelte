@@ -5,10 +5,10 @@
   import type { UpdateState } from '../../lib/api.ts'
   import { howToUpdate } from '../../lib/serveradmin.ts'
 
-  let { install, current }: { install: UpdateState['install']; current: string } = $props()
+  let { install, current, newest }: { install: UpdateState['install']; current: string; newest: string | null } = $props()
 </script>
 
-{#each howToUpdate(install, current) as part, i (i)}{#if 'code' in part}<code>{part.code}</code>{:else}{part.text}{/if}{/each}
+{#each howToUpdate(install, current, newest ?? '') as part, i (i)}{#if 'code' in part}<code>{part.code}</code>{:else}{part.text}{/if}{/each}
 
 <style>
   code {

@@ -3,6 +3,7 @@
 package update
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 )
@@ -50,9 +51,12 @@ func parse(tag string) (version, bool) {
 	return v, true
 }
 
+// digits says whether an identifier is a number.
+func digits(s string) bool { return s != "" && strings.TrimLeft(s, "0123456789") == "" }
+
 // number reads a numeric identifier: digits, with no leading zero.
 func number(s string) (uint64, bool) {
-	if s == "" || len(s) > 1 && s[0] == '0' || strings.TrimLeft(s, "0123456789") != "" {
+	if !digits(s) || len(s) > 1 && s[0] == '0' {
 		return 0, false
 	}
 	n, err := strconv.ParseUint(s, 10, 64)
@@ -117,19 +121,13 @@ func compare(a, b version) int {
 }
 
 // compareIdentifier: numbers as numbers and before words, words in ASCII
-// order.
+// order. A number may be too long for any integer: with no leading zero,
+// the longer one is the larger, and of one length they order as text.
 func compareIdentifier(a, b string) int {
-	na, aNum := number(a)
-	nb, bNum := number(b)
+	aNum, bNum := digits(a), digits(b)
 	switch {
 	case aNum && bNum:
-		switch {
-		case na < nb:
-			return -1
-		case na > nb:
-			return 1
-		}
-		return 0
+		return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b))
 	case aNum:
 		return -1
 	case bNum:

@@ -37,11 +37,19 @@
   import { server } from './lib/server.svelte.ts'
   import { setup, steps } from './lib/setup.svelte.ts'
   import { pageName } from './lib/title.svelte.ts'
+  import { snack } from './lib/snack.svelte.ts'
   import { settingsNames } from './lib/settings.ts'
   import { adminPages } from './lib/adminpages.ts'
 
   hooks.refused = (token) => session.refused(token)
   server.load()
+
+  // What the snackbar says, and its Undo, are about the person who was here.
+  const who = $derived(session.current?.id)
+  $effect(() => {
+    void who
+    snack.hide()
+  })
 
   const r = $derived(route(here.path))
   // The first run's first step is the one page open to someone who is not
@@ -116,7 +124,8 @@
     // so does a part of a page that moves the focus itself (data-keep-focus).
     tick().then(() => {
       if (document.activeElement?.hasAttribute('data-search') || document.activeElement?.closest('[data-keep-focus]')) return
-      document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus()
+      // Without scrolling: where the page is scrolled to is here's to say.
+      document.querySelector<HTMLElement>('main h1[tabindex="-1"]')?.focus({ preventScroll: true })
     })
   })
 </script>

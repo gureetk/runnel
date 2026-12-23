@@ -87,6 +87,10 @@ export const taskStates: Record<Task['state'], { label: string; tone: 'busy' | '
   failed: { label: 'Failed', tone: 'error' },
 }
 
+// taskState is how a task's state reads. One this page does not know reads
+// plainly (D61).
+export const taskState = (s: Task['state']) => taskStates[s] ?? { label: 'Waiting', tone: 'plain' as const }
+
 // progress says how far a task has come: "1,108 of 1,790", or what is left
 // while it waits.
 export function progress(t: Pick<Task, 'state' | 'done' | 'total'>): string {

@@ -154,9 +154,10 @@ test('review and match as an admin reads it', async () => {
   assert.equal(sample({ n: 113, file: 'a', season: null, episode: null, title: null }), 'File 113 → does not map')
   assert.equal(mapped({ files: 112, mapped: 112, unmapped: 0 }), '112 files, all of them map')
   assert.equal(mapped({ files: 112, mapped: 100, unmapped: 12 }), '112 files: 100 map, 12 do not')
-  assert.equal(offset(''), 0)
-  assert.equal(offset('-2'), -2)
-  assert.ok(Number.isNaN(offset('two')))
+  assert.equal(offset('', 100), 0)
+  assert.equal(offset('-2', 100), -2)
+  assert.equal(offset('-100', 100), -100)
+  for (const bad of ['two', '1.5', '101', '-101']) assert.ok(Number.isNaN(offset(bad, 100)), bad)
 })
 
 test('an import from Jellyfin as an admin reads it', async () => {
@@ -241,8 +242,11 @@ test('a newer release in words', async () => {
 test('how to update, as the server was installed', async () => {
   const { howToUpdate, sentence } = await import('./serveradmin.ts')
   assert.equal(sentence(howToUpdate('service')), 'To update, run deploy/install.sh again, as when Runnel was installed. The server never replaces itself.')
-  assert.equal(sentence(howToUpdate('container')), "To update, start the container again from the newer image: with Runnel's compose file, docker compose pull, then docker compose up -d. The server never replaces itself.")
-  assert.deepEqual(howToUpdate('container').flatMap((p) => ('code' in p ? [p.code] : [])), ['docker compose pull', 'docker compose up -d'])
+  assert.equal(
+    sentence(howToUpdate('container', 'v0.4.0', 'v0.5.0')),
+    "To update, start the container again from the newer image: with Runnel's compose file, docker compose pull, then docker compose up -d. Where the file .env beside it names a release, set RUNNEL_VERSION=v0.5.0 there first. The server never replaces itself.",
+  )
+  assert.deepEqual(howToUpdate('container', 'v0.4.0', 'v0.5.0').flatMap((p) => ('code' in p ? [p.code] : [])), ['docker compose pull', 'docker compose up -d', 'RUNNEL_VERSION=v0.5.0'])
   assert.deepEqual(howToUpdate('service').flatMap((p) => ('code' in p ? [p.code] : [])), ['deploy/install.sh'])
   assert.equal(sentence(howToUpdate('service', 'v0.4.0')), 'To update, run deploy/install.sh again, as when Runnel was installed. The server never replaces itself.')
 })
@@ -263,8 +267,14 @@ test('a server on a pre-release is updated with --pre (D66)', async () => {
   assert.equal(isPrerelease('v0.4.0+build-7'), false)
   assert.equal(isPrerelease('dev'), false)
   assert.equal(isPrerelease(''), false)
-  // A container is updated from its image, whatever it runs.
-  assert.equal(sentence(howToUpdate('container', 'v0.4.0-rc.1')), sentence(howToUpdate('container', 'v0.4.0')))
+  // A container on a pre-release names its tag, so pulling alone fetches the
+  // same image again: the tag is changed.
+  const image = howToUpdate('container', 'v0.4.0-rc.1', 'v0.4.0-rc.2')
+  assert.equal(
+    sentence(image),
+    "To update, start the container again from the newer image: with Runnel's compose file, set RUNNEL_VERSION=v0.4.0-rc.2 in the file .env beside it, then docker compose up -d. The server never replaces itself.",
+  )
+  assert.deepEqual(image.flatMap((p) => ('code' in p ? [p.code] : [])), ['RUNNEL_VERSION=v0.4.0-rc.2', 'docker compose up -d'])
 })
 
 test('the anime profile of a library, for every kind that is looked up', async () => {
@@ -294,4 +304,40 @@ test('the anime profile of a library, for every kind that is looked up', async (
   assert.equal(animeLine('mixed', true), 'Each folder is matched through the anime lists first, then by TMDB.')
   assert.equal(animeLine('movies', false), 'The anime lists are off: until an admin turns them on in About, each film is matched by TMDB alone.')
   assert.equal(animeLine('shows', false), 'The anime lists are off: until an admin turns them on in About, each folder is matched by TMDB alone.')
+})
+
+test('the arrows of the folder browser pass over folders that cannot be read', async () => {
+  const { nextFolder } = await import('./libraryadmin.ts')
+  const folders = [false, true, false, false, true, false].map((readable) => ({ readable }))
+  assert.equal(nextFolder(folders, 0, 1), 1)
+  assert.equal(nextFolder(folders, 2, 1), 4)
+  assert.equal(nextFolder(folders, 5, -1), 4)
+  assert.equal(nextFolder(folders, 3, -1), 1)
+  assert.equal(nextFolder(folders, 5, 1), -1)
+  assert.equal(nextFolder(folders, 0, -1), -1)
+  assert.equal(nextFolder(folders, -1, -1), -1)
+  assert.equal(nextFolder([], 0, 1), -1)
+})
+
+test('a value this page does not know reads plainly (D61)', async () => {
+  const { items, kindName } = await import('./libraryadmin.ts')
+  const { taskState } = await import('./admin.ts')
+  assert.equal(items({ kind: 'music' as 'movies', items: 2 }), '2 items')
+  assert.equal(kindName('music' as 'movies'), 'Library')
+  assert.deepEqual(taskState('cancelled' as 'failed'), { label: 'Waiting', tone: 'plain' })
+})
+
+test("today's starts, on the days the clocks change", async () => {
+  const { today } = await import('./serveradmin.ts')
+  const was = process.env.TZ
+  process.env.TZ = 'Europe/Paris'
+  try {
+    // 29 March 2026 has 23 hours there, and 25 October 2026 has 25.
+    const rows = (at: Date) => [{ at: at.getTime() } as Parameters<typeof today>[0][number]]
+    assert.equal(today(rows(new Date(2026, 2, 30, 0, 30)), new Date(2026, 2, 29, 12).getTime()).length, 0)
+    assert.equal(today(rows(new Date(2026, 9, 25, 23, 30)), new Date(2026, 9, 25, 12).getTime()).length, 1)
+  } finally {
+    if (was === undefined) delete process.env.TZ
+    else process.env.TZ = was
+  }
 })
