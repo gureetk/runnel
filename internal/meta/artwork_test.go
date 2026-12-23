@@ -238,6 +238,9 @@ func TestSweep(t *testing.T) {
 	stray := strings.Repeat("ab", 16)
 	os.MkdirAll(filepath.Dir(e.art.Path(stray, "poster", 342)), 0o755)
 	os.WriteFile(e.art.Path(stray, "poster", 342), []byte("x"), 0o644)
+	// And what a download that was cut short left, of an image that stays.
+	half := filepath.Join(filepath.Dir(e.art.Path(kept.Key, "poster", 342)), kept.Key+".download1f.jpg")
+	os.WriteFile(half, []byte("x"), 0o644)
 	if _, err := e.db.DeleteLibrary(ctx, lib.ID); err != nil {
 		t.Fatal(err)
 	}
@@ -247,8 +250,11 @@ func TestSweep(t *testing.T) {
 		t.Fatalf("swept %d at once: %v", n, err)
 	}
 	e.art.now = func() time.Time { return time.Now().Add(2 * time.Hour) }
-	if n, err := e.art.Sweep(ctx); err != nil || n != 3 {
+	if n, err := e.art.Sweep(ctx); err != nil || n != 4 {
 		t.Fatalf("swept %d: %v", n, err)
+	}
+	if _, err := os.Stat(half); err == nil {
+		t.Error("half a download stayed")
 	}
 	for _, w := range []int{342, 500} {
 		if _, err := os.Stat(e.art.Path(gone.Images["poster"].Key, "poster", w)); err == nil {

@@ -869,10 +869,22 @@ func (a *Artwork) Sweep(ctx context.Context) (int, error) {
 		files := map[string][]string{}
 		for _, e := range entries {
 			name := e.Name()
-			if len(name) < 34 || name[32] != '_' || !strings.HasPrefix(name, d.Name()) {
+			if len(name) < 34 || !strings.HasPrefix(name, d.Name()) {
+				continue
+			}
+			// What a download left when the server stopped during it is no
+			// image's, whoever has the key.
+			partial := strings.HasPrefix(name[32:], ".download")
+			if name[32] != '_' && !partial {
 				continue
 			}
 			if fi, err := e.Info(); err != nil || fi.ModTime().After(old) {
+				continue
+			}
+			if partial {
+				if os.Remove(filepath.Join(dir, name)) == nil {
+					deleted++
+				}
 				continue
 			}
 			files[name[:32]] = append(files[name[:32]], name)
