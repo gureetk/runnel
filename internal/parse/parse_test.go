@@ -363,3 +363,25 @@ func TestPartsAreOfOneExtension(t *testing.T) {
 		}
 	}
 }
+
+// Two files of one name in two folders are told apart by their folders. The
+// extension is added only where it tells one from the other: before, it was
+// added whatever the two files' extensions, and left in front of the folder.
+func TestVersionsInFoldersAreLabelledByTheFolders(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		rels []string
+		want []Version
+	}{
+		{"one extension", []string{"Film (2020)/Disc 1/Film.mkv", "Film (2020)/Disc 2/Film.mkv"}, []Version{{"Disc 1", 0}, {"Disc 2", 0}}},
+		{"two extensions", []string{"Film (2020)/Film.mkv", "Film (2020)/Film.mp4"}, []Version{{"mkv", 0}, {"mp4", 0}}},
+		{"two extensions in two folders", []string{"Film (2020)/A/Film.mkv", "Film (2020)/B/Film.mp4"}, []Version{{"mkv", 0}, {"mp4", 0}}},
+		{"three, two of them alike", []string{"Film (2020)/A/Film.mkv", "Film (2020)/B/Film.mkv", "Film (2020)/C/Film.mp4"},
+			[]Version{{"mkv A", 0}, {"mkv B", 0}, {"mp4", 0}}},
+	} {
+		got := Versions(c.rels, "Film (2020)")
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}

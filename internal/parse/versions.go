@@ -171,16 +171,32 @@ func Versions(rels []string, folder string) []Version {
 		func(g *group) string { return extension(rels[g.files[0]]) },
 		func(g *group) string { return path.Base(path.Dir(rels[g.files[0]])) },
 	} {
-		count := map[string]int{}
-		for _, l := range labels {
-			count[strings.ToLower(l)]++
+		// What a tied label would be told apart by, for each label: a way
+		// that gives the same word to every one of them tells nothing, and
+		// is not added, so that two files of one extension in two folders
+		// are labelled by their folders and not by "mkv" and a folder.
+		tied := map[string][]int{}
+		for i, l := range labels {
+			tied[strings.ToLower(l)] = append(tied[strings.ToLower(l)], i)
 		}
-		for i, g := range groups {
-			if count[strings.ToLower(labels[i])] > 1 {
+		for _, set := range tied {
+			if len(set) < 2 {
+				continue
+			}
+			differs := false
+			for _, i := range set[1:] {
+				if !strings.EqualFold(tell(groups[i]), tell(groups[set[0]])) {
+					differs = true
+				}
+			}
+			if !differs {
+				continue
+			}
+			for _, i := range set {
 				if labels[i] == "" {
-					labels[i] = tell(g)
+					labels[i] = tell(groups[i])
 				} else {
-					labels[i] += " " + tell(g)
+					labels[i] += " " + tell(groups[i])
 				}
 			}
 		}
