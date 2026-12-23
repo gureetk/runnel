@@ -733,7 +733,7 @@ A Matroska stream produced as it is requested. The video is re-encoded. Everythi
 | `v` | `hevc`, `h264` | required | Target video codec. Must be listed in `GET /server`. |
 | `depth` | `8`, `10` | 10 for a 10-bit source with `v=hevc`, else 8 | Bit depth of the output. |
 | `max_h` | pixels, 2 to 8640 | source height | Scale down if the source is taller, as it is shown: a picture turned a quarter, as a phone's portrait video is, is as tall as it is coded wide. An odd height is taken one lower: the encoders need an even one. |
-| `start_ms` | milliseconds | 0 | Where to start, counted from the file's start, as `files[].duration_ms` is. |
+| `start_ms` | milliseconds | 0 | Where to start, counted from the file's start, as `files[].duration_ms` is. One at or past the file's `duration_ms` is `400`. |
 | `seek` | `key`, `exact` | `key` | `key` starts at the keyframe at or before `start_ms`, which is fast. `exact` decodes forward to `start_ms`, which costs time in proportion to the distance from the keyframe. |
 | `audio` | `all`, `none`, a stream index | `all` | Which audio streams to copy in. `none` is for use with the sidecar. An index is one of the file's own audio streams. |
 | `subs` | `all`, `none` | `all` | Whether to carry the file's subtitle streams: with `all`, those whose `in_transcode` is true (2.2), copied, and MP4's timed text converted to SubRip. |
@@ -771,6 +771,7 @@ Errors: `400` for a bad parameter. `404` for a file that is unknown or not offer
 - `holders` has one entry for each stream that holds a slot, the oldest first: the person by name, the device by the name it signed in with, null where either is not known, and `stalled_ms`, how long the stream's client has taken no byte, 0 while it reads. A transcode request refused for `slots`, `memory` or `cpu` takes the slot of a holder at 60,000 or more, so such a `503` lists only holders below that; one for `behind` or `starting`, or one to a `prepare` (7.5), may list more.
 - It says who and where, and never what plays: the one who holds a slot is often another person of the household, and the one who asks is told who is watching, not what.
 - A slot whose ffmpeg is still starting is not listed, so `holders` can be shorter than the slots, or empty.
+- A stream whose ffmpeg has failed or been killed holds no slot, though its player has not yet read to where it stops, and is not listed.
 
 **How the stream ends.** The body ends cleanly, with the last chunk of its chunked encoding, only when ffmpeg exited with status 0 and everything it wrote was sent: the file's end. Any other end resets the connection (a TCP reset) after what was sent:
 
@@ -861,7 +862,7 @@ Sent every 10 seconds while playing, and at once on pause, resume, seek and stop
 | `state` | `playing`, `paused` or `stopped`. |
 | `mode` | `direct`, `transcode`, `sidecar` (a transcode with audio from the sidecar) or `remux` (a browser playing copied video, 7.9). |
 | `audio_idx`, `sub_idx` | Optional. The tracks playing. Not stored. |
-| `timings`, `stats` | Optional. Sent with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row. For a transcode the row also gets the server's side, from the session's last stream: its first byte, its encoder and whether it claimed a warm-up (7.3). The `stopped` report sends `stats` again, for the whole playback: its `decoder`, `hardware` and `dropped_frames` replace the row's, each that it gives, so that the row keeps the frames dropped by the end and not the count at the start. `timings` and `warmed` stay as the start gave them. |
+| `timings`, `stats` | Optional. Sent with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row. For a `transcode` or `sidecar` playback the row also gets the server's side, from the session's last stream, where that stream is of the report's `file_id`: its first byte, its encoder and whether it claimed a warm-up (7.3). The `stopped` report sends `stats` again, for the whole playback: its `decoder`, `hardware` and `dropped_frames` replace the row's, each that it gives, so that the row keeps the frames dropped by the end and not the count at the start. `timings` and `warmed` stay as the start gave them. |
 
 Returns `204`, also for a report that changes nothing (below). `400` when a field is missing or malformed, `seq` is below 1, the item is not a film, an episode or a home video, or the file is not one of its files. `404` when there is no such item. An item that a scan took out of the library while it was being played (section 5) still takes the reports of that playback, with `204`: those that name a file it played when it went. Its position is kept on the server with the item, which is not in `/changes` meanwhile, and is there if the item comes back. A stop marks such an item played only when it played one file; with versions or parts, which the server no longer tells apart for it, a stop keeps the position. A report for it with any other file is `404`, as every other call that names it is. What the server does with a report (D64):
 
@@ -1273,7 +1274,7 @@ A target that has no row, such as AV1, is one this version of the server does no
 - `hw` is `vaapi` when a hardware row works, and `none` otherwise.
 - The first check runs before the server listens, so `checked_at` is always set.
 - `tripped` lists the rungs of the ladder that transcodes skip now, the oldest first, and is empty when none are (`05-playback.md`, section 4.3): for which kind of source (its video's codec and profile as ffprobe names them, and its bit depth) and which target (`v`, `depth`), the rung by how it decodes (`hardware` for the first rung, `software` for the second) and its encoder, when it failed, when it is tried again (10 minutes later), and what ffmpeg said or why it was killed. The last rung of a ladder is never listed: it is never remembered.
-- `POST /admin/encoders/check` answers as `GET` does, with the new result. A check that runs clears every rung that failed, so `tripped` is empty in its answer.
+- `POST /admin/encoders/check` answers as `GET` does, with the new result. A check that runs clears every rung that failed, so `tripped` is empty in its answer. A check that is cut short, as by the request running out of time, keeps the result before it.
 
 `GET /admin/stats`:
 

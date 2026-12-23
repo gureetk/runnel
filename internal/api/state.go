@@ -558,8 +558,11 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			start.Warmed = st.Warmed != nil && *st.Warmed
 		}
 		// The server's side of a transcode's start: its first byte, its
-		// encoder, and whether it claimed a warm-up.
-		if t := s.streams.of(key); t != nil {
+		// encoder, and whether it claimed a warm-up. A session's last
+		// stream may be of a playback before this one: of another file, or
+		// of the same before it was played as it is.
+		transcoded := b.Mode == "transcode" || b.Mode == "sidecar"
+		if t := s.streams.of(key); transcoded && t != nil && t.fileID == *b.FileID {
 			if ms := t.firstByteMS.Load(); ms >= 0 {
 				start.ServerFirstByteMS = &ms
 			}

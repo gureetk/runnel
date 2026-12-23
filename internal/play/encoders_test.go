@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -176,4 +177,68 @@ func TestACheckWaitsForNoTranscode(t *testing.T) {
 	if e.Hardware().Device != "/dev/null" {
 		t.Errorf("hardware %+v", e.Hardware())
 	}
+}
+
+// TestACheckCutShortIsNotKept: a check whose context ends answers that,
+// and nothing of it is kept or called slow.
+func TestACheckCutShortIsNotKept(t *testing.T) {
+	ffmpeg, _ := fakeFFmpeg(t, "libx264", "never", "libx264")
+	check := Check{FFmpeg: ffmpeg, HWAccel: HWNone, Timeout: 10 * time.Second}
+	e := NewEncoders(check)
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	if _, err := e.Check(ctx); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("%v", err)
+	}
+	if last := e.Last(); !last.CheckedAt.IsZero() || len(last.Rows) != 0 {
+		t.Errorf("kept %+v", last)
+	}
+	targets := check.targets()
+	if err := check.encode(ctx, targets[len(targets)-1]); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("an encode of a check that has ended: %v", err)
+	}
+}
+
+// TestACheckAsksForATranscodeOnItsTurn: one that waits for another check
+// is refused if a transcode has started by the time it could run.
+func TestACheckAsksForATranscodeOnItsTurn(t *testing.T) {
+	e := NewEncoders(Check{})
+	var transcoding atomic.Bool
+	e.Busy = transcoding.Load
+	e.running.Lock() // a check runs
+	done := make(chan error, 1)
+	go func() {
+		_, err := e.Check(context.Background())
+		done <- err
+	}()
+	time.Sleep(100 * time.Millisecond)
+	transcoding.Store(true)
+	e.running.Unlock()
+	if err := <-done; !errors.Is(err, ErrBusy) {
+		t.Errorf("%v", err)
+	}
+}
+
+// TestARenderDeviceThatCannotBeOpened says so, and runs no encode on it.
+func TestARenderDeviceThatCannotBeOpened(t *testing.T) {
+	ffmpeg, _ := fakeFFmpeg(t, "hevc_vaapi h264_vaapi libx264", "never", "never")
+	// Which devices refuse an open depends on who runs the tests, and
+	// where.
+	for _, dev := range []string{"/dev/tty", "/dev/mem", "/dev/port"} {
+		if fi, err := os.Stat(dev); err != nil || fi.Mode()&os.ModeCharDevice == 0 {
+			continue
+		}
+		f, refused := os.OpenFile(dev, os.O_RDWR, 0)
+		if refused == nil {
+			f.Close()
+			continue
+		}
+		res := Check{FFmpeg: ffmpeg, HWAccel: HWAuto, Device: dev}.Run(context.Background())
+		want := []string{refused.Error(), refused.Error(), refused.Error(), ""}
+		if got := errors_(res); !reflect.DeepEqual(got, want) {
+			t.Errorf("%q, want %q", got, want)
+		}
+		return
+	}
+	t.Skip("no device here refuses to be opened")
 }

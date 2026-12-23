@@ -447,8 +447,10 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	h.Set("X-Runnel-Warmed", strconv.FormatBool(warmed))
 	w.WriteHeader(http.StatusOK)
 	first := true
-	err = child.Relay(stallWriter{w, st, s.now}, func() {
-		_ = rc.Flush()
+	err = child.Relay(stallWriter{w, st, s.now}, func() error {
+		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
+			return err
+		}
 		st.waiting.Store(0)
 		if first {
 			first = false
@@ -456,6 +458,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 			sending = true
 			time.AfterFunc(s.firstByteHold, release)
 		}
+		return nil
 	})
 	why := play.EndOf(err)
 	st.finish(why)
@@ -601,6 +604,12 @@ func (s *Server) evictStalled() bool {
 	return true
 }
 
+// holders are the streams that hold a slot: one whose ffmpeg failed or
+// was killed holds none, though its request has not ended.
+func (ss *transcodeStreams) holders() []*transcodeStream {
+	return slices.DeleteFunc(ss.list(), func(st *transcodeStream) bool { return st.child.Slotless() })
+}
+
 // holderBody is who holds a transcode slot, in the body of 503 busy: the
 // person and the device, never what plays (docs/04-api.md, section 7.3).
 type holderBody struct {
@@ -614,7 +623,7 @@ type holderBody struct {
 // (docs/04-api.md, section 7.3).
 func (s *Server) busy(w http.ResponseWriter, r *http.Request, why *play.BusyError) {
 	now := s.now().UnixMilli()
-	streams := s.streams.list()
+	streams := s.streams.holders()
 	slices.SortFunc(streams, func(a, b *transcodeStream) int { return a.started.Compare(b.started) })
 	holders := make([]holderBody, 0, len(streams))
 	for _, st := range streams {
@@ -695,6 +704,10 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 	switch hw, sw := s.lastEncoders().Can(t.V, t.Depth); {
 	case bad != "":
 		s.fail(w, r, http.StatusBadRequest, "bad_request", bad)
+	case src.DurationMS > 0 && t.StartMS >= src.DurationMS:
+		// ffmpeg would send the last group of pictures over, or, with
+		// seek=exact, sound with no picture.
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "start_ms is not before the file's end")
 	case !hasVideo:
 		s.unsupported(w, "the file has no video to encode")
 	case s.transcodes == nil || !hw && !sw:
