@@ -377,7 +377,7 @@ func TestACopyKeptUpToDateEqualsOneMadeFromZero(t *testing.T) {
 				slices.SortFunc(there, func(a, b db.KnownFile) int { return int(a.ID - b.ID) })
 				slices.SortFunc(away, func(a, b db.KnownFile) int { return int(a.ID - b.ID) })
 				var what string
-				switch op := rng.Intn(8); {
+				switch op := rng.Intn(9); {
 				case op <= 1 && len(there) > 0:
 					f := there[rng.Intn(len(there))]
 					what = "missing " + f.RelPath
@@ -414,6 +414,22 @@ func TestACopyKeptUpToDateEqualsOneMadeFromZero(t *testing.T) {
 				case op == 6:
 					k.probe(t, lib)
 					what = "probe"
+				case op == 7:
+					film, ok := k.findFilm(t, k.films, "Paper Comets")
+					if !ok {
+						continue
+					}
+					files := k.detail(t, k.token, film.ID).Files
+					if files == nil || len(*files) == 0 {
+						continue
+					}
+					state := []string{"playing", "paused", "stopped"}[rng.Intn(3)]
+					what = "progress " + state
+					report := map[string]any{"session": fmt.Sprint("s", step), "seq": 1, "item_id": film.ID, "file_id": (*files)[0].ID,
+						"state": state, "mode": "direct", "position_ms": 1000 * (1 + rng.Intn(60))}
+					if code := k.call(t, "POST", "/api/v1/progress", k.token, "", report, nil).Code; code != 204 {
+						t.Fatalf("progress: %d", code)
+					}
 				default:
 					film, ok := k.findFilm(t, k.films, "Paper Comets")
 					if !ok {
