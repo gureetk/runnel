@@ -16,6 +16,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/gureetk/runnel/internal/model"
 )
 
@@ -233,6 +235,9 @@ func TestNetworkFS(t *testing.T) {
 		`41 40 0:36 / /srv/media/remote rw,relatime shared:21 - nfs4 nas:/export rw,vers=4.2`,
 		`42 22 0:37 / /mnt/my\040films rw,relatime - cifs //nas/films rw`,
 		`43 22 0:38 / /mnt/cloud rw,relatime - fuse.rclone remote: rw`,
+		`44 22 0:39 / /mnt/host rw,relatime - virtiofs media rw`,
+		`45 22 0:40 / /mnt/vbox rw,relatime - vboxsf media rw`,
+		`46 22 0:41 / /mnt/vmware rw,relatime - vmhgfs .host:/media rw`,
 	}, "\n")
 	for dir, want := range map[string]string{
 		"/srv/media/Films":        "",
@@ -240,6 +245,9 @@ func TestNetworkFS(t *testing.T) {
 		"/srv/mediaX":             "",
 		"/mnt/my films/A":         "cifs",
 		"/mnt/cloud":              "fuse.rclone",
+		"/mnt/host/Films":         "virtiofs",
+		"/mnt/vbox/Films":         "vboxsf",
+		"/mnt/vmware/Films":       "vmhgfs",
 		"/home/someone":           "",
 	} {
 		if got := networkFSIn(strings.NewReader(table), dir); got != want {
@@ -292,4 +300,35 @@ func TestWatchARootAtAnotherPath(t *testing.T) {
 	e.nothing()
 	os.WriteFile(e.path("A Film (2001)/A Film (2001).mkv"), []byte("x"), 0o644)
 	e.want("A Film (2001)")
+}
+
+// TestAnOverflowThatCannotBeWatchedAgainIsPolled: when the queue overflows,
+// every root is watched again and scanned. A root that cannot be watched
+// again, as one that the system's limit leaves no watches for, is polled
+// from then on, as a new folder that the limit stops already was, and does
+// not stay in the table as watched with its watches missing.
+func TestAnOverflowThatCannotBeWatchedAgainIsPolled(t *testing.T) {
+	e := newWatchEnv(t, "A Film (2001)")
+	gone := filepath.Join(t.TempDir(), "gone")
+	// The root is another folder in the table, one that cannot be opened.
+	e.w.mu.Lock()
+	e.w.sys.roots[9] = &rootWatch{path: gone, wds: map[string]int32{}}
+	e.w.mu.Unlock()
+	e.w.handle(0, unix.IN_Q_OVERFLOW, "")
+	e.w.mu.Lock()
+	p, polled := e.w.polled[9]
+	watching := e.w.sys.watching(9)
+	_, others := e.w.polled[e.root.ID]
+	e.w.mu.Unlock()
+	if !polled || watching || !strings.HasPrefix(p.why, "it cannot be watched") {
+		t.Fatalf("after an overflow: polled %v (%q), watching %v", polled, p.why, watching)
+	}
+	if others || !e.w.sys.watching(e.root.ID) {
+		t.Fatal("a root that can be watched again is not watched")
+	}
+
+	// What the limit says is told as the limit.
+	if why := unwatchable(os.NewSyscallError("inotify_add_watch", unix.ENOSPC)); !strings.Contains(why, "fs.inotify.max_user_watches") {
+		t.Errorf("%q", why)
+	}
 }

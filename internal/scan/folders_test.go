@@ -4,6 +4,7 @@ package scan
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -213,5 +214,36 @@ func TestTheScopeOfABuild(t *testing.T) {
 	}
 	if _, ok := e.known()["C Film (2003)/C Film (2003).mkv"]; ok {
 		t.Fatal("the file missing for 31 days is still known")
+	}
+}
+
+// A rescan of a library with nothing changed takes under 2 seconds, with the
+// operating system's cache warm (docs/01-roadmap.md, section 3, exit
+// criterion 2). The criterion is for a real library on real hardware; this
+// holds the scan to it in the test's own sandbox, with 5,000 generated files,
+// so that a change that makes it read or write for each file is seen.
+func TestARescanWithNothingChangedTakesUnderTwoSeconds(t *testing.T) {
+	if testing.Short() {
+		t.Skip("writes 5,000 files")
+	}
+	e := newEnv(t, "shows")
+	for series := 1; series <= 100; series++ {
+		for ep := 1; ep <= 50; ep++ {
+			e.put(fmt.Sprintf("Series %03d (2010)/Season 01/Series %03d - S01E%02d.mkv", series, series, ep), 1)
+		}
+	}
+	first := e.scan()
+	if first.Added != 5000 {
+		t.Fatalf("the first scan added %d files, want 5,000", first.Added)
+	}
+	start := time.Now()
+	second := e.scan()
+	took := time.Since(start)
+	t.Logf("a rescan of 5,000 files took %v", took.Round(time.Millisecond))
+	if second.Added+second.Changed+second.Removed != 0 {
+		t.Fatalf("a rescan with nothing changed found %+v", second)
+	}
+	if took > 2*time.Second {
+		t.Fatalf("the rescan took %v, more than 2 seconds", took)
 	}
 }

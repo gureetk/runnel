@@ -31,6 +31,12 @@ const (
 	// report: after its stop or its close too, so that a late report of
 	// it is known for one.
 	sessionIdle = 30 * 60_000 // ms
+	// maxSessions is how many sessions the server remembers, and
+	// maxSessionsOf how many of them one person's. A session is a few
+	// hundred bytes, and a house plays a handful at once; what a person's
+	// device does not need goes first (docs/04-api.md, section 7.6).
+	maxSessions   = 512
+	maxSessionsOf = 32
 	// maxMarked is how many ids one request marks, and maxRestored how many
 	// states one Undo writes (docs/04-api.md, section 7.7).
 	maxMarked   = 1000
@@ -158,20 +164,66 @@ func (ss *sessions) hold(key sessionKey, now int64) *session {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	if now-ss.lastSweep > 60_000 {
-		for k, v := range ss.by {
-			if v.holders == 0 && now-v.seen > sessionIdle {
-				delete(ss.by, k)
-			}
-		}
-		ss.lastSweep = now
+		ss.sweepLocked(now)
 	}
 	se := ss.by[key]
 	if se == nil {
+		ss.makeRoomLocked(key.user)
 		se = &session{}
 		ss.by[key] = se
 	}
 	se.holders++
 	return se
+}
+
+// sweep forgets the sessions that nothing holds and that took no report for
+// sessionIdle.
+func (ss *sessions) sweep(now int64) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	ss.sweepLocked(now)
+}
+
+func (ss *sessions) sweepLocked(now int64) {
+	for k, v := range ss.by {
+		if v.holders == 0 && now-v.seen > sessionIdle {
+			delete(ss.by, k)
+		}
+	}
+	ss.lastSweep = now
+}
+
+// makeRoomLocked forgets sessions until a new one of user's fits: the one
+// that ended first, and of those the one heard from longest ago. A session
+// that a report or a close holds is never forgotten, so the table may
+// pass its caps by what is held at once.
+func (ss *sessions) makeRoomLocked(user int64) {
+	for {
+		mine := 0
+		for k := range ss.by {
+			if k.user == user {
+				mine++
+			}
+		}
+		full := mine >= maxSessionsOf
+		if !full && len(ss.by) < maxSessions {
+			return
+		}
+		var victim sessionKey
+		var worst *session
+		for k, v := range ss.by {
+			switch {
+			case v.holders > 0, full && k.user != user:
+			case worst == nil, (v.ended != "") && (worst.ended == ""),
+				(v.ended != "") == (worst.ended != "") && v.seen < worst.seen:
+				victim, worst = k, v
+			}
+		}
+		if worst == nil {
+			return
+		}
+		delete(ss.by, victim)
+	}
 }
 
 // release lets go of a session that hold returned. One that took no
@@ -193,6 +245,7 @@ type verdict struct {
 	log     bool  // it makes the session's row of the start-time log
 	restat  int64 // the row of the start-time log whose stats it replaces; 0 none
 	counted bool  // the session counted a play already
+	fresh   bool  // it names another item than the session's last report: a new playback in the same session
 }
 
 // judge decides what to do at now with a report of a session whose turn
@@ -219,9 +272,13 @@ func (ss *sessions) judge(se *session, rep sessionReport, timed, stats bool, now
 	// that opens a session that was closed.
 	steady := rep.state == "playing" && se.taken && se.ended == "" &&
 		rep.itemID == se.last.itemID && rep.fileID == se.last.fileID && !se.seek(rep, now)
-	v := verdict{take: true, write: !steady || now-se.written >= writeEvery, counted: se.counted}
-	v.log = timed && se.logID == 0
-	if rep.state == "stopped" && stats && se.logID != 0 {
+	// A report of another item than the report before it is a playback of
+	// its own, whatever its session says: it counts a play, and it makes a
+	// row of the start-time log, as the first report of a session does.
+	fresh := se.taken && rep.itemID != se.last.itemID
+	v := verdict{take: true, write: !steady || now-se.written >= writeEvery, counted: se.counted && !fresh, fresh: fresh}
+	v.log = timed && (se.logID == 0 || fresh)
+	if rep.state == "stopped" && stats && se.logID != 0 && !fresh {
 		v.restat = se.logID
 	}
 	return v
@@ -241,8 +298,11 @@ func (se *session) seek(rep sessionReport, now int64) bool {
 func (ss *sessions) took(se *session, rep sessionReport, v verdict, saved db.Saved, now int64) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
-	if !se.taken {
+	if !se.taken || v.fresh {
 		se.taken, se.since = true, now
+		if v.fresh {
+			se.counted, se.logID = false, 0
+		}
 	}
 	se.seen = now
 	if v.write {
@@ -351,6 +411,9 @@ func (s *Server) closeSilent(ctx context.Context) {
 		s.closeSession(ctx, h.key, h.se, now)
 		s.sessions.release(h.key, h.se)
 	}
+	// A server nobody reports to would keep what it holds for good, since
+	// a report is what sweeps.
+	s.sessions.sweep(now)
 }
 
 // closeSession judges a silent session as a stop at its last report. A
@@ -495,8 +558,11 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			start.Warmed = st.Warmed != nil && *st.Warmed
 		}
 		// The server's side of a transcode's start: its first byte, its
-		// encoder, and whether it claimed a warm-up.
-		if t := s.streams.of(key); t != nil {
+		// encoder, and whether it claimed a warm-up. A session's last
+		// stream may be of a playback before this one: of another file, or
+		// of the same before it was played as it is.
+		transcoded := b.Mode == "transcode" || b.Mode == "sidecar"
+		if t := s.streams.of(key); transcoded && t != nil && t.fileID == *b.FileID {
 			if ms := t.firstByteMS.Load(); ms >= 0 {
 				start.ServerFirstByteMS = &ms
 			}

@@ -9,8 +9,11 @@ import { day } from './words.ts'
 
 type Encoder = Encoders['encoders'][number]
 
-// target is "HEVC, 10-bit" or "H.264".
-export const target = (r: Encoder): string => (r.v === 'hevc' ? `HEVC, ${r.depth}-bit` : 'H.264')
+// codecName is the codec as a person writes it.
+export const codecName = (v: Encoder['v']): string => ({ hevc: 'HEVC', h264: 'H.264', vp9: 'VP9', av1: 'AV1' })[v]
+
+// target is "HEVC, 10-bit", "VP9, 8-bit" or "H.264", which has one depth.
+export const target = (r: Encoder): string => (r.v === 'h264' ? codecName(r.v) : `${codecName(r.v)}, ${r.depth}-bit`)
 
 // encoderHow is "Hardware (VAAPI)", "Hardware" or "Software".
 export const encoderHow = (r: Encoder): string =>

@@ -23,7 +23,9 @@ type env struct {
 	db   *db.DB
 	s    *scan.Scanner
 	root string
-	lib  model.Library
+	// roots are all the library's folders, of which root is the first.
+	roots []string
+	lib   model.Library
 	// built is what the last scan's build did.
 	built db.BuildResult
 	// allow lets the next scans' builds make these items go, as an admin
@@ -31,7 +33,10 @@ type env struct {
 	allow db.Allowed
 }
 
-func newEnv(t *testing.T, kind string) *env {
+func newEnv(t *testing.T, kind string) *env { return newEnvRoots(t, kind, 1) }
+
+// newEnvRoots is newEnv for a library of several folders.
+func newEnvRoots(t *testing.T, kind string, folders int) *env {
 	t.Helper()
 	ctx := context.Background()
 	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "runnel.db"))
@@ -39,13 +44,17 @@ func newEnv(t *testing.T, kind string) *env {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { d.Close() })
-	root := filepath.Join(t.TempDir(), "media")
-	os.MkdirAll(root, 0o755)
-	lib, err := d.CreateLibrary(ctx, "Test", kind, "default", []string{root}, 1)
+	var roots []string
+	for range folders {
+		root := filepath.Join(t.TempDir(), "media")
+		os.MkdirAll(root, 0o755)
+		roots = append(roots, root)
+	}
+	lib, err := d.CreateLibrary(ctx, "Test", kind, "default", roots, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, db: d, root: root, lib: lib}
+	e := &env{t: t, db: d, root: roots[0], roots: roots, lib: lib}
 	e.s = scan.New(d, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	// Each scan builds what it looked at, and then a build of the whole
 	// library must find nothing left to change: a build of some folders
@@ -71,8 +80,11 @@ func newEnv(t *testing.T, kind string) *env {
 	return e
 }
 
-func (e *env) put(rel string) {
-	p := filepath.Join(e.root, filepath.FromSlash(rel))
+func (e *env) put(rel string) { e.putIn(e.root, rel) }
+
+// putIn is put in one of the library's folders.
+func (e *env) putIn(root, rel string) {
+	p := filepath.Join(root, filepath.FromSlash(rel))
 	os.MkdirAll(filepath.Dir(p), 0o755)
 	b := make([]byte, 3000)
 	rand.Read(b)
@@ -118,17 +130,19 @@ func (e *env) scan() {
 // fingerprint stores every present file's fingerprint, as its probe would.
 func (e *env) fingerprint() {
 	e.t.Helper()
-	known, _ := e.db.KnownFiles(context.Background(), e.lib.Roots[0].ID)
-	for _, k := range known {
-		if k.MissingSince != 0 {
-			continue
+	for i, root := range e.lib.Roots {
+		known, _ := e.db.KnownFiles(context.Background(), root.ID)
+		for _, k := range known {
+			if k.MissingSince != 0 {
+				continue
+			}
+			p := filepath.Join(e.roots[i], filepath.FromSlash(k.RelPath))
+			fp, err := scan.Fingerprint(p)
+			if err != nil {
+				e.t.Fatal(err)
+			}
+			e.db.SaveProbe(context.Background(), db.ProbeTarget{FileID: k.ID, Path: p, Size: k.Size, MtimeNS: k.MtimeNS}, model.Probe{}, fp, probe.Version, 1)
 		}
-		p := filepath.Join(e.root, filepath.FromSlash(k.RelPath))
-		fp, err := scan.Fingerprint(p)
-		if err != nil {
-			e.t.Fatal(err)
-		}
-		e.db.SaveProbe(context.Background(), db.ProbeTarget{FileID: k.ID, Path: p, Size: k.Size, MtimeNS: k.MtimeNS}, model.Probe{}, fp, probe.Version, 1)
 	}
 }
 

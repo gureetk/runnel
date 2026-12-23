@@ -15,6 +15,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gureetk/runnel/internal/contain"
 
@@ -65,6 +66,9 @@ type DB struct {
 	// builds holds one lock for each library that was built: a channel of
 	// one place, taken by LockBuild.
 	builds sync.Map
+
+	// secret is the one images' keys are made with, once it was read.
+	secret atomic.Pointer[[]byte]
 }
 
 // ErrClosed is returned by a write after Close.

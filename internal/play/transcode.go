@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"math"
 	"os"
@@ -19,8 +20,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
-
-	"github.com/gureetk/runnel/internal/config"
 )
 
 // Defaults of docs/05-playback.md, section 4.4.
@@ -589,7 +588,9 @@ func (t *Transcoder) StartInPlace(ctx context.Context, src Source, tg Target) (*
 
 func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, warm bool) (*Child, error) {
 	hw, sw := t.caps.Last().Can(tg.V, tg.Depth)
-	ladder := Ladder(tg, hw, sw)
+	// A software encode that would be killed for its memory is not tried.
+	tooLarge := sw && !softwareFits(src, tg, t.maxRSS.Load())
+	ladder := Ladder(tg, hw, sw && !tooLarge)
 	if len(ladder) == 0 || t.ffmpeg == "" {
 		return nil, ErrUnsupported
 	}
@@ -654,7 +655,18 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 		t.log.Warn("every rung failed for this file; none is blamed", "codec", src.Codec, "profile", src.Profile,
 			"depth", src.Depth, "v", tg.V, "vdepth", tg.Depth)
 	}
-	return nil, &FailedError{Message: last.Error()}
+	message := last.Error()
+	if tooLarge {
+		message += " (software was not tried: above 1080p it needs a memory limit of 2048 MB; ask for max_h=1080)"
+	}
+	return nil, &FailedError{Message: message}
+}
+
+// TooLarge reports whether a transcode of src to tg would be made in
+// software only if it were smaller: VP9 or AV1 above 1080p, with a child's
+// memory limit under 2,048 MiB. On the GPU it is made whatever its size.
+func (t *Transcoder) TooLarge(src Source, tg Target) bool {
+	return !softwareFits(src, tg, t.maxRSS.Load())
 }
 
 // Failures lists the rungs that transcodes skip now, and why.
@@ -675,6 +687,11 @@ func (e errNoOutput) Error() string {
 // start runs ffmpeg for one rung in place p and reads its first output,
 // for at most t.firstOutput.
 func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, release func(), p *place) (*Child, error) {
+	// Nothing is started for a request that has ended, as one has whose
+	// client went while the rung before failed.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	// A pipe of our own, not StdoutPipe: Wait closes that one, and a
 	// child is waited for while its output is still being read.
 	out, in, err := os.Pipe()
@@ -682,7 +699,7 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 		return nil, err
 	}
 	cmd := exec.Command(t.ffmpeg, Args(src, tg, t.caps.Hardware(), r)...)
-	cmd.Env = config.ChildEnv()
+	cmd.Env = Environ(Encoder(tg, r))
 	cmd.Stdout = in
 	stderr := &tail{}
 	cmd.Stderr = stderr
@@ -755,6 +772,10 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 	case <-ctx.Done():
 		return fail(ctx.Err())
 	}
+	if c.waitErr != nil && t.isClosed() {
+		// Close killed it: the rung did not fail.
+		return fail(ErrClosed)
+	}
 	if got.n > 0 && c.waitErr == nil {
 		// All there is, and ffmpeg ended well: relayed, it ends cleanly.
 		c.buf, c.first = buf, [][]byte{buf[:got.n]}
@@ -810,6 +831,12 @@ func (t *Transcoder) Close() {
 	}
 }
 
+func (t *Transcoder) isClosed() bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.closed
+}
+
 // Child is one ffmpeg child of a transcode, with its first output read.
 type Child struct {
 	t       *Transcoder
@@ -825,6 +852,8 @@ type Child struct {
 	release func()
 	started time.Time
 	place   *place
+	// ahead is a child whose first output is what a warm-up held.
+	ahead bool
 
 	// meter is how its stream moves, and cpu the time it has run, read
 	// with its memory. need is what it took at real time when it last
@@ -897,9 +926,25 @@ func (c *Child) streaming() {
 // every write. It returns nil only when ffmpeg exited with status 0 and
 // everything it wrote was relayed: the stream reached the file's end.
 // Otherwise it returns an *Ended that says why the stream ended early: the
-// reason given when ffmpeg was killed, EndClient for a write that failed,
-// or EndFailed.
-func (c *Child) Relay(w io.Writer, flush func()) error {
+// reason given when ffmpeg was killed, EndClient for a write or a flush
+// that failed, or EndFailed. An ffmpeg that fails or is killed while its
+// output is still being relayed gives its slot up at once, also while a
+// write waits on a player that is paused.
+func (c *Child) Relay(w io.Writer, flush func() error) error {
+	relayed := make(chan struct{})
+	defer close(relayed)
+	go func() {
+		select {
+		case <-c.exited:
+			// One that ended well has its player read the rest, and keeps
+			// its slot for it. One that Stop killed has the slot freed there,
+			// and is counted as freed by that.
+			if c.waitErr != nil && !c.stopped.Load() {
+				c.vacate()
+			}
+		case <-relayed:
+		}
+	}()
 	keep := c.t.judging + 2*time.Second
 	began := false
 	write := func(p []byte) error {
@@ -913,13 +958,17 @@ func (c *Child) Relay(w io.Writer, flush func()) error {
 		c.meter.relayed(now, p, keep)
 		c.meter.waits(now)
 		defer func() { c.meter.done(c.t.now()) }()
-		if _, err := w.Write(p); err != nil {
+		_, err := w.Write(p)
+		if err == nil {
+			// A short write waits in a buffer, and fails only here.
+			err = flush()
+		}
+		if err != nil {
 			// The client went, or the write was cut off because the
 			// stream was stopped: the reason given first stands.
 			c.because(EndClient)
 			return &Ended{Why: c.reason(), Err: err}
 		}
-		flush()
 		return nil
 	}
 	for len(c.first) > 0 {
@@ -928,6 +977,9 @@ func (c *Child) Relay(w io.Writer, flush func()) error {
 		if err := write(chunk); err != nil {
 			return err
 		}
+	}
+	if c.ahead {
+		c.meter.restart(c.t.now())
 	}
 	var rerr error
 	for {
@@ -996,10 +1048,17 @@ func (c *Child) reason() End {
 	return c.why
 }
 
-// Slotless reports a warm-up's child whose ffmpeg exited before it was
-// claimed, and whose slot was given up for that: ending its stream frees
-// none.
+// Slotless reports a child whose slot was given up because its ffmpeg was
+// gone before its stream was stopped: one that failed or was killed, or a
+// warm-up's that exited before it was claimed. Ending its stream frees no
+// slot.
 func (c *Child) Slotless() bool { return c.slotless.Load() }
+
+// vacate gives up the slot of an ffmpeg that has exited.
+func (c *Child) vacate() {
+	c.slotless.Store(true)
+	c.release()
+}
 
 // Stopped reports whether Stop was called: the transcode is over, though
 // its request may still be writing what was read before.
@@ -1028,12 +1087,16 @@ func (c *Child) forget() {
 }
 
 // inputFailed reports whether ffmpeg stopped because it could not open its
-// input, and whether the server cannot see the file either. ffmpeg 6.1
-// and later say "Error opening input"; earlier versions begin the line
+// input, and whether the file is not there, as far as the server can see:
+// one it is not permitted to look at is there, and cannot be read. ffmpeg
+// 6.1 and later say "Error opening input"; earlier versions begin the line
 // with the input's name (fftools' print_error).
 func (c *Child) inputFailed(src Source) (missing, failed bool) {
 	if filepath.IsAbs(src.Path) {
-		if _, err := os.Stat(src.Path); err != nil {
+		switch _, err := os.Stat(src.Path); {
+		case errors.Is(err, fs.ErrPermission):
+			return false, true
+		case err != nil:
 			return true, true
 		}
 	}

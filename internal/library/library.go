@@ -284,16 +284,36 @@ func seriesFolder(t *title, eps []parse.Episode) bool {
 			return true
 		}
 	}
-	return len(numbers(t, eps, parse.Anchored)) > 1
+	// A folder that holds a video named as it is, year and all, holds a
+	// film: numbers in a folder inside it that is no season folder, as of
+	// a disc's bonuses, do not make it a series' (D82).
+	if filmNamed(t) {
+		return len(numbers(t, eps, direct, parse.Anchored)) > 1
+	}
+	return len(numbers(t, eps, nil, parse.Anchored)) > 1
 }
 
+// filmNamed reports whether a title's folder, with a year in its name,
+// holds a video of that very name itself.
+func filmNamed(t *title) bool {
+	folder := path.Base(t.key)
+	return slices.ContainsFunc(t.inner, func(rel string) bool {
+		return direct(rel) && strings.EqualFold(parse.Base(rel), folder) && parse.ParseFilm(rel).Year != 0
+	})
+}
+
+// direct reports whether a file, by its path below the grouping folders,
+// lies in its title's folder itself.
+func direct(rel string) bool { return strings.Count(rel, "/") == 1 }
+
 // numbers are the different episode numbers that the given classes give
-// a title's files, read as episodes, leaving out the parts of one video.
-func numbers(t *title, eps []parse.Episode, classes ...string) map[int]bool {
+// a title's files, read as episodes, leaving out the parts of one video,
+// and the files that where, if given, refuses.
+func numbers(t *title, eps []parse.Episode, where func(string) bool, classes ...string) map[int]bool {
 	vs := parse.Versions(t.inner, "")
 	out := map[int]bool{}
 	for i, e := range eps {
-		if vs[i].Part == 0 && slices.Contains(classes, e.Class) {
+		if vs[i].Part == 0 && slices.Contains(classes, e.Class) && (where == nil || where(t.inner[i])) {
 			out[e.Episode] = true
 		}
 	}
@@ -303,11 +323,26 @@ func numbers(t *title, eps []parse.Episode, classes ...string) map[int]bool {
 // filmLooksLikeEpisodes is the note on the files of a film in a mixed
 // library whose files, read as episodes, give different numbers.
 const filmLooksLikeEpisodes = "read as a film, though its folder's files give different episode numbers: " +
-	"a series' folder holds a season folder, a file with an SxxEyy token, or two files with anchored numbers"
+	seriesRule
+
+// seriesRule is what makes a folder of a mixed library a series'.
+const seriesRule = "a series' folder holds a season folder, a file with an SxxEyy token, or two files with anchored numbers"
+
+// filmNamesAnEpisode is the note on the files of a film in a mixed library
+// one of whose names reads as an episode's, an opening's or a special's.
+const filmNamesAnEpisode = "read as a film, though a file's name reads as an episode's, an opening's or a special's: " +
+	seriesRule
+
+// filmNamesApart is the note on the files of a film whose names look like
+// those of different films.
+const filmNamesApart = "one of the files read as one film, though their names begin differently or give different years: " +
+	"if they are different films, each needs a folder of its own, \"Title (year)\", and no video loose beside those folders"
 
 // addFilm reads a title as a film. eps, in a mixed library, are its files read
 // as episodes: where they give different numbers, every file of the film
-// gets a note, since they look like a series' episodes.
+// gets a note, since they look like a series' episodes, and so where a
+// name reads as an episode's, an opening's or a special's. Every file of a
+// film whose names look like different films' gets a note too.
 func (p *planned) addFilm(files []db.LibraryFile, t *title, eps []parse.Episode) {
 	var pf parse.Film
 	for i, n := range t.at {
@@ -328,11 +363,35 @@ func (p *planned) addFilm(files []db.LibraryFile, t *title, eps []parse.Episode)
 	p.films = append(p.films, db.DesiredFilm{RootID: t.root, Key: t.key, Stray: t.unfit, Title: pf.Title, Year: pf.Year,
 		IDs: filmIDs(t), Files: versions(files, t.at, folder)})
 	p.groups = append(p.groups, group{files: t.at, what: "the film"})
-	if eps != nil && len(numbers(t, eps, parse.Anchored, parse.Dash, parse.Guess)) > 1 {
+	note := func(text string) {
 		for _, n := range t.at {
-			p.read[n].note = joinNotes(p.read[n].note, filmLooksLikeEpisodes)
+			p.read[n].note = joinNotes(p.read[n].note, text)
 		}
 	}
+	if eps != nil {
+		switch {
+		case len(numbers(t, eps, nil, parse.Anchored, parse.Dash, parse.Guess)) > 1:
+			note(filmLooksLikeEpisodes)
+		case namesAnEpisode(t, eps):
+			note(filmNamesAnEpisode)
+		}
+	}
+	if len(t.at) > 1 && parse.Apart(t.inner) {
+		note(filmNamesApart)
+	}
+}
+
+// namesAnEpisode reports whether a name among a film's files says it is an
+// extra or a special of a series, or numbers it as a release numbers an
+// episode, "Title - 01".
+func namesAnEpisode(t *title, eps []parse.Episode) bool {
+	for i, e := range eps {
+		numbered := e.Class == parse.Anchored || e.Class == parse.Dash
+		if e.Extra || e.Special || numbered && parse.Padded(t.inner[i]) {
+			return true
+		}
+	}
+	return false
 }
 
 // addVideos makes every file of a home-videos library one item of its
@@ -411,8 +470,23 @@ func (p *planned) addSeries(files []db.LibraryFile, t *title, eps []parse.Episod
 	counted := func(p parse.Episode) bool {
 		return p.Class != parse.Explicit && p.Class != parse.Unnumbered && p.Season != 0
 	}
+	// Season folders that hold one number each are not a count: each
+	// season begins at 1 again. Read as one count, the first episode of
+	// the second season is a version of the first episode of the first.
+	restarts := false
+	firstSeen := map[int]int{} // a number -> the season it was first seen in
 	for _, e := range all {
-		if counted(e.p) && e.p.Episode > runningPast {
+		if !counted(e.p) {
+			continue
+		}
+		if season, ok := firstSeen[e.p.Episode]; ok && season != e.p.Season {
+			restarts = true
+		} else if !ok {
+			firstSeen[e.p.Episode] = e.p.Season
+		}
+	}
+	for _, e := range all {
+		if counted(e.p) && e.p.Episode > runningPast && !restarts {
 			s.Absolute = true
 		}
 	}

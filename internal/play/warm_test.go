@@ -21,7 +21,7 @@ func TestAWarmUpHoldsThenHandsOver(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Relay(&plain, func() {}); err != nil {
+	if err := c.Relay(&plain, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	c.Stop()
@@ -51,7 +51,7 @@ func TestAWarmUpHoldsThenHandsOver(t *testing.T) {
 	}
 	claimed := w.Claim()
 	var out bytes.Buffer
-	if err := claimed.Relay(&out, func() {}); err != nil {
+	if err := claimed.Relay(&out, func() error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	claimed.Stop()
@@ -123,7 +123,7 @@ func TestAWarmUpWhoseFFmpegIsGoneHoldsNoSlot(t *testing.T) {
 	free("ended")
 	var out bytes.Buffer
 	claimed := w.Claim()
-	if err := claimed.Relay(&out, func() {}); err != nil {
+	if err := claimed.Relay(&out, func() error { return nil }); err != nil {
 		t.Fatalf("claiming a warm-up that had ended: %v", err)
 	}
 	claimed.Stop()

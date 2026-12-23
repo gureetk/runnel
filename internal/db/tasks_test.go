@@ -4,6 +4,7 @@ package db
 
 import (
 	"context"
+	"strconv"
 	"testing"
 )
 
@@ -157,5 +158,45 @@ func TestFinishTask(t *testing.T) {
 	}
 	if FileKey(42) != "file:42" || FileOfKey("file:42") != 42 || FileOfKey("item:42") != 0 {
 		t.Fatal("file keys")
+	}
+}
+
+// TestQueuedAgainTakesTheLibraryItIsInNow: a task that is queued again for
+// a file or an item that is in another library now belongs to that library,
+// so that its progress is counted against the right one
+// (GET /admin/tasks).
+func TestQueuedAgainTakesTheLibraryItIsInNow(t *testing.T) {
+	d, _ := openTemp(t)
+	ctx := context.Background()
+	oneFile(t, d)
+	other, err := d.CreateLibrary(ctx, "Elsewhere", "movies", "default", []string{"/elsewhere"}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := d.QueueTask(ctx, "fetch", "item:1", 1, "", 0, 10); err != nil {
+		t.Fatal(err)
+	}
+	if err := d.QueueTask(ctx, "fetch", "item:1", other.ID, "", 0, 11); err != nil {
+		t.Fatal(err)
+	}
+	if r := taskState(t, d, "item:1"); r.LibraryID != other.ID {
+		t.Errorf("a fetch queued again from another library: %+v, want library %d", r, other.ID)
+	}
+
+	if n, err := d.QueueProbes(ctx, 0, 1, 12); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	task, _, _ := d.ClaimTask(ctx, "probe", 13)
+	if err := d.FinishTask(ctx, task, Done, 0, ""); err != nil {
+		t.Fatal(err)
+	}
+	exec(t, d, `UPDATE roots SET library_id = `+strconv.FormatInt(other.ID, 10)+` WHERE id = 1`)
+	exec(t, d, `UPDATE files SET probe_version = 0 WHERE id = 1`)
+	if n, err := d.QueueProbes(ctx, 0, 1, 14); err != nil || n != 1 {
+		t.Fatalf("%d %v", n, err)
+	}
+	if r := taskState(t, d, "file:1"); r.State != "queued" || r.LibraryID != other.ID {
+		t.Errorf("a probe queued again after its root moved: %+v, want library %d", r, other.ID)
 	}
 }

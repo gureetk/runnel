@@ -30,6 +30,8 @@ Commands:
   library list                 Print the libraries and their folders' last scans.
   library change <id> [--name <name>] [--profile default|anime] [--kind mixed] [--yes]
                                Rename a library, set its profile, or make it mixed.
+  library move-root <folder id> <path>
+                               Say that a library's folder is at another path now.
   library remove <id> [--yes]  Remove a library, with its items and watch state.
   scan [--library <id>]        Ask the running server to scan.
   report [--library <id>] [--class <class>|all]

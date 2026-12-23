@@ -174,8 +174,8 @@ func (u UserData) LastPlayed() int64 {
 	return t.UnixMilli()
 }
 
-// PositionMS is the position in milliseconds.
-func (u UserData) PositionMS() int64 { return u.PositionTicks / 10_000 }
+// PositionMS is the position in milliseconds, and never below nothing.
+func (u UserData) PositionMS() int64 { return max(u.PositionTicks, 0) / 10_000 }
 
 // Page is one page of a listing.
 type Page struct {

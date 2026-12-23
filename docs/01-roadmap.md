@@ -154,6 +154,8 @@ Build: the argument builder with its fallback ladder, sessions, relaying, killin
 
 State on 27 November 2026: built (D48). Everything on the list is merged, and the six criteria pass in a development sandbox with software encoding, mpv 0.37 standing in for a client, and generated 1080p 10-bit files with the hazards of criterion 5. There is one known exception: a warm-up of the file with 30 MB of fonts holds them in the server's memory, which reached 50 MiB (`05-playback.md`, section 6). The hardening pass removed it: a warm-up carries no fonts and holds 4 MiB at most (D67). None of the criteria has run on real hardware yet. That check is an open issue of the stage's milestone, and the milestone stays open until it is met.
 
+**Added on 8 December 2026 (D77): VP9 and AV1 as targets.** The ladder made HEVC and H.264. It now makes VP9 and AV1 too, in software with libvpx-vp9 and SVT-AV1 and on the GPU with `vp9_vaapi` and `av1_vaapi`, at 8 and 10 bits, and a client asks for them as it asks for HEVC (`04-api.md`, sections 3.1 and 7.3; `10-clients.md`, section 3, rule 16). Direct play stays first: a client asks for a transcode only for a file it cannot play as it is, unless the person set the client to always convert to one codec, a setting that is the client's and that no app has yet. It is outside the hardening pass, which is fixes and nothing new, and does not wait for it or for the checks on real hardware. Its proof, in a development sandbox, each a test in the repository: a transcode to each codec at each depth that the ffmpeg of the test has the encoder for streams a Matroska file in that codec, profile and pixel format, with the audio copied and nothing on the child's standard error; the check has twelve rows in order, and a hung encode keeps the others of its encoder from being tried; the target's default depth and its refusals are as `04-api.md`, section 7.3, says. What is left for real hardware is item 13 of `05-playback.md`, section 12: the GPU's encoders, the speed of the software ones on the server's own processors, and what real players make of the streams.
+
 ## 6. Stage 4: metadata
 
 About 2 to 4 weekends, then a long tail of odd cases, and perhaps one more weekend for the third part (an estimate). In three parts. The first two are split because the Jellyfin import already supplies provider ids for most of the library:
@@ -282,6 +284,7 @@ The pass is built when the twenty-one are merged with their tests. What it chang
 - the upgrade of a database made by the stage 2 pre-release, with its copy in `backup/`: stage 4's criterion 13, on a real database;
 - an ffmpeg child killed for its memory, with a player attached;
 - a playback's start timed while a library's first fetch is under way, beside one with nothing in the background (D72).
+- VP9 and AV1, on the GPU where its encoders exist and in software: `runnel doctor` for which rows work, a transcode of each with its speed, its time to the first output and its child's memory, and a real player on each (`05-playback.md`, section 12, item 13; D77).
 
 State on 4 December 2026: the decisions are written (D59 to D71), and the milestone holds an issue for each line.
 
@@ -298,19 +301,17 @@ Do first:
 - Decide whether the apps live in this repository.
 - The words under which a contribution to the shared core is accepted, in the pull request that creates the core (D69). No pull request from outside is merged into it before.
 
-Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged:
+Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged. Two items that were listed here, images' keys made with a secret of the server's and a person's photo while the provider cannot be reached, are built already (D83):
 
 - Limits on signing in: a try is counted before its password is hashed, and a setup code is checked before anything is hashed; a slower limit for each name; a setting that names the proxies whose word on a client's address is taken; a cap on the pairings one address may have waiting; and a poll for a pairing that reads first and writes only once it is approved.
 - The codes of waiting pairings are no longer in the admin's list of them.
 - Series of one library that share a provider's id are on the review list, each named as the same series as the other.
-- A provider that cannot be reached answers a request for a person's photo with `503` and when to try again, and the photo is not marked failed. Scaling a photo waits while a playback starts, and one ffmpeg run makes every size.
 - The `ETag`s follow a sequence of the person's own and one of the catalogue, so that one person's progress leaves another's cached Home as it was.
 - The Jellyfin import keeps its key in memory only, a restart ends its run as failed, and its requests follow no redirect.
 - The playback log gains a row for a start that failed, a `503`, a fall down the ladder and a stream that died, each with how it ended and ffmpeg's last lines. A session shows its encode speed, and an admin can read the server's last log lines.
 - A cancelled encoder check keeps the last good result. The slow calls of administration have longer limits. The folder browser stops when its request ends and caps what it counts. A library's folder must be readable, not only there.
 - The nightly sweep of image files runs after the drops that orphan them, and a collection that was never fetched expires too.
 - An ffmpeg child is the first process the kernel takes when memory runs out, and the compose file sets a memory limit.
-- An image's key is made with a secret of the server's, and the images already kept are re-keyed once.
 - On a library's first scan an item was added when its file was last changed, not on the day of the scan. The Jellyfin import brings the day each item was added there, and favourites.
 - Accents are folded in sorting and in search, with the standard library or by a decision first (D19). A short search also reads original titles and aliases. A setting gives the provider's language and the country of its age ratings.
 - `hdr` says the transfer, the Dolby Vision profile and HDR10+. A re-encode of a Dolby Vision profile that the server cannot map is refused, with the reason.

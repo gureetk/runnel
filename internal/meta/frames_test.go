@@ -115,3 +115,36 @@ func TestVideoFrames(t *testing.T) {
 		t.Errorf("a local thumb after the frame: %+v", got)
 	}
 }
+
+// TestFrameOfAShortClip: a video of one frame, or of a few, has none a
+// tenth of the way in, and shows its first (06 §8).
+func TestFrameOfAShortClip(t *testing.T) {
+	e := newEnv(t, "videos")
+	e.withProbes()
+	e.clip("Spark.mp4", 320, 240, "0.04")
+	e.clip("Flicker.mp4", 320, 240, "0.08")
+	e.scan()
+	ims := e.images()
+	for _, name := range []string{"Spark", "Flicker"} {
+		if im := ims[name+"/thumb"]; im.Key == "" || !slices.Equal(im.W, []int{320}) {
+			t.Errorf("%s: %+v, want a frame", name, im)
+		}
+	}
+}
+
+// TestFrameIsNotTheCover: a video that carries a cover picture shows a
+// frame of its video, not the cover (06 §8).
+func TestFrameIsNotTheCover(t *testing.T) {
+	e := newEnv(t, "videos")
+	e.withProbes()
+	work := t.TempDir()
+	plain, cover := filepath.Join(work, "plain.mp4"), filepath.Join(work, "cover.png")
+	tm.Make(t, plain, "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=25:duration=2", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p")
+	tm.Make(t, cover, "-f", "lavfi", "-i", "color=c=red:size=300x300", "-frames:v", "1")
+	p := filepath.Join(e.root, "Covered.mp4")
+	tm.Make(t, p, "-i", plain, "-i", cover, "-map", "0", "-map", "1", "-c", "copy", "-disposition:v:1", "attached_pic")
+	e.scan()
+	if im := e.images()["Covered/thumb"]; im.Key == "" || im.Aspect == nil || *im.Aspect < 1.77 || *im.Aspect > 1.78 {
+		t.Errorf("the frame: %+v, want one of the video's 16:9", im)
+	}
+}

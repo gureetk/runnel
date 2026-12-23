@@ -359,6 +359,7 @@ type EpisodeKey struct {
 	Specials bool
 	Season   int
 	Place    float64
+	Absolute int
 	Sort     string
 	ID       int64
 }
@@ -367,9 +368,9 @@ type EpisodeKey struct {
 func (d *DB) EpisodesOfSeries(ctx context.Context, seriesID int64, after EpisodeKey, limit int) ([]Card, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
 		WHERE i.series_id = ? AND i.type = 'episode' AND i.gone_since IS NULL
-		  AND (i.season_number = 0, i.season_number, `+episodePlace("i")+`, i.sort_title, i.id) > (?, ?, ?, ?, ?)
-		ORDER BY i.season_number = 0, i.season_number, `+episodePlace("i")+`, i.sort_title, i.id LIMIT ?`,
-		seriesID, after.Specials, after.Season, after.Place, after.Sort, after.ID, limit)
+		  AND (i.season_number = 0, i.season_number, `+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id) > (?, ?, ?, ?, ?, ?)
+		ORDER BY i.season_number = 0, i.season_number, `+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id LIMIT ?`,
+		seriesID, after.Specials, after.Season, after.Place, after.Absolute, after.Sort, after.ID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("db: read episodes: %w", err)
 	}

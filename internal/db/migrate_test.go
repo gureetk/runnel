@@ -161,7 +161,8 @@ func openRaw(t *testing.T, path string) *sql.DB {
 func TestRebuildKeepsEverything(t *testing.T) {
 	ctx := context.Background()
 	path := oldDatabase(t, 2)
-	before := dump(t, openRaw(t, path), "schema_version")
+	// Migration 0014 asks for the images' keys to be made anew.
+	before := dump(t, openRaw(t, path), "schema_version", "image_rekey")
 
 	d, err := Open(ctx, path)
 	if err != nil {
@@ -171,7 +172,7 @@ func TestRebuildKeepsEverything(t *testing.T) {
 	if v, _ := d.schemaVersion(ctx); v != SchemaVersion() {
 		t.Fatalf("schema version %d", v)
 	}
-	after := dump(t, d.r, "schema_version")
+	after := dump(t, d.r, "schema_version", "image_rekey")
 	for _, table := range keptTables {
 		if !slices.Equal(after[table], before[table]) {
 			t.Errorf("%s changed:\n got %q\nwant %q", table, after[table], before[table])

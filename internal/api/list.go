@@ -25,7 +25,7 @@ func (s *Server) handleListed(listed bool) http.HandlerFunc {
 		case errors.Is(err, db.ErrNotFound):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
 		case errors.Is(err, db.ErrNotListable):
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "only films and series go on My list")
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "only films, series and home videos go on My list")
 		default:
 			s.internal(w, r, err)
 		}

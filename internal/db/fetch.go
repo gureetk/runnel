@@ -201,8 +201,14 @@ func (d *DB) MatchNote(ctx context.Context, id int64) (string, error) {
 // match_note, and stamps it: its ids name nothing at the provider.
 func (d *DB) MarkReview(ctx context.Context, id int64, note string) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'review', match_confidence = NULL, match_note = ?
-			WHERE id = ? AND match_state = 'matched'`, note, id); err != nil {
+		r, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'review', match_confidence = NULL, match_note = ?
+			WHERE id = ? AND match_state = 'matched'`, note, id)
+		if err != nil {
+			return err
+		}
+		// A match made by hand stays as it is: nothing changed, so
+		// nothing is stamped.
+		if n, err := r.RowsAffected(); err != nil || n == 0 {
 			return err
 		}
 		return tx.stampItems(ctx, []int64{id})

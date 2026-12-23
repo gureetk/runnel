@@ -14,9 +14,12 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -137,11 +140,14 @@ func TestTranscodeParameters(t *testing.T) {
 		code   string
 	}{
 		{long.ID, "", 400, "bad_request"},
-		{long.ID, "v=av1", 400, "bad_request"},
+		{long.ID, "v=mpeg2", 400, "bad_request"},
+		{long.ID, "v=AV1", 400, "bad_request"}, // the names are lower case
 		{long.ID, "v=h264&depth=12", 400, "bad_request"},
 		{long.ID, "v=h264&max_h=0", 400, "bad_request"},
 		{long.ID, "v=h264&max_h=tall", 400, "bad_request"},
 		{long.ID, "v=h264&start_ms=-1", 400, "bad_request"},
+		{long.ID, "v=h264&start_ms=61000", 400, "bad_request"}, // the file is a minute long
+		{long.ID, "v=h264&start_ms=999000&seek=exact", 400, "bad_request"},
 		{long.ID, "v=h264&seek=nearest", 400, "bad_request"},
 		{long.ID, "v=h264&audio=0", 400, "bad_request"}, // the video stream
 		{long.ID, "v=h264&audio=7", 400, "bad_request"},
@@ -149,6 +155,10 @@ func TestTranscodeParameters(t *testing.T) {
 		{long.ID, "v=h264&fonts=yes", 400, "bad_request"},
 		{long.ID, "v=h264&session=" + strings.Repeat("s", 65), 400, "bad_request"},
 		{long.ID, "v=hevc", 409, "unsupported"},
+		// This server has libx264 only, so VP9 and AV1 are asked for and
+		// refused, as HEVC is.
+		{long.ID, "v=vp9", 409, "unsupported"},
+		{long.ID, "v=av1&depth=10", 409, "unsupported"},
 		{long.ID, "v=h264&depth=10", 409, "unsupported"},
 		{99999, "v=h264", 404, "not_found"},
 		{short.ID, "v=h264&audio=2", 400, "bad_request"}, // it has one audio stream
@@ -172,6 +182,76 @@ func TestTranscodeParameters(t *testing.T) {
 	}
 	if rec := b.call(t, "GET", "/api/v1/files/1/transcode.mkv", "", "", nil, nil); rec.Code != 401 {
 		t.Errorf("without a token: %d", rec.Code)
+	}
+}
+
+// TestWhatAnUnknownCodecIsToldAndTheDefaultDepth: a bad v lists the codecs
+// that can be asked for, and the depth of a request that names none is 10
+// for a 10-bit source in a codec that has 10 bits, and 8 for the rest
+// (docs/04-api.md, section 7.3).
+func TestWhatAnUnknownCodecIsToldAndTheDefaultDepth(t *testing.T) {
+	q := func(s string) url.Values { v, _ := url.ParseQuery(s); return v }
+	if _, msg := transcodeTarget(q("v=vp8"), play.Source{}, nil); msg != "v is hevc, h264, vp9 or av1" {
+		t.Errorf("an unknown v: %q", msg)
+	}
+	if _, msg := transcodeTarget(q(""), play.Source{}, nil); msg != "v is needed: hevc, h264, vp9 or av1" {
+		t.Errorf("no v: %q", msg)
+	}
+	for _, c := range []struct {
+		query string
+		src   int // the source's bit depth
+		want  int
+	}{
+		{"v=hevc", 10, 10}, {"v=vp9", 10, 10}, {"v=av1", 10, 10},
+		{"v=h264", 10, 8}, // H.264 is 8-bit only here
+		{"v=hevc", 8, 8}, {"v=vp9", 8, 8}, {"v=av1", 8, 8},
+		{"v=vp9&depth=8", 10, 8}, {"v=av1&depth=8", 12, 8}, {"v=vp9&depth=10", 8, 10},
+	} {
+		got, msg := transcodeTarget(q(c.query), play.Source{Depth: c.src}, nil)
+		if msg != "" || got.Depth != c.want {
+			t.Errorf("%s from %d bits: depth %d (%q), want %d", c.query, c.src, got.Depth, msg, c.want)
+		}
+	}
+}
+
+// TestATranscodeToVP9AndAV1: a request for VP9 or AV1, which this machine's
+// check found it encodes in software, streams a Matroska file in that codec
+// with the audio copied, and says which encoder made it.
+func TestATranscodeToVP9AndAV1(t *testing.T) {
+	b, _ := newTranscodes(t, 2)
+	ffmpeg, ffprobe := tm.Tools(t)
+	res := play.Check{FFmpeg: ffmpeg, HWAccel: play.HWNone}.Run(context.Background())
+	b.encoders.(*fakeEncoders).res = res
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	long := b.fileOf(t, "Long Water")
+	for _, c := range []struct{ v, encoder string }{{"vp9", "libvpx-vp9"}, {"av1", "libsvtav1"}} {
+		if h, s := res.Can(c.v, 8); h || !s {
+			t.Logf("this ffmpeg does not encode %s in software: %+v", c.v, res.Rows)
+			continue
+		}
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=" + c.v + "&start_ms=50000&max_h=180&t=" + b.mediaToken(t, b.token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 || resp.Header.Get("X-Runnel-Encoder") != c.encoder {
+			t.Fatalf("%s: %d, encoder %q, %v", c.v, resp.StatusCode, resp.Header.Get("X-Runnel-Encoder"), err)
+		}
+		out := filepath.Join(t.TempDir(), c.v+".mkv")
+		if err := os.WriteFile(out, body, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		pr, err := exec.Command(ffprobe, "-v", "error", "-show_entries", "stream=codec_name,codec_type,height", "-of", "csv=p=0", out).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The video is made again, at the height asked for, and both
+		// audio streams are copied.
+		if got := strings.Join(strings.Fields(string(pr)), " "); got != c.v+",video,180 aac,audio aac,audio" {
+			t.Errorf("%s: streams %q", c.v, got)
+		}
 	}
 }
 
@@ -231,6 +311,84 @@ func TestATranscodeStreams(t *testing.T) {
 		log.Rows[0].Encoder == nil || *log.Rows[0].Encoder != "libx264" || log.Rows[0].Mode != "transcode" || log.Rows[0].Warmed {
 		t.Fatalf("playlog %+v", log.Rows)
 	}
+
+	// A session's last transcode is not the server's side of a playback
+	// that is not it: of the same file played as it is, or of another file.
+	for _, c := range []struct {
+		session, title, mode string
+	}{
+		{"then-direct", "Long Water", "direct"},
+		{"then-another", "Paper Comets", "transcode"},
+	} {
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&start_ms=58000&session=" + c.session + "&t=" + b.mediaToken(t, b.token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%s: %d %v", c.session, resp.StatusCode, err)
+		}
+		waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+		b.call(t, "POST", "/api/v1/progress", b.token, "", map[string]any{"session": c.session, "item_id": b.film(t, c.title).ID,
+			"file_id": b.fileOf(t, c.title).ID, "position_ms": 1000, "state": "playing", "mode": c.mode,
+			"timings": map[string]any{"pressed_to_loaded_ms": 300, "pressed_to_playing_ms": 450}}, nil)
+		b.call(t, "GET", "/api/v1/admin/playlog", b.adminToken, local, nil, &log)
+		if row := log.Rows[0]; row.Mode != c.mode || row.ServerFirstByte != nil || row.Encoder != nil {
+			t.Errorf("%s: %+v", c.session, row)
+		}
+	}
+}
+
+// TestAFailedStreamHoldsNoSlot: a stream whose ffmpeg was killed while its
+// player was paused gives the slot to the next request, and is not named
+// as a holder.
+func TestAFailedStreamHoldsNoSlot(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	addr := srv.Listener.Addr().String()
+	long := b.fileOf(t, "Long Water")
+	path := filepath.Join(b.films, longFilm)
+	stream := "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=h264&t=" + b.mediaToken(t, b.token)
+
+	status, first := readStream(t, addr, stream, false, 64<<10)
+	if status != 200 {
+		t.Fatalf("%d", status)
+	}
+	var pid int
+	waitUntil(t, "ffmpeg runs", func() bool {
+		dirs, _ := os.ReadDir("/proc")
+		for _, d := range dirs {
+			cmd, err := os.ReadFile("/proc/" + d.Name() + "/cmdline")
+			if err == nil && bytes.Contains(cmd, []byte(path)) && bytes.Contains(cmd, []byte("pipe:1")) {
+				pid, _ = strconv.Atoi(d.Name())
+				return true
+			}
+		}
+		return false
+	})
+	waitsOnItsPipe(t, pid)
+	if err := syscall.Kill(pid, syscall.SIGKILL); err != nil {
+		t.Fatal(err)
+	}
+	waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+
+	status, second := readStream(t, addr, stream+"&session=next", false, 64<<10)
+	if status != 200 {
+		t.Fatalf("the next request: %d", status)
+	}
+	var busy struct {
+		Holders []holderBody `json:"holders"`
+	}
+	noor := b.signIn(t, "noor", false, "tv")
+	rec := b.call(t, "GET", "/api/v1/files/"+idStr(long.ID)+"/transcode.mkv?v=h264", noor, "", nil, &busy)
+	if rec.Code != 503 || len(busy.Holders) != 1 {
+		t.Errorf("%d, holders %+v", rec.Code, busy.Holders)
+	}
+	b.call(t, "DELETE", "/api/v1/admin/sessions/next", b.adminToken, local, nil, nil)
+	first()
+	second()
 }
 
 // TestTranscodeSlotsAndDisconnects: a second transcode while the slot is
@@ -851,6 +1009,42 @@ func TestAStopAfterTheEndLeavesTheConnectionAlone(t *testing.T) {
 		if want := map[bool]int{false: 1, true: 0}[finished]; aborted != want {
 			t.Errorf("finished %v: aborted %d times, want %d", finished, aborted, want)
 		}
+	}
+}
+
+// tooLargeAV1 is a transcoder for which AV1 is too large for software
+// unless max_h brings it to 1080.
+type tooLargeAV1 struct{ *play.Transcoder }
+
+func (tooLargeAV1) TooLarge(src play.Source, t play.Target) bool {
+	return t.V == "av1" && src.Height > 0 && t.MaxH != 1080
+}
+
+// TestATooLargeSoftwareEncodeIsRefused: a transcode and its prepare that
+// only software could make, and only at 1080p, are answered 409 at once,
+// saying what to ask for instead. The prepare does not count against the
+// token's next (docs/04-api.md, section 7.3).
+func TestATooLargeSoftwareEncodeIsRefused(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	b.encoders.(*fakeEncoders).res = play.Result{CheckedAt: softwareH264.CheckedAt, Rows: append(slices.Clone(softwareH264.Rows),
+		play.Row{V: "av1", Depth: 8, How: "software", Encoder: "libsvtav1", Works: true})}
+	b.transcodes = tooLargeAV1{tr}
+	long := b.fileOf(t, "Long Water")
+	address := "/api/v1/files/" + idStr(long.ID) + "/transcode.mkv?v=av1&t=" + b.mediaToken(t, b.token)
+
+	rec := b.call(t, "GET", address, "", "", nil, nil)
+	if rec.Code != 409 || !strings.Contains(rec.Body.String(), `"unsupported"`) || !strings.Contains(rec.Body.String(), "max_h=1080") ||
+		!strings.Contains(rec.Body.String(), `"max_h":1080`) {
+		t.Errorf("too large: %d %s", rec.Code, rec.Body.String())
+	}
+	if a := b.prepareTranscode(t, b.token, long.ID, map[string]any{"mode": "transcode", "v": "av1"}); a.status != 409 || a.code != "unsupported" {
+		t.Errorf("its prepare: %+v", a)
+	}
+	if a := b.prepareTranscode(t, b.token, long.ID, map[string]any{"mode": "transcode", "v": "h264"}); a.status != 200 {
+		t.Errorf("another at once: %+v", a)
+	}
+	if n := tr.Running(); n != 1 {
+		t.Errorf("%d slots held, want the warm-up's one", n)
 	}
 }
 

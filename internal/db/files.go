@@ -176,15 +176,22 @@ func (d *DB) ApplyScan(ctx context.Context, rootID int64, c ScanChanges, now, pu
 			}
 			touched = append(touched, id)
 		}
-		if err := bumpItemsOfFiles(ctx, tx, touched); err != nil {
+		// A file that goes missing or comes back changes whether its items
+		// are there, and so does it for the season, the series and the
+		// collection that count them.
+		if err := bumpItemsAndParentsOfFiles(ctx, tx, touched); err != nil {
 			return err
 		}
 
 		// After the grace period a missing file goes. Items left with no
 		// file are removed when items are built. The watch state saved
-		// from it no longer names it.
-		if err := tx.forgetFiles(ctx, `SELECT id FROM files WHERE root_id = ? AND missing_since IS NOT NULL AND missing_since < ?`,
-			rootID, purgeBefore); err != nil {
+		// from it no longer names it, and an item that keeps another
+		// version is stamped, since its versions are fewer.
+		const purged = `SELECT id FROM files WHERE root_id = ? AND missing_since IS NOT NULL AND missing_since < ?`
+		if err := tx.stampPlayersOf(ctx, purged, false, rootID, purgeBefore); err != nil {
+			return err
+		}
+		if err := tx.forgetFiles(ctx, purged, rootID, purgeBefore); err != nil {
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx,
@@ -240,6 +247,19 @@ func recordScan(ctx context.Context, tx *Tx, rootID int64, available bool, r mod
 // bumpItemsOfFiles stamps every item that plays one of the files with this
 // transaction's sequence values: a file change is a change to its items.
 func bumpItemsOfFiles(ctx context.Context, tx *Tx, fileIDs []int64) error {
+	return bumpFiles(ctx, tx, fileIDs, false)
+}
+
+// bumpItemsAndParentsOfFiles is bumpItemsOfFiles for files that went
+// missing, came back or moved, which also stamps the season, the series
+// and the collection of the items that play them: whether they are
+// available follows the files of their items (docs/04-api.md, section
+// 2.1).
+func bumpItemsAndParentsOfFiles(ctx context.Context, tx *Tx, fileIDs []int64) error {
+	return bumpFiles(ctx, tx, fileIDs, true)
+}
+
+func bumpFiles(ctx context.Context, tx *Tx, fileIDs []int64, parents bool) error {
 	if len(fileIDs) == 0 {
 		return nil
 	}
@@ -265,7 +285,82 @@ func bumpItemsOfFiles(ctx context.Context, tx *Tx, fileIDs []int64) error {
 	if err := rows.Err(); err != nil {
 		return err
 	}
+	if parents {
+		return tx.stampWithParents(ctx, items)
+	}
 	return tx.stampItems(ctx, items)
+}
+
+// stampPlayersOf stamps the items that play the files that a query selects,
+// the ids of the files being its one column, and with parents also the
+// season, the series and the collection that count them. It is called
+// before the files go, since the items stop playing them with them.
+func (t *Tx) stampPlayersOf(ctx context.Context, files string, parents bool, args ...any) error {
+	items, err := t.playersOf(ctx, files, args...)
+	if err != nil {
+		return err
+	}
+	if parents {
+		return t.stampWithParents(ctx, items)
+	}
+	return t.stampItems(ctx, items)
+}
+
+// playersOf lists the ids of the items that play the files that a query
+// selects, in order.
+func (t *Tx) playersOf(ctx context.Context, files string, args ...any) ([]int64, error) {
+	rows, err := t.tx.QueryContext(ctx,
+		`SELECT DISTINCT l.item_id FROM item_files l WHERE l.file_id IN (`+files+`) ORDER BY l.item_id`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	return items, rows.Err()
+}
+
+// stampWithParents stamps items and the items that count them: the season
+// and the series of an episode or a season, and the collection of a film.
+// A parent comes before its children. An item that is gone is on no page,
+// and is not stamped as a parent.
+func (t *Tx) stampWithParents(ctx context.Context, items []int64) error {
+	if len(items) == 0 {
+		return nil
+	}
+	list, err := json.Marshal(items)
+	if err != nil {
+		return err
+	}
+	rows, err := t.tx.QueryContext(ctx, `
+		SELECT i.id FROM items i
+		WHERE i.id IN (SELECT value FROM json_each(?1))
+		   OR (i.gone_since IS NULL AND i.id IN (SELECT a.id FROM items c JOIN items a ON a.id IN (c.parent_id, c.series_id, c.collection_id)
+		                                         WHERE c.id IN (SELECT value FROM json_each(?1))))
+		ORDER BY CASE i.type WHEN 'collection' THEN 0 WHEN 'series' THEN 1 WHEN 'season' THEN 2 ELSE 3 END, i.id`, string(list))
+	if err != nil {
+		return err
+	}
+	var all []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			return err
+		}
+		all = append(all, id)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	return t.stampItems(ctx, all)
 }
 
 // ProbeTargetOf is the file a probe task names, as the database has it

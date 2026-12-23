@@ -22,7 +22,7 @@ type Work interface {
 // workKinds are the kinds of background work (docs/06-library-and-metadata.md,
 // section 9).
 var workKinds = map[string]bool{"probe": true, "match": true, "fetch": true, "image": true, "sidecar": true,
-	"extract": true, "import": true}
+	"extract": true, "import": true, "anime": true}
 
 type workBody struct {
 	Kind      string  `json:"kind"`
@@ -86,7 +86,7 @@ func (s *Server) handleWork(retry bool) http.HandlerFunc {
 			return
 		}
 		if !workKinds[req.Kind] {
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "kind is probe, match, fetch, image, sidecar, extract or import")
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "kind is probe, match, fetch, image, sidecar, extract, import or anime")
 			return
 		}
 		library := int64(0)
