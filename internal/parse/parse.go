@@ -801,12 +801,15 @@ func ParseEpisode(rel string) Episode {
 		return pick(word{start: from, end: to}, n, class)
 	}
 	// 2b. 1x05 is read as a token is, where it agrees with the season
-	// folder, begins the name, or follows the series' title or a dash.
-	// Elsewhere it can be part of an episode's title.
+	// folder, begins the name, follows the series' title, or follows a dash
+	// with no other number before it. Elsewhere it can be part of an
+	// episode's title.
 	if m := crossed.FindStringSubmatchIndex(masked); m != nil {
 		s, _ := strconv.Atoi(masked[m[4]:m[5]])
 		before := strings.TrimRight(masked[:m[2]], " ._[(")
-		if s == folderSeason || before == "" || strings.HasSuffix(before, "-") || normal(before) == normal(e.SeriesTitle) {
+		beyondTitle := strings.TrimPrefix(normal(before), normal(e.SeriesTitle))
+		dashed := strings.HasSuffix(before, "-") && !strings.ContainsAny(beyondTitle, "0123456789")
+		if s == folderSeason || before == "" || dashed || normal(before) == normal(e.SeriesTitle) {
 			return written(s, m[6], m[7], Explicit)
 		}
 	}
