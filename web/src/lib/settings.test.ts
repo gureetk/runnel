@@ -36,6 +36,7 @@ test('subtitles and a series choice in words', () => {
   assert.equal(subLine('signs' as 'off', 'eng'), 'Another choice')
   assert.equal(seriesLine({ audio_lang: 'jpn', sub_lang: 'eng', sub_mode: 'on' }), 'Japanese audio · English subtitles')
   assert.equal(seriesLine({ audio_lang: 'eng', sub_lang: null, sub_mode: 'off' }), 'English audio · subtitles off')
+  assert.equal(seriesLine({ audio_lang: null, audio_title: 'Dub', sub_lang: 'und', sub_title: 'Signs', sub_mode: 'on' }), '“Dub” audio · “Signs” subtitles')
 })
 
 test('a device let in to browse and play only says so', () => {

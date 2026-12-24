@@ -158,9 +158,10 @@ export function withChange(p: Prefs, change: Partial<Prefs>): Prefs {
 
 // seriesLine says a series' own choice: "Japanese audio · English
 // subtitles", "English audio · subtitles off".
-export function seriesLine(p: { audio_lang: string | null; sub_lang: string | null; sub_mode: SubMode }): string {
-  const audio = p.audio_lang ? `${languageName(p.audio_lang)} audio` : "The file's audio"
-  const lang = p.sub_lang ? `${languageName(p.sub_lang)} subtitles` : 'subtitles'
+export function seriesLine(p: { audio_lang: string | null; audio_title?: string | null; sub_lang: string | null; sub_title?: string | null; sub_mode: SubMode }): string {
+  // A track that names no language is known by its title, where it has one.
+  const audio = p.audio_lang && p.audio_lang !== 'und' ? `${languageName(p.audio_lang)} audio` : p.audio_title ? `“${p.audio_title}” audio` : "The file's audio"
+  const lang = p.sub_lang && p.sub_lang !== 'und' ? `${languageName(p.sub_lang)} subtitles` : p.sub_title ? `“${p.sub_title}” subtitles` : 'subtitles'
   const subs =
     p.sub_mode === 'off' ? 'subtitles off'
     : p.sub_mode === 'forced' ? 'forced subtitles only'

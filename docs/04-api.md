@@ -922,7 +922,7 @@ The ids come in the order of the first entry for each, and `skipped` is `[]` whe
 {"audio_lang": "jpn", "audio_title": "FLAC 2.0", "audio_channels": 2, "sub_lang": "eng", "sub_title": "Signs & Songs", "sub_forced": false, "sub_mode": "on"}
 ```
 
-`sub_mode` is required. A language is the `lang` of a track as the detail gives it, or null: at most 16 letters, digits and hyphens. The other four are what the chosen track looked like, read from the track in the detail, and each may be left out or null:
+`sub_mode` is required. A language is the `lang` of a track as the detail gives it, or null: at most 16 letters, digits and hyphens. A null language beside what a track looked like says that the chosen track names none (`10-clients.md`, section 3; D94). The other four are what the chosen track looked like, read from the track in the detail, and each may be left out or null:
 
 | Field | Is | Limit |
 |---|---|---|
