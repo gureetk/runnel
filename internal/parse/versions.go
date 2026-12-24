@@ -212,7 +212,31 @@ func Versions(rels []string, folder string) []Version {
 func extension(rel string) string { return strings.TrimPrefix(strings.ToLower(path.Ext(rel)), ".") }
 
 func trimLabel(s string) string {
-	return strings.TrimFunc(s, func(r rune) bool { return !wordRun.MatchString(string(r)) })
+	return balanced(strings.TrimFunc(s, func(r rune) bool { return !wordRun.MatchString(string(r)) }))
+}
+
+// balanced is s with no half of a pair of brackets: a bracket that was
+// opened and trimmed off is closed again, and one closed that was never
+// opened is left out.
+func balanced(s string) string {
+	const opening, closing = "([{", ")]}"
+	var out strings.Builder
+	var open []byte // the closers still owed
+	for _, r := range s {
+		if i := strings.IndexRune(opening, r); i >= 0 {
+			open = append(open, closing[i])
+		} else if strings.ContainsRune(closing, r) {
+			if len(open) == 0 || rune(open[len(open)-1]) != r {
+				continue
+			}
+			open = open[:len(open)-1]
+		}
+		out.WriteRune(r)
+	}
+	for i := len(open) - 1; i >= 0; i-- {
+		out.WriteByte(open[i])
+	}
+	return strings.TrimSpace(out.String())
 }
 
 // leadingDifferences returns what follows the beginning that all the names

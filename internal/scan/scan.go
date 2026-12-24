@@ -12,6 +12,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -230,6 +231,19 @@ func (s *Scanner) Run(ctx context.Context) {
 	}
 }
 
+// guard runs one library's scan and build, and makes a panic in it that
+// library's failure. They read every name in the library: one that the code
+// could not take would otherwise end the server, and again at every start.
+func (s *Scanner) guard(libraryID int64, run func() error) (err error) {
+	defer func() {
+		if v := recover(); v != nil {
+			s.log.Error("panic in a scan", "library", libraryID, "panic", v, "stack", string(debug.Stack()))
+			err = fmt.Errorf("panic: %v", v)
+		}
+	}()
+	return run()
+}
+
 // untilNightly is how long it is from now to the next nightlyAt o'clock.
 func untilNightly(now time.Time) time.Duration {
 	next := time.Date(now.Year(), now.Month(), now.Day(), nightlyAt, 0, 0, 0, now.Location())
@@ -299,7 +313,10 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 					s.log.Error("scan: cannot queue the unreadable files again", "library", lib.ID, "err", err)
 				}
 			}
-			if _, err := s.scanLibrary(ctx, lib, apply[lib.ID]); err != nil {
+			if err := s.guard(lib.ID, func() error {
+				_, err := s.scanLibrary(ctx, lib, apply[lib.ID])
+				return err
+			}); err != nil {
 				walked = false
 				if ctx.Err() == nil {
 					s.log.Error("scan failed", "library", lib.ID, "err", err)
@@ -324,7 +341,8 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 		}
 		if len(asked) > 0 {
 			s.setWalking(lib.ID)
-			if err := s.ScanFolders(ctx, lib, asked); err != nil && ctx.Err() == nil {
+			err := s.guard(lib.ID, func() error { return s.ScanFolders(ctx, lib, asked) })
+			if err != nil && ctx.Err() == nil {
 				s.log.Error("scan: cannot build items", "library", lib.ID, "err", err)
 			}
 		}

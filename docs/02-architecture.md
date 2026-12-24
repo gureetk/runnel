@@ -32,7 +32,7 @@ The clients are Runnel's own (`10-clients.md`). The apps play with mpv and can t
 
 ## 3. Language and dependencies
 
-Go, 1.24 or newer. Decided on 20 November 2026; the measurements behind it are in the research notes, section 5.2.
+Go, 1.26 or newer. Decided on 20 November 2026; the measurements behind it are in the research notes, section 5.2. CI and the releases are built with the newest patch release of the version that `go.mod`'s `go` line names, and the line is raised before Go stops supporting that version (D91).
 
 A third-party module needs a reason written into `08-decisions.md`. The standard library covers the rest:
 
@@ -89,7 +89,8 @@ internal/web/          the handler that serves the web interface, and dist/, the
 internal/testmedia/    small media files made with ffmpeg's test sources, for tests only
 internal/meta/jellyfin/standin/  a stand-in Jellyfin server that answers the import's calls, for tests only
 web/                   the web interface's source: src/ (components, pages, styles, fonts, brand files), public/ (files with fixed names), scripts/ (packing and checks) (stage 5)
-deploy/                the systemd unit
+internal/update/       the daily check for a newer release (section 12.1)
+deploy/                the systemd unit, the install script, and the container's files
 docs/                  these documents, in their public editions
 ```
 
@@ -420,6 +421,6 @@ D47, from stage 5: one goroutine (section 5), off with `RUNNEL_UPDATE_CHECK=off`
 | Hardware | Encoders, timings, memory | By hand on real hardware, with the checklist in `05-playback.md`, section 12. CI has no GPU. |
 | Web | The web interface | Unit tests for its logic, on Node's own test runner (`npm test`); `npm run check` for types, accessibility warnings and the rules of section 10; Go tests of the handler that serves it, of the addresses it answers and of the embedded build. Its pages are checked in a headless browser in a development sandbox, against a test server, as each stage's criteria need; from stage 7 the player too. |
 
-CI runs `gofmt`, `go vet`, the tests and a build on every pull request, all with cgo and the `sqlite_fts5` tag, as `CLAUDE.md` gives them. It installs ffmpeg for the integration tests, and sets `RUNNEL_TEST_REQUIRE_FFMPEG`, so that a test that needs ffmpeg fails there instead of skipping.
+CI runs `gofmt`, `go vet`, the tests and a build on every pull request, all with cgo and the `sqlite_fts5` tag, as `CLAUDE.md` gives them. It installs ffmpeg for the integration tests, and sets `RUNNEL_TEST_REQUIRE_FFMPEG`, so that a test that needs ffmpeg fails there instead of skipping. Once a week, and when asked, a second workflow runs every test under the race detector, which takes too long for every pull request.
 
 The rigs that produced the numbers in the research notes are not in the repository (D28). The repository's tests are written for it.

@@ -67,8 +67,12 @@
   const seasonDone = $derived(!!chosen && chosen.counts.episodes > 0 && chosen.counts.unplayed === 0)
   const seasonName = $derived(chosen ? (chosen.season === 0 ? 'the specials' : `season ${chosen.season}`) : '')
 
-  // The episodes of the season chosen, asked again after every mark.
+  // The episodes of the season chosen, asked again after every mark. Only
+  // the answer to the last question is taken: an older one that arrives
+  // late would show a mark made since as undone.
+  let askedEpisodes = 0
   async function loadEpisodes(seasonId: number) {
+    const mine = ++askedEpisodes
     const all: Card[] = []
     let cursor: string | undefined
     do {
@@ -76,7 +80,7 @@
       all.push(...r.items)
       cursor = r.next ?? undefined
     } while (cursor)
-    if (chosen?.id === seasonId) episodes = all
+    if (mine === askedEpisodes && chosen?.id === seasonId) episodes = all
   }
 
   let shownSeason = 0
@@ -92,14 +96,16 @@
   })
 
   // The episode the main action would play, for its info chips.
+  let askedNext = 0
   $effect(() => {
     const r = detail.resume?.id
     void marks.changed
     if (!r || !token) return
     untrack(() => {
+      const mine = ++askedNext
       api
         .item(token, r)
-        .then((d) => (next = d))
+        .then((d) => mine === askedNext && (next = d))
         .catch(() => {})
     })
   })

@@ -251,6 +251,10 @@ func TestAPausedStreamKeepsItsSlotWhileNobodyWaits(t *testing.T) {
 	}
 	st := pausedStream(t, b, path)
 	b.advance(time.Hour)
+	// A server that looked at its streams from time to time and ended the
+	// stalled ones would do it now, and not as the clock is moved: give it
+	// the time to.
+	time.Sleep(500 * time.Millisecond)
 	if tr.Running() != 1 || st.child.Stopped() {
 		t.Fatalf("an hour's pause with nobody waiting: running %d, stopped %v", tr.Running(), st.child.Stopped())
 	}

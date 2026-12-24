@@ -27,6 +27,12 @@ class Libraries {
       }
     } catch {
       // The banner of the connection, or a sign-out, says what went wrong.
+      // Without the libraries the navigation is empty and a library's page
+      // blank, so they are asked for again shortly.
+      if (this.#for === p.token) {
+        this.#for = null
+        setTimeout(() => this.load(), 3000)
+      }
     }
   }
 

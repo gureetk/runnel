@@ -139,7 +139,15 @@ type RootMove struct {
 // or lies inside one that a library scans, other than those removed and
 // the moved folder itself.
 func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now int64) (model.Library, error) {
-	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+	asked := slices.Clone(c.AddRoots)
+	for _, m := range c.MoveRoots {
+		asked = append(asked, m.Path)
+	}
+	to, err := d.folderLinks(ctx, asked)
+	if err != nil {
+		return model.Library{}, err
+	}
+	err = d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var name, kind, profile string
 		var onHome bool
 		err := tx.tx.QueryRowContext(ctx, `SELECT name, kind, profile, new_on_home FROM libraries WHERE id = ?`, id).
@@ -247,7 +255,7 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 			}
 			p := filepath.Clean(m.Path)
 			for rid, other := range paths {
-				if rid != m.ID && overlaps(p, other) {
+				if rid != m.ID && to.overlap(p, other) {
 					return ErrRootOverlap
 				}
 			}
@@ -257,12 +265,12 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 		for _, r := range add {
 			p := filepath.Clean(r)
 			for _, other := range paths {
-				if overlaps(p, other) {
+				if to.overlap(p, other) {
 					return ErrRootOverlap
 				}
 			}
 			for _, other := range added {
-				if overlaps(p, other) {
+				if to.overlap(p, other) {
 					return ErrRootOverlap
 				}
 			}
