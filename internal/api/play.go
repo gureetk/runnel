@@ -421,6 +421,22 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	start, stop := context.WithCancel(r.Context())
 	defer stop()
 	defer context.AfterFunc(ctx, stop)()
+	// A warm-up whose start does not return, as after a panic, is taken off
+	// the list all the same: listed for good, it would refuse every other
+	// device's, and hold up whoever waits for it.
+	started := false
+	defer func() {
+		if started {
+			return
+		}
+		s.warm.mu.Lock()
+		if s.warm.by[token] == wu {
+			delete(s.warm.by, token)
+		}
+		s.warm.mu.Unlock()
+		close(wu.started)
+		wu.stop()
+	}()
 	var warm *play.Warm
 	err := ctx.Err()
 	asked := err == nil
@@ -445,11 +461,12 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	}
 	wu.warm = warm
 	s.warm.mu.Unlock()
+	started = true
 	close(wu.started)
 	switch {
 	case mine && err != nil:
 		wu.stop()
-		s.startFailed(w, r, id, t, err)
+		s.startFailed(w, r, id, t, src.Path, err)
 	case !mine:
 		// Put aside while it started, by a playback or by the token's next
 		// prepare, which stopped it or stops it now: its place is taken.

@@ -163,7 +163,7 @@ func (s *Server) handleAttachment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path, err := s.extracts.Attachment(r.Context(), x, idx)
-	if s.extractFailed(w, r, x.ID, err) {
+	if s.extractFailed(w, r, x, err) {
 		return
 	}
 	s.serveExtracted(w, r, path, fontType(st.MIME, st.Filename))
@@ -196,7 +196,7 @@ func (s *Server) handleSubtitle(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	path, err := s.extracts.Subtitle(r.Context(), x, idx)
-	if s.extractFailed(w, r, x.ID, err) {
+	if s.extractFailed(w, r, x, err) {
 		return
 	}
 	s.serveExtracted(w, r, path, "text/x-ssa; charset=utf-8")
@@ -204,7 +204,7 @@ func (s *Server) handleSubtitle(w http.ResponseWriter, r *http.Request) {
 
 // extractFailed answers an extraction that failed, and reports whether
 // there was such an error.
-func (s *Server) extractFailed(w http.ResponseWriter, r *http.Request, id int64, err error) bool {
+func (s *Server) extractFailed(w http.ResponseWriter, r *http.Request, x play.Extractable, err error) bool {
 	var failed *play.ExtractError
 	switch {
 	case err == nil:
@@ -219,8 +219,8 @@ func (s *Server) extractFailed(w http.ResponseWriter, r *http.Request, id int64,
 	case errors.Is(err, play.ErrClosed):
 		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the server is stopping")
 	case errors.As(err, &failed):
-		s.log.Warn("a file's attachments or subtitle tracks could not be extracted", "file", id, "err", failed.Message)
-		s.fail(w, r, http.StatusInternalServerError, "extract_failed", failed.Message)
+		s.log.Warn("a file's attachments or subtitle tracks could not be extracted", "file", x.ID, "err", failed.Message)
+		s.fail(w, r, http.StatusInternalServerError, "extract_failed", withoutPath(failed.Message, x.Path))
 	case r.Context().Err() != nil:
 		// The client went while it waited.
 	default:

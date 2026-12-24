@@ -195,12 +195,19 @@ type Progress struct {
 	// its end marks the item played and counts no other.
 	Counted bool
 	At      int64
+	// IfSeq, when set, writes the report only while the item's state has
+	// this change sequence value, 0 for an item with no state: whatever
+	// wrote the state since then stays. It is the Seq of an earlier call.
+	IfSeq *int64
 }
 
 // Saved is what a progress report did to its item's state.
 type Saved struct {
 	Changed bool // the state changed, and its row was written
 	Counted bool // it marked the item played and counted a play
+	// Seq is the change sequence value of the item's state after the call,
+	// 0 when it has none.
+	Seq int64
 }
 
 // SaveProgress applies a report to the user's state of its item. It
@@ -256,6 +263,12 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved,
 				runtime = 0
 			}
 		}
+		if saved.Seq, err = stateSeq(ctx, tx.tx, userID, p.ItemID); err != nil {
+			return err
+		}
+		if p.IfSeq != nil && *p.IfSeq != saved.Seq {
+			return nil
+		}
 		cur, err := statesOf(ctx, tx.tx, userID, []int64{p.ItemID})
 		if err != nil {
 			return err
@@ -267,7 +280,11 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved,
 			return nil
 		}
 		saved.Changed = true
-		return tx.putStates(ctx, userID, []State{after})
+		if err := tx.putStates(ctx, userID, []State{after}); err != nil {
+			return err
+		}
+		saved.Seq, err = stateSeq(ctx, tx.tx, userID, p.ItemID)
+		return err
 	})
 	if err != nil {
 		if errors.Is(err, ErrNotFound) || errors.Is(err, ErrNoState) || errors.Is(err, ErrWrongFile) {
@@ -276,6 +293,23 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved,
 		return Saved{}, fmt.Errorf("db: save progress: %w", err)
 	}
 	return saved, nil
+}
+
+// stateSeq is the change sequence value of a user's state of an item, 0
+// when there is none.
+func stateSeq(ctx context.Context, q querier, userID, itemID int64) (int64, error) {
+	var seq int64
+	rows, err := q.QueryContext(ctx, `SELECT updated_seq FROM user_state WHERE user_id = ? AND item_id = ?`, userID, itemID)
+	if err != nil {
+		return 0, err
+	}
+	defer rows.Close()
+	if rows.Next() {
+		if err := rows.Scan(&seq); err != nil {
+			return 0, err
+		}
+	}
+	return seq, rows.Err()
 }
 
 // goneRuntime is the runtime of an item that is gone, for a report of a

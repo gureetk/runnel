@@ -66,7 +66,7 @@ Which one wins when they disagree: `08-decisions.md`, then the other documents. 
 
 1. The server states facts about files. The client decides how to play them.
 2. A file the device can decode is sent as it is, by byte range, copied by the kernel.
-3. A file it cannot decode is re-encoded by an ffmpeg child and piped out. Video only is re-encoded.
+3. A file it cannot decode is re-encoded by an ffmpeg child and piped out. The video is re-encoded; sound and subtitles are copied wherever the stream can hold them.
 4. That transcode can start when an item gets focus, before Play is pressed.
 5. Audio and subtitle switching is the player's job. During a transcode it is a restart, or a switch inside a small seekable sidecar file.
 6. Files are scanned by walking and comparing, probed once, and playable before any metadata exists.

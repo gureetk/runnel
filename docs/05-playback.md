@@ -23,7 +23,7 @@ Each rule comes from a measurement.
 2. The client decides. The item detail carries every fact it needs, so there is no negotiation call before playback.
 3. Resume with a keyframe seek, on the server and in the player. An exact seek decodes and discards everything from the previous keyframe: 916 ms against 123 ms in the test.
 4. Pipe the transcode. Do not cut it into segments: a segment is only usable when complete, so its length divided by the encode speed is dead time.
-5. Re-encode video only. Copy audio, subtitles and attachments. A subtitle stream that Matroska cannot hold is converted to SubRip when it is MP4's timed text, and left out otherwise (section 4.1).
+5. Re-encode video. Copy audio, subtitles and attachments. What cannot go into the stream as it is, is converted or left out (section 4.1): sound that Matroska cannot hold is encoded again, and a subtitle stream is converted to SubRip when it is MP4's timed text and left out otherwise (D84).
 6. Give the muxer `-max_interleave_delta 500000` whenever a subtitle stream is copied. Without it a subtitle track with nothing to say held the first packet back by 4.9 s.
 7. Never give ffmpeg an output time limit (`-t`, `-to`) together with a copied subtitle stream. It kept decoding and held every frame: 3.3 GB and 6.1 GB in two runs.
 8. Do not switch tracks inside a stream that cannot seek. mpv starts the new track where its buffer ends, which was 223 s away in the test.
@@ -61,20 +61,21 @@ Built as an argument array, never as a shell string, from the request and from w
 | Seek | `-ss <seconds>` and, for `seek=key`, `-noaccurate_seek` | Before `-i`, so ffmpeg seeks in the file. `-noaccurate_seek` starts output at the keyframe. The seconds count from the file's start: ffmpeg adds the file's start time to them. |
 | The file's own turn set aside | `-display_rotation:<idx> 0`, when the probe found a turn | The filters make the turn, the same on every rung (below). |
 | Input | `-i <path>` | |
-| Streams | `-map 0:<idx>` for the video, then audio, then `-map 0:<idx>?` for each subtitle stream kept, then `-map 0:t?`, as asked | The video is the probe's first video stream, which is never a cover's picture (below). Audio is `-map 0:a?` for all, nothing for none, `-map 0:<idx>` for one. Subtitles are mapped one by one, by codec (below). The `?` keeps a file without audio or attachments from failing: without it ffmpeg stops at once on a file with no audio [checked with ffmpeg 6.1]. On a subtitle stream it keeps one that is gone, from a file replaced since its probe, from failing the start. |
+| Streams | `-map 0:<idx>` for the video, then `-map 0:<idx>?` for each audio stream kept, then the same for each subtitle stream kept, then `-map 0:t?`, as asked | The video is the probe's first video stream, which is never a cover's picture (below). Audio and subtitles are mapped one by one, by codec (below). One audio stream asked for by its index is `-map 0:<idx>`, and none is no `-map`. Where the probe found no audio, all is `-map 0:a?`. The `?` keeps a file without attachments from failing, and keeps a stream that is gone, from a file replaced since its probe, from failing the start: without it ffmpeg stops at once on a file with no audio [checked with ffmpeg 6.1]. |
 | Copy by default | `-c copy` | Everything is copied unless overridden. |
+| Sound encoded again | `-c:a:<n> flac`, or `-c:a:<n> aac -b:a:<n> <rate>`, for each audio stream that is not copied, `<n>` its place among the audio streams kept | Below. |
 | Subtitles converted | `-c:s:<n> srt` for each `mov_text` stream, `<n>` its place among the subtitle streams kept | Below. |
 | Video filters and encoder | See 4.2 | Overrides the copy for video. Deinterlacing, then the turn, then the scale, in one `-vf`. |
 | Timestamps | `-copyts -start_at_zero` | Output keeps the file's own timestamps less its start time, so that the player's position is the real one, counted from the file's start (below). |
 | Interleaving | `-max_interleave_delta 500000` | Rule 6. |
 | Output | `-f matroska -flush_packets 1 pipe:1` | Every packet leaves ffmpeg as soon as it is muxed. |
 
-The software form of this command, for a Matroska file whose video is stream 0 and with an ASS track at stream 3, as the package's tests run it:
+The software form of this command, for a Matroska file whose video is stream 0, with an AC-3 track at stream 1 and an ASS track at stream 3, as the package's tests expect it:
 
 ```
 ffmpeg -hide_banner -loglevel error -nostdin \
   -ss 65 -noaccurate_seek -i INPUT.mkv \
-  -map 0:0 -map 0:a? -map 0:3? -map 0:t? \
+  -map 0:0 -map 0:1? -map 0:3? -map 0:t? \
   -c copy -c:v libx264 -preset ultrafast -crf 23 -pix_fmt yuv420p \
   -copyts -start_at_zero -max_interleave_delta 500000 \
   -f matroska -flush_packets 1 pipe:1
@@ -83,6 +84,15 @@ ffmpeg -hide_banner -loglevel error -nostdin \
 What phones, cameras, broadcasts and taggers write needs four things more of it. Each was run with ffmpeg 6.1.1 and 8.0.1 in a development sandbox on 5 December 2026, on generated files, as the server's tests do (`internal/api/shapes_test.go`): a phone's video, a broadcast's interlaced recording, a camera's MP4 that starts 10 s in with its lines as timed text and as TTML, and an MP4 whose cover is its first stream. The GPU's filters are built from ffmpeg's documentation and source, and are untested (section 12, item 11).
 
 **The video stream the probe chose.** The probe skips a cover's picture, a video stream marked as attached, and the command maps the probe's first video stream by its index. ffmpeg's own first video stream, `0:v:0`, can be the cover: an MP4 whose tags come before its tracks, as some taggers write them, has its cover as stream 0, and `0:v:0` gave a stream of one frame of the cover. ffmpeg's own MP4 muxer writes the tags after the tracks.
+
+**Sound by codec** (D84). One audio stream that the muxer cannot write stops the whole transcode, as a subtitle stream does, so each is mapped by its codec:
+
+- **Copied**: AAC, AAC in LATM, AC-3, E-AC-3, DTS, TrueHD, MLP, FLAC, ALAC, Opus, Vorbis, MPEG layers 1 to 3, the PCM that Matroska has a name for, and the other codecs its muxer names (the list is in `internal/play/args.go`).
+- **Encoded again as AAC**, at 96,000 bits a second for each channel (a proposal): AAC in a transport stream or a program stream. It comes without the description that Matroska's header needs, and ffmpeg stopped with `unable to determine samplerate`, also with the `aac_adtstoasc` filter. AAC of AVI and FLV copies.
+- **Encoded again as FLAC**, which loses nothing: PCM that Matroska has no name for, as a Blu-ray's (`pcm_bluray`) and a DVD's (`pcm_dvd`), signed 8-bit and planar PCM, the other ADPCM, and a few codecs the muxer does not take.
+- **Left out**: a codec that is not known, and every codec not listed. `files[].audio[].in_transcode` says which of a file's tracks a transcode carries (`04-api.md`, section 2.2), and the stream holds them in the order of their indexes. Asking for one that is left out is `400`.
+
+What was run, with ffmpeg 6.1.1 in a development sandbox on 23 December 2026, on generated files, as the server's tests do (`internal/api/sounds_test.go`): AAC in a transport stream, Blu-ray PCM beside AC-3 in an M2TS, and signed 8-bit PCM in a QuickTime file each stopped the copy before its first output, and each plays now. Codecs that ffmpeg could read and not make were not tried.
 
 **Subtitles by codec.** A stream that Matroska cannot hold stops the whole transcode: ffmpeg writes a few hundred bytes of header and exits (4.3). So each subtitle stream is mapped by its codec:
 
@@ -121,6 +131,7 @@ The GPU's filter takes the same three directions, in both builds, and turns by V
 | `v=av1`, `depth=10` or `8`, VAAPI | `-vf scale_vaapi=format=p010` (`nv12` at 8 bits) `-c:v av1_vaapi -rc_mode CQP -global_quality 128 -bf 0` | Untested on a GPU. Arguments read from ffmpeg's source (below). |
 | `v=av1`, software | `-c:v libsvtav1 -preset 12 -crf 35 -svtav1-params pred-struct=1 -pix_fmt yuv420p10le` (`yuv420p` at 8 bits), with `SVT_LOG=1` in the child's environment | Tested in a development sandbox (below). |
 | `max_h` set | Add `w=-2:h=<max_h>` to `scale_vaapi`, put `scale=-2:<max_h>` before `hwupload` on the second rung, or `-vf scale=-2:<max_h>` in software. Only when the source is taller as it is shown, turned (4.1). | Software tested: a phone's 640×360 picture, turned a quarter, came out 270×480 for `max_h=480`. The hardware rungs untested. |
+| An odd width or height, in software, when not scaled | `-vf crop=trunc(iw/2)*2:trunc(ih/2)*2`, for H.264 and AV1 | libx264 and SVT-AV1 take only even sizes: the odd row or column is cut off. libvpx-vp9 takes both. Checked with ffmpeg 6.1.1 on generated files. The GPU's rungs are left as they were, untested. |
 | Interlaced, or turned (4.1) | Ahead of the rest of the filters: `deinterlace_vaapi`, then `transpose_vaapi=dir=<dir>`, on the first rung; `yadif`, then `transpose=<dir>` or `hflip,vflip`, on the second, before `format` and `hwupload`, and in software. | Software tested (4.1). The GPU's filters untested. |
 
 Choices behind these:
@@ -159,6 +170,7 @@ For each request the server tries, in order, and moves down when a rung fails: i
 
 **What is remembered** (D63). A rung's failure is remembered for 10 minutes, by the source's codec, profile and bit depth and the target asked for, so that the next requests of that kind start on a rung that works and do not wait on one that hangs. Then it is tried again. The rule is to blame a rung only when the rung is the cause:
 
+- **A request always has a rung.** Where memory would leave a request none, as after a request with a shorter ladder remembered what is now the only rung, the whole ladder is tried.
 - **Only when a rung below it then worked**, or the request ended before it could tell. So the last rung of a ladder is never remembered, and nothing is when every rung fails: one file that fails on every rung, such as one with a stream the output cannot hold, is that file's fault, and the next file of its kind is tried from the top.
 - **Not when ffmpeg could not open the file.** ffmpeg 6.1 and later say `Error opening input`, and earlier versions begin the line with the input's name; a file the server cannot see either counts too. No rung is blamed and none below is tried. The request answers `503 unavailable` when the file is not there, as a direct play does (section 3), and `500 encode_failed` with what ffmpeg said when it is there but ffmpeg cannot read it.
 - **Not for memory.** A child killed for its memory before its first output fails the request without blaming its rung, since the next would hold as much.
@@ -310,7 +322,7 @@ On Intel GPUs both VAAPI and QSV are available. Jellyfin's guide prefers QSV on 
 
 ## 9. The sidecar
 
-`ffmpeg -i INPUT.mkv -map 0 -map -0:v -c copy sidecar.mkv`: the original minus its video.
+`ffmpeg -i INPUT.mkv -map 0 -map -0:v -c copy sidecar.mkv`: the original minus its video. Its sound and subtitles need the rules of section 4.1, since the same codecs stop a copy here.
 
 - It is a real file with its own index, so the player can seek in it. That is what makes local track switching work during a transcode. A stream remuxed on the fly would fail the way rule 8 describes.
 - Building reads the whole original once. In the test that took 3–4 ms per second of video.

@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -314,6 +315,7 @@ type builder struct {
 	retitled     map[int64]bool        // series whose title changed: their seasons and episodes show it
 	overrides    map[string]Override   // "root|key" -> the manual match kept for that folder; nil until read
 	wanted       map[string]bool       // the keys of the series the build is asked for, as byKey has them
+	takenAt      map[int64]topFolder   // where the titles of other libraries that lose their files lie (taken)
 	profile      string                // the library's profile; "" until read
 }
 
@@ -746,6 +748,18 @@ func (b *builder) rest(held Scope, films []DesiredFilm, series []DesiredSeries, 
 	out := b.entangled(held, films, series)
 	for root, tops := range b.without {
 		out.Add(root, tops...)
+	}
+	// Each pass leaves out more than the one that held it, so the passes
+	// end. Were what is left out not to be what is read, as by two ways of
+	// telling one name, the same would be held again for ever.
+	grew := false
+	for root, tops := range out {
+		for _, t := range tops {
+			grew = grew || !b.without.Has(root, t)
+		}
+	}
+	if !grew {
+		return errors.New("db: build the items: what was held is held again")
 	}
 	r := builder{ctx: b.ctx, tx: b.tx, lib: b.lib, scope: b.scope, without: out, allow: b.allow, sortTitle: b.sortTitle,
 		now: b.now, res: b.res, overrides: b.overrides, profile: b.profile}
@@ -1611,7 +1625,15 @@ func (b *builder) link(id int64, have, want map[int64]link) error {
 		h, ok := have[f]
 		switch {
 		case !ok:
-			// A file plays one item: take it from the one it played.
+			// A file plays one item: take it from the one it played. One
+			// of another library keeps a record of it, as an item that
+			// goes does, so that a later build can take that item back:
+			// its own library's next build finds it with no file.
+			if _, err := b.tx.tx.ExecContext(b.ctx, `INSERT OR IGNORE INTO gone_files (item_id, file_id)
+				SELECT l.item_id, l.file_id FROM item_files l JOIN items i ON i.id = l.item_id
+				WHERE l.file_id = ?1 AND l.item_id <> ?2 AND i.library_id <> ?3`, f, id, b.lib); err != nil {
+				return err
+			}
 			if _, err := b.tx.tx.ExecContext(b.ctx, `DELETE FROM item_files WHERE file_id = ? AND item_id <> ?`, f, id); err != nil {
 				return err
 			}

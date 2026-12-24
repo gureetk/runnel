@@ -91,6 +91,7 @@ type Scanner struct {
 
 	mu      sync.Mutex
 	pending map[int64]bool             // library ids to scan; 0 means all
+	again   map[int64]bool             // those an admin asked for: their unreadable files are tried again
 	apply   map[int64]db.Allowed       // library id -> what its next scan's build may make go: an admin let it through
 	folders map[int64]map[string]bool  // root id -> folders to scan, relative to the root; "" is all of it
 	later   map[int64]map[string]int64 // root id -> folder -> when to scan it, for files still being written
@@ -102,6 +103,7 @@ func New(d *db.DB, log *slog.Logger) *Scanner {
 	return &Scanner{
 		db: d, log: log, now: time.Now,
 		pending: map[int64]bool{},
+		again:   map[int64]bool{},
 		apply:   map[int64]db.Allowed{},
 		folders: map[int64]map[string]bool{},
 		later:   map[int64]map[string]int64{},
@@ -123,6 +125,17 @@ func (s *Scanner) Request(libraryID int64) {
 	s.poke()
 }
 
+// RequestByAdmin is Request for a scan that an admin asked for: the files
+// ffprobe could not read, and the probes that failed, are tried again
+// (docs/06-library-and-metadata.md, section 3).
+func (s *Scanner) RequestByAdmin(libraryID int64) {
+	s.mu.Lock()
+	s.pending[libraryID] = true
+	s.again[libraryID] = true
+	s.mu.Unlock()
+	s.poke()
+}
+
 // RequestApply asks for a scan of a library whose build may make go what
 // an admin read on its held build, and lets through: below each folder
 // of allow, as many items as it says (docs/04-api.md, section 8.2). Only
@@ -134,6 +147,7 @@ func (s *Scanner) Request(libraryID int64) {
 func (s *Scanner) RequestApply(libraryID int64, allow db.Allowed) {
 	s.mu.Lock()
 	s.pending[libraryID] = true
+	s.again[libraryID] = true
 	s.apply[libraryID] = allow
 	s.mu.Unlock()
 	s.poke()
@@ -261,8 +275,8 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 			delete(s.later, root)
 		}
 	}
-	asked, folders, apply := s.pending, s.folders, s.apply
-	s.pending, s.folders, s.apply = map[int64]bool{}, map[int64]map[string]bool{}, map[int64]db.Allowed{}
+	asked, again, folders, apply := s.pending, s.again, s.folders, s.apply
+	s.pending, s.again, s.folders, s.apply = map[int64]bool{}, map[int64]bool{}, map[int64]map[string]bool{}, map[int64]db.Allowed{}
 	s.mu.Unlock()
 	if len(asked) == 0 && len(folders) == 0 {
 		return false
@@ -280,6 +294,11 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 	for _, lib := range libs {
 		if asked[0] || asked[lib.ID] {
 			s.setWalking(lib.ID)
+			if again[0] || again[lib.ID] {
+				if err := s.db.RetryUnreadable(ctx, lib.ID); err != nil && ctx.Err() == nil {
+					s.log.Error("scan: cannot queue the unreadable files again", "library", lib.ID, "err", err)
+				}
+			}
 			if _, err := s.scanLibrary(ctx, lib, apply[lib.ID]); err != nil {
 				walked = false
 				if ctx.Err() == nil {

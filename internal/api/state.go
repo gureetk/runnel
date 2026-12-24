@@ -3,10 +3,12 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -139,6 +141,7 @@ type session struct {
 	holders int    // reports and closes that hold it now: it is not forgotten while one does
 	taken   bool   // it took a report; until then it is not listed, and it goes if its first is refused
 	written int64  // when its position was last written; 0 never
+	wrote   int64  // the change sequence value of the item's state after that write; 0 it had none
 	seen    int64  // when it took its last report
 	since   int64  // when it took its first report
 	newest  int64  // the highest seq it took; 0 none
@@ -306,7 +309,7 @@ func (ss *sessions) took(se *session, rep sessionReport, v verdict, saved db.Sav
 	}
 	se.seen = now
 	if v.write {
-		se.written = now
+		se.written, se.wrote = now, saved.Seq
 	}
 	se.newest = max(se.newest, rep.seq)
 	if rep.playingMS == nil {
@@ -364,19 +367,29 @@ func (ss *sessions) silent(now int64) []heldSession {
 			out = append(out, heldSession{k, v})
 		}
 	}
+	// In the order of their last reports, not the map's.
+	slices.SortFunc(out, func(a, b heldSession) int { return cmp.Compare(a.se.seen, b.se.seen) })
 	return out
 }
 
-// toClose is what the close of a silent session applies: its last
-// report, when that came, and whether it counted a play. False when it
-// took a report meanwhile, or ended. The caller holds its turn.
-func (ss *sessions) toClose(se *session, now int64) (last sessionReport, at int64, counted, ok bool) {
+// closing is what the close of a silent session applies: its last
+// report, when that came, whether it counted a play, and what its last
+// write left the item's state at.
+type closing struct {
+	last      sessionReport
+	at, wrote int64
+	counted   bool
+}
+
+// toClose is what to close a silent session with. False when it took a
+// report meanwhile, or ended. The caller holds its turn.
+func (ss *sessions) toClose(se *session, now int64) (c closing, ok bool) {
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	if !se.taken || se.ended != "" || now-se.seen < silentAfter {
-		return sessionReport{}, 0, false, false
+		return closing{}, false
 	}
-	return se.last, se.seen, se.counted, true
+	return closing{last: se.last, at: se.seen, wrote: se.wrote, counted: se.counted}, true
 }
 
 // closed records the close of a silent session.
@@ -417,17 +430,19 @@ func (s *Server) closeSilent(ctx context.Context) {
 }
 
 // closeSession judges a silent session as a stop at its last report. A
-// report that came meanwhile keeps it open. When the write fails it stays
-// open, and the next look tries again.
+// report that came meanwhile keeps it open. When anything else wrote the
+// item's state since the session did, as a playback on another device or a
+// mark made by hand, the session is closed and the state is left as it is.
+// When the write fails it stays open, and the next look tries again.
 func (s *Server) closeSession(ctx context.Context, key sessionKey, se *session, now int64) {
 	se.turn.Lock()
 	defer se.turn.Unlock()
-	last, at, counted, ok := s.sessions.toClose(se, now)
+	c, ok := s.sessions.toClose(se, now)
 	if !ok {
 		return
 	}
-	saved, err := s.db.SaveProgress(ctx, key.user, db.Progress{ItemID: last.itemID, FileID: last.fileID,
-		PositionMS: last.positionMS, Stopped: true, Counted: counted, At: at})
+	saved, err := s.db.SaveProgress(ctx, key.user, db.Progress{ItemID: c.last.itemID, FileID: c.last.fileID,
+		PositionMS: c.last.positionMS, Stopped: true, Counted: c.counted, At: c.at, IfSeq: &c.wrote})
 	switch {
 	case errors.Is(err, db.ErrNotFound), errors.Is(err, db.ErrNoState), errors.Is(err, db.ErrWrongFile):
 		// Its item or its file went since: there is nothing to judge.

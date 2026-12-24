@@ -36,6 +36,7 @@ var readsGone = map[string]struct {
 	"builder.nameIDs":      {1, "the state of an item the build writes, by id"},
 	"builder.override":     {1, "as nameIDs"},
 	"builder.noteUnmapped": {1, "as nameIDs"},
+	"builder.link":         {1, "the record of a file taken from an item of another library, by the file, whether or not that item is there"},
 	"SweepGone":            {1, "the sweep reads the gone items, to remove them"},
 	"DeleteLibrary":        {1, "a library deleted takes every item with it"},
 	"ListQuery.from":       {1, "the list's FROM; its WHERE, a line below, leaves them out"},

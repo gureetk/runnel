@@ -612,8 +612,15 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 		}
 	}
 	var last error
-	// The last rung is never skipped, so something is always tried.
-	for _, r := range t.failures.Skip(src, tg, ladder) {
+	// Something is always tried. The last rung of a ladder is never
+	// remembered, but it can be off this one: what failed for a small file
+	// was remembered while software stood below it, and for a large one
+	// software is not on the ladder. Then the whole ladder is tried.
+	rungs := t.failures.Skip(src, tg, ladder)
+	if len(rungs) == 0 {
+		rungs = ladder
+	}
+	for _, r := range rungs {
 		crowded, onGPU := t.others(p), t.othersOnGPU(p)
 		c, err := t.start(ctx, src, tg, r, release, p)
 		if err == nil {
