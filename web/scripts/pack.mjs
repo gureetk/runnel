@@ -8,9 +8,11 @@
 // - index.json lists every file with its type of storage and its ETag, and
 //   the files of the first load, which scripts/size.mjs holds to its limit.
 // - licences.txt carries the licences of what Runnel ships besides its own
-//   code: in the page, Svelte's runtime and the Figtree typeface; in the
-//   server, what server-licences.txt holds (the SQLite driver, SQLite, and
-//   Go's own), which internal/web/licences_test.go holds to go.mod.
+//   code: in the page, Svelte's runtime, the Figtree typeface, and the
+//   subtitle renderer jassub with what its engine is built from
+//   (subtitle-licences.txt); in the server, what server-licences.txt holds
+//   (the SQLite driver, SQLite, and Go's own), which
+//   internal/web/licences_test.go holds to go.mod.
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, sep } from 'node:path'
@@ -22,7 +24,7 @@ const built = join(web, 'dist')
 const out = join(web, '..', 'internal', 'web', 'dist')
 const keep = 'README.md' // the one file of out/ in the repository
 
-const compressible = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest', '.txt'])
+const compressible = new Set(['.html', '.js', '.css', '.svg', '.json', '.webmanifest', '.txt', '.wasm'])
 
 /** @param {string} dir @returns {string[]} */
 function files(dir) {
@@ -43,6 +45,9 @@ export function licences(webDir) {
   const svelte = readFileSync(join(webDir, 'node_modules', 'svelte', 'LICENSE.md'), 'utf8').trim()
   const version = JSON.parse(readFileSync(join(webDir, 'node_modules', 'svelte', 'package.json'), 'utf8')).version
   const ofl = readFileSync(join(webDir, 'src', 'fonts', 'OFL.txt'), 'utf8').trim()
+  const jassub = readFileSync(join(webDir, 'node_modules', 'jassub', 'LICENSE'), 'utf8').trim()
+  const jassubVersion = JSON.parse(readFileSync(join(webDir, 'node_modules', 'jassub', 'package.json'), 'utf8')).version
+  const engine = readFileSync(join(webDir, 'scripts', 'subtitle-licences.txt'), 'utf8').trim()
   const server = readFileSync(join(webDir, 'scripts', 'server-licences.txt'), 'utf8').trim()
   return [
     'Runnel is free software under the GNU General Public License, version 3 or later.',
@@ -57,6 +62,17 @@ export function licences(webDir) {
     '== Figtree (the typeface)',
     '',
     ofl,
+    '',
+    `== JASSUB ${jassubVersion} (the renderer of styled subtitles)`,
+    '',
+    'Its engine is compiled from libass, FreeType, HarfBuzz, FriBidi and Brotli. The source of the',
+    `engine, with the sources it is built from: https://github.com/ThaUnknown/jassub and the npm package`,
+    `jassub ${jassubVersion}. Its page script also includes rvfc-polyfill, under the GNU General Public`,
+    "License, version 3, which is Runnel's own licence.",
+    '',
+    jassub,
+    '',
+    engine,
     '',
     server,
     '',

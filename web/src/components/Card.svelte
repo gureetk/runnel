@@ -1,13 +1,15 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- An item as a card: a poster (2:3) in grids and Recently added, or a wide
      card (16:9) in Continue watching and Next up. A link to the item's page,
-     named for screen readers by its title and its second line. Its menu
-     (components/CardMenu.svelte) finds it by its id. -->
+     or in those two rows to the player, named for screen readers by its
+     title and its second line. Its menu (components/CardMenu.svelte) finds
+     it by its id. -->
 <script lang="ts">
   import Art from './Art.svelte'
   import ArtMarks from './ArtMarks.svelte'
   import type { Card } from '../lib/api.ts'
-  import { cardTitle, href, label, played, progress, sub, type Context } from '../lib/cards.ts'
+  import { cardTitle, href, label, left, played, progress, sub, type Context } from '../lib/cards.ts'
+  import { note, playAddress } from '../lib/player/go.ts'
   import { libraries } from '../lib/libraries.svelte.ts'
   import { register } from '../lib/marks.svelte.ts'
 
@@ -31,6 +33,8 @@
   const contain = $derived(shape === 'poster' && !card.images?.poster && !!card.images?.thumb)
   const p = $derived(progress(card))
   const done = $derived(played(card))
+  // In Continue watching and Next up a card plays at once.
+  const playing = $derived((ctx === 'continue' || ctx === 'next') && !!card.play && card.available && !away)
 
   // A mark made anywhere shows on this card at once.
   $effect(() => register(card))
@@ -38,10 +42,11 @@
 
 <a
   class="card {shape}"
-  href={href(card)}
+  href={playing ? playAddress(card.id) : href(card)}
   data-card
   data-id={card.id}
-  aria-label={label(title, second, [done && 'played', away && 'its file is away'])}
+  aria-label={label(playing ? `${left(card) ? 'Resume' : 'Play'} ${title}` : title, second, [done && 'played', away && 'its file is away'])}
+  onclick={playing ? note : undefined}
 >
   <Art {image} ratio={shape === 'wide' ? '16 / 9' : '2 / 3'} sizes={sizes ?? (shape === 'wide' ? '300px' : '160px')} {title} {away} {contain} {eager}>
     <ArtMarks played={done} fresh={ctx === 'recent' ? (card.new_episodes ?? 0) : 0} {away} progress={p} />

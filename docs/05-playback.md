@@ -11,7 +11,7 @@ How a file gets from disk to a moving picture, and how to keep that fast. This c
 | **Direct play** | The device can decode the file. | 30–130 ms from a keyframe | 47 ms | Designed. Mechanism tested on desktop. |
 | **Piped transcode** | The device cannot decode the video. | About 0.1 s with a fast encoder, 0.6 s with a slow one. About 0.15 s after a one-second warm-up. | 240–266 ms by restarting, 1.7 s when the encoder is slow | Designed. Software form tested. Hardware form run by hand on one GPU. |
 | **Piped transcode with sidecar** | Same, once the sidecar file exists. | As above | 16–113 ms | Designed. Tested on desktop. Stage 10. |
-| **In a browser** | A page plays it: two piped MP4 streams, video and audio. | 0.14–0.32 s with the video copied, about 0.6 s re-encoded, in Chrome | 88–171 ms | Designed. Tested in Chrome only. Stage 7. Section 13. |
+| **In a browser** | A page plays it: two piped MP4 streams, video and audio. | Play to first frame 0.25–0.34 s with the video copied, 0.45 s re-encoded, on one machine | 65–84 ms in Chrome and Firefox, 280–300 ms in WebKitGTK | Built (stage 7). Tested in a development sandbox. Section 13. |
 
 For comparison, the same slow encoder cut into 3-second HLS segments took 2.3 s to start.
 
@@ -402,7 +402,7 @@ In this order, before building on any number in this document:
 7. **Subtitles.** ASS with fonts, copied into the stream and from the sidecar.
 8. **Disconnect.** Stop the player mid-stream. ffmpeg must be gone within a second.
 9. **Rules 6, 7 and 12 on the ffmpeg version the server will use.** They were found on 6.1.
-10. **Browsers.** The tests of section 13.4 in Firefox, and in Safari on a Mac and on an iPhone, with real files and with the devices' hardware decoders. What Safari says about Opus in MP4.
+10. **Browsers.** The tests of section 13.4 in Safari on a Mac and on an iPhone, and in Firefox and Chrome with real files and with the devices' hardware decoders (in a sandbox Firefox ran on 24 December 2026). Whether Safari starts by itself after Play is pressed, or wants a second press. What Safari says about Opus in MP4.
 11. **A turned picture and an interlaced one on the GPU** (4.1). A phone's portrait video, and a broadcast's interlaced recording, each through a transcode that runs on the first rung: `X-Runnel-Encoder` names a VAAPI encoder, the phone's picture is upright and taller than it is wide, and ffprobe finds no display matrix in the stream; the recording's is progressive, at the file's frame rate. A driver that cannot turn or deinterlace fails the first rung before any output, the second rung plays, and `GET /admin/encoders` remembers the first for that codec.
 
 12. **Transcodes at once** (D76). With no number set, start transcodes from devices one after another, each some 15 seconds after the last, on the GPU's first rung and then on the software rung (`RUNNEL_HWACCEL=none`), until one is refused. On the software rung, also start a second one 11 seconds after the first: it is refused `starting` until the first has been measured, so if it is let in, the log has an `a transcode was let in` line for it, with what the first takes. Note its `reason`, the server's log of what the processors had, `speed` and `behind` in `GET /admin/sessions`, and whether every player that was let in played on without a stall. Whether the GPU's encoder refuses a session past some count, and how: a hardware rung that fails while another runs is not blamed (4.3). Whether `MemAvailable` falls as streams are added on an integrated GPU. Then the same with `RUNNEL_TRANSCODE_SLOTS=2`.
@@ -493,6 +493,21 @@ Checked on 20 November 2026 against: WebKit's post on Safari 17.1 (`webkit.org/b
 
 Not shown by these tests: Firefox, Safari on a Mac or an iPhone, any hardware decoder or encoder, real files, a real network. Section 12, item 10.
 
+**24 December 2026, the player as built.** The server and the browser on one development sandbox (4 vCPUs, software decoding and encoding, ffmpeg 6.1.1), the page on a plain-HTTP address that is not loopback with its policy in force (`02-architecture.md`, section 10): Chrome for Testing 159 and Firefox 162, headless, and WebKitGTK 2.52 under a virtual X server. Generated files of 360p: H.264, HEVC and AV1 video, Opus, AAC and AC-3 audio, ASS with an attached font, SRT beside the file, a transport stream; one of ten minutes.
+
+| Test | Result |
+|---|---|
+| Play, seek inside and outside the buffer, switch audio, styled and plain subtitles, stats, the next episode | Each worked in all three. WebKitGTK needed two things of rules 7 and 8. |
+| HEVC | Re-encoded to H.264 by Chrome's choice, which cannot decode it here; copied in Firefox and WebKitGTK. |
+| Play pressed to first frame | Video copied: 284 ms in Chrome, 253 in Firefox, 337 in WebKitGTK. HEVC: 450 ms re-encoded in Chrome, 367 and 316 ms copied in the other two. |
+| A seek past the buffer to the end of the ten-minute file, copied | 37 ms in Chrome, 130 in Firefox, 110 in WebKitGTK, to a picture that plays. |
+| An audio switch | 75 to 84 ms in Chrome, 65 in Firefox, 281 to 302 ms in WebKitGTK, to the picture going on with the new track. |
+| Paused for ten minutes, then played on | Chrome played on, with no new request. |
+| Behind nginx 1.24 with its default settings | nginx closed the stream after 60 s of the pause. Chrome played what it had and asked again from there, with nothing shown. No setting of the proxy is needed. |
+| The server's memory | 17.3 MiB at rest, 25.8 MiB at its peak while three files were played in turn, 22.7 MiB 90 s after; the ffmpeg children not counted (13.4, above). |
+
+The times are from a click on an item's page or a key press to the event, on the page's clock, one run each. Untested: Safari, a phone, hardware decoding and encoding, real files and a real network. Section 12, item 10.
+
 ### 13.5 Rules for the page
 
 1. Resume and long seeks play from the keyframe the stream starts at. Short hops land exactly. This is rule 3 again: landing exactly costs the decode of everything since the keyframe.
@@ -501,6 +516,10 @@ Not shown by these tests: Firefox, Safari on a Mac or an iPhone, any hardware de
 4. Load the subtitle renderer only when a styled track is shown.
 5. Hold the last frame through a seek, with the control that was used still visible (`10-clients.md`, section 2).
 6. Need nothing that a plain-HTTP page lacks (D45).
+7. Where `SourceBuffer.changeType` is missing, as in WebKitGTK 2.52, an audio track of another codec starts the media source again, from where it was.
+8. A media element that stays seeking with the place buffered gets the place set again. WebKitGTK 2.52 was seen to, after a seek made as the first media arrived.
+9. A stream that ends before the end of the file is asked for again from where it got to, once; a proxy that closed a paused connection ends it so.
+10. A browser that refuses to start by itself is left paused with the controls showing.
 
 ## 14. Targets
 

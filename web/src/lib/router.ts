@@ -23,6 +23,7 @@ export type Route =
   | { page: 'search' }
   | { page: 'genre'; name: string }
   | { page: 'item'; id: number }
+  | { page: 'play'; id: number }
   | { page: 'person'; id: number }
   | { page: 'my-list' }
   | { page: 'settings'; section: SettingsPage | '' }
@@ -69,7 +70,8 @@ export function route(path: string): Route {
     case 'genre':
       return b && !rest.length ? { page: 'genre', name: b } : { page: 'not-found' }
     case 'item':
-    case 'person': {
+    case 'person':
+    case 'play': {
       const n = id(b)
       return n !== null && !rest.length ? { page: a, id: n } : { page: 'not-found' }
     }

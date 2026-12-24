@@ -21,6 +21,8 @@ export default defineConfig({
     modulePreload: { polyfill: false },
     sourcemap: false,
   },
+  // The subtitle renderer's worker is a module, and imports others.
+  worker: { format: 'es' },
   server: {
     proxy: { '/api': server },
   },

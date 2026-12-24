@@ -19,7 +19,9 @@
   import { api, type Card as CardT, type Detail } from '../../lib/api.ts'
   import { back } from '../../lib/icons.ts'
   import { chips } from '../../lib/facts.ts'
-  import { facts, meta, noDetails, noPlayer, people } from '../../lib/item.ts'
+  import { facts, meta, noDetails, pictureSubtitles, people } from '../../lib/item.ts'
+  import { ahead } from '../../lib/player/ahead.ts'
+  import { picturesOnly, startAt } from '../../lib/player/pick.ts'
   import { libraries } from '../../lib/libraries.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
 
@@ -32,7 +34,13 @@
   const video = $derived(detail.type === 'video')
   const away = $derived(libraries.away(detail))
   const bare = $derived(noDetails(detail))
-  const note = $derived(away ? 'The disk holding this file is away.' : noPlayer)
+  const starts = $derived(full ? startAt(detail)?.version.files[0] : undefined)
+  const note = $derived(away ? 'The disk holding this file is away.' : picturesOnly(starts) ? pictureSubtitles : undefined)
+
+  // What Play will need is asked for as the page opens.
+  $effect(() => {
+    if (full && token && !away) return ahead(token, detail)
+  })
   const crew = $derived(full ? people(detail) : [])
 
   $effect(() => {

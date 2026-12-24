@@ -13,21 +13,28 @@
   import type { Detail } from '../../lib/api.ts'
   import { arrows } from '../../lib/arrows.ts'
   import { check, collection, play } from '../../lib/icons.ts'
-  import { collectionLine, ask as asking, mainAction, noPlayer, type Ask } from '../../lib/item.ts'
+  import { collectionLine, ask as asking, mainAction, type Ask } from '../../lib/item.ts'
   import { setPlayed } from '../../lib/marks.svelte.ts'
+  import { play as playItem } from '../../lib/player/go.ts'
 
   let { detail }: { detail: Detail; full: boolean; token: string } = $props()
   let question = $state<(Ask & { run: () => Promise<unknown> }) | null>(null)
   const films = $derived(detail.items ?? [])
   const done = $derived(films.length > 0 && films.every((f) => f.state?.played))
+
+  // The first film in order that is not played, or the first from its start.
+  function start() {
+    if (detail.resume) playItem(detail.resume.id)
+    else if (films.length) playItem(films[0].id, { fromStart: true })
+  }
 </script>
 
 <Backdrop image={detail.images?.backdrop} height={440} />
 <div class="over">
-  <Head title={detail.title} meta={collectionLine(detail)} note={noPlayer} overview={detail.overview}>
+  <Head title={detail.title} meta={collectionLine(detail)} overview={detail.overview}>
     {#snippet eyebrow()}<span class="eyebrow t-body-m"><Icon shape={collection} size={20} />Collection</span>{/snippet}
     {#snippet actions()}
-      <Button variant="primary" disabled><Icon shape={play} size={20} />{mainAction(detail)}</Button>
+      <Button variant="primary" disabled={!detail.available || !films.length} onclick={start}><Icon shape={play} size={20} />{mainAction(detail)}</Button>
       <IconButton
         icon={check}
         label="Mark the collection as played"

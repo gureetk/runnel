@@ -16,6 +16,7 @@
     "size": "node scripts/size.mjs"
   },
   "dependencies": {
+    "jassub": "2.5.39",
     "svelte": "5.59.2"
   },
   "devDependencies": {

@@ -104,7 +104,7 @@
       : r.page === 'setup' ? steps.find((s) => s.step === r.step)?.label
       : r.page === 'genre' ? r.name
       : r.page === 'home-row' ? rowTitles[r.row]
-      : r.page === 'item' || r.page === 'person' ? pageName.text
+      : r.page === 'item' || r.page === 'person' || r.page === 'play' ? pageName.text
       : r.page === 'server' ? (!session.current?.is_admin ? undefined : r.rest.length ? pageName.text : adminPages.find((p) => p.key === r.section)?.name)
       : r.page === 'settings' ? (r.section ? `${settingsNames[r.section]} · Settings` : 'Settings')
       : titles[r.page]
@@ -159,6 +159,16 @@
       {:else}<SetupDone />{/if}
     {/key}
   </SetupLayout>
+{:else if session.current && r.page === 'play'}
+  <!-- The player has the whole window, and is a script of its own, fetched
+       when something is first played. -->
+  {#key `${session.current.id}:${r.id}:${here.query}`}
+    {#await import('./pages/player/Player.svelte') then player}
+      <player.default id={r.id} />
+    {:catch}
+      <main class="wait"><Banner action="Try again" onaction={() => location.reload()}>The player could not be loaded.</Banner></main>
+    {/await}
+  {/key}
 {:else if session.current}
   <Shell>
     {#if r.page === 'home'}

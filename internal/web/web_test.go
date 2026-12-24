@@ -206,13 +206,17 @@ func TestSecurityHeaders(t *testing.T) {
 			t.Errorf("%s: %v", target, hd)
 		}
 	}
-	for _, want := range []string{"script-src 'self';", "style-src 'self';", "img-src 'self' https://image.tmdb.org;", "frame-ancestors 'none'"} {
+	for _, want := range []string{"default-src 'none';", "script-src 'self' 'wasm-unsafe-eval';", "style-src 'self';", "img-src 'self' https://image.tmdb.org;", "media-src blob:;", "worker-src 'self';", "frame-ancestors 'none'"} {
 		if !strings.Contains(ContentPolicy, want) {
 			t.Errorf("the policy has no %q", want)
 		}
 	}
-	if strings.Contains(ContentPolicy, "unsafe") || strings.Contains(ContentPolicy, "data:") {
-		t.Error("the policy allows inline code or data: addresses")
+	// WebAssembly may be compiled; nothing else is evaluated, and nothing
+	// inline runs.
+	for _, not := range []string{"'unsafe-inline'", "'unsafe-eval'", "data:", "*"} {
+		if strings.Contains(ContentPolicy, not) {
+			t.Errorf("the policy has %q", not)
+		}
 	}
 }
 

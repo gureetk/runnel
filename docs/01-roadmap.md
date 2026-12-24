@@ -13,7 +13,7 @@ Design    done, from 10-clients.md ───────────────
 
 Server    0 prepare ─► 1 files ─► 2 library ─► 3 transcoding ─► 4 metadata ─► the hardening pass
 
-Clients                             5 web interface ────────────────────────────────────────────► 6 TV app ─► 7 web player ─► 8 phones and tablets ─► 9 desktop apps
+Clients                             5 web interface ────────────────────────────────────────────► 7 web player ─► 6 TV app ─► 8 phones and tablets ─► 9 desktop apps
 
 Later     10 polish
 ```
@@ -22,7 +22,7 @@ What depends on what:
 
 - Stage 5 needs stage 2 and the web design.
 - Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right. It also waits for the hardening pass, and for the checks of stages 1 to 5 on real hardware (D70; sections 7a and 8).
-- Stage 7 needs stage 3. How a browser is fed is designed (D39, D40).
+- Stage 7 needs stage 3. How a browser is fed is designed (D39, D40). It was built before stage 6 (D96), and keeps its number.
 - Stage 8 starts with a spike (D43) and, for iOS, with O13. Stage 9 starts with the choice of a shell (O12).
 - The designs for every client exist and were reviewed (D29). They are kept outside the repository (D55). No stage waits for design any more, except the iOS drawings before the iOS half of stage 8. What the web design does not draw yet, such as the two kinds of library of D49, stage 5 builds from the design system's components and writes into `18-web-interface.md`.
 
@@ -32,7 +32,7 @@ Why this order:
 - **The web interface comes first among the clients** (D25). Setup and administration are needed by everything, and it is the smallest client.
 - **The hardening pass comes before the first app.** An app on a TV is the client that is updated least, and it bakes in the change feed, the playback contract and the tokens. What a second reading of the built server found wrong in those is fixed while no app depends on them (section 7a).
 - **The TV app is second.** It is where most watching happens.
-- **The web player is third.** Once it exists, every device with a browser can watch. The apps after it make that better. They are no longer the only way in.
+- **The web player is third,** and was built second (D96). Once it exists, every device with a browser can watch. The apps after it make that better. They are no longer the only way in.
 
 Seven client surfaces are more work than the server. Each stage is meant to leave something usable behind.
 
@@ -349,6 +349,8 @@ Do first: the browser tests of `05-playback.md`, section 12, item 10, in Firefox
 5. After a seek, sound and picture start together, also when the audio is re-encoded. In a development sandbox on 4 December 2026, with ffmpeg 6.1, the commands of `05-playback.md`, section 13.2, and a seek to 15 s in a generated file with a keyframe every 10 s, copied video began at 10.0 s and copied audio with it, and audio re-encoded to AAC began at about 15.0 s: five seconds of picture without sound.
 6. A film whose only subtitles are pictures says so on its page (D40).
 7. A playback paused for ten minutes plays on, also behind a reverse proxy set up as `02-architecture.md` by then says one must be, for a stream that nobody reads while it is paused.
+
+State on 24 December 2026: built (D48, D96). In a development sandbox, on generated files, on a plain-HTTP address with the policy in force, criteria 3 to 7 hold in Chrome, Firefox or WebKitGTK as `05-playback.md`, section 13.4, says: progress, the start of sound and picture together after a seek, the line on a film with picture subtitles, and a ten-minute pause, directly and behind nginx with its default settings. Criterion 1 is open: Safari and a phone have not played anything. Criterion 2 was met with the server and the browser on one machine, and not on a home network or with a hardware encoder. So the checks on real hardware hold, for this stage: an episode in each browser on a desktop and a phone, above all Safari, with styled subtitles; the times of criterion 2; and whether Safari starts by itself after Play is pressed. They are run with those of stages 1 to 5 (D96).
 
 ## 10. Stage 8: phones and tablets
 

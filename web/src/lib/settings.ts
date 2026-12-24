@@ -6,11 +6,13 @@ import { language } from './facts.ts'
 import type { Prefs } from './api.ts'
 
 // The pages in Settings, by the part of their address after /settings.
-export const settingsPages = ['account', 'languages', 'appearance', 'pair', 'about'] as const
+export const settingsPages = ['account', 'languages', 'subtitles', 'playback', 'appearance', 'pair', 'about'] as const
 export type SettingsPage = (typeof settingsPages)[number]
 export const settingsNames: Record<SettingsPage, string> = {
   account: 'Account',
   languages: 'Languages',
+  subtitles: 'Subtitle appearance',
+  playback: 'Playback',
   appearance: 'Appearance',
   pair: 'Let a device sign in',
   about: 'About',

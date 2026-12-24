@@ -3,7 +3,7 @@
      progress, "5. The Quiet Morning" (or its title alone without a number,
      A5), its length, date and what is left, two lines of its overview, and
      at its end the played toggle and More. An episode has no page of its
-     own (D30); playing it comes with the web player (A12). -->
+     own (D30): pressing it plays it. -->
 <script lang="ts">
   import Art from './Art.svelte'
   import ArtMarks from './ArtMarks.svelte'
@@ -14,6 +14,7 @@
   import { played, progress } from '../lib/cards.ts'
   import { register } from '../lib/marks.svelte.ts'
   import { libraries } from '../lib/libraries.svelte.ts'
+  import { note, playAddress } from '../lib/player/go.ts'
 
   let {
     episode,
@@ -25,6 +26,7 @@
   const title = $derived(episodeTitle(episode))
   const done = $derived(played(episode))
   const away = $derived(libraries.away(episode))
+  const playable = $derived(episode.available && !away)
   $effect(() => register(episode))
 </script>
 
@@ -35,7 +37,9 @@
     </Art>
   </span>
   <span class="text">
-    <h3 class="t-title-s">{title}</h3>
+    <h3 class="t-title-s">
+      {#if playable}<a href={playAddress(episode.id)} aria-label="Play {title}" onclick={note}>{title}</a>{:else}{title}{/if}
+    </h3>
     <span class="line t-body-m">{[episodeLine(episode), away ? 'Its file is away' : null].filter(Boolean).join(' · ')}</span>
     {#if episode.overview}<span class="ov t-body-m">{episode.overview}</span>{/if}
   </span>
@@ -47,6 +51,7 @@
 
 <style>
   .ep {
+    position: relative;
     display: flex;
     gap: var(--space-4);
     padding: 8px;
@@ -70,6 +75,24 @@
     margin: 0;
     overflow-wrap: anywhere;
   }
+  /* The whole line plays: the link is stretched over it, under the buttons. */
+  h3 a {
+    color: inherit;
+    text-decoration: none;
+  }
+  h3 a::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    border-radius: var(--radius-s);
+  }
+  h3 a:focus-visible {
+    outline: none;
+  }
+  h3 a:focus-visible::after {
+    outline: var(--focus-web) solid var(--focus);
+    outline-offset: -2px;
+  }
   .line,
   .ov {
     color: var(--ink-2);
@@ -85,6 +108,7 @@
     overflow: hidden;
   }
   .acts {
+    position: relative;
     display: flex;
     gap: 4px;
     margin-left: auto;

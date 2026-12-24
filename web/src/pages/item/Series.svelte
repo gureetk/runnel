@@ -23,7 +23,10 @@
   import { check, listAdd, listOn, play, restart } from '../../lib/icons.ts'
   import { episodeCode, played } from '../../lib/cards.ts'
   import { chips } from '../../lib/facts.ts'
-  import { ask as asking, earlier, episodeTitle, facts, mainAction, meta, noDetails, noPlayer, people, seasonChip, type Ask } from '../../lib/item.ts'
+  import { ask as asking, earlier, episodeTitle, facts, mainAction, meta, noDetails, pictureSubtitles, people, seasonChip, type Ask } from '../../lib/item.ts'
+  import { ahead } from '../../lib/player/ahead.ts'
+  import { play as playItem } from '../../lib/player/go.ts'
+  import { picturesOnly, startAt } from '../../lib/player/pick.ts'
   import { marks, setListed, setPlayed } from '../../lib/marks.svelte.ts'
   import { libraries } from '../../lib/libraries.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
@@ -54,7 +57,27 @@
 
   const away = $derived(libraries.away(detail))
   const bare = $derived(noDetails(detail))
-  const note = $derived(away ? 'The disk holding its files is away.' : noPlayer)
+  const starts = $derived(next ? startAt(next)?.version.files[0] : undefined)
+  const note = $derived(away ? 'The disk holding its files is away.' : picturesOnly(starts) ? pictureSubtitles : undefined)
+  const gone = $derived(!detail.available || away)
+
+  // What Play on the episode it resumes will need is asked for as the page
+  // opens.
+  $effect(() => {
+    if (next && token && !away) return ahead(token, next)
+  })
+
+  // The first episode of the first season, from its start.
+  async function playFirst() {
+    const s = seasons.find((s) => s.season > 0) ?? seasons[0]
+    if (!s) return
+    try {
+      const [first] = (await api.items(token, { parent: s.id, limit: 1 })).items
+      if (first) playItem(first.id, { fromStart: true })
+    } catch {
+      snack.show("That didn't work. Try again.")
+    }
+  }
   const shown = $derived(next ? chips(next.files ?? []) : null)
   function fileDetails() {
     files = next?.files ?? []
@@ -154,7 +177,7 @@
       back: b,
       label: `More for ${episodeTitle(e)}`,
       items: [
-        { label: 'Play from the beginning', run: () => {}, disabled: true },
+        { label: 'Play from the beginning', run: () => playItem(e.id, { fromStart: true }), disabled: !e.available || libraries.away(e) },
         { label: 'File details', run: () => details(e) },
         {
           label: 'Mark earlier episodes as played',
@@ -167,7 +190,9 @@
 </script>
 
 {#snippet buttons()}
-  <Button variant="primary" disabled><Icon shape={play} size={20} />{mainAction(detail, next)}</Button>
+  <Button variant="primary" disabled={gone || !detail.resume} onclick={() => detail.resume && playItem(detail.resume.id)}>
+    <Icon shape={play} size={20} />{mainAction(detail, next)}
+  </Button>
   <IconButton
     icon={listed ? listOn : listAdd}
     label={listed ? 'On My list' : 'Add to My list'}
@@ -184,7 +209,7 @@
     onclick={() =>
       (question = { ...asking({ type: 'series', title: detail.title, n: detail.counts?.episodes ?? 0 }, !done), run: () => setPlayed(detail.id, !done, detail.title) })}
   />
-  <IconButton icon={restart} label="Play from the first episode" variant="tonal" disabled />
+  <IconButton icon={restart} label="Play from the first episode" variant="tonal" disabled={gone || !seasons.length} onclick={playFirst} />
 {/snippet}
 
 {#if !bare}<Backdrop image={detail.images?.backdrop} {away} />{/if}

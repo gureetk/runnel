@@ -12,12 +12,22 @@ export class ApiError extends Error {
   status: number
   code: string
   retryAfter: number | null
-  constructor(status: number, code: string, message: string, retryAfter: number | null = null) {
+  // busy is what a 503 busy says beside its error (section 7.3).
+  busy?: Busy
+  constructor(status: number, code: string, message: string, retryAfter: number | null = null, busy?: Busy) {
     super(message)
     this.status = status
     this.code = code
     this.retryAfter = retryAfter
+    this.busy = busy
   }
+}
+
+// Busy is why no transcode could be let in, and who holds each slot: a
+// person and a device, and never what plays.
+export interface Busy {
+  reason?: string
+  holders?: { user: string | null; device: string | null; stalled_ms: number }[]
 }
 
 export interface ServerInfo {
@@ -27,6 +37,8 @@ export interface ServerInfo {
   instance_id: string
   setup_done: boolean
   api: { version: number; revision?: number; features: string[]; min_client?: Record<string, string> }
+  // transcode is what the server can re-encode to (section 3.1).
+  transcode?: { video?: string[]; depth10?: string[] }
 }
 
 export interface User {
@@ -443,6 +455,7 @@ export interface Stream {
   original?: boolean
   dub?: boolean
   external_id?: string | null
+  in_transcode?: boolean
 }
 
 export interface MediaFile {
@@ -454,10 +467,24 @@ export interface MediaFile {
   size: number
   duration_ms: number | null
   bit_rate: number | null
-  video: { codec: string; profile: string | null; width: number; height: number; bit_depth: number | null; fps: number | null; hdr: string | null } | null
-  audio: (Stream & { channels: number | null; layout: string | null })[]
+  video: {
+    codec: string
+    profile: string | null
+    width: number
+    height: number
+    bit_depth: number | null
+    fps: number | null
+    hdr: string | null
+    // mp4_codecs names the stream as a browser asks about it, or null when
+    // it cannot be given to a page as it is (section 2.2; browser_streams).
+    mp4_codecs?: string | null
+  } | null
+  audio: (Stream & { channels: number | null; layout: string | null; mp4_codecs?: string | null })[]
   subtitles: (Stream & { hearing_impaired: boolean })[]
   chapters?: { start_ms: number; title: string | null }[]
+  // fingerprint is what the addresses of a file's fonts and tracks carry.
+  fingerprint?: string | null
+  attachments?: { idx: number; filename: string | null; mime: string | null; size: number }[]
 }
 
 export interface CreditEntry {
@@ -484,6 +511,33 @@ export interface Detail extends Card {
   items?: Card[]
   prev?: { id: number } | null
   next?: { id: number; title: string; season: number; episode: number | null } | null
+  prefs?: Prefs
+}
+
+// Progress is one report of a playback (section 7.6).
+export interface ProgressReport {
+  session: string
+  seq: number
+  item_id: number
+  file_id: number
+  position_ms: number
+  state: 'playing' | 'paused' | 'stopped'
+  mode: 'remux' | 'transcode'
+  audio_idx?: number | null
+  sub_idx?: number | null
+  timings?: { pressed_to_loaded_ms?: number; pressed_to_playing_ms?: number }
+  stats?: { decoder?: string; dropped_frames?: number; warmed?: boolean }
+}
+
+// PrepareRequest is the body of a prepare (section 7.5).
+export interface PrepareRequest {
+  mode: 'direct' | 'transcode'
+  start_ms?: number
+  container?: 'mp4'
+  extract?: boolean
+  v?: string
+  depth?: number
+  max_h?: number
 }
 
 export interface PersonDetail {
@@ -581,7 +635,7 @@ export function clientHeader(version: string): string | null {
 export async function call<T>(
   method: string,
   path: string,
-  opts: { token?: string; body?: unknown; query?: Query } = {},
+  opts: { token?: string; body?: unknown; query?: Query; keepalive?: boolean } = {},
 ): Promise<T> {
   const headers: Record<string, string> = { Accept: 'application/json' }
   const client = clientHeader(pageVersion)
@@ -602,6 +656,7 @@ export async function call<T>(
       headers,
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
       credentials: 'omit',
+      keepalive: opts.keepalive,
     })
   } catch {
     hooks.unreachable()
@@ -632,7 +687,46 @@ export function approval(code: string, userID: number | undefined, full: boolean
   return userID === undefined ? { code, scope } : { code, user_id: userID, scope }
 }
 
+// media is a GET of a stream or a file under /files/, whose answer is read
+// as it comes. It sends the same headers as call, so that no token is ever in
+// an address. An answer that was not a success is an ApiError.
+export async function media(token: string, path: string, query: Query = {}, signal?: AbortSignal): Promise<Response> {
+  const headers: Record<string, string> = {}
+  const client = clientHeader(pageVersion)
+  if (client) headers['X-Runnel-Client'] = client
+  headers.Authorization = `Bearer ${token}`
+  const q = new URLSearchParams()
+  for (const [k, v] of Object.entries(query)) if (v !== undefined && v !== null && v !== '') q.set(k, String(v))
+  const s = q.toString()
+  let res: Response
+  try {
+    res = await fetch(base + path + (s ? '?' + s : ''), { headers, credentials: 'omit', signal })
+  } catch (e) {
+    if (signal?.aborted) throw e
+    hooks.unreachable()
+    throw new ApiError(0, 'unreachable', 'The server could not be reached.')
+  }
+  hooks.reached()
+  if (!res.ok) {
+    let data: unknown = null
+    try {
+      data = await res.json()
+    } catch {
+      data = null
+    }
+    const e = (data as { error?: { code?: string; message?: string } } | null)?.error
+    const ra = Number(res.headers.get('Retry-After'))
+    const busy = e?.code === 'busy' ? (data as Busy) : undefined
+    const err = new ApiError(res.status, e?.code ?? 'internal', e?.message ?? res.statusText, Number.isFinite(ra) && ra > 0 ? ra : null, busy)
+    if (res.status === 401 && err.code === 'unauthorized') hooks.refused(token)
+    throw err
+  }
+  return res
+}
+
 export const api = {
+  progress: (token: string, r: ProgressReport, keepalive = false) => call<void>('POST', '/progress', { token, body: r, keepalive }),
+  prepare: (token: string, file: number, r: PrepareRequest) => call<{ ticket?: string } | undefined>('POST', `/files/${file}/prepare`, { token, body: r }),
   server: () => call<ServerInfo>('GET', '/server'),
   login: (name: string, password: string, device: Device) =>
     call<SignedIn>('POST', '/auth/login', { body: { name, password, device } }),
