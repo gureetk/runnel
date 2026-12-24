@@ -342,8 +342,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 34,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1"],
+    "revision": 35,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -394,6 +394,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `idempotency`: the `Idempotency-Key` header of the calls that mark items played or unplayed, and `Idempotent-Replayed` in the answer to a retry (7.7).
   - `auto_slots`: with no number set, as many transcodes at once as the machine keeps up with: `slots_auto` here and in `GET /admin/stats`, `reason` in a transcode's `503 busy`, `full` in `in_use`, and `speed` and `behind` of a session's transcode (7.3, 8.7; D76).
   - `vp9_av1`: `v=vp9` and `v=av1` in a transcode and in its `prepare`, `vp9` and `av1` in `transcode.video` and `transcode.depth10`, and twelve rows in `GET /admin/encoders` (7.3, 8.7; D77).
+  - `nightly_copy`: `nightly_copy` in `GET /admin/stats`, the last nightly copy of the database when it failed (8.7; D93).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -1300,11 +1301,12 @@ A target that has no row, such as VP8, is one this server does not produce.
   "database": {"size": 10066329, "seq": 1259},
   "counts": {"libraries": 2, "movies": 3120, "series": 241, "episodes": 7480, "videos": 0, "files": 10705, "users": 3},
   "limits": {"slots": 16, "slots_auto": true, "warmups": 1, "child_memory": 1073741824},
-  "in_use": {"slots": 3, "warmups": 0, "full": "starting"}
+  "in_use": {"slots": 3, "warmups": 0, "full": "starting"},
+  "nightly_copy": null
 }
 ```
 
-`limits` are set when the server starts (P2) and can only be read here. `slots` is the most transcodes at once: the number set, or with `slots_auto` true 16, of which the machine decides how many run (D76). `in_use` counts the transcode slots taken, warm-ups among them, and the transcodes' warm-ups held. `full` is the `reason` that a transcode asked for now would be refused with (7.3), and null while one would be let in. `memory.rss` is the server's resident memory, read from `/proc` (0 where there is none). `database.size` is the database file without its write-ahead log.
+`limits` are set when the server starts (P2) and can only be read here. `slots` is the most transcodes at once: the number set, or with `slots_auto` true 16, of which the machine decides how many run (D76). `in_use` counts the transcode slots taken, warm-ups among them, and the transcodes' warm-ups held. `full` is the `reason` that a transcode asked for now would be refused with (7.3), and null while one would be let in. `memory.rss` is the server's resident memory, read from `/proc` (0 where there is none). `database.size` is the database file without its write-ahead log. `nightly_copy` is null while nothing is wrong. After a nightly copy of the database failed, and until a copy is made, it says when and why, and when the newest copy there is was made: `{"failed_at": 1795150800000, "error": "db: no room for a copy of the database: ...", "newest_at": 1795064400000}`, with `newest_at` null when there is no copy. The server keeps it while it runs (D93).
 
 A row of `GET /admin/playlog`:
 

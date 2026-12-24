@@ -69,6 +69,10 @@ type DB struct {
 
 	// secret is the one images' keys are made with, once it was read.
 	secret atomic.Pointer[[]byte]
+
+	// copyFailed is why the last nightly copy was not made, and nil once a
+	// copy has been made since (FailedCopy).
+	copyFailed atomic.Pointer[failedCopy]
 }
 
 // ErrClosed is returned by a write after Close.

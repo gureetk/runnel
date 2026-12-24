@@ -122,16 +122,34 @@ func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
 			full = &why
 		}
 	}
+	// The last nightly copy of the database, when it was not made and no
+	// copy has been since (8.7).
+	var copyFailed *copyFailedBody
+	if f, ok := s.db.FailedCopy(s.now()); ok {
+		copyFailed = &copyFailedBody{At: f.At.UnixMilli(), Error: f.Message}
+		if !f.Newest.IsZero() {
+			newest := f.Newest.UnixMilli()
+			copyFailed.NewestAt = &newest
+		}
+	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"version":    s.info.Version,
-		"started_at": s.startedAt.UnixMilli(),
-		"memory":     map[string]int64{"rss": residentBytes()},
-		"database":   map[string]int64{"size": st.Size, "seq": st.Seq},
+		"nightly_copy": copyFailed,
+		"version":      s.info.Version,
+		"started_at":   s.startedAt.UnixMilli(),
+		"memory":       map[string]int64{"rss": residentBytes()},
+		"database":     map[string]int64{"size": st.Size, "seq": st.Seq},
 		"counts": map[string]int{"libraries": st.Libraries, "movies": st.Movies, "series": st.Series, "episodes": st.Episodes, "videos": st.Videos,
 			"files": st.Files, "users": st.Users},
 		"limits": map[string]any{"slots": limit, "slots_auto": auto, "warmups": 1, "child_memory": childMemory},
 		"in_use": map[string]any{"slots": slots, "warmups": warmups, "full": full},
 	})
+}
+
+// copyFailedBody is nightly_copy in GET /admin/stats.
+type copyFailedBody struct {
+	At       int64  `json:"failed_at"`
+	Error    string `json:"error"`
+	NewestAt *int64 `json:"newest_at"`
 }
 
 // transcoding is the slots in use and the warm-ups held, and the child's
