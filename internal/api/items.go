@@ -436,6 +436,9 @@ type videoBody struct {
 	PixFmt   string  `json:"pix_fmt"`
 	FPS      float64 `json:"fps"`
 	HDR      *string `json:"hdr"`
+	// MP4Codecs is the stream's name as a browser asks about it, null when
+	// a page cannot be given the stream as it is (section 2.2).
+	MP4Codecs *string `json:"mp4_codecs"`
 }
 
 // audioBody and subtitleBody are a file's tracks: its own streams, by
@@ -462,6 +465,8 @@ type audioBody struct {
 	// file beside the video, nor one whose codec cannot be written to it
 	// (docs/04-api.md, section 2.2).
 	InTranscode bool `json:"in_transcode"`
+	// MP4Codecs is as videoBody's: null for a file beside the video.
+	MP4Codecs *string `json:"mp4_codecs"`
 }
 
 type subtitleBody struct {
@@ -537,7 +542,7 @@ func fileJSON(f db.FileDetail) fileBody {
 				continue // the first video stream is the one shown
 			}
 			v := videoBody{Idx: s.Index, Codec: s.Codec, Profile: strOrNil(s.Profile), Width: s.Width, Height: s.Height,
-				BitDepth: s.BitDepth, PixFmt: s.PixFmt, HDR: strOrNil(s.HDR)}
+				BitDepth: s.BitDepth, PixFmt: s.PixFmt, HDR: strOrNil(s.HDR), MP4Codecs: strOrNil(play.MP4Codecs(s))}
 			if s.FPSDen > 0 {
 				v.FPS = math.Round(float64(s.FPSNum)/float64(s.FPSDen)*1000) / 1000
 			}
@@ -545,7 +550,8 @@ func fileJSON(f db.FileDetail) fileBody {
 		case "audio":
 			b.Audio = append(b.Audio, audioBody{Idx: &s.Index, Codec: &s.Codec, Channels: &s.Channels, Layout: strOrNil(s.ChannelLayout),
 				Lang: strOrNil(s.Lang), Title: strOrNil(s.Title), Default: s.Default, Forced: s.Forced,
-				Comment: s.Comment, Original: s.Original, Dub: s.Dub, InTranscode: play.AudioInTranscode(s.Codec, f.Container)})
+				Comment: s.Comment, Original: s.Original, Dub: s.Dub, InTranscode: play.AudioInTranscode(s.Codec, f.Container),
+				MP4Codecs: strOrNil(play.MP4Codecs(s))})
 		case "subtitle":
 			b.Subtitles = append(b.Subtitles, subtitleBody{Idx: &s.Index, Codec: &s.Codec, Lang: strOrNil(s.Lang), Title: strOrNil(s.Title),
 				Default: s.Default, Forced: s.Forced, HearingImpaired: s.HearingImpaired,

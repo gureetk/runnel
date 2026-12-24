@@ -202,7 +202,8 @@ func (m *mkvClock) number(tick func(ms int64)) {
 // its writes waited on its client.
 type meter struct {
 	mu    sync.Mutex
-	clock mkvClock
+	clock mkvClock  // of a Matroska stream
+	mp4   *mp4Clock // of a stream made for a page, nil for Matroska
 	began time.Time // the first byte relayed; zero before
 	// samples are its place when Clusters passed, oldest first, at least
 	// sampleEvery apart, from the last before the time kept. newest is
@@ -229,7 +230,7 @@ func (m *meter) relayed(now time.Time, p []byte, keep time.Duration) {
 	if m.began.IsZero() {
 		m.began = now
 	}
-	m.clock.feed(p, func(ms int64) {
+	m.feed(p, func(ms int64) {
 		// A Cluster can begin before the one written just before it: with
 		// ffmpeg 8.0.1, audio's by up to about half a second, the
 		// interleaving the command allows. The stream has come as far as
@@ -255,6 +256,18 @@ func (m *meter) relayed(now time.Time, p []byte, keep time.Duration) {
 	})
 }
 
+// feed reads p with the clock of the stream's container. m.mu is held.
+func (m *meter) feed(p []byte, tick func(ms int64)) {
+	if m.mp4 != nil {
+		m.mp4.feed(p, tick)
+		return
+	}
+	m.clock.feed(p, tick)
+}
+
+// lost is a stream whose times could not be followed. m.mu is held.
+func (m *meter) lost() bool { return m.clock.broken || m.mp4 != nil && m.mp4.broken }
+
 // restart follows the stream from now on. What a warm-up held goes out at
 // once, and says nothing of how fast the stream moves.
 func (m *meter) restart(now time.Time) {
@@ -274,7 +287,7 @@ func (m *meter) restart(now time.Time) {
 func (m *meter) moved(from, to time.Time) (float64, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.clock.broken {
+	if m.lost() {
 		return 0, false
 	}
 	a, ok := m.placeAt(from)
@@ -348,7 +361,7 @@ func (m *meter) pace(now time.Time, w time.Duration) Pace {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	p := Pace{Last: m.newest.at}
-	if m.began.IsZero() || now.Sub(m.began) < w || m.clock.broken || w <= 0 {
+	if m.began.IsZero() || now.Sub(m.began) < w || m.lost() || w <= 0 {
 		return p
 	}
 	from := -1

@@ -218,7 +218,7 @@ Everything on the card, and what a detail screen and the player need besides: th
 | `files[].attachments_bytes` | Fonts and other attachments: what a transcode with `fonts=true` sends ahead of its first frame (7.3). |
 | `files[].video.fps` | Frames per second as a number. |
 | `files[].video.hdr` | The kind of high dynamic range: `hdr10` for PQ, `hlg`, or `dv` for Dolby Vision, which wins over the transfer a Dolby Vision file also carries. Null for standard dynamic range. An HDR10+ file says `hdr10`: its metadata goes frame by frame (`06-library-and-metadata.md`, section 3). A card's `play.hdr` (2.1) is the same value. A list that may grow (1). |
-| `mp4_codecs` | On the video and on each audio stream: the stream's name as a browser asks about it, for the `codecs` part of `video/mp4; codecs="…"`. Null when the codec cannot be carried in MP4. For a page (7.9). |
+| `mp4_codecs` | On the video and on each audio stream: the stream's name as a browser asks about it, for the `codecs` part of `video/mp4; codecs="…"`. Null when a page cannot be given the stream as it is: MP4 cannot carry its codec, such as DTS or MPEG-2, no browser said it plays it, as MPEG layer 2, or its profile is not one the server can name; and null on a file beside the video. For a page (7.9). |
 | `files[].attachments` | Fonts and other files attached to the video. A client fetches them once, from `/files/{id}/attachments/{idx}`, and keeps them for as long as the file's `fingerprint` is the same (7.9). |
 | `files[].subtitles[].external_id`, `files[].audio[].external_id` | Set when the track is a file next to the video. It is fetched from `/files/{id}/external/{external_id}`. Such a track has `idx` null. It is not probed: its `codec` comes from its extension, and is null where that does not say, and an audio file's `channels` and `layout` are null (`06-library-and-metadata.md`, section 4.7). The file's own streams come first. |
 | `files[].subtitles[].in_transcode` | Whether a transcode's stream carries the track, with `subs=all` (7.3). False for a file beside the video, and for a codec that Matroska cannot hold, which the stream leaves out, such as TTML or teletext (`05-playback.md`, section 4.1). MP4's timed text is carried, as SubRip. The stream holds the tracks for which it is true in the order of their `idx`. |
@@ -342,8 +342,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 35,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy"],
+    "revision": 36,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -395,6 +395,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `auto_slots`: with no number set, as many transcodes at once as the machine keeps up with: `slots_auto` here and in `GET /admin/stats`, `reason` in a transcode's `503 busy`, `full` in `in_use`, and `speed` and `behind` of a session's transcode (7.3, 8.7; D76).
   - `vp9_av1`: `v=vp9` and `v=av1` in a transcode and in its `prepare`, `vp9` and `av1` in `transcode.video` and `transcode.depth10`, and twelve rows in `GET /admin/encoders` (7.3, 8.7; D77).
   - `nightly_copy`: `nightly_copy` in `GET /admin/stats`, the last nightly copy of the database when it failed (8.7; D93).
+  - `browser_streams`: `GET /files/{id}/video.mp4` and `audio.mp4`, fragmented MP4 for a page; `GET /files/{id}/external/{external_id}.ass`; `mp4_codecs` on `files[].video` and `files[].audio[]`; and `container` and `extract` in `prepare` (7.9, 2.2, 7.5).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -824,7 +825,7 @@ For a file that will be transcoded, the body carries the transcode parameters:
 {"mode": "transcode", "v": "hevc", "depth": 10, "start_ms": 512000, "seek": "key", "audio": "all", "subs": "all", "fonts": false}
 ```
 
-The parameters are those of 7.3, with the same defaults: `depth`, `max_h` and `start_ms` are numbers, `fonts` is a boolean, `audio` is `"all"`, `"none"` or a stream index as a number, and `seek` and `subs` are strings. The server starts ffmpeg now, holds its first output in memory, and answers once that output has come. A warm-up never carries the file's fonts, whatever `fonts` says (D67): it is made as with `fonts=false`, and holds 4 MiB of the stream at most, whatever the file's attachments (`05-playback.md`, section 6). A warmed start is for a client that has the fonts (7.9). A server that cannot encode what is asked answers `409 unsupported`, as one that encodes nothing does to any transcode. A token that started a transcode's warm-up less than 3 seconds before is answered `429` with the code `too_many` and `Retry-After` in whole seconds, whatever the file, and nothing starts. A `prepare` refused for want of a slot started nothing and does not count. The other errors are those of 7.3. `200`:
+The parameters are those of 7.3, with the same defaults: `depth`, `max_h` and `start_ms` are numbers, `fonts` is a boolean, `audio` is `"all"`, `"none"` or a stream index as a number, and `seek` and `subs` are strings. Two more are for a page (7.9): `"container": "mp4"` makes the warm-up one of `video.mp4`, which takes only a ticket of such a warm-up, and `"extract": true` starts the pass that writes the file's text subtitle tracks, on a `direct` prepare too. The server starts ffmpeg now, holds its first output in memory, and answers once that output has come. A warm-up never carries the file's fonts, whatever `fonts` says (D67): it is made as with `fonts=false`, and holds 4 MiB of the stream at most, whatever the file's attachments (`05-playback.md`, section 6). A warmed start is for a client that has the fonts (7.9). A server that cannot encode what is asked answers `409 unsupported`, as one that encodes nothing does to any transcode. A token that started a transcode's warm-up less than 3 seconds before is answered `429` with the code `too_many` and `Retry-After` in whole seconds, whatever the file, and nothing starts. A `prepare` refused for want of a slot started nothing and does not count. The other errors are those of 7.3. `200`:
 
 ```json
 {"ticket": "p_7c1e4a90b2d3", "expires_in_ms": 30000, "sidecar": {"ready": false}}
@@ -946,14 +947,14 @@ The next episode of that series then arrives with these in `prefs`, so it starts
 
 ### 7.9 Playing in a browser, and a file's fonts and subtitle tracks
 
-A browser cannot open the Matroska stream of 7.3, and most cannot open the files themselves. For a page the server makes fragmented MP4, and the page plays it through Media Source Extensions (D39). This was tested in Chrome only: `05-playback.md`, section 13.
-
-Stage 7 builds the two stream calls below, `video.mp4` and `audio.mp4`. Until then they answer `404` with the code `no_route` (1). The calls that give a file's fonts and its text subtitle tracks as files, at the end of this section, are built: they came with the hardening pass, before the TV app, since every client needs them (D67).
+A browser cannot open the Matroska stream of 7.3, and most cannot open the files themselves. For a page the server makes fragmented MP4, and the page plays it through Media Source Extensions (D39). It was tried in Chrome, Firefox and WebKitGTK, decoding in software, and not on real hardware: `05-playback.md`, section 13.
 
 **The page decides**, as every client does (7.1), from `files[]` and from what the browser says it can decode (`MediaSource.isTypeSupported`, or `ManagedMediaSource` on an iPhone):
 
-1. Video. If the browser can decode `video.mp4_codecs`, ask for the video as it is: `v=copy`. If not, ask for a codec that `GET /server` lists and the browser decodes: `h264` where the browser has nothing better to say, or `vp9` or `av1` where it decodes that one well (D77). Not built until stage 7.
+1. Video. If the browser can decode `video.mp4_codecs`, ask for the video as it is: `v=copy`. If not, ask for a codec that `GET /server` lists and the browser decodes: `h264` where the browser has nothing better to say, or `vp9` or `av1` where it decodes that one well (D77).
 2. Audio, one track at a time. If the browser can decode that stream's `mp4_codecs`, ask for it as it is. If not, ask for `a=aac`.
+
+What a browser says it decodes is not always what it plays: a page that fails to append what it was sent asks again for what it can, the video re-encoded or the audio as AAC.
 
 **Two requests**, one stream each, appended to two source buffers:
 
@@ -963,27 +964,31 @@ Stage 7 builds the two stream calls below, `video.mp4` and `audio.mp4`. Until th
 | Parameter | On | Values | Default | Meaning |
 |---|---|---|---|---|
 | `v` | video | `copy`, `h264`, `hevc`, `vp9`, `av1` | required | Copy the video, or re-encode it. A re-encode takes a transcode slot, and `depth`, `max_h`, `seek` and `ticket` work as in 7.3. |
-| `track` | audio | a stream index | required | Which audio stream. |
-| `a` | audio | `copy`, `aac` | `copy` | Copy the audio, or re-encode it to AAC. |
-| `start_ms` | both | milliseconds | 0 | Where to start. |
-| `session` | both | client's playback id | none | Ties the streams to their progress reports. |
+| `track` | audio | a stream index | required | Which audio stream: one of the file's own, not a file beside it. |
+| `a` | audio | `copy`, `aac` | `copy` | Copy the audio, or re-encode it to AAC, at 96,000 bits a second for each channel, in mono, stereo or 5.1: a track with more channels is mixed down to 5.1. |
+| `start_ms` | both | milliseconds | 0 | Where to start, counted from the file's start. One at or past the file's `duration_ms` is `400`. |
+| `session` | both | client's playback id, at most 64 characters | none | Ties the streams to their progress reports (7.6), and names what a new request replaces. |
 
 Behaviour:
 
-- `Content-Type: video/mp4` or `audio/mp4`, chunked, `Cache-Control: no-store`. No `Range`.
-- The response header `X-Runnel-Codecs` names what is in the stream, such as `av01.0.08M.10` or `mp4a.40.2`, for `addSourceBuffer`.
-- Each stream is an initialisation segment and then fragments, and each fragment can be appended as it arrives.
-- Timestamps are the file's own, as in 7.3. The buffered range therefore starts at the real position.
-- Copied video always starts at the keyframe at or before `start_ms`. The page plays from there, or seeks forward inside its buffer to the exact position, which costs decode time.
+- `Content-Type: video/mp4` or `audio/mp4`, chunked, `Cache-Control: no-store`. No `Range`: the stream cannot seek.
+- The response header `X-Runnel-Codecs` names what is in the stream, such as `av01.0.08M.10` or `mp4a.40.2`, for `addSourceBuffer`: what the stream's own header says, which may differ in its last parts from `mp4_codecs`.
+- Each stream is an initialisation segment and then fragments, and each fragment can be appended as it arrives. A fragment is half a second of what is copied, and a fifth of a second of a re-encoded video.
+- **Times are the file's, counted from its start, as in 7.3, plus the offset that `X-Runnel-Offset-Ms` gives: 10000.** The page takes it off with the source buffer's `timestampOffset`, `-10`. A frame of a video with B-frames is decoded before it is shown, at the file's start before time 0, which a fragment cannot write (`05-playback.md`, section 13.2).
+- Copied video starts at the keyframe at or before `start_ms`, and the audio about there too. The page plays from where both have arrived, or seeks forward inside its buffer to the exact position, which costs decode time. In a transport stream, which has no index, the server asks ffmpeg to start 5 seconds earlier, and the stream starts at the first keyframe after that: a file whose keyframes are further apart than 5 seconds can start after the position (`05-playback.md`, section 4.1).
+- A re-encoded video carries the video alone, under the rules of 7.3 for slots, who gives way, the ticket and the headers `X-Runnel-Encoder` and `X-Runnel-Warmed`.
+- A copy takes no transcode slot, and the audio none. A token has at most one video and one audio stream for a session: a new request ends the one before it, and, of a re-encode, takes its slot. A token has at most 8 of these streams at once, four playbacks: one more ends the oldest.
+- **How the stream ends** is as in 7.3: cleanly only at the file's end, and otherwise with its connection reset, so a page asks again from where its buffer ends. A request that a newer one replaced before it answered is `409` with code `conflict`.
 - **A seek** outside what is buffered: stop both requests, empty both buffers, ask again with the new `start_ms`.
 - **An audio switch**: stop the audio request, empty the audio buffer, ask for the other `track` from the current position. The video request is untouched.
-- A copy does not take a transcode slot. A token has at most one video and one audio stream for a session: a new request ends the one before it.
-- Errors as in 7.3, and `409` with code `unsupported` for a stream whose `mp4_codecs` is null when a copy is asked for.
+- A page that reads no more of a stream, as a paused one does, holds its ffmpeg and nothing else. One that was stalled long enough behind a proxy that ends it asks again, as after any early end.
+- Errors as in 7.3, and `409` with code `unsupported` for a stream that cannot be copied, its `mp4_codecs` null, when a copy is asked for, and for an audio track that cannot be decoded.
+- An admin's stop (8.7) ends a session's streams, copies too. `GET /admin/sessions` lists a copy by its progress reports, with `mode` `remux` and no `transcode`.
 - A page asks for both streams with `fetch` and sends the header, so it needs no media token and puts no token in an address. The calls take `?t=<media token>` all the same, as every `GET` call under `/files/{id}/` does, the subtitle and font calls below too.
 
 **Subtitles and fonts** are separate requests, and the page draws them over the video (D40), with the calls below.
 
-`POST /files/{id}/prepare` takes `"container": "mp4"` with a transcode's parameters, so that the ticket is claimed by `video.mp4`. With `"extract": true` it also starts the subtitle pass, so the tracks are ready when Play is pressed. Both come with stage 7.
+`POST /files/{id}/prepare` takes `"container": "mp4"` with a transcode's parameters, so that the ticket is claimed by `video.mp4`. With `"extract": true`, on a prepare of either mode, it also starts the subtitle pass, so the tracks are ready when Play is pressed.
 
 **A file's fonts and text subtitle tracks, as files** (D67). For every client: an app keeps a file's fonts and gives them to its player, so that a transcode need not carry them (`fonts=false`, 7.3), and a page draws subtitles over its video.
 
@@ -994,7 +999,7 @@ Behaviour:
 - The first request for one of a file's attachments makes the server copy all of them out of the file into its data directory (`02-architecture.md`, section 7): ffmpeg reads the file's header and the attachments, not the whole file. The first request for one of its text tracks makes the server read through the whole file once and write every text track. Each such request waits for its pass. In a development sandbox, on a generated 238 MB file with 30 MB of fonts and two text tracks, held in memory, with ffmpeg 6.1.1 and 8.0.1 (`05-playback.md`, section 10.1): 0.17 to 0.27 s for the fonts, and 0.21 to 0.29 s for the tracks. From a disk, the tracks take as long as reading the whole file does, and the fonts as long as reading them: untested. Later requests are answered from disk.
 - A pass is background work: it waits while a playback starts (`02-architecture.md`, section 5; D72), and two run at once on the server. A request whose pass has waited 15 seconds for those is answered `503` with code `busy` and `Retry-After: 5`, and nothing is held for it. So a client asks for a file's fonts when the file's page opens, before Play is pressed.
 - Errors: `400` without `fp`. `404` for a file that is unknown or not offered for playback (7.2), an `fp` that is not the file's fingerprint, an `idx` that is not one of its attachments or subtitle tracks, and a file whose content on disk is not what was scanned, which the next scan reads again. `409` with code `unsupported` for a subtitle track of pictures (PGS, VobSub, DVB), which is not available as text in version 1. `503` with code `unavailable` while the file is missing or its disk is away, or cannot be opened, and while the server stops. `500` with code `extract_failed` when ffmpeg could not extract, with what it said, the file named without its path.
-- A subtitle file that sits next to the video is a file already: `GET /files/{id}/external/{external_id}` (7.2). The same as ASS, `GET /files/{id}/external/{external_id}.ass`, is for a page, and comes with stage 7.
+- A subtitle file that sits next to the video is a file already: `GET /files/{id}/external/{external_id}` (7.2). The same as ASS, `GET /files/{id}/external/{external_id}.ass`, is for a page: an `.ass` or `.ssa` file as it is, and a `.srt` or `.vtt` file converted, read as UTF-8, UTF-16 with its mark, or else Windows-1252, which is a guess. It is sent as `text/x-ssa; charset=utf-8` with an `ETag` and `Cache-Control: private, no-cache`. `409` with code `unsupported` for `.sub` and `.sup`, and `500 extract_failed` for a file that ffmpeg cannot read.
 - Picture subtitles (PGS, VobSub) are not available to a page in version 1.
 
 ## 8. Administration

@@ -15,11 +15,8 @@ import (
 // (docs/01-roadmap.md, section 4, exit criterion 1), with the stage, and
 // the one call of Jellyfin's that the document names.
 var laterStages = map[string]string{
-	"GET /files/{id}/video.mp4":                  "7: playing in a browser",
-	"GET /files/{id}/audio.mp4":                  "7: playing in a browser",
-	"GET /files/{id}/external/{external_id}.ass": "7: playing in a browser",
-	"GET /files/{id}/sidecar.mkv":                "10: the sidecar",
-	"GET /System/Info/Public":                    "Jellyfin's, not this server's",
+	"GET /files/{id}/sidecar.mkv": "10: the sidecar",
+	"GET /System/Info/Public":     "Jellyfin's, not this server's",
 }
 
 // TestACallNotBuiltYetIsNoRoute: a call that docs/04-api.md describes and a
@@ -29,8 +26,7 @@ var laterStages = map[string]string{
 func TestACallNotBuiltYetIsNoRoute(t *testing.T) {
 	ts := newTestServer(t)
 	token := ts.signIn(t, "ada", false, "d")
-	// What laterStages lists, each with a number for its wildcards, and the
-	// one with .ass in the name that a pattern cannot say.
+	// What laterStages lists, each with a number for its wildcards.
 	var calls []string
 	wildcard := regexp.MustCompile(`\{[^}/]+\}`)
 	for endpoint := range laterStages {
@@ -40,8 +36,8 @@ func TestACallNotBuiltYetIsNoRoute(t *testing.T) {
 		}
 		calls = append(calls, method+" "+Prefix+wildcard.ReplaceAllString(path, "1"))
 	}
-	if len(calls) != len(unbuilt)+1 {
-		t.Errorf("%d calls of later stages, and %d routes for them, and the .ass subtitles of a track's file", len(calls), len(unbuilt))
+	if len(calls) != len(unbuilt) {
+		t.Errorf("%d calls of later stages, and %d routes for them", len(calls), len(unbuilt))
 	}
 	sort.Strings(calls)
 	for _, call := range calls {

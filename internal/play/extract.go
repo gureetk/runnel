@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gureetk/runnel/internal/config"
 )
@@ -372,6 +373,73 @@ func (e *Extracts) extract(f Extractable, pass string) error {
 		"ms", time.Since(started).Milliseconds())
 	e.prune(dir)
 	return nil
+}
+
+// The bounds of a conversion of a subtitle file beside a video: what is
+// read of it, what is taken from ffmpeg, and how long it has.
+const (
+	subtitleFileMax = 4 << 20
+	convertTime     = 30 * time.Second
+)
+
+// Convert reads the subtitle file at path, in ffmpeg's format "srt" or
+// "webvtt", and answers it as ASS (docs/04-api.md, section 7.9). It is
+// small and read at once, so it is not queued or kept. The format is named,
+// so that ffmpeg never guesses one that could open something else. A file
+// that is not UTF-8 is read as Windows-1252, which most old files are: a
+// guess.
+func (e *Extracts) Convert(ctx context.Context, path, format string) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, ErrGone
+	}
+	defer f.Close()
+	text, err := io.ReadAll(io.LimitReader(f, subtitleFileMax+1))
+	switch {
+	case err != nil:
+		return nil, ErrGone
+	case len(text) > subtitleFileMax:
+		return nil, &ExtractError{Message: "the file is larger than a subtitle file should be"}
+	}
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+	utf16 := len(text) >= 2 && (text[0] == 0xff && text[1] == 0xfe || text[0] == 0xfe && text[1] == 0xff)
+	if !utf16 && !utf8.Valid(text) {
+		args = append(args, "-sub_charenc", "CP1252")
+	}
+	args = append(args, "-f", format, "-i", path, "-map", "0:s:0", "-c:s", "ass", "-f", "ass", "pipe:1")
+	ctx, cancel := context.WithTimeout(ctx, convertTime)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, e.ffmpeg, args...)
+	cmd.Env = config.ChildEnv()
+	stderr := &tail{}
+	cmd.Stderr = stderr
+	out := &capped{max: subtitleFileMax}
+	cmd.Stdout = out
+	switch err := cmd.Run(); {
+	case out.over:
+		return nil, &ExtractError{Message: "the track is larger than a subtitle track should be"}
+	case ctx.Err() != nil:
+		return nil, ctx.Err()
+	case err != nil:
+		return nil, &ExtractError{Message: firstAndLast(stderr.String(), err)}
+	}
+	return out.b, nil
+}
+
+// capped keeps what is written to it, up to max bytes, and fails past them.
+type capped struct {
+	b    []byte
+	max  int
+	over bool
+}
+
+func (c *capped) Write(p []byte) (int, error) {
+	if len(c.b)+len(p) > c.max {
+		c.over = true
+		return 0, errors.New("too much")
+	}
+	c.b = append(c.b, p...)
+	return len(p), nil
 }
 
 // extractArgs is ffmpeg's arguments for a pass, with the names of the

@@ -435,22 +435,25 @@ Video, copied:
 
 ```
 ffmpeg -hide_banner -loglevel error -nostdin \
-  -ss 512 -copyts -i INPUT.mkv -map 0:v:0 -c copy \
-  -avoid_negative_ts disabled \
-  -movflags +frag_keyframe+empty_moov+default_base_moof+frag_discont -frag_duration 500000 \
-  -f mp4 pipe:1
+  -ss 512 -noaccurate_seek -i INPUT.mkv -map 0:0 -c copy \
+  -copyts -start_at_zero -avoid_negative_ts disabled -output_ts_offset 10.000 \
+  -map_chapters -1 -map_metadata -1 \
+  -movflags +frag_keyframe+delay_moov+default_base_moof+frag_discont -use_editlist 0 \
+  -frag_duration 500000 -f mp4 -flush_packets 1 pipe:1
 ```
 
-Audio is the same command with `-map 0:<idx>` in place of the video, and `-c:a aac -b:a 160k` in place of the copy when the browser cannot decode the track. A re-encode of the video takes its encoder arguments and its fallback ladder from section 4, with `-frag_duration 200000` and this output in place of Matroska.
+HEVC is tagged `hvc1` (`-tag:v hvc1`), with its parameter sets in the header, which Safari asks for. Audio is the same command with `-map 0:<idx>` for the one track. A track that the browser cannot decode is encoded again: `-c:a aac -b:a <96,000 for each channel> -af aformat=channel_layouts=mono|stereo|5.1`, in place of `-c copy`. Copied AAC from a transport stream takes `-bsf:a aac_adtstoasc`. A re-encode of the video takes its encoder arguments and its fallback ladder from section 4, with `-frag_duration 200000` and this output in place of Matroska.
 
-What each part is for, as the tests showed:
+What each part is for, each tried with ffmpeg 6.1.1 in a development sandbox on 24 December 2026, on generated files (`internal/play/mp4_test.go` holds some of them):
 
-- `-avoid_negative_ts disabled` and `+frag_discont`, both, keep the file's own timestamps in the fragments. With either one missing the stream's clock started at zero.
-- `+empty_moov+default_base_moof` give Media Source Extensions what they need: an initialisation segment first, then fragments that stand alone.
-- `-frag_duration`: a fragment leaves ffmpeg only when it is complete. Half a second for a copy, which reads fast, and a fifth of a second for a re-encode (P8).
-- Rule 7 holds here as well. With `-copyts`, an output `-t` wrote nothing at all.
-- AAC was tested in stereo only. More channels are untested.
-- These fragments keep a file's own times, where a transcode's stream counts them from the file's start (4.1). A page that seeks in a file whose start time is not 0, such as a transport stream, has to count the same way as the rest of the server, by taking the start time off or with `-start_at_zero`. Which, is stage 7's to decide; neither is tested.
+- **The file's times.** `-copyts -start_at_zero` counts from the file's start, as a transcode's stream does (4.1), so that a position is one everywhere. A transport stream and a camera's file that starts late need no more.
+- **`-output_ts_offset 10`.** A video with B-frames decodes its first frame before it shows it, at the file's start at a time below 0, which a fragment's header cannot say. ffmpeg then moved the picture alone by the encoder's delay, 83 ms in the file tried, and the sound ran ahead. Offset by 10 s, both keep their times, and the page takes the 10 s off (`timestampOffset`).
+- **`-movflags delay_moov` and `-use_editlist 0`.** With `empty_moov`, or without `frag_discont`, the video was moved by that delay all the same, or the stream's clock started at 0. An edit list would say the same another way, and browsers read one differently. `delay_moov` also writes the header only once the first packets say what it needs, as E-AC-3 does.
+- **`-map_chapters -1`.** ffmpeg writes a file's chapters as a second, text track, which a browser's source buffer does not take.
+- **AAC and its layouts.** 5.1 with side channels, as AC-3 has it, was written with a layout Chrome refused; `aformat` gives it one it takes, and mixes more channels down to 5.1.
+- **A transport stream has no index**, and ffmpeg's seek in one lands after the time asked as often as before. A stream for a page starts 5 s before the position in one (a proposal).
+- **A fragment** leaves ffmpeg only when it is complete: half a second for a copy, which reads fast, and a fifth of a second for a re-encode (P8).
+- Rule 7 holds here as well.
 
 ### 13.3 What a browser can decode
 
@@ -466,7 +469,7 @@ For planning. The page always asks the browser at run time.
 
 Checked on 20 November 2026 against: WebKit's post on Safari 17.1 (`webkit.org/blog/14735`); Mozilla's HEVC bug 1842838 and its staff's answers on `connect.mozilla.org`; the Chromium HEVC guide at `github.com/StaZhu/enable-chromium-hevc-hardware-decoding`; Bitmovin's account of Apple's AV1 support. The Chrome column was also measured (13.4). Safari's own `<video>` needs byte ranges from the server (Apple, "Creating Video"), which is one reason a piped stream is not given to it as a plain `src`.
 
-`mp4_codecs` is built from what the probe stores: codec, profile, level and bit depth. For example `av01.0.08M.10` for AV1 Main, level 4.0, 10-bit, `avc1.640028` for H.264 High at level 4.0, `opus`, `mp4a.40.2`. The full mapping is written with the web player, at stage 7. The probe stores `level` from stage 1, so no file needs probing twice.
+`mp4_codecs` is built from what the probe stores: codec, profile, level and bit depth (`internal/play/mp4.go`). For example `av01.0.08M.10` for AV1 Main, level 4.0, 10-bit, `avc1.640028` for H.264 High at level 4.0, `opus`, `mp4a.40.2`. A level the probe does not know, as ffprobe's VP9 often is, is taken from the picture's size. It is null for what a page cannot be given as it is: MPEG-2, DTS, TrueHD, PCM, Vorbis, AAC in LATM, MPEG audio layer 2 and a profile with no name here. The probe stores `level` from stage 1, so no file needs probing twice.
 
 ### 13.4 Tests
 

@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"net/http"
@@ -26,6 +27,8 @@ type Extracts interface {
 	// Subtitle is the path of one of the file's text subtitle tracks,
 	// written as ASS.
 	Subtitle(ctx context.Context, f play.Extractable, idx int) (string, error)
+	// Convert reads a subtitle file beside a video as ASS.
+	Convert(ctx context.Context, path, format string) ([]byte, error)
 }
 
 // extractedCache is how what is extracted may be kept: for a year, by the
@@ -103,7 +106,12 @@ func (s *Server) extractable(w http.ResponseWriter, r *http.Request) (play.Extra
 		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file is missing or its disk is away")
 		return play.Extractable{}, db.FileDetail{}, false
 	}
-	x := play.Extractable{ID: id, Path: raw.Path, Fingerprint: d.Fingerprint, Packets: -1,
+	return extractableOf(id, raw.Path, d), d, true
+}
+
+// extractableOf is what the passes over a file take from its probe.
+func extractableOf(id int64, path string, d db.FileDetail) play.Extractable {
+	x := play.Extractable{ID: id, Path: path, Fingerprint: d.Fingerprint, Packets: -1,
 		Attachments: map[int]int64{}, Texts: map[int]string{}}
 	audio := -1
 	for _, st := range d.Streams {
@@ -127,7 +135,33 @@ func (s *Server) extractable(w http.ResponseWriter, r *http.Request) (play.Extra
 	if x.Packets < 0 {
 		x.Packets = audio
 	}
-	return x, d, true
+	return x
+}
+
+// startExtract starts the pass that writes a file's text subtitle tracks,
+// for a prepare that asks for it, and does not wait for it. A file with no
+// such track, or one that cannot be read, starts nothing.
+func (s *Server) startExtract(ctx context.Context, id int64) {
+	if s.extracts == nil {
+		return
+	}
+	raw, err := s.db.RawFileOf(ctx, id)
+	if err != nil || !raw.Available {
+		return
+	}
+	d, err := s.db.FileDetailOf(ctx, id)
+	if err != nil || d.Fingerprint == "" {
+		return
+	}
+	x := extractableOf(id, raw.Path, d)
+	for idx := range x.Texts {
+		// One pass writes every track, and goes on when whoever waits for
+		// it goes: a context already over starts it and waits for nothing.
+		over, cancel := context.WithCancel(context.Background())
+		cancel()
+		_, _ = s.extracts.Subtitle(over, x, idx)
+		return
+	}
 }
 
 // streamOf is a file's stream of a kind, by its index.
@@ -250,4 +284,70 @@ func (s *Server) serveExtracted(w http.ResponseWriter, r *http.Request, path, me
 	h.Set("Cache-Control", extractedCache)
 	h.Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "", fi.ModTime(), f)
+}
+
+// handleExternalASS is GET /files/{id}/external/{external_id}.ass: a text
+// subtitle file beside the video as ASS, which a page draws (docs/04-api.md,
+// section 7.9). An .ass or .ssa file is sent as it is.
+func (s *Server) handleExternalASS(w http.ResponseWriter, r *http.Request, id, track int64) {
+	t, ok := s.trackFile(w, r, id, track)
+	if !ok {
+		return
+	}
+	var format string
+	switch strings.ToLower(filepath.Ext(t.Path)) {
+	case ".ass", ".ssa":
+	case ".srt":
+		format = "srt"
+	case ".vtt":
+		format = "webvtt"
+	default:
+		s.fail(w, r, http.StatusConflict, "unsupported", "this track is not text that can be given as ASS")
+		return
+	}
+	if s.extracts == nil {
+		s.fail(w, r, http.StatusInternalServerError, "extract_failed", "this server extracts nothing")
+		return
+	}
+	fi, err := os.Stat(t.Path)
+	if err != nil || !fi.Mode().IsRegular() {
+		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the track cannot be read")
+		return
+	}
+	// Kept by the client, and asked about again each time: the address
+	// does not change when the file does.
+	h := w.Header()
+	h.Set("Content-Type", "text/x-ssa; charset=utf-8")
+	h.Set("Cache-Control", "private, no-cache")
+	h.Set("X-Content-Type-Options", "nosniff")
+	etag := `"` + strconv.FormatInt(fi.ModTime().UnixNano(), 36) + "-" + strconv.FormatInt(fi.Size(), 36) + `"`
+	h.Set("ETag", etag)
+	if format == "" {
+		f, err := os.Open(t.Path)
+		if err != nil {
+			s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the track cannot be opened")
+			return
+		}
+		defer f.Close()
+		http.ServeContent(w, r, "", fi.ModTime(), f)
+		return
+	}
+	if r.Header.Get("If-None-Match") == etag {
+		w.WriteHeader(http.StatusNotModified)
+		return
+	}
+	text, err := s.extracts.Convert(r.Context(), t.Path, format)
+	var failed *play.ExtractError
+	switch {
+	case err == nil:
+		http.ServeContent(w, r, "", fi.ModTime(), bytes.NewReader(text))
+	case errors.Is(err, play.ErrGone):
+		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the track cannot be opened")
+	case errors.As(err, &failed):
+		s.log.Warn("a subtitle file could not be read as ASS", "file", id, "track", track, "err", failed.Message)
+		s.fail(w, r, http.StatusInternalServerError, "extract_failed", withoutPath(failed.Message, t.Path))
+	case r.Context().Err() != nil:
+	default:
+		s.internal(w, r, err)
+	}
 }

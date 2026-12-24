@@ -266,6 +266,11 @@ type prepareRequest struct {
 	Audio json.RawMessage `json:"audio"`
 	Subs  string          `json:"subs"`
 	Fonts *bool           `json:"fonts"`
+	// Container is "mp4" for a warm-up of a page's video.mp4 (section
+	// 7.9), and Extract starts the pass that writes the file's text
+	// subtitle tracks, so that they are ready when Play is pressed.
+	Container string `json:"container"`
+	Extract   bool   `json:"extract"`
 }
 
 // query is a transcode prepare's parameters as a transcode request has
@@ -333,6 +338,10 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
+	if req.Container != "" && req.Container != "mp4" {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", `container is "mp4"`)
+		return
+	}
 	switch req.Mode {
 	case "direct":
 	case "transcode":
@@ -355,6 +364,9 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file is missing or its disk is away")
 		return
 	}
+	if req.Extract {
+		s.startExtract(r.Context(), id)
+	}
 	s.startWarmup(callerOf(r.Context()).tokenID, id, f.Path)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -371,9 +383,12 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 		s.fail(w, r, http.StatusBadRequest, "bad_request", bad)
 		return
 	}
-	src, t, ok := s.transcodeRequest(w, r, id, q)
+	src, t, ok := s.transcodeRequest(w, r, id, q, req.Container == "mp4")
 	if !ok {
 		return
+	}
+	if req.Extract {
+		s.startExtract(r.Context(), id)
 	}
 	// A warm-up never carries the file's fonts, whatever the request says:
 	// a warmed start is for a client that has them (D67). So its ticket is

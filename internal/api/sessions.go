@@ -93,6 +93,11 @@ func (s *Server) sessionRows() []*sessionBody {
 		byKey[key] = row
 	}
 	for _, st := range s.streams.list() {
+		if st.copy {
+			// A page's copy is no transcode: its playback is listed by its
+			// reports.
+			continue
+		}
 		t := &transcodeBodyOfSession{State: "streaming", V: st.target.V, Depth: st.target.Depth, Encoder: st.encoder,
 			Memory: st.child.RSS(), Warmed: st.warmed, Since: st.started.UnixMilli()}
 		if ms := st.firstByteMS.Load(); ms >= 0 {
