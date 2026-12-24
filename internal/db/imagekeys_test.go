@@ -88,7 +88,7 @@ func TestImageRekey(t *testing.T) {
 	if len(keys) != 2 || keys[poster] != wantPoster || keys[photo] != wantPhoto {
 		t.Fatalf("the new keys: %v, want %s and %s", keys, wantPoster, wantPhoto)
 	}
-	if err := d.SetImageKeys(ctx, keys); err != nil {
+	if err := d.SetImageKeys(ctx, keys, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := d.ImageByKey(ctx, wantPoster); err != nil {

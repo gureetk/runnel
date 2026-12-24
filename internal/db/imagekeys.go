@@ -109,7 +109,7 @@ func (d *DB) ImageRekey(ctx context.Context) (map[string]string, error) {
 // SetImageKeys changes every key kept by keys, from the old to the new,
 // and ends migration 0014's request, in one transaction. Every item is
 // stamped, since a card carries the keys of its own images and of others'.
-func (d *DB) SetImageKeys(ctx context.Context, keys map[string]string) error {
+func (d *DB) SetImageKeys(ctx context.Context, keys map[string]string, now int64) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		for old, key := range keys {
 			if _, err := tx.tx.ExecContext(ctx, `UPDATE images SET key = ? WHERE key = ?`, key, old); err != nil {
@@ -140,6 +140,12 @@ func (d *DB) SetImageKeys(ctx context.Context, keys map[string]string) error {
 			if err := tx.stampItems(ctx, ids); err != nil {
 				return err
 			}
+			// Until a while after this, the files of the old keys stay
+			// (ImagesRekeyedAt).
+			if _, err := tx.tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('image_rekeyed_at', ?)
+				ON CONFLICT (key) DO UPDATE SET value = excluded.value`, now); err != nil {
+				return err
+			}
 		}
 		_, err := tx.tx.ExecContext(ctx, `DELETE FROM meta WHERE key = 'image_rekey'`)
 		return err
@@ -148,4 +154,18 @@ func (d *DB) SetImageKeys(ctx context.Context, keys map[string]string) error {
 		return fmt.Errorf("db: make images' keys anew: %w", err)
 	}
 	return nil
+}
+
+// ImagesRekeyedAt is when images were last given new keys, in Unix
+// milliseconds; 0 when they never were.
+func (d *DB) ImagesRekeyedAt(ctx context.Context) (int64, error) {
+	var at int64
+	err := d.r.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'image_rekeyed_at'`).Scan(&at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("db: read when images had new keys: %w", err)
+	}
+	return at, nil
 }

@@ -163,7 +163,8 @@ func openRaw(t *testing.T, path string) *sql.DB {
 func TestRebuildKeepsEverything(t *testing.T) {
 	ctx := context.Background()
 	path := oldDatabase(t, 2)
-	// Migration 0014 asks for the images' keys to be made anew.
+	// Migration 0014 asks for the images' keys to be made anew, and 0016
+	// starts the counter of file ids, at the highest id there is.
 	before := dump(t, openRaw(t, path), "schema_version", "image_rekey")
 
 	d, err := Open(ctx, path)
@@ -174,7 +175,11 @@ func TestRebuildKeepsEverything(t *testing.T) {
 	if v, _ := d.schemaVersion(ctx); v != SchemaVersion() {
 		t.Fatalf("schema version %d", v)
 	}
-	after := dump(t, d.r, "schema_version", "image_rekey")
+	var counted bool
+	if err := d.r.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) = (SELECT max(id) FROM files) FROM meta WHERE key = 'last_file_id'`).Scan(&counted); err != nil || !counted {
+		t.Errorf("last_file_id is not the highest file id: %v", err)
+	}
+	after := dump(t, d.r, "schema_version", "image_rekey", "last_file_id")
 	for _, table := range keptTables {
 		if !slices.Equal(after[table], before[table]) {
 			t.Errorf("%s changed:\n got %q\nwant %q", table, after[table], before[table])
@@ -311,7 +316,7 @@ func TestBackupsKept(t *testing.T) {
 	for _, n := range names {
 		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600)
 	}
-	pruneBackups(dir)
+	pruneBackups(dir, "")
 	var left []string
 	entries, _ := os.ReadDir(dir)
 	for _, e := range entries {

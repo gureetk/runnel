@@ -152,11 +152,40 @@ semver='
 # in the list has one tag_name, one draft and one prerelease, so the nth of
 # each go together; a list that names no prerelease at all is read by its
 # tags alone.
+# The list comes 100 releases at a time, the latest made first. More pages
+# are read only while no full release has been seen, up to 10. It returns 2
+# where GitHub refuses the request for now.
 newest() {
-  local sorted pick=""
-  sorted=$(curl -fsSL -H 'Accept: application/vnd.github+json' "$releases?per_page=100" |
-    { grep -o '"tag_name": *"[^"]*"\|"draft": *[a-z]*\|"prerelease": *[a-z]*' || true; } |
-    LC_ALL=C awk "$semver"'
+  local sorted="" pick="" page=1 code
+  : >"$work/releases"
+  while :; do
+    code=$(curl -sSL -H 'Accept: application/vnd.github+json' -o "$work/page" -w '%{http_code}' "$releases?per_page=100&page=$page") || return 1
+    case $code in
+      200) ;;
+      403 | 429) return 2 ;;
+      *) return 1 ;;
+    esac
+    { grep -o '"tag_name": *"[^"]*"\|"draft": *[a-z]*\|"prerelease": *[a-z]*' "$work/page" || true; } >"$work/fields"
+    cat "$work/fields" >>"$work/releases"
+    sorted=$(ordered <"$work/releases") || return 1
+    [ "$(grep -c '^"tag_name"' "$work/fields")" -ge 100 ] && [ "$page" -lt 10 ] || break
+    # --pre takes the newest of all, which the first page holds; without it, a
+    # full release that has been seen is enough.
+    [ -z "$1" ] || break
+    ! grep -q $'\t0$' <<<"$sorted" || break
+    page=$((page + 1))
+  done
+  if [ -z "$1" ]; then
+    pick=$(printf '%s\n' "$sorted" | awk -F '\t' '$3 == "0" { t = $2 } END { print t }')
+  fi
+  [ -n "$pick" ] || pick=$(printf '%s\n' "$sorted" | tail -n 1 | cut -f 2)
+  printf '%s\n' "$pick"
+}
+
+# ordered reads the fields of the releases listed and prints, for each that
+# counts, its key, its tag and whether it is a pre-release, lowest first.
+ordered() {
+  LC_ALL=C awk "$semver"'
       /^"tag_name"/ { sub(/^"tag_name": *"/, ""); sub(/"$/, ""); tags[++nt] = $0; next }
       /^"draft"/ { drafts[++nd] = ($0 ~ /false$/); next }
       /^"prerelease"/ { marked[++np] = ($0 ~ /true$/) }
@@ -164,12 +193,7 @@ newest() {
         if (nt != nd || (np != 0 && np != nt)) exit 1
         for (r = 1; r <= nt; r++) if (drafts[r] && (k = key(tags[r])) != "") print k "\t" tags[r] "\t" ((marked[r] || ispre(tags[r])) ? 1 : 0)
       }
-    ' | LC_ALL=C sort) || return 1
-  if [ -z "$1" ]; then
-    pick=$(printf '%s\n' "$sorted" | awk -F '\t' '$3 == "0" { t = $2 } END { print t }')
-  fi
-  [ -n "$pick" ] || pick=$(printf '%s\n' "$sorted" | tail -n 1 | cut -f 2)
-  printf '%s\n' "$pick"
+    ' | LC_ALL=C sort
 }
 
 # before says whether version $1 comes before version $2 in that order. A
@@ -196,7 +220,10 @@ if [ "$mode" = release ]; then
   [ "$(uname -m)" = x86_64 ] || fail "releases are built for x86_64 only; on $(uname -m), build from source with --source"
   command -v sha256sum >/dev/null || fail "sha256sum is needed"
   if [ -z "$tag" ]; then
-    tag=$(newest "$pre") || fail "could not read the list of releases from $releases"
+    tag=$(newest "$pre") || {
+      [ $? -ne 2 ] || fail "$releases refused the request for now: GitHub allows only so many an hour without a key. Try again later, or name the release with --tag, such as --tag v0.4.0, which needs no list."
+      fail "could not read the list of releases from $releases"
+    }
     [ -n "$tag" ] || fail "found no release of Runnel; build from source with --source"
     # An older server cannot open a database a newer one has migrated, so a
     # run that names no release does not go back to an older one. --tag does.

@@ -340,7 +340,7 @@ func TestBackupsKeptByKind(t *testing.T) {
 		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600)
 		want = append(want, n)
 	}
-	pruneBackups(dir)
+	pruneBackups(dir, "")
 	slices.Sort(want)
 	if got := namesIn(t, dir); !slices.Equal(got, want) {
 		t.Fatalf("left %q, want %q", got, want)

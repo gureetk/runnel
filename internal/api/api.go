@@ -174,6 +174,8 @@ type Server struct {
 	changesMu   sync.Mutex
 	changesRows int // rows /changes wrote since memory was last handed back
 
+	quiet quiet // hands memory back when no request is being answered
+
 	jellyfinHTTP *http.Client // for the import's calls; nil times out after a minute
 }
 
@@ -229,6 +231,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		pairLookups:   auth.NewLimiter(pairLookupMinute, time.Minute, now),
 		setupCodes:    auth.NewLimiter(setupTries, time.Minute, now),
 		touched:       map[int64]int64{},
+		quiet:         quiet{after: quietAfter, free: db.FreeMemory},
 	}
 	if s.startedAt.IsZero() {
 		s.startedAt = now()
@@ -370,6 +373,12 @@ func (s *Server) Handler() http.Handler {
 // empty body.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if status >= http.StatusBadRequest {
+		// What was set for the answer asked for is not its refusal's: a
+		// client that kept the tag with a refusal would be answered 304.
+		w.Header().Del("ETag")
+		w.Header().Del("Cache-Control")
+	}
 	if w.Header().Get("Cache-Control") == "" {
 		w.Header().Set("Cache-Control", "no-store")
 	}

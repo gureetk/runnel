@@ -73,7 +73,7 @@ func (d *DB) RequestedBackup(ctx context.Context) (c Copy, err error) {
 // made one. now is the time of the copy.
 func (d *DB) NightlyBackup(ctx context.Context, now time.Time) (c Copy, made bool, err error) {
 	err = d.exclusively(ctx, func() (err error) {
-		if at, ok := newestCopy(filepath.Join(filepath.Dir(d.path), "backup"), nightly); ok && now.Sub(at) < nightlyDue {
+		if at, ok := newestCopy(filepath.Join(filepath.Dir(d.path), "backup"), nightly, now); ok && now.Sub(at) < nightlyDue {
 			return nil
 		}
 		if c, err = d.backupNow(ctx, nightly, now); err == nil {
@@ -116,8 +116,8 @@ func (d *DB) backupNow(ctx context.Context, k kind, at time.Time) (Copy, error) 
 // into a new file. It is written under a name ending in ".partial" and
 // renamed once it is complete and on disk, so that a copy cut short by a
 // crash is never taken for a backup. Without room for the copy and as much
-// again, it refuses, and nothing is changed. Of each kind only the newest
-// few are kept.
+// again, it refuses, and nothing is changed. Of each kind only a few are
+// kept (pruneBackups).
 func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, error) {
 	dir := filepath.Join(filepath.Dir(d.path), "backup")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -178,7 +178,7 @@ func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, 
 	if err != nil {
 		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
-	pruneBackups(dir)
+	pruneBackups(dir, name+".db")
 	return Copy{Path: final, Size: fi.Size(), Schema: from}, nil
 }
 
@@ -216,31 +216,38 @@ func backupName(n string) (schema int, at time.Time, suffix string, ok bool) {
 	return schema, at, suffix, true
 }
 
-// newestCopy is the time of the newest copy of a kind in dir.
-func newestCopy(dir string, k kind) (at time.Time, found bool) {
+// newestCopy is the time of the newest copy of a kind in dir that is not
+// dated after now. A copy made while the clock was ahead says nothing of
+// when the next is due.
+func newestCopy(dir string, k kind, now time.Time) (at time.Time, found bool) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return time.Time{}, false
 	}
 	for _, e := range entries {
-		if _, t, suffix, ok := backupName(e.Name()); ok && suffix == k.suffix && t.After(at) {
+		if _, t, suffix, ok := backupName(e.Name()); ok && suffix == k.suffix && t.After(at) && !t.After(now) {
 			at, found = t, true
 		}
 	}
 	return at, found
 }
 
-// pruneBackups deletes what a copy cut short left, and, of each kind, every
-// copy but the newest few. Names carry the time they were made, so they sort
-// in that order within one schema version; across versions the time decides.
-func pruneBackups(dir string) {
+// pruneBackups deletes what a copy cut short left, and the copies past those
+// that are kept. Of those asked for and those of the night it keeps the
+// newest few, by the time in their names. Of those made before a migration it
+// keeps the newest of each schema version, for the few highest versions: a
+// start that fails part way and is started again makes a copy each time, and
+// those may not push out the one the release before can open. made, the name
+// of the copy just made, is never deleted, whatever time the clock gave it.
+func pruneBackups(dir, made string) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return
 	}
 	type copyOf struct {
-		name string
-		at   time.Time
+		name   string
+		schema int
+		at     time.Time
 	}
 	copies := map[string][]copyOf{} // by suffix
 	for _, e := range entries {
@@ -252,20 +259,35 @@ func pruneBackups(dir string) {
 			os.Remove(filepath.Join(dir, n))
 			continue
 		}
-		if _, at, suffix, ok := backupName(n); ok {
-			copies[suffix] = append(copies[suffix], copyOf{n, at})
+		if schema, at, suffix, ok := backupName(n); ok {
+			copies[suffix] = append(copies[suffix], copyOf{n, schema, at})
 		}
 	}
 	for _, k := range []kind{beforeMigration, requested, nightly} {
 		of := copies[k.suffix]
 		sort.Slice(of, func(i, j int) bool {
+			if k == beforeMigration && of[i].schema != of[j].schema {
+				return of[i].schema > of[j].schema
+			}
+			if (of[i].name == made) != (of[j].name == made) {
+				return of[i].name == made
+			}
 			if !of[i].at.Equal(of[j].at) {
 				return of[i].at.After(of[j].at)
 			}
 			return of[i].name > of[j].name
 		})
-		for _, c := range of[min(len(of), k.kept):] {
-			os.Remove(filepath.Join(dir, c.name))
+		kept, last := 0, -1
+		for _, c := range of {
+			// A second copy of a schema version adds nothing before a
+			// migration.
+			if kept < k.kept && !(k == beforeMigration && c.schema == last) {
+				kept, last = kept+1, c.schema
+				continue
+			}
+			if c.name != made {
+				os.Remove(filepath.Join(dir, c.name))
+			}
 		}
 	}
 }

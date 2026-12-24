@@ -4,12 +4,15 @@ package update
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -73,13 +76,44 @@ func str(p *string) string {
 	return *p
 }
 
+// A release behind a whole page of pre-releases is found on the next, and a
+// server on a pre-release asks for no further page than it needs.
+func TestAReleaseBehindAPageOfPreReleases(t *testing.T) {
+	var pages []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		page := r.URL.Query().Get("page")
+		pages = append(pages, page)
+		var list []release
+		if page == "1" {
+			for i := range perPage {
+				list = append(list, release{Tag: fmt.Sprintf("v0.8.0-rc.%d", i+1), Prerelease: true})
+			}
+		} else {
+			list = append(list, release{Tag: "v0.7.0"})
+		}
+		json.NewEncoder(w).Encode(list)
+	}))
+	t.Cleanup(srv.Close)
+	for _, tc := range []struct{ current, newest, pages string }{
+		{"v0.6.0", "v0.7.0", "1 2"},
+		{"v0.6.0-rc.1", "v0.8.0-rc.100", "1"},
+	} {
+		pages = nil
+		c := New(srv.URL, tc.current, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		c.Check(context.Background())
+		if got := str(c.State().Newest); got != tc.newest || strings.Join(pages, " ") != tc.pages {
+			t.Errorf("on %s: newest %s after pages %q, want %s after %q", tc.current, got, pages, tc.newest, tc.pages)
+		}
+	}
+}
+
 func TestRequest(t *testing.T) {
 	c, s := newChecker(t, "v0.3.0")
 	if c.Check(context.Background()) != Every {
 		t.Fatal("a good check waits a day for the next")
 	}
 	r := s.requests[0]
-	if r.Method != "GET" || r.URL.Path != "/repos/gureetk/runnel/releases" || r.URL.RawQuery != "per_page=100" {
+	if r.Method != "GET" || r.URL.Path != "/repos/gureetk/runnel/releases" || r.URL.RawQuery != "per_page=100&page=1" {
 		t.Errorf("asked %s %s", r.Method, r.URL)
 	}
 	want := map[string]string{"Accept": "application/vnd.github+json", "X-Github-Api-Version": "2026-03-10", "User-Agent": "runnel", "Accept-Encoding": "gzip"}

@@ -39,6 +39,11 @@ func (s *Server) base(next http.Handler) http.Handler {
 		id := hex.EncodeToString(b[:])
 		r = r.WithContext(context.WithValue(r.Context(), requestIDKey, id))
 		sw := &statusWriter{ResponseWriter: w}
+		// A health check every few seconds would keep the server from
+		// ever counting as quiet.
+		if r.URL.Path != healthPath {
+			defer s.quiet.asked()()
+		}
 
 		defer func() {
 			v := recover()

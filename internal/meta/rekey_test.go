@@ -10,12 +10,15 @@ import (
 	"os"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/scan"
 )
 
 // TestRekey: an image kept from before keys had a secret is given its new
-// key once, its files with it, so that nothing is made again (D83).
+// key once, its files with it, so that nothing is made again (D83). The
+// files stay under the old key too for a week, so that a copy of the
+// database from before, put back, still has its pictures.
 func TestRekey(t *testing.T) {
 	ctx := context.Background()
 	e := newEnv(t, "movies")
@@ -64,8 +67,26 @@ func TestRekey(t *testing.T) {
 			if _, err := os.Stat(e.art.Path(now.Key, "poster", w)); err != nil {
 				t.Errorf("the file of width %d: %v", w, err)
 			}
-			if _, err := os.Stat(e.art.Path(plain, "poster", w)); err == nil {
-				t.Errorf("the file of width %d is still under the old key", w)
+			if _, err := os.Stat(e.art.Path(plain, "poster", w)); err != nil {
+				t.Errorf("the file of width %d is gone from under the old key: %v", w, err)
+			}
+		}
+	}
+
+	// The sweep leaves them for a week, and deletes them after it.
+	start := time.Now()
+	for _, day := range []int{1, 6, 8} {
+		e.art.now = func() time.Time { return start.AddDate(0, 0, day) }
+		if _, err := e.art.Sweep(ctx); err != nil {
+			t.Fatal(err)
+		}
+		for _, w := range now.W {
+			_, err := os.Stat(e.art.Path(plain, "poster", w))
+			if kept := day < 7; (err == nil) != kept {
+				t.Errorf("day %d: the file of width %d under the old key: %v", day, w, err)
+			}
+			if _, err := os.Stat(e.art.Path(now.Key, "poster", w)); err != nil {
+				t.Errorf("day %d: the file of width %d: %v", day, w, err)
 			}
 		}
 	}

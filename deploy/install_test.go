@@ -24,6 +24,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -429,6 +430,14 @@ func TestInstall(t *testing.T) {
 		}
 	})
 
+	t.Run("the list refused for now", func(t *testing.T) {
+		m := newMachine(t, gh)
+		m.env = append(m.env, "RUNNEL_RELEASES="+gh.URL+"/lists/"+url.PathEscape("too many requests"))
+		before := m.everything()
+		m.fails("name the release with --tag, such as --tag v0.4.0, which needs no list")
+		m.nothingChanged(t, before)
+	})
+
 	t.Run("a stable release by default, a pre-release when asked", func(t *testing.T) {
 		m := newMachine(t, gh)
 		m.env = append(m.env, "RUNNEL_RELEASES="+gh.URL+"/lists/"+url.PathEscape("published, a stable release and a newer pre-release"))
@@ -514,6 +523,19 @@ func newestCases() []newestCase {
 		slices.Reverse(list[:len(list)/2])
 		cases = append(cases, newestCase{fmt.Sprintf("chain-%d", i), list, chain[i], chain[i]})
 	}
+	// A full release behind a whole page of pre-releases, and one behind
+	// two.
+	behind := func(n int) []release {
+		var list []release
+		for i := range n {
+			list = append(list, release{Tag: fmt.Sprintf("v0.8.0-rc.%d", n-i), Prerelease: true})
+		}
+		return append(list, release{Tag: "v0.7.0"})
+	}
+	top := func(n int) string { return fmt.Sprintf("v0.8.0-rc.%d", n) }
+	cases = append(cases,
+		newestCase{"a full release behind a page", behind(100), "v0.7.0", top(100)},
+		newestCase{"a full release behind two pages", behind(230), "v0.7.0", top(230)})
 	return append(cases,
 		newestCase{"numbers", []release{{Tag: "v0.9.0"}, {Tag: "v0.10.0"}, {Tag: "v0.10.0-rc.3"}}, "v0.10.0", "v0.10.0"},
 		newestCase{"rc", []release{{Tag: "v0.7.0-rc.10"}, {Tag: "v0.6.1"}, {Tag: "v0.7.0-rc"}, {Tag: "v0.7.0-rc.2"}}, "v0.6.1", "v0.7.0-rc.10"},
@@ -607,10 +629,18 @@ func newGitHub(t *testing.T) *gitHub {
 				return
 			}
 			list, ok := gh.lists[name]
+			if name == "too many requests" {
+				http.Error(w, "rate limit exceeded", http.StatusForbidden)
+				return
+			}
 			if !ok {
 				http.NotFound(w, r)
 				return
 			}
+			// A page of 100, as GitHub gives them.
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			from := min((max(page, 1)-1)*100, len(list))
+			list = list[from:min(from+100, len(list))]
 			w.Header().Set("Content-Type", "application/json; charset=utf-8")
 			json.NewEncoder(w).Encode(append([]release{}, list...))
 			return
