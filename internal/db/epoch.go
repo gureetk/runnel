@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"time"
 )
 
 // The change feed's epoch (D60, D73; docs/03-data-model.md, section 4).
@@ -71,6 +72,41 @@ const (
 	// something wrote to the database after the server closed it.
 	EpochSequence EpochReason = "sequence"
 )
+
+// idCounters are the rows of meta that hold the highest id given to a kind
+// of row that a client keeps the id of (newID), each with that kind's table.
+var idCounters = []struct{ key, table string }{
+	{"last_item_id", "items"}, {"last_file_id", "files"}, {"last_library_id", "libraries"},
+	{"last_root_id", "roots"}, {"last_user_id", "users"}, {"last_token_id", "tokens"},
+	{"last_person_id", "people"},
+}
+
+// passIDs raises each counter to now, in milliseconds, at a start whose
+// epoch carries on from none. The database may then be an earlier state of
+// one that gave ids since, as a copy put back is: its counters went back
+// with it, and an id given since would be given again, to something else.
+// Counting on from the time, it never is, and an id a client kept names the
+// same thing or nothing (D92). No run of the server counts past the time:
+// that would take a thousand new rows of a kind every millisecond.
+// A database that has had no epoch and given no id is new, and counts
+// from 1.
+func (t *Tx) passIDs(ctx context.Context, why EpochReason, now int64) error {
+	for _, c := range idCounters {
+		var highest int64
+		if err := t.tx.QueryRowContext(ctx, `SELECT max(COALESCE((SELECT max(id) FROM `+c.table+`), 0),
+			  COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?), 0))`, c.key).Scan(&highest); err != nil {
+			return fmt.Errorf("db: the ids given of %s: %w", c.table, err)
+		}
+		if why == EpochFirst && highest == 0 {
+			continue
+		}
+		if _, err := t.tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, c.key, max(highest, now)); err != nil {
+			return fmt.Errorf("db: pass the ids given of %s: %w", c.table, err)
+		}
+	}
+	return nil
+}
 
 // Stopped is an epoch that ended with a clean stop, and where its
 // sequence stood then.
@@ -153,6 +189,8 @@ func (d *DB) StartEpoch(ctx context.Context) (Epoch, error) {
 			if n := len(e.Before) - EpochsKept; n > 0 {
 				e.Before = e.Before[n:]
 			}
+		} else if err := tx.passIDs(ctx, e.Why, time.Now().UnixMilli()); err != nil {
+			return err
 		}
 		// The record of the stop goes as the epoch is made: from here to
 		// a clean stop the database says that a server is running.
