@@ -89,13 +89,24 @@ var (
 
 	// An SxxEyy token. It starts the name or follows a character that is
 	// not a letter or a digit, so an underscore separates it as a space does.
-	token = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(S(\d{1,4})[ ._-]{0,3}E(\d{1,4}))`)
+	token = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])(S(\d{1,4})[ ._-]{0,3}EP?(\d{1,4}))`)
 	// What can follow a token, or the end of a range, to extend the range:
-	// E03 (after a dash, an ampersand, a plus, a space, a dot or an
+	// E03 (after a dash, an ampersand, a plus, a comma, a space, a dot or an
 	// underscore, or nothing), -03, and -S01E03 with the same season.
-	rangeE     = regexp.MustCompile(`(?i)^[ ._]?[-&+]?[ ._]?E(\d{1,4})`)
-	rangeNum   = regexp.MustCompile(`^[-~](\d{1,3})`)
+	rangeE     = regexp.MustCompile(`(?i)^[ ._]?[-&+,]?[ ._]?EP?(\d{1,4})`)
+	rangeNum   = regexp.MustCompile(`^[-~](\d{1,4})`)
 	rangeToken = regexp.MustCompile(`(?i)^ ?- ?S(\d{1,4})[ ._-]{0,3}E(\d{1,4})`)
+
+	// 1x05, perhaps with the end of a range, 1x05-06: a season of one or two
+	// digits and an episode of two.
+	crossed = regexp.MustCompile(`(?i)(?:^|[^\p{L}\p{N}])((\d{1,2})x(\d{2}))(?:$|[^\p{L}\p{N}])`)
+	// A season and an episode written out, "Season 1 Episode 5", which is
+	// read where a season folder says a season too.
+	spelled = regexp.MustCompile(`(?i)(?:^|[\s_.])season[\s_.]+(\d{1,2})[\s_.]+(?:-[\s_.]+)?(?:episode|ep)[\s_.]*(\d{1,4})(?:v\d+)?(?:$|[^\p{L}\p{N}])`)
+	// An episode as Japanese and Chinese names write it: 第05話.
+	ordinal = regexp.MustCompile(`第[\s_]*(\d{1,4})[\s_]*(?:話|话|集)`)
+	// A bracketed group that holds a number alone, perhaps with a version.
+	bracketed = regexp.MustCompile(`\[\s*(\d{1,3})(?:v\d)?\s*\]`)
 
 	// seasonBefore is a season and then the episode's number, as "S2 - 05",
 	// "Season 2 - 05", "2nd Season - 05" and "Second Season - 05" write
@@ -110,7 +121,8 @@ var (
 	afterDash = regexp.MustCompile(`(?i)(?:^|[\s_])-[\s_]+(?:ep?)?(\d{1,4})(?:v\d+)?(?:[\s_]|$)`)
 	// A word that is a number standing alone: 1 to 4 digits, perhaps after E
 	// or EP, perhaps with a version suffix such as 05v2.
-	number = regexp.MustCompile(`(?i)^(?:ep?)?(\d{1,4})(?:v\d+)?$`)
+	// Also 05of12, and 05a to 05d where a number is split.
+	number = regexp.MustCompile(`(?i)^(?:ep?)?(?:(\d{1,4})(?:v\d+|of\d{1,3})?|(\d{2,3})[a-d])$`)
 	// A number that begins a name, before a dash between spaces or
 	// underscores: "017 - The Kite", "017_-_The Kite". E and EP before it,
 	// and a version suffix after it, are allowed, as in step 3. A decimal
@@ -124,22 +136,31 @@ var (
 	dash = regexp.MustCompile(`(?:^|[\s_])-[\s_]`)
 	// One of the words below glued to its number, perhaps with a version
 	// suffix: NCOP1, SP02, OVA2v2.
-	glued = regexp.MustCompile(`^(ncop|nced|pv|cm|menu|trailer|preview|ova|oad|special|sp|movie|recap|extra|bonus)(\d{1,4})(?:v\d+)?$`)
+	glued = regexp.MustCompile(`^(ncop|nced|pv|cm|menu|trailer|preview|teaser|promo|commentary|ova|oad|specials|special|sp|movie|recap|extra|bonus)(\d{1,4})(?:v\d+|[a-d])?$`)
 
 	// What follows the number of a file that holds several episodes, when
 	// its name has no SxxEyy token: -06, ~06 and -E06, as in "05-06".
-	numRange = regexp.MustCompile(`(?i)^[-~]e?(\d{1,3})`)
+	numRange = regexp.MustCompile(`(?i)^[-~]e?(\d{1,4})`)
+	// Two episodes joined otherwise: "05 & 06", "05+06", "05 - 06". Read
+	// only where the second is the next one, written as wide, and nothing
+	// but a title after a dash follows.
+	looseRange = regexp.MustCompile(`(?i)^(?:[ ]?[&+][ ]?|[ _][-~][ _])(?:ep?)?(\d{1,4})(?:v\d+)?(?:[ ._]*$|[ _]+-[ _])`)
 	// A name's parts that describe the file and hold numbers that would
 	// stand alone as words, found by technical: a dotted video codec
 	// (H.264), a bit depth (10-bit), MPEG-2 and MPEG-4, an audio codec and
 	// its channels (DDP.5.1, AAC 2.0, DTS-HD.MA.7.1, TrueHD.Atmos.7.1), and
 	// the range of a name written as 1x05-06.
 	technicalParts = regexp.MustCompile(`(?i)` + strings.Join([]string{
-		`h\.26[45]`,
+		`[hx][. ]26[45]`,
+		`vc-?1`,
 		`\d{1,2}[- ]?bit`,
 		`mpeg-?[24]`,
-		`(?:(?:e?ac-?3|aac|ddp?|dd\+|dts(?:[-.]?hd)?(?:[-. ]?(?:ma|hra|x))?|truehd|flac|opus|atmos|l?pcm|vorbis)[ ._-]?)+[1-9]\.[0-2]`,
-		`\d{1,2}x\d{1,3}[-~]\d{1,3}`,
+		`(?:(?:e?ac-?3|aac|ddpa?|ddp?|dd\+|dts(?:[-.]?hd)?(?:[-. ]?(?:ma|hra|x))?|truehd|flac|opus|atmos|l?pcm|vorbis)[ ._-]?)+[1-9][. ][0-2](?:\.\d)?(?:ch)?`,
+		`[1-9]\.[0-2]ch`,
+		`\d{1,3}(?:\.\d{1,3})?[ .]?fps`,
+		`crf[ .-]?\d{1,2}`,
+		`\d{1,4}(?:\.\d{1,2})?[ ]?[gm]b`,
+		`\d{3,4}[ ]?x[ ]?\d{3,4}`,
 	}, "|"))
 )
 
@@ -148,16 +169,22 @@ var (
 // one of extraWords the file is an extra of the series; with one of
 // specialWords it is a special without a number. glued holds both lists.
 var (
-	extraWords   = map[string]bool{"ncop": true, "nced": true, "pv": true, "cm": true, "menu": true, "trailer": true, "preview": true}
-	specialWords = map[string]bool{"ova": true, "oad": true, "special": true, "sp": true, "movie": true, "recap": true, "extra": true, "bonus": true}
+	extraWords   = map[string]bool{"ncop": true, "nced": true, "pv": true, "cm": true, "menu": true, "trailer": true, "preview": true, "teaser": true, "promo": true, "commentary": true}
+	specialWords = map[string]bool{"ova": true, "oad": true, "special": true, "specials": true, "sp": true, "movie": true, "recap": true, "extra": true, "bonus": true}
+	// Words that are no part of a title, so that they count also after a
+	// title that is not the folder's, as in another language.
+	anyTitleWords = map[string]bool{"ncop": true, "nced": true, "ova": true, "oad": true}
 	// Two words that say it together and neither alone: "Creditless OP" is
 	// an opening without credits, where "OP" alone is also an opus (D71,
 	// D79). Keyed by the two words in lower case, with a space between.
 	extraPhrases = map[string]bool{
 		"creditless op": true, "creditless ed": true, "creditless opening": true, "creditless ending": true,
 		"clean op": true, "clean ed": true, "clean opening": true, "clean ending": true,
+		"textless op": true, "textless ed": true, "textless opening": true, "textless ending": true,
+		"nc op": true, "nc ed": true, "nc opening": true, "nc ending": true,
+		"credit op": true, "credit ed": true, "credit opening": true, "credit ending": true,
 	}
-	specialPhrases = map[string]bool{"picture drama": true}
+	specialPhrases = map[string]bool{"picture drama": true, "mini anime": true}
 	// Words that may stand between such a word and its number, as in
 	// "OVA Episode 2".
 	episodeWords = map[string]bool{"e": true, "ep": true, "episode": true}
@@ -266,7 +293,7 @@ func numberOf(w word) (int, bool) {
 	if m == nil {
 		return 0, false
 	}
-	n, _ := strconv.Atoi(m[1])
+	n, _ := strconv.Atoi(m[1] + m[2])
 	return n, true
 }
 
@@ -276,6 +303,10 @@ type fileName struct {
 	clean string
 	ws    []word
 	date  []bool // the words that are a date's parts, which are not numbers
+	// cut is set where the name begins with the first word of a longer
+	// title of the series and not with all of it: "SP - 05" in
+	// "SP - Security Police". The word is then the title, and marks nothing.
+	cut bool
 }
 
 func readName(clean string) fileName {
@@ -300,7 +331,81 @@ func readName(clean string) fileName {
 		f.date[i], f.date[i+1], f.date[i+2] = true, true, true
 		i += 2
 	}
+	// A year of two digits, 24-03-05, and a day or a month of one, 5.3.2024:
+	// with dashes or dots only, which words are not parted by.
+	for i := 0; i+2 < len(f.ws); i++ {
+		a, b, c := f.ws[i], f.ws[i+1], f.ws[i+2]
+		sep := clean[a.end:b.start]
+		if f.date[i] || (sep != "-" && sep != ".") || clean[b.end:c.start] != sep {
+			continue
+		}
+		short := twoDigits(a) && twoDigits(b) && twoDigits(c) && monthAndDay(b, c)
+		long := isYear(c) && oneOrTwoDigits(a) && oneOrTwoDigits(b) && (monthAndDay(a, b) || monthAndDay(b, a))
+		if short || long {
+			f.date[i], f.date[i+1], f.date[i+2] = true, true, true
+			i += 2
+		}
+	}
+	f.namedMonths()
 	return f
+}
+
+var (
+	months = map[string]bool{"january": true, "february": true, "march": true, "april": true, "may": true, "june": true, "july": true,
+		"august": true, "september": true, "october": true, "november": true, "december": true,
+		"jan": true, "feb": true, "mar": true, "apr": true, "jun": true, "jul": true, "aug": true, "sep": true, "sept": true, "oct": true, "nov": true, "dec": true}
+	weekdays = map[string]bool{"monday": true, "tuesday": true, "wednesday": true, "thursday": true, "friday": true, "saturday": true, "sunday": true}
+	dayOf    = regexp.MustCompile(`^(\d{1,2})(?:st|nd|rd|th)?$`)
+)
+
+// namedMonths marks the dates that name their month: 5 March 2024,
+// 05-Mar-2024, March 5, 2024, and with the weekday in place of the year,
+// Tuesday 5 March. A day and a month alone are not taken for a date.
+func (f fileName) namedMonths() {
+	// joined reports whether only what stands within a date is between
+	// word i and the one after it.
+	joined := func(i int) bool {
+		if i < 0 || i+1 >= len(f.ws) {
+			return false
+		}
+		gap := f.clean[f.ws[i].end:f.ws[i+1].start]
+		return len(gap) == 1 && strings.Contains("-._ ,", gap) || gap == ", "
+	}
+	day := func(i int) bool {
+		if i < 0 || i >= len(f.ws) {
+			return false
+		}
+		m := dayOf.FindStringSubmatch(f.ws[i].text)
+		if m == nil {
+			return false
+		}
+		n, _ := strconv.Atoi(m[1])
+		return n >= 1 && n <= 31
+	}
+	mark := func(from, to int) {
+		for k := from; k <= to; k++ {
+			f.date[k] = true
+		}
+	}
+	for i, w := range f.ws {
+		if !months[w.text] {
+			continue
+		}
+		switch {
+		case day(i-1) && joined(i-1) && joined(i) && isYear(f.ws[i+1]):
+			mark(i-1, i+1)
+		case joined(i) && day(i+1) && joined(i+1) && isYear(f.ws[i+2]):
+			mark(i, i+2)
+		case day(i-1) && joined(i-1) && joined(i-2) && weekdays[f.ws[i-2].text]:
+			mark(i-2, i)
+		}
+	}
+}
+
+// oneOrTwoDigits reports whether a word is a number of one or two digits.
+func oneOrTwoDigits(w word) bool {
+	_, err := strconv.Atoi(w.text)
+	return len(w.text) <= 2 && err == nil
 }
 
 // twoDigits reports whether a word is two digits, as a month and a day are
@@ -372,13 +477,13 @@ func (f fileName) notEpisode(from int, at ...int) int {
 			return i
 		}
 		for j := i - 1; j >= from; j-- {
-			if from == 0 && f.dashedAfter(j) {
+			if from == 0 && f.dashedAfter(j) && !anyTitleWords[f.ws[j].text] {
 				break
 			}
 			if episodeWords[f.ws[j].text] {
 				continue
 			}
-			if k := f.listedEnding(j); k >= from && (from > 0 || k == 0 || f.dashedAfter(k-1)) {
+			if k := f.listedEnding(j); k >= from && (from > 0 || k == 0 || f.dashedAfter(k-1) || anyTitleWords[f.ws[k].text]) {
 				return k
 			}
 			break
@@ -426,7 +531,7 @@ func (f fileName) notEpisode(from int, at ...int) int {
 // when none begins there. The two words of a phrase have only spaces, dots
 // or underscores between.
 func (f fileName) listedAt(i int) int {
-	if i < 0 || i >= len(f.ws) {
+	if i < 0 || i >= len(f.ws) || (i == 0 && f.cut) {
 		return -1
 	}
 	if w := f.ws[i].text; extraWords[w] || specialWords[w] {
@@ -502,7 +607,7 @@ func rangeEnd(rest string, season, first int) int {
 		} else {
 			return end
 		}
-		if n <= last {
+		if n <= last || !near(n, last) {
 			return end
 		}
 		end, last, rest = n, n, rest[used:]
@@ -546,6 +651,16 @@ func numberRange(s string, end, first int) int {
 	rest := s[end:]
 	m := numRange.FindStringSubmatchIndex(rest)
 	if m == nil {
+		// The next episode, written as wide as this one.
+		if m = looseRange.FindStringSubmatchIndex(rest); m != nil {
+			width := 0
+			for width < end && s[end-1-width] >= '0' && s[end-1-width] <= '9' {
+				width++
+			}
+			if n, _ := strconv.Atoi(rest[m[2]:m[3]]); n == first+1 && m[3]-m[2] == width && width > 1 {
+				return n
+			}
+		}
 		return 0
 	}
 	if after := rest[m[1]:]; after != "" {
@@ -557,11 +672,16 @@ func numberRange(s string, end, first int) int {
 		}
 	}
 	n, _ := strconv.Atoi(rest[m[2]:m[3]])
-	if n <= first {
+	if n <= first || !near(n, first) {
 		return 0
 	}
 	return n
 }
+
+// near reports whether a number of four digits can end a range that begins
+// at first: a running count's next episodes, and not a year or a
+// resolution after an episode's number.
+func near(n, first int) bool { return n < 1000 || n-first <= 10 }
 
 // ParseEpisode reads an episode from its path below the root: the series'
 // folder at the top, perhaps a season folder in it, and the file, whose
@@ -655,12 +775,55 @@ func ParseEpisode(rel string) Episode {
 	// pick takes the number at word w, unless it is part of a decimal, which
 	// is not read: it would join the episode of its whole part.
 	pick := func(w word, n int, class string, note ...string) Episode {
-		if d, ok := dec[w.start]; ok {
+		at := w.start // where its digits begin, past an E or EP
+		for at < w.end-1 && (masked[at] < '0' || masked[at] > '9') {
+			at++
+		}
+		if d, ok := dec[at]; ok {
 			return unnumbered(d, false, "a decimal episode number: an episode without a number, after episode "+strconv.Itoa(int(d)))
+		}
+		// In the specials' folder a part's number is the part of one
+		// special, not the number of a special.
+		if folderSeason == 0 && precededBy(ws, w.start, "part") {
+			return unnumbered(0, false, "a part's number, not an episode's: an episode without a number, among the specials")
 		}
 		e.Episode = n
 		e.EpisodeEnd = numberRange(masked, w.end, n)
 		return done(class, note...)
+	}
+	// written takes a season and an episode that the name writes together.
+	written := func(season, from, to int, class string) Episode {
+		if folderSeason >= 0 && folderSeason != season {
+			notes = append(notes, "the name says season "+strconv.Itoa(season)+", its folder season "+strconv.Itoa(folderSeason))
+		}
+		e.Season = season
+		n, _ := strconv.Atoi(masked[from:to])
+		return pick(word{start: from, end: to}, n, class)
+	}
+	// 2b. 1x05 is read as a token is, where it agrees with the season
+	// folder, begins the name, or follows the series' title or a dash.
+	// Elsewhere it can be part of an episode's title.
+	if m := crossed.FindStringSubmatchIndex(masked); m != nil {
+		s, _ := strconv.Atoi(masked[m[4]:m[5]])
+		before := strings.TrimRight(masked[:m[2]], " ._[(")
+		if s == folderSeason || before == "" || strings.HasSuffix(before, "-") || normal(before) == normal(e.SeriesTitle) {
+			return written(s, m[6], m[7], Explicit)
+		}
+	}
+	// "Season 1 Episode 5" in a season folder. Without one, the season
+	// before the number is read below.
+	if m := spelled.FindStringSubmatchIndex(masked); m != nil && folderSeason >= 0 {
+		s, _ := strconv.Atoi(masked[m[2]:m[3]])
+		class := Dash
+		if title := strings.Fields(normal(e.SeriesTitle)); len(ws) > len(title) && sameWords(ws[:len(title)], title) {
+			class = Anchored
+		}
+		return written(s, m[4], m[5], class)
+	}
+	// 第05話.
+	if m := ordinal.FindStringSubmatchIndex(masked); m != nil {
+		n, _ := strconv.Atoi(masked[m[2]:m[3]])
+		return pick(word{start: m[2], end: m[3]}, n, Anchored)
 	}
 	// take is pick for steps 3 and 4, where the number ends a title: there
 	// a year, the word at i, is a year and not an episode's number.
@@ -748,12 +911,22 @@ func ParseEpisode(rel string) Episode {
 	// an episode, and a year there is not a number.
 	from := 0 // where the words after the series' title begin
 	title := strings.Fields(normal(e.SeriesTitle))
-	if len(title) > 0 && len(ws) > len(title) && sameWords(ws[:len(title)], title) {
+	begins := len(title) > 0 && len(ws) > len(title) && sameWords(ws[:len(title)], title)
+	f.cut = !begins && len(title) > 1 && len(ws) > 0 && ws[0].text == title[0]
+	if begins {
 		from = len(title)
 		year := false
 		if e.SeriesYear != 0 && !f.date[from] && ws[from].text == strconv.Itoa(e.SeriesYear) {
 			from++
 			year = true
+		}
+		// A year that is the season folder's number, or that an E number
+		// follows, is the season the name writes and no episode's number:
+		// "Series - 2024 - 05" in "Season 2024", "Series 2023 E05".
+		if from+1 < len(ws) && isYear(ws[from]) && (ws[from].text == strconv.Itoa(folderSeason) || strings.HasPrefix(ws[from+1].text, "e")) {
+			if _, _, ok := f.num(from + 1); ok {
+				from++
+			}
 		}
 		first := -1
 		for i := from; i < len(ws); i++ {
@@ -762,7 +935,7 @@ func ParseEpisode(rel string) Episode {
 				break
 			}
 		}
-		dw, di, d, dashed := dashNumber(ws[len(title)-1].end)
+		dw, di, d, dashed := dashNumber(ws[from-1].end)
 		if i := f.notEpisode(from, first, di); i >= 0 {
 			return marked(i)
 		}
@@ -802,6 +975,24 @@ func ParseEpisode(rel string) Episode {
 	if i := f.notEpisode(from, last); i >= 0 {
 		return marked(i)
 	}
+	// An opening or an ending without credits needs no number.
+	if n := len(ws); last < 0 && n > 0 && (ws[n-1].text == "ncop" || ws[n-1].text == "nced") {
+		return marked(n - 1)
+	}
+	// A number alone in brackets, where the name has none outside them, as
+	// [05]. Widths and heights of a picture are not one.
+	if last < 0 {
+		var found []int
+		for _, m := range bracketed.FindAllStringSubmatch(Base(rel), -1) {
+			if n, _ := strconv.Atoi(m[1]); n != 480 && n != 576 && n != 720 {
+				found = append(found, n)
+			}
+		}
+		if len(found) == 1 {
+			e.Episode, e.EpisodeEnd = found[0], 0
+			return done(Guess, "the number is read from brackets")
+		}
+	}
 	if last >= 0 {
 		n, _, _ := f.num(last)
 		// The last of two numbers joined by a dash or a tilde, the larger
@@ -818,6 +1009,16 @@ func ParseEpisode(rel string) Episode {
 		return unnumbered(0, false, "a date, not an episode number: an episode without a number, after the season's numbered ones")
 	}
 	return unnumbered(0, false, "no episode number in the name: an episode without a number, after the season's numbered ones")
+}
+
+// precededBy reports whether the word before the one at byte at is w.
+func precededBy(ws []word, at int, w string) bool {
+	for i := 1; i < len(ws); i++ {
+		if ws[i].start <= at && at < ws[i].end {
+			return ws[i-1].text == w
+		}
+	}
+	return false
 }
 
 // seasonNumber reads a season as seasonBefore takes it: a number, perhaps

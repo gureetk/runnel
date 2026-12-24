@@ -106,8 +106,8 @@ episode	Harbor Lantern (2021)/Season 01/Pilot.mkv	unnumbered	Harbor Lantern	2021
 episode	[Group]/Season 01/Something - S01E01.mkv	none		0	-	-	-
 # Not handled in version 1 (docs/06-library-and-metadata.md, section 4.3):
 # 1x02 and numbers inside brackets. They fall to a lower class.
-episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x02.mkv	unnumbered	Harbor Lantern	2021	1	0	0
-episode	Harbor Lantern (2021)/Season 01/Other Title [05].mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x02.mkv	explicit	Harbor Lantern	2021	1	2	0
+episode	Harbor Lantern (2021)/Season 01/Other Title [05].mkv	guess	Harbor Lantern	2021	1	5	0
 # Words between the title and the number that say a file is not an episode
 # (section 4.3). NCOP, NCED, PV, CM, Menu, Trailer and Preview make an extra;
 # OVA, OAD, Special, SP, Movie, Recap, Extra and Bonus a special without a
@@ -160,7 +160,7 @@ episode	Lantern Quay (2015)/Season 01/NCOP1.mkv	extra	Lantern Quay	2015	-	-	-
 episode	Lantern Quay (2015)/Season 01/NCED 02.mkv	extra	Lantern Quay	2015	-	-	-
 episode	Lantern Quay (2015)/Season 01/Quay of Lanterns - NCOP 1.mkv	extra	Lantern Quay	2015	-	-	-
 episode	Lantern Quay (2015)/Season 01/Quay of Lanterns - OVA 2.mkv	unnumbered	Lantern Quay	2015	0	0	0
-episode	Lantern Quay (2015)/Season 01/Quay of Lanterns OVA 2.mkv	guess	Lantern Quay	2015	1	2	0
+episode	Lantern Quay (2015)/Season 01/Quay of Lanterns OVA 2.mkv	unnumbered	Lantern Quay	2015	0	0	0
 # The word after the episode's number or after a token is not read, nor one in
 # brackets, where a group's name or a tag can be any word. (OVA) is a shape the
 # rule does not catch.
@@ -277,9 +277,9 @@ episode	Harbor Lantern (2021)/Season 01/Other Name - 05 - The Kite H.264.mkv	das
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 1920x1080 - 05.mkv	anchored	Harbor Lantern	2021	1	5	0
 # A name read as 1x05 gives no number, as 1x05 alone does (4.3, "Not handled"),
 # and its range is not one either.
-episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x05.mkv	unnumbered	Harbor Lantern	2021	1	0	0
-episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x05-06.mkv	unnumbered	Harbor Lantern	2021	1	0	0
-episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x05~06.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x05.mkv	explicit	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x05-06.mkv	explicit	Harbor Lantern	2021	1	5	6
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 1x05~06.mkv	explicit	Harbor Lantern	2021	1	5	6
 # A file that holds several episodes, written without an SxxEyy token: the end
 # of the range is kept. Not a range: an end that runs on into a digit or a p, an
 # end before the start, a date.
@@ -299,3 +299,75 @@ episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - S01E05+E06.mkv	explicit
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - S01E05~06.mkv	explicit	Harbor Lantern	2021	1	5	6
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - S01E05-10bit.mkv	explicit	Harbor Lantern	2021	1	5	0
 episode	Harbor Lantern (2021)/Season 01/Harbor Lantern S01E05.H.264.mkv	explicit	Harbor Lantern	2021	1	5	0
+# Numbers written other ways (D95): 1x05, EP in a token, a season and an
+# episode in words, 第05話, a number alone in brackets, 05of12 and 05a.
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern S01EP05.mkv	explicit	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Harbor Lantern 2x05.mkv	explicit	Harbor Lantern	2021	2	5	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - 07 - The 3x10 Problem.mkv	dash	Harbor Lantern	2021	1	7	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern Season 1 Episode 5.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - Season 1 Episode 5.mkv	dash	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 第05話.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/[Grp][Other Name][05][1080p].mkv	guess	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/[Grp][Other Name][720][05].mkv	guess	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 05of12.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05a.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - E05.5.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+# Two episodes joined other ways: the second is the next one, written as
+# wide. A range of four digits ends close to where it starts.
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05 & 06.mkv	anchored	Harbor Lantern	2021	1	5	6
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05+06.mkv	anchored	Harbor Lantern	2021	1	5	6
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05 - 06.mkv	anchored	Harbor Lantern	2021	1	5	6
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05 ~ 06 - The Kite.mkv	anchored	Harbor Lantern	2021	1	5	6
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05 - 07.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05 - 6 Kites.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05 - 06 Kites.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern S01E05,E06.mkv	explicit	Harbor Lantern	2021	1	5	6
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 1015-1016.mkv	anchored	Harbor Lantern	2021	1	1015	1016
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern S01E1015-1016.mkv	explicit	Harbor Lantern	2021	1	1015	1016
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - S01E05 - 2024.mkv	explicit	Harbor Lantern	2021	1	5	0
+# Dates written other ways (D95): no number.
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 24-03-05.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 24.03.05.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 5.3.2024.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05-Mar-2024.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 5 March 2024.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - March 5, 2024.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - Tuesday 5 March.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - 05 - March 2024.mkv	anchored	Harbor Lantern	2021	1	5	0
+# A year that is the season folder's or that an E number follows.
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern 2023 E05.mkv	anchored	Harbor Lantern	2021	1	5	0
+episode	Harbor Lantern (2021)/Season 2024/Harbor Lantern - 2024 - 05.mkv	anchored	Harbor Lantern	2021	2024	5	0
+# More of what describes a file, which holds no number (D95).
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite H 264.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite DDP5 1 H 264.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite DDPA5.1.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite TrueHD 7.1.4.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite 5.1ch.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite VC-1.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite 59.94fps.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite 23.976 fps.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite 50 fps.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite 1280 x 720.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite CRF 18.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - The Kite 1.4GB.mkv	unnumbered	Harbor Lantern	2021	1	0	0
+# More words that say a file is not an episode (D95). NCOP, NCED, OVA and
+# OAD count also in a name that does not begin with the series' title.
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - NC OP 01.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - Non-Credit OP 1.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - Textless Opening 1.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - Teaser 1.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - Promo 1.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - Commentary 05.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - NCOP 05b.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - Mini Anime 03.mkv	unnumbered	Harbor Lantern	2021	0	0	0
+episode	Harbor Lantern (2021)/Season 01/Harbor Lantern - Specials 01.mkv	unnumbered	Harbor Lantern	2021	0	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name - NCOP - 01.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Other Name NCOP 01.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Other Name NCED.mkv	extra	Harbor Lantern	2021	-	-	-
+episode	Harbor Lantern (2021)/Season 01/Other Name OVA - 01.mkv	unnumbered	Harbor Lantern	2021	0	0	0
+episode	Harbor Lantern (2021)/Season 01/Other Name OAD - 01.mkv	unnumbered	Harbor Lantern	2021	0	0	0
+# A part of a special, in the specials' folder, is no special's number.
+episode	Harbor Lantern (2021)/Specials/Harbor Lantern - The Kite Special Part 1.mkv	unnumbered	Harbor Lantern	2021	0	0	0
+# A series whose title begins with one of the words: it is the title there.
+episode	SP - Copper Watch (2007)/Season 01/SP - 05.mkv	dash	SP - Copper Watch	2007	1	5	0
+episode	SP - Copper Watch (2007)/Season 01/SP - Copper Watch - 05.mkv	anchored	SP - Copper Watch	2007	1	5	0
