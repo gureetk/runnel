@@ -135,11 +135,22 @@ func (d *DB) ImportMatches(ctx context.Context, in []ImportMatch, write bool) (i
 		ids := make([]int64, 0, len(out))
 		for _, m := range out {
 			// A new TMDB id is another title: what was fetched for the old
-			// one is fetched again.
+			// one goes (D86), and the item is fetched again.
 			if v, ok := m.IDs["tmdb"]; ok {
-				if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET refreshed_at = NULL WHERE id = ?
-					AND (SELECT value FROM external_ids WHERE item_id = ? AND provider = 'tmdb') IS NOT ?`, m.ItemID, m.ItemID, v); err != nil {
+				var was sql.NullString
+				if err := tx.tx.QueryRowContext(ctx, `SELECT value FROM external_ids WHERE item_id = ? AND provider = 'tmdb'`,
+					m.ItemID).Scan(&was); err != nil && !errors.Is(err, sql.ErrNoRows) {
 					return err
+				}
+				if was.Valid && was.String != v {
+					if err := forgetTitle(ctx, tx, m.ItemID); err != nil {
+						return err
+					}
+				}
+				if was.String != v {
+					if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET refreshed_at = NULL WHERE id = ?`, m.ItemID); err != nil {
+						return err
+					}
 				}
 			}
 			for _, p := range slices.Sorted(maps.Keys(m.IDs)) {

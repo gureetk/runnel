@@ -133,9 +133,11 @@ const providerIDs = `('tmdb', 'imdb', 'tvdb', 'anidb', 'anilist', 'mal', 'tmdb_c
 // SetOverride matches a film or a series by hand, or leaves it unmatched
 // with provider "none", and keeps that for its folder in overrides, so
 // that a build that makes the item again finds it (06 §6.1, §6.7). A
-// match replaces the item's ids with the one given, makes it manual and
-// asks for its metadata again; leaving it unmatched removes its ids and
-// what was fetched for it, and makes it ignored. An episode without a
+// match replaces the item's ids with the one given and makes it manual;
+// one to another title than before drops what was fetched for that one, as
+// leaving it unmatched does, which also removes its ids and makes it
+// ignored. Either way the item is not fetched for until a build has read
+// it (settle), so the caller asks for one. An episode without a
 // number takes only "none", which leaves it as it is, off the review
 // list, on the item itself. Ids of items never change. ErrNotFound: no
 // such item; ErrNotMatchable: another type.
@@ -162,15 +164,21 @@ func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) e
 			t.root, t.key, o.Provider, o.Value, o.SeasonOffset, o.EpisodeOffset, nullString(o.Numbering), now); err != nil {
 			return err
 		}
+		var was sql.NullString
+		if err := tx.tx.QueryRowContext(ctx, `SELECT value FROM external_ids WHERE item_id = ? AND provider = 'tmdb'`, id).Scan(&was); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err
+		}
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM external_ids WHERE item_id = ? AND provider IN `+providerIDs, id); err != nil {
 			return err
 		}
-		if o.Provider == "none" {
-			if err := dropProvided(ctx, tx, id); err != nil {
+		if o.Provider == "none" || was.String != o.Value {
+			if err := forgetTitle(ctx, tx, id); err != nil {
 				return err
 			}
-			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'ignored', match_confidence = NULL, match_note = NULL
-				WHERE id = ?`, id); err != nil {
+		}
+		if o.Provider == "none" {
+			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'ignored', match_confidence = NULL, match_note = NULL,
+				awaits_build = 1 WHERE id = ?`, id); err != nil {
 				return err
 			}
 			return tx.stampItems(ctx, []int64{id})
@@ -179,7 +187,7 @@ func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) e
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'manual', match_confidence = NULL, match_note = NULL,
-			refreshed_at = NULL WHERE id = ?`, id); err != nil {
+			refreshed_at = NULL, awaits_build = 1 WHERE id = ?`, id); err != nil {
 			return err
 		}
 		return tx.stampItems(ctx, []int64{id})
@@ -193,7 +201,8 @@ func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) e
 // ForgetMatch forgets a film's or a series' match: its folder's row in
 // overrides, its ids, and what was fetched for it and its seasons and
 // episodes, so that it is unmatched, titled from its names at the next
-// build, and searched for again. An episode without a number goes back on
+// build, and then searched for again (settle): a search before that build
+// would be by the title of the match that was forgotten. An episode without a number goes back on
 // the review list. Ids of items never change. ErrNotFound: no such item;
 // ErrNotMatchable: another type.
 func (d *DB) ForgetMatch(ctx context.Context, id int64) error {
@@ -214,11 +223,11 @@ func (d *DB) ForgetMatch(ctx context.Context, id int64) error {
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM external_ids WHERE item_id = ? AND provider IN `+providerIDs, id); err != nil {
 			return err
 		}
-		if err := dropProvided(ctx, tx, id); err != nil {
+		if err := forgetTitle(ctx, tx, id); err != nil {
 			return err
 		}
-		if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'unmatched', match_confidence = NULL, match_note = NULL
-			WHERE id = ?`, id); err != nil {
+		if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'unmatched', match_confidence = NULL, match_note = NULL,
+			awaits_build = 1 WHERE id = ?`, id); err != nil {
 			return err
 		}
 		return tx.stampItems(ctx, []int64{id})

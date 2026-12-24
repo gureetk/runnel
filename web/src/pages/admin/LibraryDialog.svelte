@@ -69,8 +69,12 @@
 
   function addFolder() {
     message = ''
+    // A folder that was removed here and is added again is put back as it
+    // was: what has been watched of it stays.
+    const back = removed.find((r) => r.path === folder)
     if (folders.includes(folder)) message = `${folder} is in this library already.`
     else if (folders.length >= 32) message = 'A library has at most 32 folders.'
+    else if (back) kept = [...kept, { id: back.id, path: back.path, available: back.available }]
     else added = [...added, folder]
   }
 

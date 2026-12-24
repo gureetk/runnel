@@ -35,12 +35,13 @@ type FetchTarget struct {
 }
 
 // FetchTargetOf reads an item for its fetch, or ErrNotFound: an item that
-// is gone is not fetched (D59).
+// is gone is not fetched (D59), nor one that waits for a build after its
+// match changed (D86).
 func (d *DB) FetchTargetOf(ctx context.Context, id int64) (FetchTarget, error) {
 	t := FetchTarget{ID: id, IDs: map[string]string{}}
 	var numbering sql.NullString
 	var airing sql.NullInt64
-	err := d.r.QueryRowContext(ctx, `SELECT library_id, type, match_state, numbering, airing FROM items WHERE id = ? AND gone_since IS NULL`, id).
+	err := d.r.QueryRowContext(ctx, `SELECT library_id, type, match_state, numbering, airing FROM items WHERE id = ? AND gone_since IS NULL AND awaits_build IS NULL`, id).
 		Scan(&t.LibraryID, &t.Type, &t.MatchState, &numbering, &airing)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FetchTarget{}, ErrNotFound
@@ -88,7 +89,7 @@ func (d *DB) FetchTargetOf(ctx context.Context, id int64) (FetchTarget, error) {
 // before ?3, or before ?4 while it airs, or is a series with a season or a
 // numbered episode not fetched yet. ?1 is now. An item that is gone needs
 // none.
-const needsFetch = `i.gone_since IS NULL AND i.type IN ('movie', 'series', 'collection') AND i.match_state IN ('matched', 'manual') AND (?2 = 0 OR i.library_id = ?2)
+const needsFetch = `i.gone_since IS NULL AND i.awaits_build IS NULL AND i.type IN ('movie', 'series', 'collection') AND i.match_state IN ('matched', 'manual') AND (?2 = 0 OR i.library_id = ?2)
 	AND (i.refreshed_at IS NULL
 	  OR i.refreshed_at < CASE WHEN i.airing = 1 THEN ?4 ELSE ?3 END
 	  OR (i.type = 'series' AND EXISTS (SELECT 1 FROM items c
@@ -150,11 +151,19 @@ func (d *DB) QueueFetch(ctx context.Context, itemID, libraryID int64, force bool
 }
 
 // SetMatchID writes a provider's id onto a matched item, as fetching finds
-// TMDB's id for another provider's, and stamps it.
-func (d *DB) SetMatchID(ctx context.Context, id int64, provider, value string) error {
+// TMDB's id for another provider's, and stamps it. It writes none where
+// the item has an id of that provider by then, as from a match by hand.
+func (d *DB) SetMatchID(ctx context.Context, id int64, provider, value string, of ...Title) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		if _, err := tx.tx.ExecContext(ctx, `INSERT INTO external_ids (item_id, provider, value) VALUES (?, ?, ?)
-			ON CONFLICT (item_id, provider) DO UPDATE SET value = excluded.value`, id, provider, value); err != nil {
+		if err := tx.stillOf(ctx, of); err != nil {
+			return err
+		}
+		r, err := tx.tx.ExecContext(ctx, `INSERT INTO external_ids (item_id, provider, value) VALUES (?, ?, ?)
+			ON CONFLICT (item_id, provider) DO NOTHING`, id, provider, value)
+		if err != nil {
+			return err
+		}
+		if n, err := r.RowsAffected(); err != nil || n == 0 {
 			return err
 		}
 		return tx.stampItems(ctx, []int64{id})
@@ -199,8 +208,11 @@ func (d *DB) MatchNote(ctx context.Context, id int64) (string, error) {
 
 // MarkReview puts a matched item on the review list with why, as JSON in
 // match_note, and stamps it: its ids name nothing at the provider.
-func (d *DB) MarkReview(ctx context.Context, id int64, note string) error {
+func (d *DB) MarkReview(ctx context.Context, id int64, note string, of ...Title) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		if err := tx.stillOf(ctx, of); err != nil {
+			return err
+		}
 		r, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'review', match_confidence = NULL, match_note = ?
 			WHERE id = ? AND match_state = 'matched'`, note, id)
 		if err != nil {

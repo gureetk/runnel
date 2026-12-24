@@ -465,6 +465,7 @@ func TestIDNotFoundMatchedByHand(t *testing.T) {
 	if err := e.db.SetOverride(ctx, tower.ID, db.Override{Provider: "tmdb", Value: "404"}, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
+	e.scan() // the build the change asks for, after which the item is fetched
 	seq, err := e.db.Seq(ctx)
 	if err != nil {
 		t.Fatal(err)

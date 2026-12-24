@@ -37,7 +37,7 @@ const nightlyAt = 4
 // files of its title from taking the places of theirs (reunite): a
 // folder that is being moved is not split while the last of it is on its
 // way. After that the file was deleted, and the rest go on without it.
-const settleFor = 10 * time.Minute
+const settleFor = db.SettleFor
 
 // Scanner is the one scanner of the server. It scans one root at a time,
 // writes what it found, and queues probes for the files that need one.
@@ -527,6 +527,11 @@ func (s *Scanner) scanRoot(ctx context.Context, root model.Root, kind string, fo
 		r := model.ScanResult{At: now.UnixMilli(), MS: time.Since(start).Milliseconds(), Error: away}
 		if err := s.db.RootUnavailable(ctx, root.ID, r); err != nil {
 			return model.ScanResult{}, err
+		}
+		// Folders that were asked for are still built, from what is
+		// known of them: a change of match waits for that (D86).
+		for _, f := range folders {
+			s.touched.Add(root.ID, db.Top(f))
 		}
 		s.log.Warn("scan: the folder is away; nothing under it is marked missing", "root", root.Path, "reason", away)
 		if s.Checked != nil {
@@ -1047,6 +1052,12 @@ func (s *Scanner) reunite(ctx context.Context, lib model.Library) error {
 	if err != nil || len(copies) == 0 {
 		return err
 	}
+	// A copy that is a title of its own, with something of a person's on
+	// it, is left as it is, and does not stand in front of another.
+	bound, err := s.db.Bound(ctx, orphans, copies)
+	if err != nil {
+		return err
+	}
 	bySize := map[int64][]*db.FileCopy{}
 	for i := range copies {
 		bySize[copies[i].Size] = append(bySize[copies[i].Size], &copies[i])
@@ -1071,7 +1082,7 @@ func (s *Scanner) reunite(ctx context.Context, lib model.Library) error {
 			}
 			var as []*db.FileCopy // the copies that are as near as this
 			for _, c := range bySize[o.Size] {
-				if !taken[c.ID] && c.Nearness(o) == near {
+				if !taken[c.ID] && c.Nearness(o) == near && !bound(o.ID, c.ID) {
 					as = append(as, c)
 				}
 			}

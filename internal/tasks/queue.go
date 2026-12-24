@@ -61,6 +61,14 @@ type Pause struct {
 func (p *Pause) Error() string { return p.Err.Error() }
 func (p *Pause) Unwrap() error { return p.Err }
 
+// Again is the error of a run whose item changed while it ran, as a fetch
+// whose item was matched to another title: the task is queued again, soon,
+// and the run is not counted.
+var Again = errors.New("tasks: run again")
+
+// againAfter is how soon a task that returned Again runs.
+const againAfter = time.Second
+
 type kind struct {
 	Kind
 	running int
@@ -301,6 +309,8 @@ func (q *Queue) run(ctx context.Context, k *kind, t db.Task, wg *sync.WaitGroup)
 	case err == nil:
 	case ctx.Err() != nil:
 		o = db.Interrupted
+	case errors.Is(err, Again):
+		o, at = db.Delayed, now.Add(againAfter).UnixMilli()
 	case errors.As(err, &pause):
 		o, at, msg = db.Delayed, now.Add(pause.For).UnixMilli(), err.Error()
 		q.mu.Lock()

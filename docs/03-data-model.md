@@ -593,6 +593,12 @@ SELECT 'image_rekey', '1'
  WHERE EXISTS (SELECT 1 FROM images) OR EXISTS (SELECT 1 FROM people WHERE image_key IS NOT NULL);
 ```
 
+Migration `0015_awaits_build.sql`, for a change of match by hand (D86; `06-library-and-metadata.md`, section 6.1): a film or a series whose match was changed is marked until a build has titled it from its names again, and nothing searches or fetches for it while the mark stands. The mark is in the database, so it holds over a restart. A column that may be NULL is added in place:
+
+```sql
+ALTER TABLE items ADD COLUMN awaits_build INTEGER;  -- 1 until a build has read the item after its match changed
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**

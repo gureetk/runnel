@@ -119,7 +119,98 @@ func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions
 		}
 	}
 	p := plan(lib, files)
+	if err := keepTogether(ctx, d, files, &p, now); err != nil {
+		return db.BuildResult{}, err
+	}
 	return d.BuildItemsWith(ctx, libraryID, db.BuildOptions{Scope: scope, Allow: o.Allow}, p.films, p.series, parse.SortTitle, now)
+}
+
+// keepTogether puts the files of a film that have long been missing with
+// those that are there, where the latter all make one other title now, and
+// the former make a title of nothing but themselves. The film then moves
+// on with the files it has, and what was watched of it, where a file that
+// is gone would hold it at its old folder and leave a new, unwatched film
+// at the other (docs/06-library-and-metadata.md, section 5). The missing
+// files stay the film's until their rows go.
+func keepTogether(ctx context.Context, d *db.DB, files []db.LibraryFile, p *planned, now int64) error {
+	at := make(map[int64]int, len(files))
+	var long []int64
+	missingLong := func(f db.LibraryFile) bool {
+		return f.MissingSince != 0 && now-f.MissingSince >= db.SettleFor.Milliseconds()
+	}
+	for i, f := range files {
+		at[f.ID] = i
+		if missingLong(f) {
+			long = append(long, f.ID)
+		}
+	}
+	if len(long) == 0 {
+		return nil
+	}
+	played, err := d.FilmsPlaying(ctx, long)
+	if err != nil {
+		return err
+	}
+	titleOf := map[int64]int{} // a file's place in p.films
+	for i, f := range p.films {
+		for _, v := range f.Files {
+			titleOf[v.ID] = i
+		}
+	}
+	left := map[int]bool{} // the titles that went into another
+	for _, item := range slices.Sorted(maps.Keys(played)) {
+		into, missing, ok := -1, map[int64]bool{}, true
+		for _, id := range played[item] {
+			i, known := at[id]
+			switch {
+			case !known:
+				ok = false // not all of the film is read
+			case files[i].MissingSince == 0:
+				t, in := titleOf[id]
+				ok = ok && in && (into < 0 || t == into)
+				into = t
+			case missingLong(files[i]):
+				missing[id] = true
+			default:
+				ok = false // it may be on its way
+			}
+		}
+		if !ok || into < 0 {
+			continue
+		}
+		joined := false
+		for _, id := range slices.Sorted(maps.Keys(missing)) {
+			t, in := titleOf[id]
+			if !in || t == into || left[t] || slices.ContainsFunc(p.films[t].Files, func(v db.DesiredFile) bool { return !missing[v.ID] }) {
+				continue
+			}
+			p.films[into].Files = append(p.films[into].Files, p.films[t].Files...)
+			left[t], joined = true, true
+		}
+		if !joined {
+			continue
+		}
+		// Told apart again, as the versions and parts of one title.
+		var all []int
+		for _, v := range p.films[into].Files {
+			all = append(all, at[v.ID])
+		}
+		folder := ""
+		if key := p.films[into].Key; !slices.ContainsFunc(all, func(i int) bool { return files[i].RelPath == key }) {
+			folder = path.Base(key)
+		}
+		p.films[into].Files = versions(files, all, folder)
+	}
+	if len(left) > 0 {
+		kept := p.films[:0]
+		for i, f := range p.films {
+			if !left[i] {
+				kept = append(kept, f)
+			}
+		}
+		p.films = kept
+	}
+	return nil
 }
 
 // planned is what a library's files say its items should be.

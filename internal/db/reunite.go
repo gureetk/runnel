@@ -142,6 +142,48 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan) ([]FileCopy, error)
 	return out, rows.Err()
 }
 
+// Bound reports which copies a missing file may not take the place of
+// (Reunite): one that another title plays, with something of a person's on
+// it. A scan leaves those out before it chooses the nearest copy, so that
+// such a copy does not stand in front of one that may be taken.
+func (d *DB) Bound(ctx context.Context, missing []Orphan, copies []FileCopy) (func(missing, copy int64) bool, error) {
+	title := map[int64]int64{} // of a file
+	held := map[int64]bool{}   // a copy whose title holds something
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		of := func(file int64) (int64, error) {
+			var t int64
+			err := tx.tx.QueryRowContext(ctx, `SELECT COALESCE((SELECT COALESCE(i.series_id, i.id) FROM item_files l
+				JOIN items i ON i.id = l.item_id WHERE l.file_id = ? LIMIT 1), 0)`, file).Scan(&t)
+			title[file] = t
+			return t, err
+		}
+		for _, o := range missing {
+			if _, err := of(o.ID); err != nil {
+				return err
+			}
+		}
+		for _, c := range copies {
+			t, err := of(c.ID)
+			if err != nil {
+				return err
+			}
+			if t == 0 {
+				continue
+			}
+			free, err := tx.untouched(ctx, c.ID, t)
+			if err != nil {
+				return err
+			}
+			held[c.ID] = !free
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db: read what the copies of missing files hold: %w", err)
+	}
+	return func(missing, copy int64) bool { return held[copy] && title[copy] != title[missing] }, nil
+}
+
 // Reunion is a missing file and the copy of it that is there, as a scan
 // found them: the same size and fingerprint, and the copy on disk.
 type Reunion struct {

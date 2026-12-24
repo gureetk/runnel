@@ -59,7 +59,7 @@ func parseCounts(s string) SeasonCounts {
 // at the provider, and reports whether that changed: a series numbered in
 // one running count is then built again, to be mapped anew. Nothing is
 // stamped, as nothing a client sees changed.
-func (d *DB) SetSeasonCounts(ctx context.Context, seriesID int64, counts SeasonCounts) (bool, error) {
+func (d *DB) SetSeasonCounts(ctx context.Context, seriesID int64, counts SeasonCounts, of ...Title) (bool, error) {
 	slices.SortFunc(counts, func(a, b [2]int) int { return a[0] - b[0] })
 	var want any
 	if len(counts) > 0 {
@@ -68,6 +68,9 @@ func (d *DB) SetSeasonCounts(ctx context.Context, seriesID int64, counts SeasonC
 	}
 	changed := false
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		if err := tx.stillOf(ctx, of); err != nil {
+			return err
+		}
 		var have sql.NullString
 		if err := tx.tx.QueryRowContext(ctx, `SELECT season_counts FROM items WHERE id = ?`, seriesID).Scan(&have); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {

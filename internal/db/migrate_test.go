@@ -101,7 +101,9 @@ var addedColumns = map[string]any{"episode_order": nil, "airing": nil, "season_c
 	// A token that was there before 0012 is full, as it was (D62).
 	"scope": "full", "approved_scope": nil,
 	// A track choice that was there before 0013 is a choice of languages.
-	"audio_title": nil, "audio_channels": nil, "sub_title": nil, "sub_forced": nil}
+	"audio_title": nil, "audio_channels": nil, "sub_title": nil, "sub_forced": nil,
+	// No item waits for a build before 0015.
+	"awaits_build": nil}
 
 // dump reads every row of the kept tables, as text, in order.
 func dump(t *testing.T, db *sql.DB, skipMeta ...string) map[string][]string {

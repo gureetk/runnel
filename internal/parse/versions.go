@@ -250,6 +250,11 @@ func leadingDifferences(names []string) []string {
 // versions of one.
 var numberOnly = regexp.MustCompile(`(?i)^(?:e|ep|episode)?[ ._-]?\d{1,4}(?:v\d+)?$|^\d{1,4}\.\d{1,2}$`)
 
+// anotherRun is a difference that names another season or another day than
+// a version of the same one does: a season's number in Roman figures, or a
+// month.
+var anotherRun = regexp.MustCompile(`(?i)^(?:ii|iii|iv)$|^(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec|january|february|march|april|june|july|august|september|october|november|december)(?:$|[ ._-]+\d)`)
+
 // Distinct reports whether the base names of the files that make one item
 // tell them apart, as versions by a label or as parts by a part number. Two
 // names that differ in nothing, or only by a number, do not: those files
@@ -283,7 +288,7 @@ func Distinct(bases []string) bool {
 	}
 	seen := map[key]bool{}
 	for i, d := range differences(rests) {
-		if numberOnly.MatchString(d) {
+		if numberOnly.MatchString(d) || anotherRun.MatchString(d) {
 			return false
 		}
 		k := key{parts[i], strings.ToLower(d)}

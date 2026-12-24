@@ -194,6 +194,11 @@ func TestDistinct(t *testing.T) {
 		{[]string{"Harbor Lantern - S01E05", "Harbor Lantern - S01E05"}, false},
 		// Two parts with the same number.
 		{[]string{"Paper Comets-cd1", "Paper Comets - cd1"}, false},
+		// Another season, in Roman figures, or another day, by its month:
+		// not two versions of one episode.
+		{[]string{"Winter Kitchen - 05", "Winter Kitchen II - 05"}, false},
+		{[]string{"Winter Kitchen - 5 March 2024", "Winter Kitchen - 5 April 2024"}, false},
+		{[]string{"Paper Comets (2019) - Mastered", "Paper Comets (2019) - 1080p"}, true},
 	} {
 		if got := Distinct(c.names); got != c.want {
 			t.Errorf("Distinct(%q) = %v, want %v", c.names, got, c.want)

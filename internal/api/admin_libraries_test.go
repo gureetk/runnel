@@ -605,3 +605,44 @@ func TestAFilmsLibraryHasTheAnimeProfile(t *testing.T) {
 		t.Fatalf("the profile alone: %d %+v", rec.Code, got)
 	}
 }
+
+// TestAFolderRemovedAndAddedAgain: a change that removes a folder and adds
+// the same path, as the dialog sent when a folder removed by mistake was
+// added again before saving, leaves it as it is, with its items and what
+// was watched of them.
+func TestAFolderRemovedAndAddedAgain(t *testing.T) {
+	ts := newTestServer(t)
+	scans := &scansAsked{}
+	ts.scans = scans
+	ctx := context.Background()
+	dirA, dirB := t.TempDir(), t.TempDir()
+	films, err := ts.db.CreateLibrary(ctx, "Films", "movies", "default", []string{dirA, dirB}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := films.Roots[1]
+	if err := ts.db.ApplyScan(ctx, root.ID, db.ScanChanges{New: filmFiles("North Light (1999)")}, 2, 0); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := library.Build(ctx, ts.db, films.ID, 2); err != nil {
+		t.Fatal(err)
+	}
+	before, err := ts.db.LibraryItems(ctx, films.ID)
+	if err != nil || len(before) != 1 {
+		t.Fatalf("%+v %v", before, err)
+	}
+
+	var lib adminLibraryBody
+	rec := ts.call(t, "PATCH", "/api/v1/admin/libraries/"+idStr(films.ID), ts.adminToken, local,
+		map[string]any{"remove_roots": []int64{root.ID}, "add_roots": []string{dirB + "/"}}, &lib)
+	if rec.Code != 200 || len(lib.Roots) != 2 || lib.Roots[1].ID != root.ID || lib.Roots[1].Path != dirB {
+		t.Fatalf("%d %+v, want the folder %d as it was", rec.Code, lib, root.ID)
+	}
+	after, err := ts.db.LibraryItems(ctx, films.ID)
+	if err != nil || len(after) != 1 || after[0].ID != before[0].ID || !slices.Equal(after[0].FileIDs, before[0].FileIDs) {
+		t.Fatalf("its items: %+v %v, were %+v", after, err, before)
+	}
+	if len(scans.forgot) != 0 {
+		t.Errorf("folders watched no more: %v", scans.forgot)
+	}
+}
