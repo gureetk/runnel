@@ -669,6 +669,43 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 	return nil, &FailedError{Message: message}
 }
 
+// CopyEncoder is the Encoder of a child that has no video encoder: it
+// copies, or encodes sound alone.
+const CopyEncoder = "copy"
+
+// Page starts ffmpeg for a stream made for a page that needs no video
+// encoder (PageArgs). It takes no slot: a copy costs little, and sound
+// little more (docs/05-playback.md, section 13.1). It answers ErrClosed,
+// ErrUnsupported where there is no ffmpeg, a *FailedError, an *InputError,
+// or ctx's error when ctx ends first.
+func (t *Transcoder) Page(ctx context.Context, src Source, ps PageStream) (*Child, error) {
+	if t.ffmpeg == "" {
+		return nil, ErrUnsupported
+	}
+	// A place of its own, which is none of those counted.
+	c := &Child{t: t, Encoder: CopyEncoder, release: func() {}, place: &place{}}
+	c.slotless.Store(true)
+	c, err := t.run(ctx, src, c, PageArgs(src, ps), true)
+	var input *InputError
+	switch {
+	case err == nil:
+		return c, nil
+	case ctx.Err() != nil || errors.Is(err, ErrClosed) || errors.As(err, &input):
+		return nil, err
+	}
+	return nil, &FailedError{Message: err.Error()}
+}
+
+// Codecs names what a stream made for a page holds, from the header it
+// starts with: "" for one whose header cannot be read. It is for a child
+// that has not been relayed yet.
+func (c *Child) Codecs() string {
+	if len(c.first) == 0 {
+		return ""
+	}
+	return initCodecs(c.first[0])
+}
+
 // TooLarge reports whether a transcode of src to tg would be made in
 // software only if it were smaller: VP9 or AV1 above 1080p, with a child's
 // memory limit under 2,048 MiB. On the GPU it is made whatever its size.
@@ -701,19 +738,26 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 	}
 	// A pipe of our own, not StdoutPipe: Wait closes that one, and a
 	// child is waited for while its output is still being read.
+	c := &Child{t: t, Rung: r, Encoder: Encoder(tg, r), Target: tg, release: release, place: p}
+	return t.run(ctx, src, c, Args(src, tg, t.caps.Hardware(), r), tg.MP4)
+}
+
+// run starts c's ffmpeg with args and reads its first output, for at most
+// t.firstOutput. mp4 is a stream made for a page.
+func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []string, mp4 bool) (*Child, error) {
 	out, in, err := os.Pipe()
 	if err != nil {
 		return nil, err
 	}
-	cmd := exec.Command(t.ffmpeg, Args(src, tg, t.caps.Hardware(), r)...)
-	cmd.Env = Environ(Encoder(tg, r))
+	cmd := exec.Command(t.ffmpeg, args...)
+	cmd.Env = Environ(c.Encoder)
 	cmd.Stdout = in
 	stderr := &tail{}
 	cmd.Stderr = stderr
-	c := &Child{
-		t: t, Rung: r, Encoder: Encoder(tg, r), Target: tg,
-		cmd: cmd, out: out, stderr: stderr, release: release, exited: make(chan struct{}),
-		started: time.Now(), place: p,
+	c.cmd, c.out, c.stderr = cmd, out, stderr
+	c.exited, c.started = make(chan struct{}), time.Now()
+	if mp4 {
+		c.meter.mp4 = &mp4Clock{}
 	}
 	t.mu.Lock()
 	if t.closed {
@@ -725,7 +769,7 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 	err = cmd.Start()
 	if err == nil {
 		t.children[c] = true
-		p.child = c
+		c.place.child = c
 	}
 	t.mu.Unlock()
 	in.Close()
@@ -747,8 +791,12 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 	}
 	buf := make([]byte, readSize)
 	first := make(chan told, 1)
+	media := matroskaMedia
+	if mp4 {
+		media = mp4Media
+	}
 	go func() {
-		n, ended := readStart(out, buf)
+		n, ended := readStart(out, buf, media)
 		first <- told{n, ended}
 	}()
 	limit := time.NewTimer(t.firstOutput)
@@ -798,19 +846,21 @@ func (t *Transcoder) start(ctx context.Context, src Source, tg Target, r Rung, r
 }
 
 // clusterID is the EBML ID of a Matroska Cluster, the element that holds
-// the media. The first follows the header.
+// the media.
 var clusterID = []byte{0x1f, 0x43, 0xb6, 0x75}
 
+// matroskaMedia reports whether b, the start of a Matroska stream, has come
+// to its first media.
+func matroskaMedia(b []byte) bool { return bytes.Contains(b, clusterID) }
+
 // readStart reads ffmpeg's first output into buf until it shows that the
-// transcode has started: a Cluster, or a full buffer, for a header that
-// long, as one with fonts is. It returns how much it read, and whether
-// the output ended first.
-func readStart(out *os.File, buf []byte) (n int, ended bool) {
+// media has begun (media), or buf is full, or the output ends. n is what
+// it holds, and ended whether the output ended before the media.
+func readStart(out *os.File, buf []byte, media func([]byte) bool) (n int, ended bool) {
 	for n < len(buf) {
 		m, err := out.Read(buf[n:])
-		from := max(0, n-len(clusterID)+1)
 		n += m
-		if bytes.Contains(buf[from:n], clusterID) {
+		if media(buf[:n]) {
 			return n, false
 		}
 		if err != nil {
@@ -898,7 +948,7 @@ func (c *Child) RSS() int64 { return c.rss.Load() }
 func (c *Child) Reached() (ms int64, ok bool) {
 	c.meter.mu.Lock()
 	defer c.meter.mu.Unlock()
-	return c.meter.newest.ms, !c.meter.newest.at.IsZero() && !c.meter.clock.broken
+	return c.meter.newest.ms, !c.meter.newest.at.IsZero() && !c.meter.lost()
 }
 
 // Pace is how its stream moved over the time judged, up to now (D76).

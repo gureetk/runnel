@@ -10,7 +10,7 @@ Nothing here describes a particular household's setup, so it can be published as
 
 | Client | Runs on | Input | Role | Built in |
 |---|---|---|---|---|
-| Web interface | Any browser. Served by the server itself. | Pointer, touch, keyboard | Setup and administration. Browsing. Later, playback in the browser. | Stage 5, and stage 7 for the player |
+| Web interface | Any browser. Served by the server itself. | Pointer, touch, keyboard | Setup and administration. Browsing. Playback in the browser. | Stage 5, and stage 7 for the player |
 | TV app | Android TV and Google TV devices | A remote: D-pad, OK, Back | Where most watching happens. | Stage 6 |
 | Phone and tablet app | Android, then iOS | Touch | Watching around the house, and away from it wherever the device can reach the server (D32). | Stage 8 |
 | Desktop app | Linux, then Windows and macOS | Pointer and keyboard | The best playback on a computer: every format, instant track switching. | Stage 9 |

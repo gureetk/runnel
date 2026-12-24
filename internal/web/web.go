@@ -22,11 +22,14 @@ import (
 
 // ContentPolicy is the content security policy of every response
 // (docs/02-architecture.md, section 10). Nothing runs but the page's own
-// script files, nothing styles it but its own style files, and the one other
-// host it loads from is TMDB's, for the posters of candidates in a match by
-// hand.
-const ContentPolicy = "default-src 'none'; script-src 'self'; style-src 'self'; " +
+// script files and, for subtitles, its own WebAssembly, nothing styles it but
+// its own style files, and the one other host it loads from is TMDB's, for
+// the posters of candidates in a match by hand. The player's video element
+// plays from a media source of the page's own, a blob: address, and its
+// subtitle renderer runs in a worker of the page's own.
+const ContentPolicy = "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; " +
 	"img-src 'self' " + ImageOrigin + "; font-src 'self'; connect-src 'self'; " +
+	"media-src blob:; worker-src 'self'; " +
 	"manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
 
 // ImageOrigin is TMDB's image host, the one other the page loads from.
@@ -221,6 +224,9 @@ func contentType(name string) string {
 		return "text/plain; charset=utf-8"
 	case ".woff2":
 		return "font/woff2"
+	case ".wasm":
+		// A browser compiles WebAssembly as it arrives only with this type.
+		return "application/wasm"
 	case ".png":
 		return "image/png"
 	case ".ico":

@@ -604,7 +604,7 @@ func TestReadStart(t *testing.T) {
 				in.Close()
 			}
 		}()
-		n, ended := readStart(out, make([]byte, 512))
+		n, ended := readStart(out, make([]byte, 512), matroskaMedia)
 		if n != c.n || ended != c.ended {
 			t.Errorf("%s: %d bytes, ended %v", c.name, n, ended)
 		}

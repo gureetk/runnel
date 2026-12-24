@@ -3,6 +3,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"io"
@@ -51,6 +52,9 @@ type Transcodes interface {
 	ClearFailures()
 	// MaxRSS is the memory limit of one ffmpeg child, in bytes.
 	MaxRSS() int64
+	// Page starts a stream made for a page that needs no video encoder: it
+	// takes no slot (docs/05-playback.md, section 13).
+	Page(ctx context.Context, src play.Source, ps play.PageStream) (*play.Child, error)
 }
 
 // busyRetry is the Retry-After of a transcode refused for want of a
@@ -108,7 +112,26 @@ type transcodeStream struct {
 	taken bool
 	// order is its request's (startingStream).
 	order int64
+	// page is set for a stream that a page asked for, video.mp4 or
+	// audio.mp4, and copy for one of those with no video encoder, which
+	// holds no slot and is no transcode.
+	page *pageKey
+	copy bool
 }
+
+// pageKey names the streams of a page that replace one another: a token has
+// at most one video and one audio stream for a session, and a new request
+// ends the one before it (docs/04-api.md, section 7.9).
+type pageKey struct {
+	session string
+	audio   bool
+}
+
+// maxPageStreams is the most streams of pages that one token has at once:
+// four playbacks' video and audio. One more ends the oldest, so that a
+// client that makes up a session for every request cannot hold any number
+// of ffmpeg. A proposal.
+const maxPageStreams = 8
 
 // startingStream is a transcode request whose stream is not listed yet:
 // it is waiting for ffmpeg's first output, or about to ask for it. It is
@@ -130,6 +153,9 @@ type startingStream struct {
 	// transcodeStreams.mu guards taken.
 	taken bool
 	held  bool
+	// page and copy are as transcodeStream's.
+	page *pageKey
+	copy bool
 }
 
 // transcodeStreams are the transcodes that run, and the last one of each
@@ -148,9 +174,9 @@ type transcodeStreams struct {
 // the context to start it under, which ends with parent or when a later
 // request of the token ends this one. The request calls end when it is
 // over, whatever became of it.
-func (ss *transcodeStreams) begin(parent context.Context, tokenID int64) (*startingStream, context.Context) {
+func (ss *transcodeStreams) begin(parent context.Context, tokenID int64, page *pageKey, copy bool) (*startingStream, context.Context) {
 	ctx, cancel := context.WithCancel(parent)
-	p := &startingStream{tokenID: tokenID, cancel: cancel, done: make(chan struct{})}
+	p := &startingStream{tokenID: tokenID, cancel: cancel, done: make(chan struct{}), page: page, copy: copy}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	if ss.starting == nil {
@@ -183,7 +209,7 @@ func (ss *transcodeStreams) add(st *transcodeStream, p *startingStream, now int6
 		return false
 	}
 	delete(ss.starting, p)
-	st.order = p.order
+	st.order, st.page, st.copy = p.order, p.page, p.copy
 	for k, v := range ss.last {
 		if e := v.ended.Load(); e != 0 && now-e > sessionIdle {
 			delete(ss.last, k)
@@ -194,7 +220,7 @@ func (ss *transcodeStreams) add(st *transcodeStream, p *startingStream, now int6
 	if st.id == "" {
 		ss.made++
 		st.id = "s_" + strconv.FormatInt(ss.made, 10)
-	} else {
+	} else if !st.copy {
 		ss.last[st.key] = st
 	}
 	return true
@@ -214,6 +240,48 @@ func (ss *transcodeStreams) list() []*transcodeStream {
 	return out
 }
 
+// takePage takes the streams of a token's pages that a new request of
+// theirs, of order, ends: those of the same session and kind, and the
+// oldest beyond maxPageStreams with the new one.
+func (ss *transcodeStreams) takePage(tokenID int64, key pageKey, order int64) (running []*transcodeStream, starting []*startingStream) {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	type other struct {
+		order int64
+		take  func()
+	}
+	var others []other
+	for st := range ss.running {
+		if st.tokenID != tokenID || st.page == nil || st.order >= order || st.taken {
+			continue
+		}
+		take := func() { st.taken = true; running = append(running, st) }
+		if *st.page == key {
+			take()
+		} else {
+			others = append(others, other{st.order, take})
+		}
+	}
+	for p := range ss.starting {
+		if p.tokenID != tokenID || p.page == nil || p.order >= order || p.taken {
+			continue
+		}
+		take := func() { p.taken = true; starting = append(starting, p) }
+		if *p.page == key {
+			take()
+		} else {
+			others = append(others, other{p.order, take})
+		}
+	}
+	if over := len(others) - (maxPageStreams - 1); over > 0 {
+		slices.SortFunc(others, func(a, b other) int { return cmp.Compare(a.order, b.order) })
+		for _, o := range others[:over] {
+			o.take()
+		}
+	}
+	return running, starting
+}
+
 // takeToken takes a token's transcodes that came before the request of
 // order, and that no request has taken yet: those that run, the ones being
 // stopped among them, since one whose client has just closed it holds its
@@ -222,13 +290,13 @@ func (ss *transcodeStreams) takeToken(tokenID, order int64) (running []*transcod
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	for st := range ss.running {
-		if st.tokenID == tokenID && st.order < order && !st.taken {
+		if st.tokenID == tokenID && st.order < order && !st.taken && !st.copy {
 			st.taken = true
 			running = append(running, st)
 		}
 	}
 	for p := range ss.starting {
-		if p.tokenID == tokenID && p.order < order && !p.taken {
+		if p.tokenID == tokenID && p.order < order && !p.taken && !p.copy {
 			p.taken = true
 			starting = append(starting, p)
 		}
@@ -433,8 +501,15 @@ func (s *Server) unsupportedAbove(w http.ResponseWriter, message string, maxH in
 // Like a raw request, it holds the playback gate from its arrival until
 // firstByteHold after its first byte.
 func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
+	s.serveTranscode(w, r, false)
+}
+
+// serveTranscode is handleTranscode, and with page GET /files/{id}/video.mp4
+// for a codec to re-encode to: the video alone, as fragmented MP4
+// (docs/04-api.md, section 7.9).
+func (s *Server) serveTranscode(w http.ResponseWriter, r *http.Request, page bool) {
 	if r.Method == http.MethodHead {
-		s.headTranscode(w, r)
+		s.headTranscode(w, r, page)
 		return
 	}
 	arrived := time.Now()
@@ -454,14 +529,21 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r.Context())
 	// Listed as starting from here, so that the device's next request finds
 	// this one before its stream does.
-	pending, ctx := s.streams.begin(r.Context(), c.tokenID)
-	defer s.streams.end(pending)
 	q := r.URL.Query()
-	src, t, ok := s.transcodeRequest(w, r, id, q)
+	var key *pageKey
+	if page {
+		key = &pageKey{session: q.Get("session")}
+	}
+	pending, ctx := s.streams.begin(r.Context(), c.tokenID, key, false)
+	defer s.streams.end(pending)
+	src, t, ok := s.transcodeRequest(w, r, id, q, page)
 	if !ok {
 		s.handOver(c.tokenID, id)
 		return
 	}
+	// A page's new video stream ends its session's one before, and takes
+	// its slot.
+	inPlace := page && s.endPageStreams(c.tokenID, *key, pending.order)
 	// A later request of the device has ended this one while it started.
 	replaced := func() bool { return ctx.Err() != nil && r.Context().Err() == nil }
 
@@ -476,7 +558,11 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	}
 	handed := s.handOver(c.tokenID, id)
 	if child == nil {
-		child, err = s.transcodes.Start(ctx, src, t)
+		if inPlace {
+			child, err = s.transcodes.StartInPlace(ctx, src, t)
+		} else {
+			child, err = s.transcodes.Start(ctx, src, t)
+		}
 		// A device's new request, a seek or a change of track, comes
 		// before its own stream, which it is leaving and which may not have
 		// noticed yet, or may not have started yet; a playback comes before
@@ -524,6 +610,34 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	if s.startFailed(w, r, id, t, src.Path, err) {
 		return
 	}
+	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: q.Get("session")}, child: child, tokenID: c.tokenID, fileID: id,
+		target: t, encoder: child.Encoder, warmed: warmed, started: arrived}
+	header := func(h http.Header) {
+		h.Set("Content-Type", "video/x-matroska")
+		if page {
+			pageHeader(h, "video/mp4", child, encodedCodecs(t, src))
+		}
+		h.Set("X-Runnel-Encoder", child.Encoder)
+		h.Set("X-Runnel-Warmed", strconv.FormatBool(warmed))
+	}
+	if !s.relayStream(w, r, st, pending, src, header, func() {
+		sending = true
+		time.AfterFunc(s.firstByteHold, release)
+	}) {
+		// Ended between its start and here.
+		gaveUp()
+		s.busy(w, r, &play.BusyError{Reason: play.FullSlots})
+	}
+}
+
+// relayStream sends a stream that has started to its client, under the
+// headers header sets, and ends the response: cleanly at the file's end,
+// and otherwise with its connection reset. It calls sending with the first
+// byte. It reports false, with nothing sent, for a stream that a later
+// request of its token ended before it was listed.
+func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, st *transcodeStream, pending *startingStream,
+	src play.Source, header func(http.Header), sending func()) bool {
+	child := st.child
 	rc := http.NewResponseController(w)
 	conn := connOf(r)
 	reset := resetter(conn)
@@ -531,14 +645,10 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 	if abort == nil {
 		abort = func() { _ = rc.SetWriteDeadline(time.Now()) }
 	}
-	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: q.Get("session")}, child: child, tokenID: c.tokenID, fileID: id,
-		target: t, encoder: child.Encoder, warmed: warmed, started: arrived, conn: conn, abort: abort}
+	st.conn, st.abort = conn, abort
 	st.firstByteMS.Store(-1)
 	if !s.streams.add(st, pending, s.now().UnixMilli()) {
-		// Ended between its start and here.
-		gaveUp()
-		s.busy(w, r, &play.BusyError{Reason: play.FullSlots})
-		return
+		return false
 	}
 	defer child.Stop()
 	// The client's going ends the stream at once, wherever it is.
@@ -559,28 +669,25 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		defer watchPeer(conn, peerTimeout, peerEvery)()
 	}
 	h := w.Header()
-	h.Set("Content-Type", "video/x-matroska")
 	h.Set("Cache-Control", "no-store")
-	h.Set("X-Runnel-Encoder", child.Encoder)
-	h.Set("X-Runnel-Warmed", strconv.FormatBool(warmed))
+	header(h)
 	w.WriteHeader(http.StatusOK)
 	first := true
-	err = child.Relay(stallWriter{w, st, s.now}, func() error {
+	err := child.Relay(stallWriter{w, st, s.now}, func() error {
 		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return err
 		}
 		st.waiting.Store(0)
 		if first {
 			first = false
-			st.firstByteMS.Store(time.Since(arrived).Milliseconds())
-			sending = true
-			time.AfterFunc(s.firstByteHold, release)
+			st.firstByteMS.Store(time.Since(st.started).Milliseconds())
+			sending()
 		}
 		return nil
 	})
 	why := play.EndOf(err)
 	st.finish(why)
-	if warmed {
+	if st.warmed {
 		// The warm-up's buffer was megabytes: give them back
 		// (docs/02-architecture.md, section 8).
 		defer db.FreeMemory()
@@ -590,11 +697,11 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		// a stream that stopped far short of the file's length is said.
 		if at, ok := child.Reached(); ok && src.DurationMS-at > shortOfEnd.Milliseconds() {
 			s.log.Warn("a transcode ended well short of the file's length; the file may be cut off or damaged",
-				"file", id, "reached_ms", at, "duration_ms", src.DurationMS)
+				"file", st.fileID, "reached_ms", at, "duration_ms", src.DurationMS)
 		}
 		// net/http ends the body with its last chunk.
-		s.log.Debug("a transcode reached the file's end", "file", id, "encoder", child.Encoder, "warmed", warmed)
-		return
+		s.log.Debug("a transcode reached the file's end", "file", st.fileID, "encoder", child.Encoder, "warmed", st.warmed)
+		return true
 	}
 	level := slog.LevelInfo
 	switch why {
@@ -602,8 +709,13 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		level = slog.LevelWarn
 	case play.EndClient:
 		level = slog.LevelDebug
+	case play.EndReplaced:
+		if st.copy {
+			// A page's seek or change of track.
+			level = slog.LevelDebug
+		}
 	}
-	s.log.Log(r.Context(), level, "a transcode ended before the file's end; its connection is reset", "file", id,
+	s.log.Log(r.Context(), level, "a transcode ended before the file's end; its connection is reset", "file", st.fileID,
 		"encoder", child.Encoder, "end", why, "err", err)
 	if reset == nil {
 		// No connection to reset: net/http ends it without the body's
@@ -611,6 +723,7 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 		panic(http.ErrAbortHandler)
 	}
 	reset()
+	return true
 }
 
 // headTranscode answers a HEAD of a transcode's address: with the errors a
@@ -618,16 +731,20 @@ func (s *Server) handleTranscode(w http.ResponseWriter, r *http.Request) {
 // that are known without ffmpeg. Nothing is started, no slot is taken and
 // a warm-up is left held. net/http discards what is written to a HEAD's
 // response, so a transcode for one would encode the whole file for no one.
-func (s *Server) headTranscode(w http.ResponseWriter, r *http.Request) {
+func (s *Server) headTranscode(w http.ResponseWriter, r *http.Request, page bool) {
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
-	if _, _, ok := s.transcodeRequest(w, r, id, r.URL.Query()); !ok {
+	if _, _, ok := s.transcodeRequest(w, r, id, r.URL.Query(), page); !ok {
 		return
 	}
-	w.Header().Set("Content-Type", "video/x-matroska")
+	media := "video/x-matroska"
+	if page {
+		media = "video/mp4"
+	}
+	w.Header().Set("Content-Type", media)
 	w.Header().Set("Cache-Control", "no-store")
 }
 
@@ -797,48 +914,75 @@ func withoutPath(message, path string) string {
 	return strings.ReplaceAll(message, path, filepath.Base(path))
 }
 
-// transcodeRequest finds a transcode's file and reads its parameters,
-// for GET /files/{id}/transcode.mkv and a transcode's prepare. It answers
-// the request itself, and returns false, when the transcode cannot be.
-func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int64, q url.Values) (play.Source, play.Target, bool) {
+// playable is a file as its streams are made from it.
+type playable struct {
+	src    play.Source
+	detail db.FileDetail
+	// audio is, for each audio stream's index, whether a transcode
+	// carries it.
+	audio               map[int]bool
+	available, hasVideo bool
+}
+
+// playSource reads a file to make a stream from. It answers the request
+// itself, and returns false, when there is no such file to play.
+func (s *Server) playSource(w http.ResponseWriter, r *http.Request, id int64) (playable, bool) {
 	f, err := s.db.RawFileOf(r.Context(), id)
 	switch {
 	case errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrOutsideRoot):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
-		return play.Source{}, play.Target{}, false
+		return playable{}, false
 	case err != nil:
 		s.internal(w, r, err)
-		return play.Source{}, play.Target{}, false
+		return playable{}, false
 	}
 	d, err := s.db.FileDetailOf(r.Context(), id)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file, or it is not offered for playback")
-		return play.Source{}, play.Target{}, false
+		return playable{}, false
 	case err != nil:
 		s.internal(w, r, err)
-		return play.Source{}, play.Target{}, false
+		return playable{}, false
 	}
-	src := play.Source{Path: f.Path, DurationMS: d.DurationMS, Fingerprint: d.Fingerprint, Container: d.Container}
-	audio := map[int]bool{}
-	hasVideo := false
+	p := playable{src: play.Source{Path: f.Path, DurationMS: d.DurationMS, Fingerprint: d.Fingerprint, Container: d.Container},
+		detail: d, audio: map[int]bool{}, available: f.Available}
+	src := &p.src
 	for _, st := range d.Streams {
 		switch {
-		case st.Kind == "video" && !hasVideo:
+		case st.Kind == "video" && !p.hasVideo:
 			// The probe's first video stream, which is never a cover's
 			// picture, with what the command does to it: its turn and its
 			// deinterlacing (docs/05-playback.md, section 4.1).
-			hasVideo = true
+			p.hasVideo = true
 			src.Video, src.Codec, src.Profile, src.Depth = st.Index, st.Codec, st.Profile, st.BitDepth
 			src.Width, src.Height, src.Rotation, src.Interlaced = st.Width, st.Height, st.Rotation, st.FieldOrder != ""
 		case st.Kind == "audio":
-			audio[st.Index] = play.AudioInTranscode(st.Codec, d.Container)
+			p.audio[st.Index] = play.AudioInTranscode(st.Codec, d.Container)
 			src.Audio = append(src.Audio, play.Sound{Index: st.Index, Codec: st.Codec, Channels: st.Channels})
 		case st.Kind == "subtitle":
 			src.Subs = append(src.Subs, play.Sub{Index: st.Index, Codec: st.Codec})
 		}
 	}
-	t, bad := transcodeTarget(q, src, audio)
+	return p, true
+}
+
+// transcodeRequest finds a transcode's file and reads its parameters, for
+// GET /files/{id}/transcode.mkv and, with page, video.mp4 and a warm-up's
+// prepare. It answers the request itself, and returns false, when the
+// transcode cannot be.
+func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int64, q url.Values, page bool) (play.Source, play.Target, bool) {
+	p, ok := s.playSource(w, r, id)
+	if !ok {
+		return play.Source{}, play.Target{}, false
+	}
+	src := p.src
+	t, bad := transcodeTarget(q, src, p.audio)
+	if page {
+		// The video alone: sound is a stream of its own, and subtitles
+		// and fonts are files (docs/04-api.md, section 7.9).
+		t.MP4, t.Audio, t.Subs, t.Fonts = true, play.NoAudio, false, false
+	}
 	switch hw, sw := s.lastEncoders().Can(t.V, t.Depth); {
 	case bad != "":
 		s.fail(w, r, http.StatusBadRequest, "bad_request", bad)
@@ -846,13 +990,13 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 		// ffmpeg would send the last group of pictures over, or, with
 		// seek=exact, sound with no picture.
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "start_ms is not before the file's end")
-	case !hasVideo:
+	case !p.hasVideo:
 		s.unsupported(w, "the file has no video to encode")
 	case s.transcodes == nil || !hw && !sw:
 		s.unsupported(w, "this server cannot encode "+t.V+" at "+strconv.Itoa(t.Depth)+" bits")
 	case !hw && s.transcodes.TooLarge(src, t):
 		s.unsupportedAbove(w, "this server encodes "+t.V+" in software up to 1080p only: ask for max_h=1080, or raise RUNNEL_FFMPEG_MAX_RSS_MB to 2048", 1080)
-	case !f.Available:
+	case !p.available:
 		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file is missing or its disk is away")
 	default:
 		return src, t, true

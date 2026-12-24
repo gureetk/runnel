@@ -1,9 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- A card's menu, from a right click on it, or the Menu key or Shift+F10
-     while it has the focus: the main action and Play from the beginning
-     (disabled until the web player, A12), Mark as played or unplayed, My
-     list, File details, and for an episode Go to series. Marking a whole
-     series or collection asks first. -->
+     while it has the focus: the main action and Play from the beginning,
+     Mark as played or unplayed, My list, File details, and for an episode
+     Go to series. Marking a whole series or collection asks first. -->
 <script lang="ts">
   import Menu, { type MenuItem } from './Menu.svelte'
   import FileDetails from './FileDetails.svelte'
@@ -13,6 +12,8 @@
   import { ask as asking, mainAction, type Ask } from '../lib/item.ts'
   import { seen, setListed, setPlayed } from '../lib/marks.svelte.ts'
   import { session } from '../lib/session.svelte.ts'
+  import { libraries } from '../lib/libraries.svelte.ts'
+  import { play } from '../lib/player/go.ts'
   import { snack } from '../lib/snack.svelte.ts'
   import { here } from '../lib/location.svelte.ts'
 
@@ -25,16 +26,27 @@
     f().catch(() => snack.show("That didn't work. Try again."))
   }
 
+  // playWhole plays what a series' or a collection's main action would.
+  async function playWhole(c: Card) {
+    const t = session.current?.token
+    if (!t) return
+    const d = await api.item(t, c.id)
+    if (d.resume) play(d.resume.id)
+    else if (d.items?.length) play(d.items[0].id, { fromStart: true })
+    else snack.show('There is nothing to play.')
+  }
+
   function items(c: Card): MenuItem[] {
     const out: MenuItem[] = []
     const done = played(c)
     const name = c.type === 'episode' ? [c.series_title, episodeCode(c)].filter(Boolean).join(' ') : c.title
+    const gone = !c.available || libraries.away(c)
     if (c.type === 'movie' || c.type === 'episode' || c.type === 'video') {
-      out.push({ label: left(c) ? 'Resume' : 'Play', run: () => {}, disabled: true })
-      if (left(c)) out.push({ label: 'Play from the beginning', run: () => {}, disabled: true })
+      out.push({ label: left(c) ? 'Resume' : 'Play', run: () => play(c.id), disabled: gone })
+      if (left(c)) out.push({ label: 'Play from the beginning', run: () => play(c.id, { fromStart: true }), disabled: gone })
       out.push({ label: done ? 'Mark as unplayed' : 'Mark as played', run: () => attempt(() => setPlayed(c.id, !done, name)) })
     } else if (c.type === 'series' || c.type === 'collection') {
-      out.push({ label: c.type === 'series' ? 'Play' : mainAction({ ...c, items: [] }).replace(/ .*/, ''), run: () => {}, disabled: true })
+      out.push({ label: c.type === 'series' ? 'Play' : mainAction({ ...c, items: [] }).replace(/ .*/, ''), run: () => attempt(() => playWhole(c)), disabled: gone })
       const n = c.type === 'series' ? (c.counts?.episodes ?? 0) : (c.counts?.films ?? 0)
       out.push({
         label: done ? 'Mark as unplayed' : 'Mark as played',

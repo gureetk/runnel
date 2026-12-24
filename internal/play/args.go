@@ -222,6 +222,9 @@ type Target struct {
 	Audio   int // AllAudio, NoAudio or the index of one audio stream
 	Subs    bool
 	Fonts   bool
+	// MP4 is a re-encode for a page: the video alone, as fragmented MP4,
+	// with no sound, subtitles or fonts (docs/04-api.md, section 7.9).
+	MP4 bool
 }
 
 // Rung is a step of the fallback ladder (docs/05-playback.md, section 4.3).
@@ -327,8 +330,12 @@ func Args(src Source, t Target, hw Hardware, r Rung) []string {
 	case HardwareEncode:
 		a = append(a, "-vaapi_device", hw.Device)
 	}
-	if t.StartMS > 0 {
-		a = append(a, "-ss", seconds(t.StartMS))
+	start := t.StartMS
+	if t.MP4 && !t.Exact {
+		start = pageStart(src, start)
+	}
+	if start > 0 {
+		a = append(a, "-ss", seconds(start))
 		if !t.Exact {
 			a = append(a, "-noaccurate_seek")
 		}
@@ -343,6 +350,13 @@ func Args(src Source, t Target, hw Hardware, r Rung) []string {
 		a = append(a, "-display_rotation:"+v, "0")
 	}
 	a = append(a, "-i", src.Path, "-map", "0:"+v)
+	if t.MP4 {
+		a = append(a, video(src, t, r)...)
+		if t.V == "hevc" {
+			a = append(a, "-tag:v", "hvc1")
+		}
+		return append(a, pageOutput(videoEncodedFragment)...)
+	}
 	// Sound one by one, by codec, as subtitles are: a track that Matroska
 	// cannot hold would stop the whole stream.
 	var convert []string
@@ -410,6 +424,103 @@ func Args(src Source, t Target, hw Hardware, r Rung) []string {
 	// from the file's start, as -ss does.
 	return append(a, "-copyts", "-start_at_zero", "-max_interleave_delta", "500000",
 		"-f", "matroska", "-flush_packets", "1", "pipe:1")
+}
+
+// PageStream is one stream made for a page with nothing decoded but, for
+// sound that the browser cannot decode, the sound: the video as it is, or
+// one audio track (docs/04-api.md, section 7.9).
+type PageStream struct {
+	// Audio is the audio track of the stream of index Track, rather than
+	// the video.
+	Audio bool
+	Track int
+	// AAC encodes the track again, for a browser that cannot decode it.
+	AAC     bool
+	StartMS int64
+}
+
+// Fragments of a stream made for a page, in microseconds: a fragment leaves
+// ffmpeg only when it is complete. Half a second for what is copied, which
+// reads fast, and a fifth of a second for a re-encode
+// (docs/05-playback.md, section 13.2).
+const (
+	copiedFragment       = "500000"
+	videoEncodedFragment = "200000"
+)
+
+// tsSeekBack is how far before the position asked for a stream for a page
+// starts in a transport stream. It has no index, and ffmpeg's seek in one
+// lands on the keyframe after the time asked as often as on the one before:
+// this far back, a keyframe every few seconds still comes before the
+// position (docs/05-playback.md, section 4.1). A proposal.
+const tsSeekBack = 5 * time.Second
+
+// pageStart is where ffmpeg is asked to start a stream for a page that
+// begins at or before startMS.
+func pageStart(src Source, startMS int64) int64 {
+	if src.Container == "mpegts" || src.Container == "mpeg" {
+		return max(0, startMS-tsSeekBack.Milliseconds())
+	}
+	return startMS
+}
+
+// pageChannels is the most channels of AAC made for a page: browsers took
+// 5.1, and more was not tried. A layout that ffmpeg cannot name, such as
+// AC-3's 5.1 with side channels, was written as one that Chrome refused.
+const pageChannels = 6
+
+// PageArgs is ffmpeg's arguments for a stream made for a page that needs
+// no video encoder, without the program's name. channels is the track's,
+// for one encoded again.
+func PageArgs(src Source, p PageStream) []string {
+	a := []string{"-hide_banner", "-loglevel", "error", "-nostdin"}
+	if start := pageStart(src, p.StartMS); start > 0 {
+		a = append(a, "-ss", seconds(start), "-noaccurate_seek")
+	}
+	a = append(a, "-i", src.Path)
+	switch {
+	case !p.Audio:
+		a = append(a, "-map", "0:"+strconv.Itoa(src.Video), "-c", "copy")
+		if src.Codec == "hevc" {
+			// Parameter sets in the header, which Safari asks for.
+			a = append(a, "-tag:v", "hvc1")
+		}
+	case p.AAC:
+		channels := 2
+		for _, s := range src.Audio {
+			if s.Index == p.Track && s.Channels > 0 {
+				channels = min(s.Channels, pageChannels)
+			}
+		}
+		a = append(a, "-map", "0:"+strconv.Itoa(p.Track), "-c:a", "aac", "-b:a", strconv.Itoa(aacPerChannel*channels),
+			"-af", "aformat=channel_layouts=mono|stereo|5.1")
+	default:
+		a = append(a, "-map", "0:"+strconv.Itoa(p.Track), "-c", "copy")
+		for _, s := range src.Audio {
+			// A transport stream's AAC says how it is coded in each frame,
+			// and MP4 says it once, in its header.
+			if s.Index == p.Track && s.Codec == "aac" && (src.Container == "mpegts" || src.Container == "mpeg") {
+				a = append(a, "-bsf:a", "aac_adtstoasc")
+			}
+		}
+	}
+	return append(a, pageOutput(copiedFragment)...)
+}
+
+// pageOutput are the arguments of a stream made for a page, after its
+// codecs: fragmented MP4 whose times are the file's own counted from its
+// start, plus BrowserOffset. Each part was tried with ffmpeg 6.1.1 in a
+// development sandbox (docs/05-playback.md, section 13.2): delay_moov and
+// no edit list, so that a video with B-frames keeps its times; chapters
+// left out, since they make a second track that a browser refuses.
+func pageOutput(fragment string) []string {
+	return []string{
+		"-copyts", "-start_at_zero", "-avoid_negative_ts", "disabled",
+		"-output_ts_offset", seconds(BrowserOffset.Milliseconds()),
+		"-map_chapters", "-1", "-map_metadata", "-1",
+		"-movflags", "+frag_keyframe+delay_moov+default_base_moof+frag_discont", "-use_editlist", "0",
+		"-frag_duration", fragment, "-f", "mp4", "-flush_packets", "1", "pipe:1",
+	}
 }
 
 // filters are the video's filters ahead of its scaling, on the GPU or in

@@ -105,31 +105,19 @@ var trackTypes = map[string]string{
 // audio file beside the video, by byte range, as the video is served
 // (docs/04-api.md, section 7.2).
 func (s *Server) handleExternal(w http.ResponseWriter, r *http.Request) {
-	if strings.HasSuffix(r.PathValue("external_id"), ".ass") {
-		s.noRoute(w, r) // a track's file as ASS, for a page (section 7.9), built in stage 7
-		return
-	}
+	name, asASS := strings.CutSuffix(r.PathValue("external_id"), ".ass")
 	id, err1 := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	track, err2 := strconv.ParseInt(r.PathValue("external_id"), 10, 64)
+	track, err2 := strconv.ParseInt(name, 10, 64)
 	if err1 != nil || err2 != nil {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file or track")
 		return
 	}
-	t, err := s.db.TrackFileOf(r.Context(), id, track)
-	switch {
-	case errors.Is(err, db.ErrNotFound):
-		s.fail(w, r, http.StatusNotFound, "not_found", "no such file or track")
-		return
-	case errors.Is(err, db.ErrOutsideRoot):
-		s.log.Warn("a stored path leaves its root; it is not served", "file", id, "track", track, "err", err)
-		s.fail(w, r, http.StatusNotFound, "not_found", "no such file or track")
-		return
-	case err != nil:
-		s.internal(w, r, err)
+	if asASS {
+		s.handleExternalASS(w, r, id, track)
 		return
 	}
-	if !t.Available {
-		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file is missing or its disk is away")
+	t, ok := s.trackFile(w, r, id, track)
+	if !ok {
 		return
 	}
 	file, err := os.Open(t.Path)
@@ -147,4 +135,27 @@ func (s *Server) handleExternal(w http.ResponseWriter, r *http.Request) {
 	_ = http.NewResponseController(w).SetWriteDeadline(time.Time{})
 	w.Header().Set("Content-Type", trackTypes[strings.ToLower(filepath.Ext(t.Path))])
 	http.ServeContent(w, r, "", fi.ModTime(), file)
+}
+
+// trackFile finds a file beside a video that is there to be read. It
+// answers the request itself, and returns false, when it is not.
+func (s *Server) trackFile(w http.ResponseWriter, r *http.Request, id, track int64) (db.TrackFile, bool) {
+	t, err := s.db.TrackFileOf(r.Context(), id, track)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such file or track")
+		return t, false
+	case errors.Is(err, db.ErrOutsideRoot):
+		s.log.Warn("a stored path leaves its root; it is not served", "file", id, "track", track, "err", err)
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such file or track")
+		return t, false
+	case err != nil:
+		s.internal(w, r, err)
+		return t, false
+	}
+	if !t.Available {
+		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the file is missing or its disk is away")
+		return t, false
+	}
+	return t, true
 }

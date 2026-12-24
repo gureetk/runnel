@@ -7,9 +7,11 @@
   import Account from './Account.svelte'
   import Languages from './Languages.svelte'
   import Appearance from './Appearance.svelte'
+  import SubtitleAppearance from './SubtitleAppearance.svelte'
+  import Playback from './Playback.svelte'
   import About from './About.svelte'
   import Pair from './Pair.svelte'
-  import { audio, chevL, info, pair, person, theme as themeIcon } from '../../lib/icons.ts'
+  import { audio, chevL, info, pair, person, play, subtitles, theme as themeIcon } from '../../lib/icons.ts'
   import { settingsNames as names, type SettingsPage } from '../../lib/settings.ts'
 
   let { section }: { section: SettingsPage | '' } = $props()
@@ -17,6 +19,8 @@
   const pages = [
     { key: 'account', icon: person },
     { key: 'languages', icon: audio },
+    { key: 'subtitles', icon: subtitles },
+    { key: 'playback', icon: play },
     { key: 'appearance', icon: themeIcon },
     { key: 'pair', icon: pair },
     { key: 'about', icon: info },
@@ -48,6 +52,8 @@
       {#key shown}
         {#if shown === 'account'}<Account />
         {:else if shown === 'languages'}<Languages />
+        {:else if shown === 'subtitles'}<SubtitleAppearance />
+        {:else if shown === 'playback'}<Playback />
         {:else if shown === 'appearance'}<Appearance />
         {:else if shown === 'pair'}<Pair />
         {:else}<About />{/if}

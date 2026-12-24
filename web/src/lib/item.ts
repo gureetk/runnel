@@ -6,8 +6,9 @@ import type { Card, CreditEntry, Detail } from './api.ts'
 import { duration, episodeCode, left, recorded } from './cards.ts'
 import { count } from './words.ts'
 
-// The line under a main action until the web player exists (A12).
-export const noPlayer = 'Playing in a browser comes with a later version.'
+// The line under a film's actions when the browser can show none of its
+// subtitles (D40).
+export const pictureSubtitles = "Its subtitles are pictures, which can't be shown in a browser."
 
 // mainAction is what the main button says it would do: "Play", "Resume ·
 // 1 h 11 min left", for a series "Resume S1 E5 · 16 min left", "Play S1 E6"

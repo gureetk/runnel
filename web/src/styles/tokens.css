@@ -124,7 +124,8 @@
   }
 }
 
-:root[data-theme="paper"] {
+:root[data-theme="paper"],
+.paper {
   color-scheme: dark;
   --bg: #0c1a1d;
   --surface-0: #08151a;

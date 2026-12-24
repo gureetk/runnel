@@ -273,6 +273,8 @@ func (s *Server) routes() {
 	s.handle("GET "+Prefix+"/files/{id}/raw", s.media(s.handleRaw))
 	s.handle("GET "+Prefix+"/files/{id}/external/{external_id}", s.media(s.handleExternal))
 	s.handle("GET "+Prefix+"/files/{id}/transcode.mkv", s.media(s.handleTranscode))
+	s.handle("GET "+Prefix+"/files/{id}/video.mp4", s.media(s.handleVideo))
+	s.handle("GET "+Prefix+"/files/{id}/audio.mp4", s.media(s.handleAudio))
 	s.handle("GET "+Prefix+"/files/{id}/attachments/{idx}", s.media(s.handleAttachment))
 	s.handle("GET "+Prefix+"/files/{id}/subs/{name}", s.media(s.handleSubtitle))
 	s.handle("POST "+Prefix+"/files/{id}/prepare", s.json(s.signedIn(s.handlePrepare)))
