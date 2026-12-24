@@ -53,6 +53,9 @@ export interface Stats {
   limits: { slots: number; slots_auto: boolean; warmups: number; child_memory: number }
   // full is why a transcode asked for now would be refused, or null.
   in_use: { slots: number; warmups: number; full: string | null }
+  // nightly_copy is why the last nightly copy of the database was not made,
+  // while none has been made since, or null.
+  nightly_copy: { failed_at: number; error: string; newest_at: number | null } | null
 }
 
 // Waiting is a device waiting with a pairing code, as the code's lookup

@@ -405,6 +405,8 @@ func (ss *sessions) closed(se *session, saved db.Saved) {
 // last report (D64): an app that the system killed, or a device that lost
 // its power or its network, sends no stop.
 func (s *Server) CloseSilent(ctx context.Context) {
+	// Said so that a test can tell that the server started this.
+	s.log.Debug("closing silent playbacks", "every", closeEvery)
 	tick := time.NewTicker(closeEvery)
 	defer tick.Stop()
 	for {

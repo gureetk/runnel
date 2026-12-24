@@ -238,6 +238,8 @@ In the dynamic build before D74, at rest after the syncs, 11.1 to 12.4 MiB of th
 
 Set `GOMEMLIMIT=64MiB` in the service. In the prototype a 16 MiB limit with `GOGC=50` held the server at 21.8 MB after load.
 
+CI measures one row on every pull request: a test runs the server on 316 generated films, waits 20 seconds after the last is probed, and fails above 40 MiB (`cmd/runnel/memory_test.go`). That is above the goal on purpose: it is there to catch a change that costs megabytes on whatever machine runs it, not to hold the figure. It read 22.6 MiB in a development sandbox on 24 December 2026.
+
 The goal is one figure: under 30 MB resident at rest, which is a real library loaded, nothing playing, no request being answered and no background work running (D68). A megabyte here is 2^20 bytes, as the server's own figures are. The table above is the budget for everything else: up to 35 MB while clients are served, and more only in the rows that say so and for as long as they say. A check under load is held to its row of the table, and a figure from the table is not quoted as the goal. Until 4 December 2026 this line read "under 30 MB resident with a real library loaded and a client browsing", which the table's own row for a server under API load did not promise.
 
 ## 9. HTTP
@@ -418,6 +420,7 @@ D47, from stage 5: one goroutine (section 5), off with `RUNNEL_UPDATE_CHECK=off`
 | API | Every endpoint | `net/http/httptest` against a temporary database and a temporary library. A test holds the routes to the endpoints that `04-api.md` names, with those of later stages listed by stage. |
 | Integration | Scan, probe, range requests, a piped transcode's first packet | Tiny media files generated with ffmpeg's test sources in CI. Software codecs only. |
 | The binary | `serve` and the subcommands, as they ship | A test builds `runnel` and runs `serve`, `user add`, `library add`, `scan` and `report` as processes of their own, on a library made with ffmpeg, checking their output and exit statuses and that SIGTERM stops the server. |
+| Memory at rest | The built server on 316 films | Section 8. It takes half a minute, so it runs where `RUNNEL_TEST_MEMORY` is set, as one step of CI does. |
 | Hardware | Encoders, timings, memory | By hand on real hardware, with the checklist in `05-playback.md`, section 12. CI has no GPU. |
 | Web | The web interface | Unit tests for its logic, on Node's own test runner (`npm test`); `npm run check` for types, accessibility warnings and the rules of section 10; Go tests of the handler that serves it, of the addresses it answers and of the embedded build. Its pages are checked in a headless browser in a development sandbox, against a test server, as each stage's criteria need; from stage 7 the player too. |
 

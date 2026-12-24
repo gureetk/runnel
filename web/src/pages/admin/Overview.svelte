@@ -1,6 +1,6 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Overview: what the server is doing now. A scan whose changes are held
-     for an admin, four numbers, what is playing, and the background work,
+     for an admin, a nightly copy of the database that failed, four numbers, what is playing, and the background work,
      read again every 5 s while the page is open; rows keep their places
      (docs/04-api.md, sections 8.2, 8.3 and 8.7). -->
 <script lang="ts">
@@ -16,7 +16,7 @@
   import { heldLine } from '../../lib/libraryadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
   import HowToUpdate from './HowToUpdate.svelte'
-  import { encoders, full, how, mb, n, position, progress, taskLine, taskName, taskState, type Session, type Task } from '../../lib/admin.ts'
+  import { ago, encoders, full, how, mb, n, position, progress, taskLine, taskName, taskState, type Session, type Task } from '../../lib/admin.ts'
   import { session as signedIn } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
   import { refresh } from '../../lib/icons.ts'
@@ -139,6 +139,16 @@
     <Banner action="Look at it" onaction={() => here.go(`/server/libraries?held=${l.id}`)}>{heldLine(l)}</Banner>
   </div>
 {/each}
+{#if stats?.nightly_copy}
+  {@const copy = stats.nightly_copy}
+  <div class="banner">
+    <Banner>
+      The nightly copy of the database failed {ago(copy.failed_at)}.
+      {copy.newest_at === null ? 'There is no copy of it.' : `The newest copy was made ${ago(copy.newest_at)}.`}
+      The server said: {copy.error}
+    </Banner>
+  </div>
+{/if}
 {#if update?.newer && update.newest && update.url}
   <div class="banner">
     <Banner kind="info">

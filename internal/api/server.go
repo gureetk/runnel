@@ -62,6 +62,7 @@ var features = []string{
 	"idempotency",     // the marking calls take an Idempotency-Key, and answer a retry with the first answer
 	"auto_slots",      // as many transcodes as the machine keeps up with: slots_auto, reason in 503 busy, in_use.full, a stream's speed and behind (D76)
 	"vp9_av1",         // v=vp9 and v=av1 in a transcode and its prepare, listed in transcode.video and depth10; twelve rows in GET /admin/encoders (D77)
+	"nightly_copy",    // nightly_copy in GET /admin/stats: the last nightly copy of the database, when it failed (D93)
 }
 
 // revision is api.revision: it rises by one with each name in features, so

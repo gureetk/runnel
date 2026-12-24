@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -133,11 +134,15 @@ type choiceFacts struct {
 // rule reads.
 func startOn(tracks []trackFacts, c choiceFacts) *trackFacts {
 	var left []trackFacts
-	if c.lang != "" {
-		for _, tr := range tracks {
-			if tr.lang == c.lang && !tr.comment {
-				left = append(left, tr)
-			}
+	// A choice with no language that records what a track looked like was
+	// made of a track that names none.
+	recorded := c.title != "" || (!c.subtitle && c.channels != 0) || (c.subtitle && c.forced != nil)
+	unnamed := func(lang string) bool { return lang == "" || lang == "und" }
+	for _, tr := range tracks {
+		named := !unnamed(c.lang) && tr.lang == c.lang
+		none := unnamed(c.lang) && (c.lang == "und" || recorded) && unnamed(tr.lang)
+		if (named || none) && !tr.comment {
+			left = append(left, tr)
 		}
 	}
 	if len(left) == 0 {
@@ -469,5 +474,55 @@ func TestTheFeatureNamesTheTrackChoices(t *testing.T) {
 	ts.do(t, "GET", "/api/v1/server", nil, &got)
 	if !slices.Contains(got.API.Features, "track_flags") {
 		t.Fatalf("features %v", got.API.Features)
+	}
+}
+
+// TestTrackChoiceCases holds the rule, as startOn writes it, to the cases
+// that every app is held to.
+func TestTrackChoiceCases(t *testing.T) {
+	raw, err := os.ReadFile("testdata/track_choice.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type facts struct {
+		Lang       string `json:"lang"`
+		Title      string `json:"title"`
+		Channels   int    `json:"channels"`
+		Forced     *bool  `json:"forced"`
+		ForcedOnly bool   `json:"forced_only"`
+		Comment    bool   `json:"comment"`
+	}
+	var file struct {
+		About string `json:"about"`
+		Cases []struct {
+			Name   string  `json:"name"`
+			Kind   string  `json:"kind"`
+			Tracks []facts `json:"tracks"`
+			Choice facts   `json:"choice"`
+			Want   *int    `json:"want"`
+		} `json:"cases"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&file); err != nil {
+		t.Fatal(err)
+	}
+	if len(file.Cases) == 0 {
+		t.Fatal("no cases")
+	}
+	for _, c := range file.Cases {
+		var tracks []trackFacts
+		for i, tr := range c.Tracks {
+			tracks = append(tracks, trackFacts{idx: i, lang: tr.Lang, title: tr.Title, channels: tr.Channels,
+				forced: tr.Forced != nil && *tr.Forced, comment: tr.Comment})
+		}
+		got := startOn(tracks, choiceFacts{lang: c.Choice.Lang, title: c.Choice.Title, channels: c.Choice.Channels,
+			forced: c.Choice.Forced, forcedOn: c.Choice.ForcedOnly, subtitle: c.Kind == "subtitle"})
+		switch {
+		case c.Want == nil && got != nil:
+			t.Errorf("%s: track %d, want none", c.Name, got.idx)
+		case c.Want != nil && (got == nil || got.idx != *c.Want):
+			t.Errorf("%s: %+v, want track %d", c.Name, got, *c.Want)
+		}
 	}
 }

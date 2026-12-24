@@ -103,7 +103,7 @@ func startServerIn(t *testing.T, data string, change ...func(*config.Config)) *r
 		c(&cfg)
 	}
 	logs := &logBuffer{}
-	log := slog.New(slog.NewTextHandler(logs, nil))
+	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -138,6 +138,20 @@ func startServerIn(t *testing.T, data string, change ...func(*config.Config)) *r
 	}
 	t.Cleanup(func() { r.stop() })
 	return r
+}
+
+// TestServeClosesSilentPlaybacks holds the server to starting what closes
+// a playback that sends no report (D64); internal/api tests what it then
+// does.
+func TestServeClosesSilentPlaybacks(t *testing.T) {
+	srv := startServer(t, func(c *config.Config) { c.LogLevel = slog.LevelDebug })
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(srv.logs.String(), `msg="closing silent playbacks"`) {
+		if time.Now().After(deadline) {
+			t.Fatalf("the server did not start closing silent playbacks:\n%s", srv.logs.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func TestServeStartsAnswersAndStops(t *testing.T) {

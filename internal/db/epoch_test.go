@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"sync"
 	"testing"
+	"time"
 )
 
 // openIn opens the database of a data directory, as the server does.
@@ -369,6 +370,65 @@ func TestAnUncleanStop(t *testing.T) {
 	}
 }
 
+// TestIDsAreNotGivenAgain: a start whose epoch carries on from none counts
+// ids on from the time, for every kind of row a client keeps the id of, so
+// that the same copy put back twice gives no id that either lost run gave.
+// A new database, and a clean stop and start, count on as they were.
+func TestIDsAreNotGivenAgain(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	d := openIn(t, dir)
+	startEpoch(t, d)
+	library := func(d *DB, name string) int64 {
+		t.Helper()
+		l, err := d.CreateLibrary(ctx, name, "movies", "default", []string{"/media/" + name}, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l.ID
+	}
+	if id := library(d, "one"); id != 1 {
+		t.Fatalf("a new database's first library has id %d", id)
+	}
+	if err := d.Close(); err != nil {
+		t.Fatal(err)
+	}
+	d = openIn(t, dir)
+	startEpoch(t, d)
+	if id := library(d, "two"); id != 2 {
+		t.Fatalf("after a clean stop the next library has id %d", id)
+	}
+	c, err := d.RequestedBackup(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	given := map[int64]bool{1: true, 2: true, library(d, "lost"): true}
+	for range 2 {
+		if err := d.Close(); err != nil {
+			t.Fatal(err)
+		}
+		putBack(t, c.Path, dir)
+		d = openIn(t, dir)
+		startEpoch(t, d)
+		id := library(d, "new")
+		if given[id] {
+			t.Fatalf("id %d was given again", id)
+		}
+		given[id] = true
+		time.Sleep(2 * time.Millisecond)
+	}
+	// Every kind's counter was raised.
+	for _, counter := range idCounters {
+		var at int64
+		if err := d.r.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?`, counter.key).Scan(&at); err != nil {
+			t.Fatalf("%s: %v", counter.key, err)
+		}
+		if at < time.Now().Add(-time.Hour).UnixMilli() {
+			t.Errorf("%s is %d, not raised to the time", counter.key, at)
+		}
+	}
+}
+
 // TestACopyPutBack: a copy made by the server, put back as
 // docs/03-data-model.md, section 7, says, is the same instance with its
 // sequence further back. It was made while the server ran, so it records
@@ -404,15 +464,15 @@ func TestACopyPutBack(t *testing.T) {
 	if id, _ := d.InstanceID(ctx); id != instance {
 		t.Errorf("instance id %q, want %q: a copy put back is the same server", id, instance)
 	}
-	// The counters that ids are given from went back with the copy: the
-	// next library has the id of the one that was lost, and at the same
-	// sequence value. A client that carried on would take one for the
-	// other.
+	// The counters that ids are given from went back with the copy, and
+	// the start raised them past what the lost run gave: the next library
+	// does not have the id of the one that was lost, though it has its
+	// sequence value.
 	other, err := d.CreateLibrary(ctx, "Home videos", "videos", "default", []string{"/media/videos"}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if other.ID != lost.ID || other.UpdatedSeq != lost.UpdatedSeq {
+	if other.ID <= lost.ID || other.UpdatedSeq != lost.UpdatedSeq {
 		t.Fatalf("the library made after the copy was put back has id %d at sequence %d; the lost one had %d at %d", other.ID, other.UpdatedSeq, lost.ID, lost.UpdatedSeq)
 	}
 	// The sequence passes where it stood before, and the epoch is the

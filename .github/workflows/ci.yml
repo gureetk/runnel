@@ -49,5 +49,11 @@ jobs:
         run: go vet -tags "$TAGS" ./...
       - name: Test
         run: go test -tags "$TAGS" ./...
+      # The server's memory at rest, with a library of 316 files probed
+      # (docs/02-architecture.md, section 8).
+      - name: Memory at rest
+        env:
+          RUNNEL_TEST_MEMORY: "1"
+        run: go test -tags "$TAGS" -run '^TestMemoryAtRest$' -count 1 -v ./cmd/runnel
       - name: Build
         run: go build -tags "$TAGS" -trimpath -o runnel ./cmd/runnel

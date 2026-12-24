@@ -4,6 +4,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -65,7 +66,42 @@ func (d *DB) RequestedBackup(ctx context.Context) (c Copy, err error) {
 		c, err = d.backupNow(ctx, requested, time.Now())
 		return err
 	})
+	if err == nil {
+		d.copyFailed.Store(nil)
+	}
 	return c, err
+}
+
+// failedCopy is a nightly copy that was not made.
+type failedCopy struct {
+	at      time.Time
+	message string
+}
+
+// CopyFailure says why the database has no new copy.
+type CopyFailure struct {
+	At      time.Time // when the nightly copy failed
+	Message string    // why
+	Newest  time.Time // when the newest copy there is was made, or zero
+}
+
+// FailedCopy is the last nightly copy's failure, while no copy has been
+// made since, for an admin to be told of (docs/04-api.md, section 8.7). It
+// is kept by the running server only: the next start makes a copy that is
+// due, and fails again when what was wrong still is.
+func (d *DB) FailedCopy(now time.Time) (CopyFailure, bool) {
+	f := d.copyFailed.Load()
+	if f == nil {
+		return CopyFailure{}, false
+	}
+	dir := filepath.Join(filepath.Dir(d.path), "backup")
+	out := CopyFailure{At: f.at, Message: f.message}
+	for _, k := range []kind{beforeMigration, requested, nightly} {
+		if at, ok := newestCopy(dir, k, now); ok && at.After(out.Newest) {
+			out.Newest = at
+		}
+	}
+	return out, true
 }
 
 // NightlyBackup copies the whole database into backup/ for the night, unless
@@ -81,6 +117,12 @@ func (d *DB) NightlyBackup(ctx context.Context, now time.Time) (c Copy, made boo
 		}
 		return err
 	})
+	switch {
+	case made:
+		d.copyFailed.Store(nil)
+	case err != nil && ctx.Err() == nil:
+		d.copyFailed.Store(&failedCopy{at: now, message: err.Error()})
+	}
 	return c, made, err
 }
 
@@ -163,6 +205,10 @@ func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, 
 		os.Remove(partial)
 		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
+	if err := checkCopy(ctx, partial); err != nil {
+		os.Remove(partial)
+		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
+	}
 	if err := syncFile(partial); err != nil {
 		os.Remove(partial)
 		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
@@ -180,6 +226,26 @@ func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, 
 	}
 	pruneBackups(dir, name+".db")
 	return Copy{Path: final, Size: fi.Size(), Schema: from}, nil
+}
+
+// checkCopy reads a copy back and has SQLite look it over, so that a copy
+// that could not be restored is not kept as a backup (D93). quick_check
+// reads every page and every row, and leaves out only the comparison of the
+// indexes with their tables. Tests replace it.
+var checkCopy = func(ctx context.Context, path string) error {
+	c, err := sql.Open("sqlite3", path+"?_query_only=1")
+	if err != nil {
+		return fmt.Errorf("check the copy: %w", err)
+	}
+	defer c.Close()
+	var result string
+	if err := c.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil {
+		return fmt.Errorf("check the copy: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("the copy did not pass SQLite's check: %s", result)
+	}
+	return nil
 }
 
 func syncFile(p string) error {
