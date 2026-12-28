@@ -9,6 +9,7 @@
   import Dialog from '../../components/Dialog.svelte'
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type Candidate, type MatchChoice, type MatchPreview, type ReviewItem } from '../../lib/api.ts'
+  import { tick, untrack } from 'svelte'
   import { mapped, offset, offsetLimits, sample, showNumbering } from '../../lib/reviewadmin.ts'
 
   let {
@@ -32,6 +33,9 @@
   let seasonOffset = $state('')
   let episodeOffset = $state('')
   let preview = $state<MatchPreview | null>(null)
+  let loading = $state(false)
+  let previewEl = $state<HTMLElement>()
+  let previewMinH = $state(0)
   let problem = $state('')
   let busy = $state(false)
   let numberingOpen = $state(false)
@@ -60,30 +64,52 @@
     return String(e)
   }
 
+  function keepPreviewHeight() {
+    if (previewEl) previewMinH = Math.max(previewMinH, previewEl.offsetHeight)
+  }
+
   // The preview follows the choices, a moment after the last change.
   $effect(() => {
     const c = choice
-    if (!open || !valid) return
-    preview = null
+    if (!open) return
+    if (!valid) {
+      loading = false
+      return
+    }
+    untrack(keepPreviewHeight)
+    loading = true
     problem = ''
     const timer = setTimeout(() => {
       api
         .previewMatch(token, item.id, c)
-        .then((p) => {
+        .then(async (p) => {
           if (c !== choice) return
           preview = p
+          loading = false
           unmappedWarning = p.unmapped > 0
           if (showNumbering(numberingOpen, p)) numberingOpen = true
+          await tick()
+          keepPreviewHeight()
         })
-        .catch((e) => c === choice && (problem = say(e)))
+        .catch((e) => {
+          if (c !== choice) return
+          preview = null
+          loading = false
+          problem = say(e)
+        })
     }, 300)
     return () => clearTimeout(timer)
   })
 
   function closed() {
+    numbering = ''
+    seasonOffset = ''
+    episodeOffset = ''
     numberingOpen = false
     unmappedWarning = false
     preview = null
+    loading = false
+    previewMinH = 0
     problem = ''
   }
 
@@ -108,15 +134,21 @@
     <span class="two">
       <span class="t-title-s">{candidate.title || 'A series at TMDB'}</span>
       <span class="t-body-m ink2 tnum">{candidate.year ?? 'No year'} · TMDB {candidate.id}</span>
-      {#if preview}<span class="t-body-m ink2">{mapped(preview)}</span>{/if}
+      {#if preview}<span class="t-body-m ink2" class:dimmed={loading}>{mapped(preview)}</span>{/if}
     </span>
     <Button variant="text" onclick={() => (open = false)}>Change</Button>
   </div>
-  <div class="preview" aria-live="polite">
+  <div
+    class="preview"
+    bind:this={previewEl}
+    style:min-height={previewMinH ? `${previewMinH}px` : undefined}
+    aria-live="polite"
+    aria-busy={loading}
+  >
     {#if problem}
       <p class="t-body-m error">{problem}</p>
     {:else if preview}
-      <ul class="t-body-m tnum">
+      <ul class="t-body-m tnum" class:dimmed={loading}>
         <!-- Keyed by place: two files can carry the same number. -->
         {#each preview.samples as s, i (i)}<li>{sample(s)}</li>{/each}
       </ul>
@@ -195,7 +227,7 @@
     margin: calc(var(--space-2) * -1) 0;
   }
   .toggle :global(.btn) {
-    margin-left: -12px;
+    margin-left: 2px;
   }
   .options {
     display: flex;
@@ -250,6 +282,10 @@
     border-radius: var(--radius-s);
     background: var(--surface-2);
     min-height: 48px;
+  }
+  .dimmed {
+    opacity: 0.5;
+    transition: opacity var(--dur-short);
   }
   ul {
     list-style: none;

@@ -414,7 +414,7 @@ func TestRunningCountContinuedNumbers(t *testing.T) {
 	e.f.Images = stills
 
 	// Series A: running count files in season 1 (1, 61) and season 2 (62, 71, 72-73).
-	// Wait: file 72-73 is a single file holding two running-count episodes.
+	// File 72-73 is a single file holding two running-count episodes.
 	e.put("Salt Road (2010) [tmdbid-710]/[Grp] Salt Road - 0001.mkv")
 	e.put("Salt Road (2010) [tmdbid-710]/[Grp] Salt Road - 0061.mkv")
 	e.put("Salt Road (2010) [tmdbid-710]/[Grp] Salt Road - 0062.mkv")
@@ -426,10 +426,10 @@ func TestRunningCountContinuedNumbers(t *testing.T) {
 	e.runningContinued(710, 61, 26)
 	e.scan()
 
-	// Note: in season 2, 0062 is S2 pos 1 (ep 62) and 0071 is S2 pos 10 (ep 71).
+	// In season 2, 0062 is S2 pos 1 (ep 62) and 0071 is S2 pos 10 (ep 71).
 	// 0072-0073 is S2 pos 11-12 (ep 72-73).
-	// Wait: S02E62 has absolute=0, season=2, episode=62, so it does not collide with
-	// running-count key (absolute=62) in DB.
+	// S02E62 has absolute=0, season=2, episode=62, so it does not collide with
+	// running-count key (absolute=62) in the database.
 	series := e.itemIn("Salt Road (2010) [tmdbid-710]")
 	if err := e.db.SetOverride(ctx, series.ID, db.Override{Provider: "tmdb", Value: "710", Numbering: "absolute"}, 1); err != nil {
 		t.Fatal(err)

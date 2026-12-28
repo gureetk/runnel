@@ -311,6 +311,8 @@ test('the anime profile of a library, for every kind that is looked up', async (
   assert.equal(animeLine('mixed', true), 'Each folder is matched through the anime lists first, then by TMDB.')
   assert.equal(animeLine('movies', false), 'The anime lists are off: until an admin turns them on in About, each film is matched by TMDB alone.')
   assert.equal(animeLine('shows', false), 'The anime lists are off: until an admin turns them on in About, each folder is matched by TMDB alone.')
+  assert.equal(animeLine('movies', false, true), 'The anime lists are off: until they are turned on below, each film is matched by TMDB alone.')
+  assert.equal(animeLine('shows', false, true), 'The anime lists are off: until they are turned on below, each folder is matched by TMDB alone.')
 })
 
 test('the arrows of the folder browser pass over folders that cannot be read', async () => {

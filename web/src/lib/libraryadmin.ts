@@ -46,10 +46,11 @@ export const profileChange = (was: Profile | undefined, kind: Library['kind'], a
 // animeLine is what the anime switch says it does, for a kind of library:
 // the folder, or for films the film, is matched through the anime lists
 // first, then by TMDB, or by TMDB alone while the lists are off.
-export function animeLine(kind: Library['kind'], animeFiles: boolean): string {
+export function animeLine(kind: Library['kind'], animeFiles: boolean, noticeShown = false): string {
   const each = kind === 'movies' ? 'film' : 'folder'
-  return animeFiles
-    ? `Each ${each} is matched through the anime lists first, then by TMDB.`
+  if (animeFiles) return `Each ${each} is matched through the anime lists first, then by TMDB.`
+  return noticeShown
+    ? `The anime lists are off: until they are turned on below, each ${each} is matched by TMDB alone.`
     : `The anime lists are off: until an admin turns them on in About, each ${each} is matched by TMDB alone.`
 }
 

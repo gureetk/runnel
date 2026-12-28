@@ -4,6 +4,7 @@
      (docs/18-web-interface.md, section 5). Editing a library (from), only
      its own kind and, for films or shows, Mixed can be chosen (D49). -->
 <script lang="ts">
+  import { tick } from 'svelte'
   import AnimeFileList from './AnimeFileList.svelte'
   import Button from './Button.svelte'
   import ChoiceChips from './ChoiceChips.svelte'
@@ -36,9 +37,11 @@
   let downloading = $state(false)
   let downloaded = $state(false)
   let downloadError = $state('')
+  let doneEl = $state<HTMLElement>()
 
   const animeFiles = $derived(!!animeSettings?.enabled)
   const files = $derived(animeSettings?.files ?? [])
+  const noticeShown = $derived(anime && !!animeSettings && !animeSettings.enabled)
 
   const allowed = (k: Kind) => !from || k === from || (k === 'mixed' && (from === 'movies' || from === 'shows'))
   const kinds = $derived(
@@ -67,6 +70,8 @@
       const updated = await api.changeSettings(token, { anime_files: true })
       downloaded = true
       onanimechanged?.(updated)
+      await tick()
+      doneEl?.focus()
     } catch (e) {
       downloadError =
         e instanceof ApiError && e.status === 0
@@ -87,8 +92,8 @@
     {from && kind !== from ? 'Saved, its folders are read again, each as a film or a series. It cannot be undone.' : lines[kind]}
   </p>
   {#if canBeAnime(kind)}
-    <Switch label="Match as anime" bind:on={anime}>{animeLine(kind, animeFiles)}</Switch>
-    {#if anime && animeSettings && !animeSettings.enabled}
+    <Switch label="Match as anime" bind:on={anime}>{animeLine(kind, animeFiles, noticeShown)}</Switch>
+    {#if noticeShown && animeSettings}
       <div class="anime-notice" role="status">
         <div class="notice-head">
           <Icon shape={warning} size={20} />
@@ -113,7 +118,7 @@
         </div>
       </div>
     {:else if anime && downloaded}
-      <div class="anime-notice done" role="status">
+      <div class="anime-notice done" role="status" tabindex="-1" bind:this={doneEl}>
         <p class="t-body-m">The anime files are being downloaded.</p>
       </div>
     {/if}
@@ -154,6 +159,7 @@
     background: var(--primary-c);
     color: var(--on-primary-c);
     padding: var(--space-3) var(--space-4);
+    outline: none;
   }
   .notice-head {
     display: flex;
