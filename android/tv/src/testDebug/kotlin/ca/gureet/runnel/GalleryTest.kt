@@ -8,7 +8,7 @@ import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue

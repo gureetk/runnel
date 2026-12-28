@@ -12,7 +12,7 @@ plugins {
 
 android {
     namespace = "ca.gureet.runnel"
-    compileSdk = 37
+    compileSdk { version = release(37) { minorApiLevel = 2 } }
 
     defaultConfig {
         applicationId = "ca.gureet.runnel"
@@ -31,12 +31,12 @@ android {
 
 // D100. Resolve the release AAR itself before Android transforms it.
 val mpv = "ca.gureet.plasma:libmpv:0.42.0-plasma.1"
-val mpvArchive by configurations.creating {
+val mpvArchive = configurations.create("mpvArchive") {
     isCanBeConsumed = false
     isTransitive = false
 }
 
-val verifyMpv by tasks.registering {
+val verifyMpv = tasks.register("verifyMpv") {
     inputs.files(mpvArchive)
     doLast {
         val archive = inputs.files.singleFile
@@ -58,16 +58,16 @@ dependencies {
     implementation(mpv)
     mpvArchive(mpv)
     implementation(project(":core"))
-    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
-    implementation("androidx.activity:activity-compose:1.12.4")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.11.0")
+    implementation("androidx.activity:activity-compose:1.13.1")
     implementation("androidx.tv:tv-material:1.1.0")
-    implementation("androidx.compose.ui:ui:1.10.5")
-    implementation("androidx.compose.foundation:foundation:1.10.5")
+    implementation("androidx.compose.ui:ui:1.13.1")
+    implementation("androidx.compose.foundation:foundation:1.13.1")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
-    testImplementation("androidx.compose.ui:ui-test-junit4:1.10.5")
-    debugImplementation("androidx.compose.ui:ui-test-manifest:1.10.5")
+    testImplementation("androidx.compose.ui:ui-test-junit4:1.13.1")
+    debugImplementation("androidx.compose.ui:ui-test-manifest:1.13.1")
 }
 
 tasks.withType<Test>().configureEach {

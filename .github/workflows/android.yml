@@ -34,7 +34,7 @@ jobs:
             printf '%s' "$KEYSTORE" | base64 --decode > "$HOME/.android/debug.keystore"
           fi
       - name: Lint, JVM tests, gallery screenshots and APK checks
-        run: ./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk
+        run: ./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:compileReleaseKotlin
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
