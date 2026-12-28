@@ -392,6 +392,55 @@ func TestMatchPreview(t *testing.T) {
 	}
 }
 
+// TestMatchPreviewContinuedNumbers: when a provider continues episode
+// numbers across seasons (season 2 starts at 62 after season 1's 61
+// episodes), the preview shows the title the running-count episode will
+// actually get (docs/04-api.md, section 8.4; 06 §6.5, §6.7).
+func TestMatchPreviewContinuedNumbers(t *testing.T) {
+	b := newBrowseWith(t,
+		"Salt Road (2010)/[Grp] Salt Road - 0001.mkv",
+		"Salt Road (2010)/[Grp] Salt Road - 0062.mkv",
+		"Salt Road (2010)/[Grp] Salt Road - 0071.mkv")
+	b.fetches = &fakeFetches{}
+	b.matches = &continuedMatches{}
+	key := "0000invented0000key0000"
+	if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+		t.Fatal(err)
+	}
+	series := b.series(t)
+	path := "/api/v1/admin/items/" + idStr(series.ID) + "/match?dry_run=true"
+	raw := b.call(t, "PUT", path, b.token, "", json.RawMessage(`{"provider":"tmdb","value":"710","numbering":"absolute"}`), nil).Body.String()
+	want := `{"files":3,"mapped":3,"unmapped":0,"samples":[` +
+		`{"n":1,"file":"[Grp] Salt Road - 0001.mkv","season":1,"episode":1,"title":"Invented S1E1"},` +
+		`{"n":62,"file":"[Grp] Salt Road - 0062.mkv","season":2,"episode":1,"title":"Invented S2E62"},` +
+		`{"n":71,"file":"[Grp] Salt Road - 0071.mkv","season":2,"episode":10,"title":"Invented S2E71"}]}`
+	if strings.TrimSpace(raw) != want {
+		t.Errorf("the preview:\n%s\nwant\n%s", raw, want)
+	}
+}
+
+type continuedMatches struct{ fakeMatches }
+
+func (f *continuedMatches) SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error) {
+	if tmdbID != "710" {
+		return nil, false, nil
+	}
+	return db.SeasonCounts{{1, 61}, {2, 26}}, true, nil
+}
+
+func (f *continuedMatches) EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error) {
+	out := map[int]string{}
+	start, count := 1, 61
+	if season == 2 {
+		start, count = 62, 26
+	}
+	for i := range count {
+		num := start + i
+		out[num] = "Invented S" + idStr(int64(season)) + "E" + idStr(int64(num))
+	}
+	return out, nil
+}
+
 // claimed takes every task of a kind that may run off the queue, as done,
 // and returns their keys in order.
 func (b *browse) claimed(t *testing.T, kind string) []string {

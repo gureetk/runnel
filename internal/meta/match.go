@@ -323,7 +323,8 @@ func (m *Matcher) SeasonCounts(ctx context.Context, tmdbID string) (counts db.Se
 }
 
 // EpisodeTitles reads the titles of a TMDB series' season's episodes, by
-// number, from the cache while younger than 30 days.
+// number, keeping the first title for a duplicate number, from the cache
+// while younger than 30 days.
 func (m *Matcher) EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error) {
 	ans, err := m.provider.Get(ctx, tmdb.SeasonPath(tmdbID, season), tmdb.SeasonQuery(), Every)
 	if err != nil || ans.Status != http.StatusOK {
@@ -335,7 +336,9 @@ func (m *Matcher) EpisodeTitles(ctx context.Context, tmdbID string, season int) 
 	}
 	out := map[int]string{}
 	for _, e := range se.Episodes {
-		out[e.Number] = e.Name
+		if _, ok := out[e.Number]; !ok {
+			out[e.Number] = e.Name
+		}
 	}
 	return out, nil
 }
