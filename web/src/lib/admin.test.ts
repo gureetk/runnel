@@ -230,6 +230,8 @@ test('playback and about as an admin reads them', async () => {
   assert.equal(s.animeLine({ ...f, version: null, fetched_at: null }, now), 'Not downloaded yet')
   assert.equal(s.every(1), 'At most once a day')
   assert.equal(s.every(7), 'At most once every 7 days')
+  assert.equal(s.sourcePlace('https://github.com/example/project/'), 'github.com/example/project')
+  assert.equal(s.sourcePlace('not a url'), 'not a url')
 })
 
 test('a newer release in words', async () => {

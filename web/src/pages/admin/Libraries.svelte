@@ -14,7 +14,7 @@
   import Menu, { type MenuItem } from '../../components/Menu.svelte'
   import Status from '../../components/Status.svelte'
   import LibraryDialog from './LibraryDialog.svelte'
-  import { api, ApiError, type AdminLibrary, type HeldBuild } from '../../lib/api.ts'
+  import { api, ApiError, type AdminLibrary, type HeldBuild, type Settings } from '../../lib/api.ts'
   import {
     heldChanged,
     heldExample,
@@ -38,7 +38,7 @@
   const token = $derived(session.current?.token ?? '')
   let list = $state<AdminLibrary[] | null>(null)
   let failed = $state(false)
-  let animeFiles = $state(false)
+  let animeSettings = $state<Settings['anime_files'] | null>(null)
   let editing = $state<{ library: AdminLibrary | null; n: number } | null>(null)
   let dialogOpen = $state(false)
   let removingOne = $state<AdminLibrary | null>(null)
@@ -79,7 +79,7 @@
     if (!token) return
     api
       .settings(token)
-      .then((s) => (animeFiles = s.anime_files.enabled))
+      .then((s) => (animeSettings = s.anime_files))
       .catch(() => {})
     return poll(load, 5000)
   })
@@ -234,9 +234,10 @@
       bind:open={dialogOpen}
       library={editing.library}
       names={(list ?? []).filter((l) => l.id !== editing?.library?.id).map((l) => l.name)}
-      {animeFiles}
+      {animeSettings}
       {token}
       onsaved={saved}
+      onanimechanged={(s) => (animeSettings = s.anime_files)}
     />
   {/key}
 {/if}
