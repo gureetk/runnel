@@ -50,7 +50,7 @@ class RunnelIntegrationTest {
                 val setup = command("setup-code").start()
                 check(setup.waitFor(10, TimeUnit.SECONDS) && setup.exitValue() == 0)
                 val code = setup.inputStream.bufferedReader().use { it.readText().trim() }
-                val first = post(address, "setup", """{"code":"$code","name":"Iris",
+                val first = request("POST", address, "setup", """{"code":"$code","name":"Iris",
                     "password":"violet petals","device":{"id":"first"}}""")
                 val admin = json.decodeFromString<SignIn>(first)
                 val server = client.check(address)
@@ -68,7 +68,7 @@ class RunnelIntegrationTest {
 
                 val pairing = client.start(server, client.device("third", "Poppy TV"))
                 assertNull(client.poll(pairing))
-                post(address, "auth/pair/approve", """{"code":"${pairing.code}"}""", login.token)
+                request("POST", address, "auth/pair/approve", """{"code":"${pairing.code}"}""", login.token)
                 val paired = assertNotNull(client.poll(pairing))
                 assertEquals(login.user, paired.user)
                 assertEquals(Scope.PLAYBACK, paired.scope)
@@ -79,6 +79,14 @@ class RunnelIntegrationTest {
 
                 client.logout(server, paired.token)
                 assertFailsWith<ApiError.SignedOut> { client.me(server, paired.token) }
+
+                // Changing the password can withdraw an approved but unclaimed code (404).
+                val pending = client.start(server, client.device("fourth", "Lily TV"))
+                request("POST", address, "auth/pair/approve", """{"code":"${pending.code}"}""", login.token)
+                request("PUT", address, "auth/me/password",
+                    """{"current":"violet petals","new":"lilac petals","sign_out_others":true}""", login.token)
+                assertFailsWith<ApiError.Expired> { client.poll(pending) }
+
                 client.logout(server, login.token)
                 assertFailsWith<ApiError.SignedOut> { client.libraries(server, login.token) }
             }
@@ -90,10 +98,11 @@ class RunnelIntegrationTest {
         }
     }
 
-    // Setup and approval are the other device's role, outside the TV client.
-    private fun post(address: String, path: String, body: String, token: String? = null): String {
+    // The other device sets up the server, approves codes and changes the password.
+    private fun request(method: String, address: String, path: String, body: String, token: String? = null): String {
         val connection = URI("$address/api/v1/$path").toURL().openConnection() as HttpURLConnection
         try {
+            connection.requestMethod = method
             connection.instanceFollowRedirects = false
             connection.connectTimeout = 5000
             connection.readTimeout = 10000

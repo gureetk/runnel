@@ -175,7 +175,8 @@ class RunnelClient internal constructor(
             status == 401 && path == "/auth/login" -> ApiError.WrongPassword()
             status == 429 -> ApiError.TooMany(response.headers[HttpHeaders.RetryAfter]?.toLongOrNull())
             status == 403 && code == "playback_only" -> ApiError.PlaybackOnly()
-            status == 410 && path == "/auth/pair/poll" -> ApiError.Expired()
+            path == "/auth/pair/poll" && (status == 410 || (status == 404 && code == "not_found")) ->
+                ApiError.Expired()
             path == "/server" && failure == null -> ApiError.NotRunnel()
             else -> ApiError.Http(status, failure?.error?.message)
         }

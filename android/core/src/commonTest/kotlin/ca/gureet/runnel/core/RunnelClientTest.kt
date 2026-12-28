@@ -82,6 +82,22 @@ class RunnelClientTest {
     }
 
     @Test
+    fun onlyAMissingPairingCodeMeansStartAgain() = runTest {
+        val codes = listOf("not_found", "no_route", "future", "not_found").iterator()
+        fake { request ->
+            if (request.url.encodedPath.endsWith("/server")) return@fake respond(INFO)
+            respond("""{"error":{"code":"${codes.next()}"}}""", HttpStatusCode.NotFound)
+        }.use { client ->
+            val server = client.check(ADDRESS)
+            val pairing = Pairing(server, Code("CDE234", "example", 600000, 2000))
+            assertFailsWith<ApiError.Expired> { client.poll(pairing) }
+            assertFailsWith<ApiError.MissingCall> { client.poll(pairing) }
+            assertEquals(404, assertFailsWith<ApiError.Http> { client.poll(pairing) }.status)
+            assertEquals(404, assertFailsWith<ApiError.Http> { client.me(server, "sample") }.status)
+        }
+    }
+
+    @Test
     fun updateRequiredStopsEvenAnotherProbe() = runTest {
         var calls = 0
         fake {
