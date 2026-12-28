@@ -65,7 +65,7 @@ func TestLinksOutOfALibraryFolder(t *testing.T) {
 	}
 	scanFilms := func() (message string) {
 		t.Helper()
-		lib, _ := b.db.Library(ctx, 1)
+		lib, _ := b.db.Library(ctx, 1, db.AllAccess())
 		results, err := s.ScanLibrary(ctx, lib)
 		if err != nil {
 			t.Fatal(err)

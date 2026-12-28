@@ -48,7 +48,7 @@ func (s *Server) handleRefreshItem(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, err := s.db.Item(r.Context(), id)
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
 		return
@@ -83,7 +83,7 @@ func (s *Server) handleRefreshLibrary(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.db.Library(r.Context(), id); errors.Is(err, db.ErrNotFound) {
+	if _, err := s.db.Library(r.Context(), id, db.AllAccess()); errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
 		return
 	} else if err != nil {

@@ -51,7 +51,7 @@ func TestCollections(t *testing.T) {
 	if one.CollectionID != coll.ID || two.CollectionID != coll.ID || salt.CollectionID != 0 {
 		t.Errorf("collection ids: %d %d %d, want %d %d 0", one.CollectionID, two.CollectionID, salt.CollectionID, coll.ID, coll.ID)
 	}
-	if found, _ := e.db.Search(ctx, "Paper Comets Films", []string{"collection"}, 5); len(found) != 1 {
+	if found, _ := e.db.Search(ctx, "Paper Comets Films", []string{"collection"}, 5, db.AllAccess()); len(found) != 1 {
 		t.Errorf("the collection is not searched by its title: %+v", found)
 	}
 	asked := e.requests()

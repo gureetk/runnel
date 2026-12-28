@@ -113,30 +113,36 @@ func (t *Tx) putToken(ctx context.Context, userID int64, dev model.Device, hash 
 	return err
 }
 
-// TokenUser is a token that is in use, with its user.
+// TokenUser is a token that is in use, with its user and library access.
 type TokenUser struct {
 	TokenID    int64
 	LastUsedAt int64 // 0 if never written
 	User       model.User
 	Scope      model.Scope // what the token may do (D62)
+	Access     Access      // which libraries the user may see (D99)
 }
 
 // tokenUserColumns are read by scanTokenUser, from tokens t and users u.
-const tokenUserColumns = `t.id, t.last_used_at, t.scope, u.id, u.name, u.is_admin`
+var tokenUserColumns = `t.id, t.last_used_at, t.scope, u.id, u.name, u.is_admin, ` + accessColumn("u")
 
 // scanTokenUser reads tokenUserColumns, and then what more follows them.
 func scanTokenUser(row *sql.Row, more ...any) (TokenUser, error) {
 	var t TokenUser
 	var last sql.NullInt64
 	var scope string
-	err := row.Scan(append([]any{&t.TokenID, &last, &scope, &t.User.ID, &t.User.Name, &t.User.IsAdmin}, more...)...)
+	var rawAccess sql.NullString
+	err := row.Scan(append([]any{&t.TokenID, &last, &scope, &t.User.ID, &t.User.Name, &t.User.IsAdmin, &rawAccess}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenUser{}, ErrNotFound
 	}
 	if err != nil {
 		return TokenUser{}, fmt.Errorf("db: read token: %w", err)
 	}
-	t.LastUsedAt, t.Scope = last.Int64, model.ScopeOf(scope)
+	acc, err := parseAccess(rawAccess)
+	if err != nil {
+		return TokenUser{}, fmt.Errorf("db: read token access: %w", err)
+	}
+	t.LastUsedAt, t.Scope, t.Access = last.Int64, model.ScopeOf(scope), acc
 	return t, nil
 }
 

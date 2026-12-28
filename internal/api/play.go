@@ -351,7 +351,7 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", `mode is "direct" or "transcode"`)
 		return
 	}
-	f, err := s.db.RawFileOf(r.Context(), id)
+	f, err := s.db.RawFileOf(r.Context(), id, callerOf(r.Context()).access)
 	switch {
 	case errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrOutsideRoot):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
@@ -544,7 +544,7 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
-	f, err := s.db.FileDetailOf(r.Context(), id)
+	f, err := s.db.FileDetailOf(r.Context(), id, callerOf(r.Context()).access)
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file, or it is not offered for playback")
 		return

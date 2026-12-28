@@ -200,7 +200,7 @@ func TestChangeLibraryAPI(t *testing.T) {
 	if got := scans.got(); !slices.Equal(got, []int64{films.ID, films.ID}) {
 		t.Fatalf("scans asked for: %v, want one more of the library", got)
 	}
-	if l, _ := ts.db.Library(ctx, films.ID); l.Kind != "mixed" || l.UpdatedSeq <= before {
+	if l, _ := ts.db.Library(ctx, films.ID, db.AllAccess()); l.Kind != "mixed" || l.UpdatedSeq <= before {
 		t.Fatalf("the library: %+v, want mixed at a new sequence value", l)
 	}
 	if rec := ts.call(t, "PATCH", path, ts.adminToken, local, map[string]any{"kind": "movies"}, &e); rec.Code != 400 || e.Error.Code != "bad_request" {
@@ -216,7 +216,7 @@ func TestChangeLibraryAPI(t *testing.T) {
 	if rec := ts.call(t, "DELETE", path, ts.adminToken, local, nil, &e); rec.Code != 404 || e.Error.Code != "not_found" {
 		t.Fatalf("delete again: %d %+v", rec.Code, e)
 	}
-	if libs, _ := ts.db.Libraries(ctx); len(libs) != 1 || libs[0].Name != "Shows" {
+	if libs, _ := ts.db.Libraries(ctx, db.AllAccess()); len(libs) != 1 || libs[0].Name != "Shows" {
 		t.Fatalf("libraries left: %+v", libs)
 	}
 }
@@ -246,7 +246,7 @@ func TestMoveALibrarysFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := ts.db.MarkPlayed(ctx, ada.ID, []int64{items[0].ID}, true, 5); err != nil {
+	if _, err := ts.db.MarkPlayed(ctx, ada.ID, []int64{items[0].ID}, true, 5, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 
@@ -268,7 +268,7 @@ func TestMoveALibrarysFolder(t *testing.T) {
 	if !reflect.DeepEqual(after, items) || !reflect.DeepEqual(left, files) {
 		t.Fatalf("the move changed items or files: %+v, then %+v; %+v, then %+v", items, after, files, left)
 	}
-	if states, _ := ts.db.StatesOf(ctx, ada.ID, []int64{items[0].ID}); !states[items[0].ID].Played {
+	if states, _ := ts.db.StatesOf(ctx, ada.ID, []int64{items[0].ID}, db.AllAccess()); !states[items[0].ID].Played {
 		t.Fatalf("the film's played mark after the move: %+v", states)
 	}
 	// No delete marker was written, and no item: each has the sequence
@@ -555,7 +555,7 @@ func TestAFilmsLibraryHasTheAnimeProfile(t *testing.T) {
 		if rec := ts.call(t, "GET", "/api/v1/admin/libraries", ts.adminToken, local, nil, &body); rec.Code != 200 || len(body.Libraries) != 1 {
 			t.Fatalf("%d %+v", rec.Code, body)
 		}
-		stored, err := ts.db.Library(ctx, lib.ID)
+		stored, err := ts.db.Library(ctx, lib.ID, db.AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}

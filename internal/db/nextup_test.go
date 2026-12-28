@@ -39,7 +39,7 @@ func nextUpFixture(t *testing.T) *DB {
 // played marks episodes played for the user, at a time.
 func playedAt(t *testing.T, d *DB, user, at int64, ids ...int64) {
 	t.Helper()
-	if _, err := d.MarkPlayed(context.Background(), user, ids, true, at); err != nil {
+	if _, err := d.MarkPlayed(context.Background(), user, ids, true, at, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -48,7 +48,7 @@ func playedAt(t *testing.T, d *DB, user, at int64, ids ...int64) {
 // the position is kept, and the episode shows under Continue watching.
 func halfWatched(t *testing.T, d *DB, user, item, at int64) {
 	t.Helper()
-	if _, err := d.SaveProgress(context.Background(), user, Progress{ItemID: item, FileID: 1000 + item, PositionMS: 60_000, At: at}); err != nil {
+	if _, err := d.SaveProgress(context.Background(), user, Progress{ItemID: item, FileID: 1000 + item, PositionMS: 60_000, At: at}, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -61,7 +61,7 @@ func TestNextUpLeavesOutAnEpisodeInProgress(t *testing.T) {
 	ctx := context.Background()
 	home := func(user int64) Home {
 		t.Helper()
-		h, err := d.HomeOf(ctx, user, 0, 0, 20)
+		h, err := d.HomeOf(ctx, user, 0, 0, 20, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,7 +84,7 @@ func TestNextUpLeavesOutAnEpisodeInProgress(t *testing.T) {
 	if got := cardIDs(h.NextUp); !slices.Equal(got, []int64{2102}) {
 		t.Fatalf("Next up with episode 6 half watched: %v, want the other series' 2102 and not episode 7 (107)", got)
 	}
-	if r, ok, err := d.ResumeOf(ctx, 1, 10); err != nil || !ok || r.ID != 106 || r.PositionMS != 60_000 {
+	if r, ok, err := d.ResumeOf(ctx, 1, 10, AllAccess()); err != nil || !ok || r.ID != 106 || r.PositionMS != 60_000 {
 		t.Fatalf("Play on the series: %+v %v %v, want episode 6 at its position", r, ok, err)
 	}
 	// Another person has watched nothing.
@@ -117,7 +117,7 @@ func TestNextUpLeavesOutAnEpisodeInProgress(t *testing.T) {
 	}
 
 	// One library, as Home asks for it, and a row of one card.
-	h, err := d.HomeOf(ctx, 1, 1, 0, 1)
+	h, err := d.HomeOf(ctx, 1, 1, 0, 1, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -133,7 +133,7 @@ func TestASpecialIsNotLastPlayed(t *testing.T) {
 	ctx := context.Background()
 	nextUp := func(user int64) []int64 {
 		t.Helper()
-		h, err := d.HomeOf(ctx, user, 0, 0, 20)
+		h, err := d.HomeOf(ctx, user, 0, 0, 20, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestASpecialIsNotLastPlayed(t *testing.T) {
 	}
 	resume := func(user int64) int64 {
 		t.Helper()
-		r, ok, err := d.ResumeOf(ctx, user, 10)
+		r, ok, err := d.ResumeOf(ctx, user, 10, AllAccess())
 		if err != nil || !ok {
 			t.Fatalf("resume: %v %v", ok, err)
 		}
@@ -184,20 +184,20 @@ func TestUnnumberedEpisodesAreNotUnplayed(t *testing.T) {
 	counts := func(user int64) (series, seasons, library map[int64]int) {
 		t.Helper()
 		var err error
-		both, err := d.Unplayed(ctx, user, []int64{10, 20}, []int64{11, 21})
+		both, err := d.Unplayed(ctx, user, []int64{10, 20}, []int64{11, 21}, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
 		series = map[int64]int{10: both[10], 20: both[20]}
 		seasons = map[int64]int{11: both[11], 21: both[21]}
-		if library, err = d.UnplayedByLibrary(ctx, user); err != nil {
+		if library, err = d.UnplayedByLibrary(ctx, user, AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 		return
 	}
 	listed := func(played int) []int64 {
 		t.Helper()
-		cards, _, err := d.ListItems(ctx, ListQuery{UserID: 1, LibraryID: 1, Types: []string{"series"}, Played: played, Sort: "title"}, nil, 0, 20)
+		cards, _, err := d.ListItems(ctx, ListQuery{UserID: 1, LibraryID: 1, Types: []string{"series"}, Played: played, Sort: "title"}, nil, 0, 20, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -231,7 +231,7 @@ func TestUnnumberedEpisodesAreNotUnplayed(t *testing.T) {
 	}
 
 	// A numbered episode played again, and then unplayed, counts again.
-	if _, err := d.MarkPlayed(ctx, 1, []int64{107}, false, 20); err != nil {
+	if _, err := d.MarkPlayed(ctx, 1, []int64{107}, false, 20, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	if series, _, library = counts(1); series[10] != 1 || library[1] != 2 {
@@ -248,7 +248,7 @@ func TestUnnumberedEpisodesAreNotUnplayed(t *testing.T) {
 		(30, 1, 'series', NULL, NULL, NULL, NULL, 'Quiet Lamps', 'quiet lamps', 1, 0),
 		(31, 1, 'season', 30, 30, 1, NULL, 'Season 1', 'season 1', 1, 0),
 		(3101, 1, 'episode', 31, 30, 1, NULL, 'The Cellar', 'cellar', 1, 0)`)
-	if both, err := d.Unplayed(ctx, 1, []int64{30}, []int64{31}); err != nil || len(both) != 1 || both[31] != 1 {
+	if both, err := d.Unplayed(ctx, 1, []int64{30}, []int64{31}, AllAccess()); err != nil || len(both) != 1 || both[31] != 1 {
 		t.Fatalf("a series of unnumbered episodes: %v %v, want its season to count its own and the series none", both, err)
 	}
 }
@@ -270,7 +270,7 @@ func TestTheEpisodesOfASeriesAreInTheOrderOfItsSeasons(t *testing.T) {
 		(2203, 1, 'episode', 21, 20, 1, NULL, 8, NULL, NULL, 'Special', 'special', 1, 0)`)
 
 	var bySeason []int64
-	cards, err := d.EpisodesOfSeason(ctx, 21, NumberKey{Place: -1}, 100)
+	cards, err := d.EpisodesOfSeason(ctx, 21, NumberKey{Place: -1}, 100, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -282,7 +282,7 @@ func TestTheEpisodesOfASeriesAreInTheOrderOfItsSeasons(t *testing.T) {
 	var bySeries []int64
 	key := EpisodeKey{Season: -1 << 31, Place: -1e18}
 	for range 20 {
-		page, err := d.EpisodesOfSeries(ctx, 20, key, 1)
+		page, err := d.EpisodesOfSeries(ctx, 20, key, 1, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}

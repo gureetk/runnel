@@ -121,22 +121,23 @@ func TestMigrationsMatchTheDocument(t *testing.T) {
 // to the schema is a new migration, whose hash is added here in the pull
 // request that adds it (docs/03-data-model.md, section 7).
 var frozen = map[string]string{
-	"0001_init.sql":          "5010988cbfe70f4bc90dfdb9a0ad6fb61a804a1be5112e2f815251fa62211399",
-	"0002_images_key.sql":    "30619ab3332855b014e2b53a973894525eb1067db27df05c71dab7b137ac545b",
-	"0003_kinds.sql":         "1a95e78d74b6632c9dc2ed4df474f52a1c66d12cc2e52a71da4f3866f0496340",
-	"0004_episode_order.sql": "fabac24f706b4f58f656aa4231570d6fb8c1314dae0852bce0743d0eba654602",
-	"0005_airing.sql":        "1f96f4c086b638cdfb12d3fb7a29b0b5f294501e2bbe63d7ae6d5ffec4a4e287",
-	"0007_anime.sql":         "ecf9bc7954fc02def792e858af7248f774a24edc44792e4074f85e3b721fe729",
-	"0008_created.sql":       "351576075eeb7fd2ffd0b234518b0874a3c2e35c25d8604314e1c4bba3f6c7cf",
-	"0009_new_on_home.sql":   "4ac1625b94eb38aedfd54cad2d3530b84e2a32d158d122f3ecae6b1e0073c32e",
-	"0006_season_counts.sql": "a62fe5bad1fb22e48b156d2ba3253434afd037cd5a55627b56254e4c70b0c0bd",
-	"0010_gone.sql":          "8f03c1995b03dc2248283f75de7199b5bf18706e4159356e3030293dd35c48d8",
-	"0011_probe_facts.sql":   "14818bcaba1fe4c6aa5d266bdd60fb1c8fb57a0f6f4ca2e62fb3b86079192655",
-	"0012_token_scope.sql":   "365e0b6ee6a9c270ca409b93db0b08ea21b36a54e00fe8c5088ca7e776038aa8",
-	"0013_track_flags.sql":   "3f4412c389ba85aaf3c9561d747e1d472b19580dc7abb6448c586d9f70006f5f",
-	"0014_image_secret.sql":  "3d577d1a4e4f0863dd49d1e24dcf6c826c3e2ea7b86368d71e2e7543583f75f6",
-	"0015_awaits_build.sql":  "ff07d81dcd7c5313e5a73c190549b7bcdd9f70f69d55bba7a7549443f43f47d5",
-	"0016_file_ids.sql":      "25cc4211671896fd92bec0cc474a08680a970d1570423cd01029bd3142b0e344",
+	"0001_init.sql":           "5010988cbfe70f4bc90dfdb9a0ad6fb61a804a1be5112e2f815251fa62211399",
+	"0002_images_key.sql":     "30619ab3332855b014e2b53a973894525eb1067db27df05c71dab7b137ac545b",
+	"0003_kinds.sql":          "1a95e78d74b6632c9dc2ed4df474f52a1c66d12cc2e52a71da4f3866f0496340",
+	"0004_episode_order.sql":  "fabac24f706b4f58f656aa4231570d6fb8c1314dae0852bce0743d0eba654602",
+	"0005_airing.sql":         "1f96f4c086b638cdfb12d3fb7a29b0b5f294501e2bbe63d7ae6d5ffec4a4e287",
+	"0007_anime.sql":          "ecf9bc7954fc02def792e858af7248f774a24edc44792e4074f85e3b721fe729",
+	"0008_created.sql":        "351576075eeb7fd2ffd0b234518b0874a3c2e35c25d8604314e1c4bba3f6c7cf",
+	"0009_new_on_home.sql":    "4ac1625b94eb38aedfd54cad2d3530b84e2a32d158d122f3ecae6b1e0073c32e",
+	"0006_season_counts.sql":  "a62fe5bad1fb22e48b156d2ba3253434afd037cd5a55627b56254e4c70b0c0bd",
+	"0010_gone.sql":           "8f03c1995b03dc2248283f75de7199b5bf18706e4159356e3030293dd35c48d8",
+	"0011_probe_facts.sql":    "14818bcaba1fe4c6aa5d266bdd60fb1c8fb57a0f6f4ca2e62fb3b86079192655",
+	"0012_token_scope.sql":    "365e0b6ee6a9c270ca409b93db0b08ea21b36a54e00fe8c5088ca7e776038aa8",
+	"0013_track_flags.sql":    "3f4412c389ba85aaf3c9561d747e1d472b19580dc7abb6448c586d9f70006f5f",
+	"0014_image_secret.sql":   "3d577d1a4e4f0863dd49d1e24dcf6c826c3e2ea7b86368d71e2e7543583f75f6",
+	"0015_awaits_build.sql":   "ff07d81dcd7c5313e5a73c190549b7bcdd9f70f69d55bba7a7549443f43f47d5",
+	"0016_file_ids.sql":       "25cc4211671896fd92bec0cc474a08680a970d1570423cd01029bd3142b0e344",
+	"0017_library_access.sql": "b2c5d80a5eb015f451c4a55395b94db8849297607df2d1e898deea14bbf8ff8a",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {
@@ -163,7 +164,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 16 || SchemaVersion() != 16 {
+	if err != nil || v != 17 || SchemaVersion() != 17 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -178,12 +179,12 @@ func TestSchema(t *testing.T) {
 		tables = append(tables, n)
 	}
 	rows.Close()
-	want := "anime_map anime_sources anime_titles chapters credits external_ids external_tracks files gone_files images item_files item_genres items items_fts libraries meta overrides pairings people play_log provider_cache roots series_prefs streams tasks tokens tombstones user_list user_state users"
+	want := "anime_map anime_sources anime_titles chapters credits external_ids external_tracks files gone_files images item_files item_genres items items_fts libraries meta overrides pairings people play_log provider_cache roots series_prefs streams tasks tokens tombstones user_libraries user_list user_state users"
 	if got := strings.Join(tables, " "); got != want {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "16", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "17", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)
@@ -529,11 +530,11 @@ func TestLibraries(t *testing.T) {
 	if _, err := d.CreateLibrary(ctx, "Shows", "shows", "anime", []string{"/srv/media/films-2"}, 5); err != nil {
 		t.Errorf("a folder whose name only starts like another's: %v", err)
 	}
-	all, err := d.Libraries(ctx)
+	all, err := d.Libraries(ctx, AllAccess())
 	if err != nil || len(all) != 2 || all[1].Profile != "anime" || len(all[1].Roots) != 1 {
 		t.Fatalf("%+v %v", all, err)
 	}
-	if _, err := d.Library(ctx, 99); !errors.Is(err, ErrNotFound) {
+	if _, err := d.Library(ctx, 99, AllAccess()); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("an unknown library: %v", err)
 	}
 }
@@ -553,8 +554,8 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 		if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE files DROP COLUMN created_at`); err != nil {
 			return err
 		}
-		// What 0010 makes outside items and libraries goes too.
-		if _, err := tx.tx.ExecContext(ctx, `DROP TABLE gone_files; DROP INDEX tombstones_item`); err != nil {
+		// What 0010 and 0017 make outside items and libraries goes too.
+		if _, err := tx.tx.ExecContext(ctx, `DROP TABLE gone_files; DROP INDEX tombstones_item; DROP TABLE user_libraries`); err != nil {
 			return err
 		}
 		// The columns the second version of the probe added go too.
@@ -566,7 +567,9 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 			// And what a track choice keeps besides a language.
 			"series_prefs DROP COLUMN audio_title", "series_prefs DROP COLUMN audio_channels", "series_prefs DROP COLUMN sub_title",
 			"series_prefs DROP COLUMN sub_forced", "users DROP COLUMN audio_title", "users DROP COLUMN audio_channels",
-			"users DROP COLUMN sub_title", "users DROP COLUMN sub_forced"} {
+			"users DROP COLUMN sub_title", "users DROP COLUMN sub_forced",
+			// And per-person library access.
+			"users DROP COLUMN all_libraries", "users DROP COLUMN access_gen"} {
 			if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE `+c); err != nil {
 				return err
 			}

@@ -77,7 +77,7 @@ func newVideoLibrary(t *testing.T, files map[string][]string) *videoLibrary {
 	}
 	v.scan = func() {
 		t.Helper()
-		l, err := ts.db.Library(ctx, v.lib)
+		l, err := ts.db.Library(ctx, v.lib, db.AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}

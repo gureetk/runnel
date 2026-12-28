@@ -13,7 +13,7 @@ import (
 
 func (e *env) card(id int64) db.Card {
 	e.t.Helper()
-	c, err := e.db.Item(context.Background(), id)
+	c, err := e.db.Item(context.Background(), id, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestMetadataOnAFilm(t *testing.T) {
 		!slices.Equal(c.Genres, []string{"Drama", "Family"}) {
 		t.Errorf("the card after metadata: %+v", c)
 	}
-	if match, _ := e.db.MatchOf(ctx, film.ID); match.ExternalIDs["imdb"] != "tt0000101" || match.ExternalIDs["tmdb"] != "" {
+	if match, _ := e.db.MatchOf(ctx, film.ID, db.AllAccess()); match.ExternalIDs["imdb"] != "tt0000101" || match.ExternalIDs["tmdb"] != "" {
 		t.Errorf("ids: %v, want imdb from the details and no tmdb id written by them", match.ExternalIDs)
 	}
 	seq := c.Seq
@@ -69,7 +69,7 @@ func TestMetadataOnAFilm(t *testing.T) {
 		t.Errorf("the build wrote the name's title over the provider's: %q", c.Title)
 	}
 	for _, q := range []string{"Rooftop", "Papierkom", "Paper Com"} {
-		found, err := e.db.Search(ctx, q, []string{"movie"}, 10)
+		found, err := e.db.Search(ctx, q, []string{"movie"}, 10, db.AllAccess())
 		if err != nil || len(found) != 1 || found[0].ID != film.ID {
 			t.Errorf("search %q: %+v (%v)", q, found, err)
 		}
@@ -90,10 +90,10 @@ func TestMetadataOnAFilm(t *testing.T) {
 	if c.Title != "Papr Comets" || c.Overview != "" || c.Date != "" || c.Rating != 0 || c.Genres != nil || c.OriginalTitle != "" {
 		t.Errorf("after the drop and a build: %+v", c)
 	}
-	if match, _ := e.db.MatchOf(ctx, film.ID); match.ExternalIDs["imdb"] != "tt0000101" {
+	if match, _ := e.db.MatchOf(ctx, film.ID, db.AllAccess()); match.ExternalIDs["imdb"] != "tt0000101" {
 		t.Errorf("the drop took the ids: %v", match.ExternalIDs)
 	}
-	if found, _ := e.db.Search(ctx, "Rooftop", []string{"movie"}, 10); len(found) != 0 {
+	if found, _ := e.db.Search(ctx, "Rooftop", []string{"movie"}, 10, db.AllAccess()); len(found) != 0 {
 		t.Errorf("an alternative title is still searched after the drop: %+v", found)
 	}
 }

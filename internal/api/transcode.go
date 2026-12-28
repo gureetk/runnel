@@ -927,7 +927,8 @@ type playable struct {
 // playSource reads a file to make a stream from. It answers the request
 // itself, and returns false, when there is no such file to play.
 func (s *Server) playSource(w http.ResponseWriter, r *http.Request, id int64) (playable, bool) {
-	f, err := s.db.RawFileOf(r.Context(), id)
+	acc := callerOf(r.Context()).access
+	f, err := s.db.RawFileOf(r.Context(), id, acc)
 	switch {
 	case errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrOutsideRoot):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
@@ -936,7 +937,7 @@ func (s *Server) playSource(w http.ResponseWriter, r *http.Request, id int64) (p
 		s.internal(w, r, err)
 		return playable{}, false
 	}
-	d, err := s.db.FileDetailOf(r.Context(), id)
+	d, err := s.db.FileDetailOf(r.Context(), id, acc)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file, or it is not offered for playback")

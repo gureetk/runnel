@@ -215,10 +215,10 @@ func TestReviewAndMatch(t *testing.T) {
 	if got := b.film(t, "Paper Comets"); got.ID != film.ID {
 		t.Fatalf("a build gave the film id %d, was %d", got.ID, film.ID)
 	}
-	if mm, _ := b.db.MatchOf(ctx, film.ID); mm.State != "manual" || mm.ExternalIDs["tmdb"] != "101" {
+	if mm, _ := b.db.MatchOf(ctx, film.ID, db.AllAccess()); mm.State != "manual" || mm.ExternalIDs["tmdb"] != "101" {
 		t.Errorf("after a build: %+v", mm)
 	}
-	if mm, _ := b.db.MatchOf(ctx, other.ID); mm.State != "ignored" {
+	if mm, _ := b.db.MatchOf(ctx, other.ID, db.AllAccess()); mm.State != "ignored" {
 		t.Errorf("left unmatched, after a build: %+v", mm)
 	}
 	// The build asks for the film's fetch, and for nothing of the one left
@@ -371,7 +371,7 @@ func TestMatchPreview(t *testing.T) {
 	if p.Mapped != 4 || *p.Samples[0].Episode != 2 || *p.Samples[1].Season != 2 || *p.Samples[1].Episode != 2 {
 		t.Errorf("with an episode offset: %+v", p)
 	}
-	if m, _ := b.db.MatchOf(context.Background(), series.ID); m.State != "unmatched" || len(m.ExternalIDs) != 0 {
+	if m, _ := b.db.MatchOf(context.Background(), series.ID, db.AllAccess()); m.State != "unmatched" || len(m.ExternalIDs) != 0 {
 		t.Errorf("a preview wrote the match: %+v", m)
 	}
 	for _, c := range []struct {
@@ -523,7 +523,7 @@ func TestMatchByHandChecksTheID(t *testing.T) {
 		if rec.Code != 400 || e.Error.Code != "bad_request" || e.Error.Message != want {
 			t.Errorf("an id TMDB has not: %d %+v", rec.Code, e)
 		}
-		if m, err := b.db.MatchOf(context.Background(), id); err != nil || m.State != "unmatched" || len(m.ExternalIDs) != 0 {
+		if m, err := b.db.MatchOf(context.Background(), id, db.AllAccess()); err != nil || m.State != "unmatched" || len(m.ExternalIDs) != 0 {
 			t.Errorf("after a refused id: %+v %v", m, err)
 		}
 	}

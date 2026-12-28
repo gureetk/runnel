@@ -605,6 +605,19 @@ Migration `0016_file_ids.sql`: a file's id is no longer given again (section 4),
 INSERT INTO meta (key, value) SELECT 'last_file_id', COALESCE(max(id), 0) FROM files;
 ```
 
+Migration `0017_library_access.sql`, for choosing which libraries each person sees (D99; section 4 below): `all_libraries` defaults to 1 so an upgrade leaves everyone seeing all libraries, `user_libraries` holds the picked list for a person with `all_libraries = 0`, and `access_gen` counts changes to what a person can see for the change feed's epoch. The columns are added in place and the new table rebuilds nothing:
+
+```sql
+ALTER TABLE users ADD COLUMN all_libraries INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE users ADD COLUMN access_gen    INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE user_libraries (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, library_id)
+) WITHOUT ROWID;
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -770,6 +783,7 @@ INSERT INTO meta (key, value) SELECT 'last_file_id', COALESCE(max(id), 0) FROM f
 - A media token is not in the database (`02-architecture.md`, section 10). It names a `tokens` row by its id and is signed over that row's `hash`, so it ends when the row is deleted, and nothing is written when one is given.
 - A person's change of password that signs their other devices out deletes their other `tokens` rows in the transaction that writes the password, and with them the `pairings` rows approved as them (`approved_user_id`) that are not claimed, so that none of them gives a token afterwards (`04-api.md`, section 3.5). A claimed row stays for its hour.
 - A pairing is deleted an hour after it expires or is claimed. Until then a lookup can say that the code has expired. The deleting is done when a pairing starts, and a row older than the hour answers as if it were gone already.
+- **Library access** (D99). Each user has `all_libraries` (default 1) and rows in `user_libraries`. An admin (`is_admin = 1`) always sees every library; their `all_libraries` flag and `user_libraries` rows are kept while they are an admin and take effect again if admin status is removed. A non-admin with `all_libraries = 1` sees every library, including libraries added later; one with `all_libraries = 0` sees only the libraries in `user_libraries`. Watch state, My list and series preferences for a hidden library stay in the database and return if access is restored. A file's library is the library of its folder (`files.root_id` → `roots.library_id`), which may temporarily differ from its item's library while a build catches up or is held; a limited user sees a file only if its folder's library is allowed.
 
 **Background work and the start-time log**
 

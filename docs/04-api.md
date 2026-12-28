@@ -521,6 +521,8 @@ Proposed (P6). Not researched yet, and not final.
 
 ## 4. Library
 
+**Library access** (D99). Every library, browsing, search, genre, person, playback, progress, played, list, preference and `/changes` call is filtered to the signed-in person's allowed libraries. Admins, and people on all libraries, see every library. A person on a picked list sees only those libraries: a hidden library, item, person with no visible titles, or file answers `404` (`not_found`), as a missing one does, and writes to hidden items are refused with `404` (or skipped in a batch). A file belongs to the library of its folder, so an item's `files` and a card's `play` leave out any file whose folder is in a hidden library. Watch state, My list and track choices for a hidden library are kept and return with access.
+
 ### 4.1 `GET /libraries`
 
 ```json
@@ -534,6 +536,7 @@ Proposed (P6). Not researched yet, and not final.
 ]}
 ```
 
+- Returns only the libraries the signed-in person may see.
 - `kind` is `movies`, `shows`, `mixed` (`06-library-and-metadata.md`, section 4.10) or `videos`, home videos (4.11 there).
 - `new_on_home` is false when an admin keeps the library's new items off Home's Recently added (D56; 4.2).
 - `items` counts films, series and home videos, not episodes.

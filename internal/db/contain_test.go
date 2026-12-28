@@ -104,7 +104,7 @@ func TestPathsThroughLinksAreChecked(t *testing.T) {
 			if setting == "following" {
 				expect = w.follows
 			}
-			_, rawErr := d.RawFileOf(ctx, id[name])
+			_, rawErr := d.RawFileOf(ctx, id[name], AllAccess())
 			_, probeErr := d.ProbeTargetOf(ctx, id[name], 1)
 			for fn, err := range map[string]error{"RawFileOf": rawErr, "ProbeTargetOf": probeErr} {
 				switch {
@@ -126,7 +126,7 @@ func TestPathsThroughLinksAreChecked(t *testing.T) {
 			if setting == "following" {
 				expect = w.follows
 			}
-			_, err := d.TrackFileOf(ctx, id["Film (2020).mkv"], trackID[name])
+			_, err := d.TrackFileOf(ctx, id["Film (2020).mkv"], trackID[name], AllAccess())
 			switch {
 			case expect == nil && err != nil:
 				t.Errorf("TrackFileOf, %s, %s: %v", name, setting, err)

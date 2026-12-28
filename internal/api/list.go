@@ -17,7 +17,8 @@ func (s *Server) handleListed(listed bool) http.HandlerFunc {
 		id, perr := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		err := db.ErrNotFound
 		if perr == nil {
-			err = s.db.SetListed(r.Context(), callerOf(r.Context()).user.ID, id, listed, s.now().UnixMilli())
+			c := callerOf(r.Context())
+			err = s.db.SetListed(r.Context(), c.user.ID, id, listed, s.now().UnixMilli(), c.access)
 		}
 		switch {
 		case err == nil:

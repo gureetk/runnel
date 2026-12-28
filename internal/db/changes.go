@@ -137,7 +137,7 @@ func (c *Changes) Items(ctx context.Context, fn func(Card) error) error {
 		WITH later(id) AS (
 		  SELECT a.id FROM items i JOIN items a ON a.id IN (i.parent_id, i.series_id)
 		  WHERE i.updated_seq > ?1 AND i.updated_seq <= ?2 AND i.gone_since IS NULL AND a.updated_seq > ?2)
-		SELECT `+cardColumns+` FROM items i
+		SELECT `+cardColumns(AllAccess())+` FROM items i
 		WHERE ((i.updated_seq > ?1 AND i.updated_seq <= ?2) OR i.id IN (SELECT id FROM later)) AND i.gone_since IS NULL
 		ORDER BY `+typeRank+`, i.updated_seq, i.id`, c.Since, c.Upto)
 	if err != nil {

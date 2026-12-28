@@ -133,7 +133,7 @@ func TestCollectionsKeepToALibrary(t *testing.T) {
 	if _, err := d.DropStale(ctx, 8); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := d.Item(ctx, coll.ID); got.Title != "Collection" || got.Overview != "" {
+	if got, _ := d.Item(ctx, coll.ID, AllAccess()); got.Title != "Collection" || got.Overview != "" {
 		t.Errorf("a stale collection: %q %q", got.Title, got.Overview)
 	}
 }

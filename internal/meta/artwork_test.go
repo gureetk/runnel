@@ -80,7 +80,7 @@ func (e *env) image(rel string, w, h int) {
 func (e *env) scan() {
 	e.t.Helper()
 	tm.Settle(e.t, e.root)
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if _, err := e.s.ScanLibrary(context.Background(), lib); err != nil {
 		e.t.Fatal(err)
 	}
@@ -105,7 +105,7 @@ func (e *env) images() map[string]db.CardImage {
 	out := map[string]db.CardImage{}
 	items, _ := e.db.LibraryItems(context.Background(), e.lib.ID)
 	for _, it := range items {
-		c, err := e.db.Item(context.Background(), it.ID)
+		c, err := e.db.Item(context.Background(), it.ID, db.AllAccess())
 		if err != nil {
 			e.t.Fatal(err)
 		}
@@ -230,7 +230,7 @@ func TestSweep(t *testing.T) {
 	}
 	kept := e.images()["Paper Comets/poster"]
 	items, _ := e.db.LibraryItems(ctx, lib.ID)
-	gone, err := e.db.Item(ctx, items[0].ID)
+	gone, err := e.db.Item(ctx, items[0].ID, db.AllAccess())
 	if err != nil || gone.Images["poster"].Key == "" {
 		t.Fatalf("%+v %v", gone, err)
 	}
@@ -287,7 +287,7 @@ func TestImagesOfSomeFolders(t *testing.T) {
 	e.image("Glass Harbor (2020)/Season 01/poster.jpg", 680, 1020)
 	e.image("Glass Harbor (2020)/Season 01/Glass Harbor - S01E01-thumb.jpg", 640, 360)
 	tm.Settle(e.t, e.root)
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if err := e.s.ScanFolders(context.Background(), lib, map[int64][]string{lib.Roots[0].ID: {"Glass Harbor (2020)/Season 01"}}); err != nil {
 		t.Fatal(err)
 	}

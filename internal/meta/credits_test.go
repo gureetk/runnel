@@ -18,7 +18,7 @@ import (
 // department and episodes.
 func shown(t *testing.T, d *db.DB, id int64) []string {
 	t.Helper()
-	list, err := d.Credits(context.Background(), id)
+	list, err := d.Credits(context.Background(), id, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,7 +93,7 @@ func TestFilmCredits(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.drain()
-	list, _ := e.db.Credits(ctx, before.ID)
+	list, _ := e.db.Credits(ctx, before.ID, db.AllAccess())
 	if len(list) != 1 || list[0].PhotoKey != keyOf(t, e.db, "tmdb:/person25-new.jpg") {
 		t.Errorf("after the change: %+v", list)
 	}
@@ -103,7 +103,7 @@ func TestFilmCredits(t *testing.T) {
 	if n, err := e.db.DropUncredited(ctx); err != nil || n != 22 {
 		t.Errorf("dropped %d people, %v; want the 22 credited before", n, err)
 	}
-	if p, err := e.db.PersonOf(ctx, list[0].PersonID); err != nil || p.Titles != 1 || p.Department != "Acting" {
+	if p, err := e.db.PersonOf(ctx, list[0].PersonID, db.AllAccess()); err != nil || p.Titles != 1 || p.Department != "Acting" {
 		t.Errorf("the person left: %+v, %v", p, err)
 	}
 }
@@ -157,7 +157,7 @@ func TestSeriesCredits(t *testing.T) {
 		t.Errorf("a second full refresh made %d requests", n-asked)
 	}
 	var creator db.Credit
-	for _, c := range must(e.db.Credits(ctx, e.item("series", "Harbor Lantern").ID)) {
+	for _, c := range must(e.db.Credits(ctx, e.item("series", "Harbor Lantern").ID, db.AllAccess())) {
 		if c.Role == "Creator" {
 			creator = c
 		}

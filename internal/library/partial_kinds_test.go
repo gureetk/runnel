@@ -7,13 +7,15 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/gureetk/runnel/internal/db"
 )
 
 // scanFoldersOf is scanFolders for the folder number root of a library of
 // several.
 func (e *env) scanFoldersOf(root int, folders ...string) {
 	e.t.Helper()
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if err := e.s.ScanFolders(context.Background(), lib, map[int64][]string{lib.Roots[root].ID: folders}); err != nil {
 		e.t.Fatal(err)
 	}

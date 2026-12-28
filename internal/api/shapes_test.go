@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/play"
 	tm "github.com/gureetk/runnel/internal/testmedia"
 )
@@ -178,7 +179,7 @@ func TestAPhonesVideoComesOutUpright(t *testing.T) {
 	srv := streamServer(b.Handler())
 	defer srv.Close()
 	f := b.fileOf(t, "Upright Phone")
-	d, err := b.db.FileDetailOf(context.Background(), f.ID)
+	d, err := b.db.FileDetailOf(context.Background(), f.ID, db.AllAccess())
 	if err != nil || d.Streams[0].Rotation != 90 || d.Streams[0].Width != 640 {
 		t.Fatalf("the probe: %v %+v", err, d.Streams)
 	}
@@ -234,7 +235,7 @@ func TestAnInterlacedRecordingComesOutProgressive(t *testing.T) {
 	srv := streamServer(b.Handler())
 	defer srv.Close()
 	f := b.fileOf(t, "Night Broadcast")
-	d, err := b.db.FileDetailOf(context.Background(), f.ID)
+	d, err := b.db.FileDetailOf(context.Background(), f.ID, db.AllAccess())
 	if err != nil || d.Streams[0].FieldOrder != "tt" || d.StartMS < 1000 {
 		t.Fatalf("the probe: %v, start %d ms, %+v", err, d.StartMS, d.Streams)
 	}
@@ -298,7 +299,7 @@ func TestAFileThatStartsLateIsSoughtFromItsStart(t *testing.T) {
 	srv := streamServer(b.Handler())
 	defer srv.Close()
 	f := b.fileOf(t, "Harbor Captions")
-	d, err := b.db.FileDetailOf(context.Background(), f.ID)
+	d, err := b.db.FileDetailOf(context.Background(), f.ID, db.AllAccess())
 	if err != nil || d.StartMS < 9900 || d.StartMS > 10000 {
 		t.Fatalf("the probe: %v, start %d ms", err, d.StartMS)
 	}

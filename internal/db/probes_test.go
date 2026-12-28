@@ -182,7 +182,7 @@ func TestProbeFactsReadBack(t *testing.T) {
 	if saved, err := d.SaveProbe(ctx, target, p, "1000-00112233445566778899aabbccddeeff", 2, 5000); err != nil || !saved {
 		t.Fatalf("saved %v, %v", saved, err)
 	}
-	f, err := d.FileDetailOf(ctx, 1)
+	f, err := d.FileDetailOf(ctx, 1, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -205,7 +205,7 @@ func TestProbeFactsReadBack(t *testing.T) {
 	if saved, err := d.SaveProbe(ctx, target, sampleProbe(), "1000-00112233445566778899aabbccddeeff", 2, 6000); err != nil || !saved {
 		t.Fatalf("saved %v, %v", saved, err)
 	}
-	f, _ = d.FileDetailOf(ctx, 1)
+	f, _ = d.FileDetailOf(ctx, 1, AllAccess())
 	if v := f.Streams[0]; f.StartMS != 0 || v.Rotation != 0 || v.FieldOrder != "" || v.Transfer != "" || v.DolbyVision != nil || v.HDR10Plus {
 		t.Errorf("after a probe without them: start %d, video %+v", f.StartMS, v)
 	}

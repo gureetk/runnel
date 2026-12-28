@@ -474,7 +474,7 @@ func TestRunningCountContinuedNumbers(t *testing.T) {
 		if !ok {
 			t.Fatalf("missing running episode %d", c.abs)
 		}
-		card, err := e.db.Item(ctx, ep.ID)
+		card, err := e.db.Item(ctx, ep.ID, db.AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -497,7 +497,7 @@ func TestRunningCountContinuedNumbers(t *testing.T) {
 	if explicitS2E62.ID == 0 {
 		t.Fatal("missing explicit S02E62 episode")
 	}
-	card, err := e.db.Item(ctx, explicitS2E62.ID)
+	card, err := e.db.Item(ctx, explicitS2E62.ID, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -513,7 +513,7 @@ func TestRunningCountContinuedNumbers(t *testing.T) {
 	if !ok {
 		t.Fatal("missing running multi-episode 72-73")
 	}
-	multiCard, err := e.db.Item(ctx, multi.ID)
+	multiCard, err := e.db.Item(ctx, multi.ID, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -638,7 +638,7 @@ func TestRunningCountRefreshAfterFix(t *testing.T) {
 		t.Fatalf("after 30 days, Queue queued %d fetches, want 2", queued)
 	}
 	e.drain()
-	card, err := e.db.Item(ctx, ep71ID)
+	card, err := e.db.Item(ctx, ep71ID, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}

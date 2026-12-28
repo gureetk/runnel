@@ -422,7 +422,7 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 	var before model.Library
 	if c.Kind != nil || c.Profile != nil {
 		var err error
-		if before, err = s.db.Library(r.Context(), id); errors.Is(err, db.ErrNotFound) {
+		if before, err = s.db.Library(r.Context(), id, db.AllAccess()); errors.Is(err, db.ErrNotFound) {
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
 			return
 		} else if err != nil {

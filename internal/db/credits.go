@@ -145,8 +145,18 @@ func (t *Tx) person(ctx context.Context, provider string, c CreditIn) (int64, er
 	return id, err
 }
 
-// Credits reads an item's credits, in the order shown.
-func (d *DB) Credits(ctx context.Context, itemID int64) ([]Credit, error) {
+// Credits reads an item's credits, in the order shown, when the item is visible
+// under acc.
+func (d *DB) Credits(ctx context.Context, itemID int64, acc Access) ([]Credit, error) {
+	if !acc.All() {
+		var ok bool
+		if err := d.r.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM items WHERE id = ? AND gone_since IS NULL`+acc.and("library_id")+`)`, itemID).Scan(&ok); err != nil {
+			return nil, fmt.Errorf("db: read the credits of item %d: %w", itemID, err)
+		}
+		if !ok {
+			return nil, nil
+		}
+	}
 	out, err := creditsOf(ctx, d.r, itemID)
 	if err != nil {
 		return nil, fmt.Errorf("db: read the credits of item %d: %w", itemID, err)
@@ -175,12 +185,14 @@ func creditsOf(ctx context.Context, q interface {
 	return out, rows.Err()
 }
 
-// PersonOf reads one person, with how many films and series credit them,
-// without those that are gone (D59). ErrNotFound: no such person.
-func (d *DB) PersonOf(ctx context.Context, id int64) (Person, error) {
+// PersonOf reads one person, with how many visible films and series credit them,
+// without those that are gone (D59) or hidden under acc (D99). For a restricted
+// caller, a person with no visible titles is ErrNotFound so person ids cannot
+// be probed.
+func (d *DB) PersonOf(ctx context.Context, id int64, acc Access) (Person, error) {
 	var p Person
 	err := d.r.QueryRowContext(ctx, `SELECT p.id, p.name, COALESCE(p.department, ''), COALESCE(p.image_key, ''),
-		COALESCE(p.image_color, ''), (SELECT count(DISTINCT c.item_id) FROM credits c JOIN items i ON i.id = c.item_id AND i.gone_since IS NULL
+		COALESCE(p.image_color, ''), (SELECT count(DISTINCT c.item_id) FROM credits c JOIN items i ON i.id = c.item_id AND i.gone_since IS NULL`+acc.and("i.library_id")+`
 		   WHERE c.person_id = p.id)
 		FROM people p WHERE p.id = ?`, id).Scan(&p.ID, &p.Name, &p.Department, &p.PhotoKey, &p.PhotoColor, &p.Titles)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -188,6 +200,9 @@ func (d *DB) PersonOf(ctx context.Context, id int64) (Person, error) {
 	}
 	if err != nil {
 		return Person{}, fmt.Errorf("db: read person %d: %w", id, err)
+	}
+	if !acc.All() && p.Titles == 0 {
+		return Person{}, ErrNotFound
 	}
 	return p, nil
 }
@@ -200,9 +215,9 @@ type PersonCredit struct {
 	Episodes int
 }
 
-// CreditsOfPerson reads, for each of the items given, the credit of the
+// CreditsOfPerson reads, for each of the visible items given, the credit of the
 // person's that the item shows first.
-func (d *DB) CreditsOfPerson(ctx context.Context, personID int64, itemIDs []int64) (map[int64]PersonCredit, error) {
+func (d *DB) CreditsOfPerson(ctx context.Context, personID int64, itemIDs []int64, acc Access) (map[int64]PersonCredit, error) {
 	out := map[int64]PersonCredit{}
 	if len(itemIDs) == 0 {
 		return out, nil
@@ -211,9 +226,16 @@ func (d *DB) CreditsOfPerson(ctx context.Context, personID int64, itemIDs []int6
 	for _, id := range itemIDs {
 		args = append(args, id)
 	}
-	rows, err := d.r.QueryContext(ctx, `SELECT c.item_id, c.kind, COALESCE(c.role, ''), COALESCE(c.episodes, 0), min(c.ord)
-		FROM credits c WHERE c.person_id = ? AND c.item_id IN (?`+strings.Repeat(", ?", len(itemIDs)-1)+`)
-		GROUP BY c.item_id`, args...)
+	query := `SELECT c.item_id, c.kind, COALESCE(c.role, ''), COALESCE(c.episodes, 0), min(c.ord)
+		FROM credits c WHERE c.person_id = ? AND c.item_id IN (?` + strings.Repeat(", ?", len(itemIDs)-1) + `)
+		GROUP BY c.item_id`
+	if !acc.All() {
+		query = `SELECT c.item_id, c.kind, COALESCE(c.role, ''), COALESCE(c.episodes, 0), min(c.ord)
+			FROM credits c JOIN items i ON i.id = c.item_id AND i.gone_since IS NULL` + acc.and("i.library_id") + `
+			WHERE c.person_id = ? AND c.item_id IN (?` + strings.Repeat(", ?", len(itemIDs)-1) + `)
+			GROUP BY c.item_id`
+	}
+	rows, err := d.r.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, fmt.Errorf("db: read the credits of person %d: %w", personID, err)
 	}

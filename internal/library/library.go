@@ -62,7 +62,7 @@ func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions
 	}
 	defer unlock()
 	scope := o.Scope
-	lib, err := d.Library(ctx, libraryID)
+	lib, err := d.Library(ctx, libraryID, db.AllAccess())
 	if err != nil {
 		return db.BuildResult{}, err
 	}
@@ -746,7 +746,7 @@ func joinNotes(a, b string) string {
 // maps (docs/04-api.md, section 8.4). db.ErrNotFound: the folder makes no
 // series now.
 func AsNamed(ctx context.Context, d *db.DB, libraryID, rootID int64, key string) (db.DesiredSeries, map[int64]string, error) {
-	lib, err := d.Library(ctx, libraryID)
+	lib, err := d.Library(ctx, libraryID, db.AllAccess())
 	if err != nil {
 		return db.DesiredSeries{}, nil, err
 	}
