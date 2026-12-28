@@ -333,7 +333,7 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 	noGone(t, "the feed's items", page.items)
 	rows := len(page.items) + page.states + page.prefs + page.list + len(page.libraries)
 	same("the feed's rows", []int{len(page.items), page.states, page.prefs, page.list, len(page.libraries)}, []int{13, 2, 1, 1, 3})
-	c, err := d.Changes(ctx, 1, 0, 1000)
+	c, err := d.Changes(ctx, 1, 0, 1000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

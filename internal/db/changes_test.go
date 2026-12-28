@@ -61,7 +61,7 @@ type pageOf struct {
 
 func readPage(t *testing.T, d *DB, user, since int64, limit int) pageOf {
 	t.Helper()
-	c, err := d.Changes(context.Background(), user, since, limit)
+	c, err := d.Changes(context.Background(), user, since, limit, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

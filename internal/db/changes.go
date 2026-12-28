@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strconv"
 )
@@ -17,17 +18,22 @@ import (
 type Changes struct {
 	tx     *sql.Tx
 	user   int64
+	access Access
 	Since  int64
 	Upto   int64 // the page holds every change above Since and at or below Upto
 	Latest int64
+	// AccessGen is the user's library-access generation read inside this
+	// page's transaction. Above 0, the feed appends "." and AccessGen to the
+	// server's epoch so a change in library access resets the client's copy.
+	AccessGen int64
 	// Reset is set when the page cannot continue from Since: the delete
 	// markers that far back are gone, Since is ahead of this database, or
 	// the copy that asks is of an epoch that the server does not vouch for
-	// (StartAgain). The page then holds nothing.
+	// (including a stale access_gen). The page then holds nothing.
 	Reset bool
 	// Total is, on a page from 0, how many items a copy made from nothing
-	// holds once it has caught up: every item that is there, of every
-	// type. -1 on any other page.
+	// holds once it has caught up: every visible item that is there, of
+	// every type. -1 on any other page.
 	Total int
 }
 
@@ -36,8 +42,10 @@ type Changes struct {
 // one, while the rows the user sees stay within limit, and since a value is
 // on at most StampBatch rows, a page holds at most limit rows, or
 // StampBatch when limit is lower (docs/03-data-model.md, section 5).
-func (d *DB) Changes(ctx context.Context, userID, since int64, limit int) (*Changes, error) {
-	return d.changes(ctx, &Changes{user: userID, Since: since}, limit)
+// When vouch is non-nil, it is called inside the read transaction with the
+// user's AccessGen; returning false produces a Reset page.
+func (d *DB) Changes(ctx context.Context, userID, since int64, limit int, vouch func(gen int64) bool) (*Changes, error) {
+	return d.changes(ctx, &Changes{user: userID, Since: since}, limit, vouch)
 }
 
 // StartAgain opens the page that answers a copy which cannot carry on from
@@ -45,16 +53,16 @@ func (d *DB) Changes(ctx context.Context, userID, since int64, limit int) (*Chan
 // server does not vouch for (D60, D73): a page that is Reset, and holds
 // nothing.
 func (d *DB) StartAgain(ctx context.Context, userID, since int64) (*Changes, error) {
-	return d.changes(ctx, &Changes{user: userID, Since: since, Reset: true}, 0)
+	return d.changes(ctx, &Changes{user: userID, Since: since, Reset: true}, 0, nil)
 }
 
-func (d *DB) changes(ctx context.Context, c *Changes, limit int) (*Changes, error) {
+func (d *DB) changes(ctx context.Context, c *Changes, limit int, vouch func(gen int64) bool) (*Changes, error) {
 	tx, err := d.r.BeginTx(ctx, &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("db: begin a read: %w", err)
 	}
 	c.tx = tx
-	if err := c.open(ctx, limit); err != nil {
+	if err := c.open(ctx, limit, vouch); err != nil {
 		tx.Rollback()
 		return nil, fmt.Errorf("db: read changes: %w", err)
 	}
@@ -67,32 +75,53 @@ func (d *DB) changes(ctx context.Context, c *Changes, limit int) (*Changes, erro
 // page. They are all sent again when it comes back (builder.comesBack).
 const goneItems = `(SELECT id FROM items WHERE gone_since IS NOT NULL)`
 
-func (c *Changes) open(ctx context.Context, limit int) error {
+func (c *Changes) open(ctx context.Context, limit int, vouch func(gen int64) bool) error {
+	var rawLibs sql.NullString
+	err := c.tx.QueryRowContext(ctx,
+		`SELECT u.access_gen, `+accessColumn("u")+` FROM users u WHERE u.id = ?`,
+		c.user).Scan(&c.AccessGen, &rawLibs)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err == nil {
+		acc, err := parseAccess(rawLibs)
+		if err != nil {
+			return err
+		}
+		c.access = acc
+	}
 	var floor int64
 	if err := c.tx.QueryRowContext(ctx, `SELECT (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'),
 		  (SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'tombstone_floor')`).Scan(&c.Latest, &floor); err != nil {
 		return err
 	}
 	c.Total = -1
-	if c.Reset || c.Since > c.Latest || (c.Since > 0 && c.Since < floor) {
+	if c.Reset || (vouch != nil && !vouch(c.AccessGen)) || c.Since > c.Latest || (c.Since > 0 && c.Since < floor) {
 		c.Reset, c.Upto = true, c.Since
 		return nil
 	}
 	if c.Since == 0 {
-		if err := c.tx.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE gone_since IS NULL`).Scan(&c.Total); err != nil {
+		if err := c.tx.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE gone_since IS NULL`+c.access.and("library_id")).Scan(&c.Total); err != nil {
 			return err
 		}
 	}
+	var stateCount, listCount, prefsCount string
+	if c.access.All() {
+		stateCount = `SELECT updated_seq, count(*) FROM user_state WHERE user_id = ?2 AND updated_seq > ?1 AND item_id NOT IN ` + goneItems + ` GROUP BY updated_seq`
+		listCount = `SELECT updated_seq, count(*) FROM user_list WHERE user_id = ?2 AND updated_seq > ?1 AND item_id NOT IN ` + goneItems + ` GROUP BY updated_seq`
+		prefsCount = `SELECT updated_seq, count(*) FROM series_prefs WHERE user_id = ?2 AND updated_seq > ?1 AND series_id NOT IN ` + goneItems + ` GROUP BY updated_seq`
+	} else {
+		stateCount = `SELECT s.updated_seq, count(*) FROM user_state s JOIN items i ON i.id = s.item_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + ` WHERE s.user_id = ?2 AND s.updated_seq > ?1 GROUP BY s.updated_seq`
+		listCount = `SELECT l.updated_seq, count(*) FROM user_list l JOIN items i ON i.id = l.item_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + ` WHERE l.user_id = ?2 AND l.updated_seq > ?1 GROUP BY l.updated_seq`
+		prefsCount = `SELECT p.updated_seq, count(*) FROM series_prefs p JOIN items i ON i.id = p.series_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + ` WHERE p.user_id = ?2 AND p.updated_seq > ?1 GROUP BY p.updated_seq`
+	}
 	rows, err := c.tx.QueryContext(ctx, `SELECT seq, sum(n) FROM (
-		  SELECT updated_seq AS seq, count(*) AS n FROM items WHERE updated_seq > ?1 AND gone_since IS NULL GROUP BY updated_seq
+		  SELECT updated_seq AS seq, count(*) AS n FROM items WHERE updated_seq > ?1 AND gone_since IS NULL`+c.access.and("library_id")+` GROUP BY updated_seq
 		  UNION ALL SELECT seq, count(*) FROM tombstones WHERE seq > ?1 GROUP BY seq
-		  UNION ALL SELECT updated_seq, count(*) FROM libraries WHERE updated_seq > ?1 GROUP BY updated_seq
-		  UNION ALL SELECT updated_seq, count(*) FROM user_state
-		    WHERE user_id = ?2 AND updated_seq > ?1 AND item_id NOT IN `+goneItems+` GROUP BY updated_seq
-		  UNION ALL SELECT updated_seq, count(*) FROM user_list
-		    WHERE user_id = ?2 AND updated_seq > ?1 AND item_id NOT IN `+goneItems+` GROUP BY updated_seq
-		  UNION ALL SELECT updated_seq, count(*) FROM series_prefs
-		    WHERE user_id = ?2 AND updated_seq > ?1 AND series_id NOT IN `+goneItems+` GROUP BY updated_seq)
+		  UNION ALL SELECT updated_seq, count(*) FROM libraries WHERE updated_seq > ?1`+c.access.and("id")+` GROUP BY updated_seq
+		  UNION ALL `+stateCount+`
+		  UNION ALL `+listCount+`
+		  UNION ALL `+prefsCount+`)
 		GROUP BY seq ORDER BY seq`, c.Since, c.user)
 	if err != nil {
 		return err
@@ -136,9 +165,10 @@ func (c *Changes) Items(ctx context.Context, fn func(Card) error) error {
 	rows, err := c.tx.QueryContext(ctx, `
 		WITH later(id) AS (
 		  SELECT a.id FROM items i JOIN items a ON a.id IN (i.parent_id, i.series_id)
-		  WHERE i.updated_seq > ?1 AND i.updated_seq <= ?2 AND i.gone_since IS NULL AND a.updated_seq > ?2)
-		SELECT `+cardColumns(AllAccess())+` FROM items i
-		WHERE ((i.updated_seq > ?1 AND i.updated_seq <= ?2) OR i.id IN (SELECT id FROM later)) AND i.gone_since IS NULL
+		  WHERE i.updated_seq > ?1 AND i.updated_seq <= ?2 AND i.gone_since IS NULL`+c.access.and("i.library_id")+`
+		    AND a.updated_seq > ?2`+c.access.and("a.library_id")+`)
+		SELECT `+cardColumns(c.access)+` FROM items i
+		WHERE ((i.updated_seq > ?1 AND i.updated_seq <= ?2) OR i.id IN (SELECT id FROM later)) AND i.gone_since IS NULL`+c.access.and("i.library_id")+`
 		ORDER BY `+typeRank+`, i.updated_seq, i.id`, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changed items: %w", err)
@@ -173,9 +203,18 @@ func (c *Changes) States(ctx context.Context, fn func(ChangedState) error) error
 	if c.Reset {
 		return nil
 	}
-	rows, err := c.tx.QueryContext(ctx, `SELECT item_id, position_ms, played, play_count, last_played_at, file_id, updated_seq
-		FROM user_state WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND item_id NOT IN `+goneItems+`
-		ORDER BY updated_seq, item_id`, c.user, c.Since, c.Upto)
+	var query string
+	if c.access.All() {
+		query = `SELECT item_id, position_ms, played, play_count, last_played_at, file_id, updated_seq
+		FROM user_state WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND item_id NOT IN ` + goneItems + `
+		ORDER BY updated_seq, item_id`
+	} else {
+		query = `SELECT s.item_id, s.position_ms, s.played, s.play_count, s.last_played_at, s.file_id, s.updated_seq
+		FROM user_state s JOIN items i ON i.id = s.item_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + `
+		WHERE s.user_id = ? AND s.updated_seq > ? AND s.updated_seq <= ?
+		ORDER BY s.updated_seq, s.item_id`
+	}
+	rows, err := c.tx.QueryContext(ctx, query, c.user, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changed watch state: %w", err)
 	}
@@ -207,9 +246,18 @@ func (c *Changes) Prefs(ctx context.Context, fn func(ChangedPrefs) error) error 
 	if c.Reset {
 		return nil
 	}
-	rows, err := c.tx.QueryContext(ctx, `SELECT p.series_id, `+prefsColumns("p")+`, p.updated_seq
-		FROM series_prefs p WHERE p.user_id = ? AND p.updated_seq > ? AND p.updated_seq <= ? AND p.series_id NOT IN `+goneItems+`
-		ORDER BY p.updated_seq, p.series_id`, c.user, c.Since, c.Upto)
+	var query string
+	if c.access.All() {
+		query = `SELECT p.series_id, ` + prefsColumns("p") + `, p.updated_seq
+		FROM series_prefs p WHERE p.user_id = ? AND p.updated_seq > ? AND p.updated_seq <= ? AND p.series_id NOT IN ` + goneItems + `
+		ORDER BY p.updated_seq, p.series_id`
+	} else {
+		query = `SELECT p.series_id, ` + prefsColumns("p") + `, p.updated_seq
+		FROM series_prefs p JOIN items i ON i.id = p.series_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + `
+		WHERE p.user_id = ? AND p.updated_seq > ? AND p.updated_seq <= ?
+		ORDER BY p.updated_seq, p.series_id`
+	}
+	rows, err := c.tx.QueryContext(ctx, query, c.user, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changed track choices: %w", err)
 	}
@@ -238,9 +286,18 @@ func (c *Changes) List(ctx context.Context, fn func(ChangedListing) error) error
 	if c.Reset {
 		return nil
 	}
-	rows, err := c.tx.QueryContext(ctx, `SELECT item_id, listed_at, updated_seq
-		FROM user_list WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND item_id NOT IN `+goneItems+`
-		ORDER BY updated_seq, item_id`, c.user, c.Since, c.Upto)
+	var query string
+	if c.access.All() {
+		query = `SELECT item_id, listed_at, updated_seq
+		FROM user_list WHERE user_id = ? AND updated_seq > ? AND updated_seq <= ? AND item_id NOT IN ` + goneItems + `
+		ORDER BY updated_seq, item_id`
+	} else {
+		query = `SELECT l.item_id, l.listed_at, l.updated_seq
+		FROM user_list l JOIN items i ON i.id = l.item_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + `
+		WHERE l.user_id = ? AND l.updated_seq > ? AND l.updated_seq <= ?
+		ORDER BY l.updated_seq, l.item_id`
+	}
+	rows, err := c.tx.QueryContext(ctx, query, c.user, c.Since, c.Upto)
 	if err != nil {
 		return fmt.Errorf("db: read changes to My list: %w", err)
 	}
@@ -298,12 +355,16 @@ type RootState struct {
 }
 
 // Libraries reads the libraries on the page, and the ids of every library
-// that exists.
+// the user may see.
 func (c *Changes) Libraries(ctx context.Context) (changed []ChangedLibrary, all []int64, err error) {
+	where := ""
+	if w := c.access.where("l.id"); w != "" {
+		where = " WHERE " + w
+	}
 	rows, err := c.tx.QueryContext(ctx, `SELECT l.id, l.name, l.kind, l.new_on_home, l.updated_seq,
 		  (SELECT json_group_array(json_object('id', r.id, 'available', json(CASE r.available WHEN 1 THEN 'true' ELSE 'false' END)))
 		   FROM (SELECT id, available FROM roots WHERE library_id = l.id ORDER BY id) r)
-		FROM libraries l ORDER BY l.id`)
+		FROM libraries l`+where+` ORDER BY l.id`)
 	if err != nil {
 		return nil, nil, fmt.Errorf("db: read libraries: %w", err)
 	}

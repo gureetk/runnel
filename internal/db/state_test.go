@@ -659,7 +659,7 @@ func TestPrefsKeepTheTracksChosen(t *testing.T) {
 	}
 
 	// The feed carries the same, with the sequence value of the write.
-	c, err := d.Changes(ctx, 1, 0, 100)
+	c, err := d.Changes(ctx, 1, 0, 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

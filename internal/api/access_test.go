@@ -746,10 +746,25 @@ func (f *accessFixture) checkLimitedRoute(t *testing.T, method, short string, po
 		}
 
 	case "GET /changes":
-		// Part B adds filtering and epoch access_gen to GET /changes.
-		rec := f.call(t, "GET", Prefix+"/changes?since=0", f.noorToken, "", nil, nil)
-		if rec.Code != 200 {
+		var out struct {
+			Epoch      string  `json:"epoch"`
+			Reset      bool    `json:"reset"`
+			LibraryIDs []int64 `json:"library_ids"`
+			Total      *struct {
+				Items int `json:"items"`
+			} `json:"total"`
+		}
+		rec := f.call(t, "GET", Prefix+"/changes?since=0", f.noorToken, "", nil, &out)
+		if rec.Code != 200 || out.Reset {
 			t.Fatalf("GET /changes: %d %s", rec.Code, rec.Body.String())
+		}
+		f.assertNoLeak(t, name, rec)
+		if !slices.Equal(out.LibraryIDs, []int64{f.visLib, f.visVideosLib}) {
+			t.Errorf("GET /changes library_ids = %v, want [%d %d]", out.LibraryIDs, f.visLib, f.visVideosLib)
+		}
+		// Visible items: visColl, visMovie, visSeries, visSeason, visEp1, visEp2, visVideo = 7.
+		if out.Total == nil || out.Total.Items != 7 {
+			t.Errorf("GET /changes total = %+v, want 7", out.Total)
 		}
 
 	case "GET /auth/me/prefs":

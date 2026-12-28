@@ -79,7 +79,7 @@ func TestCollections(t *testing.T) {
 	if c := e.item("movie", "Paper Comets"); c.CollectionID != 0 || c.Seq <= one.Seq {
 		t.Errorf("the film left alone: %+v, want no collection, stamped", c)
 	}
-	ch, err := e.db.Changes(ctx, 1, coll.Seq, 100)
+	ch, err := e.db.Changes(ctx, 1, coll.Seq, 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
