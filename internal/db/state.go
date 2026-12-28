@@ -726,8 +726,12 @@ type Resume struct {
 // neither where it counts from nor what it offers (docs/03-data-model.md,
 // section 6); else the first episode. False when the series has no visible episode.
 func (d *DB) ResumeOf(ctx context.Context, userID, seriesID int64, acc Access) (Resume, bool, error) {
+	return resumeOf(ctx, d.r, userID, seriesID, acc)
+}
+
+func resumeOf(ctx context.Context, q rowQuerier, userID, seriesID int64, acc Access) (Resume, bool, error) {
 	var r Resume
-	for _, q := range []struct {
+	for _, step := range []struct {
 		query    string
 		position bool
 	}{
@@ -749,9 +753,9 @@ func (d *DB) ResumeOf(ctx context.Context, userID, seriesID int64, acc Access) (
 			WHERE e.series_id = ?2 AND e.type = 'episode' AND e.gone_since IS NULL` + acc.and("e.library_id") + `
 			ORDER BY e.season_number = 0, e.season_number, ` + episodePlace("e") + `, COALESCE(e.absolute_number, 0), e.sort_title, e.id LIMIT 1`, false},
 	} {
-		row := d.r.QueryRowContext(ctx, q.query, userID, seriesID)
+		row := q.QueryRowContext(ctx, step.query, userID, seriesID)
 		var err error
-		if q.position {
+		if step.position {
 			err = row.Scan(&r.ID, &r.Season, &r.Episode, &r.Unnumbered, &r.PositionMS)
 		} else {
 			err = row.Scan(&r.ID, &r.Season, &r.Episode, &r.Unnumbered)

@@ -535,6 +535,7 @@ var routeLibraryAccess = map[string]routeLibraryPolicy{
 	// Content read routes that filter to allowed libraries.
 	"GET /libraries":     policyFilteredRead,
 	"GET /home":          policyFilteredRead,
+	"GET /home/pick":     policyFilteredRead,
 	"GET /items":         policyFilteredRead,
 	"GET /items/letters": policyFilteredRead,
 	"GET /items/folders": policyFilteredRead,
@@ -662,6 +663,24 @@ func (f *accessFixture) checkLimitedRoute(t *testing.T, method, short string, po
 		// Verify visible content actually appeared.
 		if !strings.Contains(rec.Body.String(), "Amber Atlas") || !strings.Contains(rec.Body.String(), "Second Bearing") {
 			t.Errorf("GET /home missing visible items: %s", rec.Body.String())
+		}
+
+	case "GET /home/pick":
+		seen := map[int64]bool{}
+		for skip := 0; skip < 4; skip++ {
+			var out homePickBody
+			rec := f.call(t, "GET", Prefix+"/home/pick?skip="+strconv.Itoa(skip), f.noorToken, "", nil, &out)
+			if rec.Code != 200 {
+				t.Fatalf("GET /home/pick?skip=%d: %d %s", skip, rec.Code, rec.Body.String())
+			}
+			f.assertNoLeak(t, name, rec)
+			if out.Count != 2 || out.Pick == nil {
+				t.Fatalf("GET /home/pick?skip=%d: count=%d pick=%+v, want count=2 and non-nil pick", skip, out.Count, out.Pick)
+			}
+			seen[out.Pick.Item.ID] = true
+		}
+		if !seen[f.visMovie] || !seen[f.visSeries] || len(seen) != 2 {
+			t.Errorf("GET /home/pick returned %v, want only visible movie %d and series %d", seen, f.visMovie, f.visSeries)
 		}
 
 	case "GET /items":

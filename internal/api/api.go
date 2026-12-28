@@ -264,6 +264,7 @@ func (s *Server) routes() {
 	s.handle("GET "+Prefix+"/items/letters", s.json(s.signedIn(s.handleLetters)))
 	s.handle("GET "+Prefix+"/items/folders", s.json(s.signedIn(s.handleFolders)))
 	s.handle("GET "+Prefix+"/home", s.json(s.signedIn(s.handleHome)))
+	s.handle("GET "+Prefix+"/home/pick", s.json(s.signedIn(s.handleHomePick)))
 	s.handle("GET "+Prefix+"/search", s.json(s.signedIn(s.handleSearch)))
 	s.handle("GET "+Prefix+"/genres", s.json(s.signedIn(s.handleGenres)))
 	s.handle("GET "+Prefix+"/changes", s.json(s.signedIn(s.handleChanges)))

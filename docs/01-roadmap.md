@@ -312,6 +312,24 @@ Build:
 7. Resident memory at rest stays within budget (`02-architecture.md`, section 8).
 8. Setting a person's libraries and browsing as that person works in a real browser, at desktop width and at 360 px, and with the keyboard alone.
 
+## 7c. Random pick on Home
+
+Numbered 7c so that the sections after it keep their numbers (D103). It does not hold up stage 6, and stage 6 does not include it. Home opens with one large banner offering each person a film or series from the libraries they can see, chosen by the server once a day, with a shuffle button to ask for another.
+
+Build:
+
+- Server: `GET /home/pick` (feature name `home_pick`), taking an optional `skip` parameter and sending an `ETag` carrying the day and `skip`. Chooses deterministically per person and server-local day from visible, non-gone films and series with a reachable, available file now (preferring items with a backdrop when any has one), returning the card with `play_item` and `play_position_ms`, with no new table or migration.
+- Web interface: a full-width pick banner at the top of Home in place of the hero row (with backdrop, Play/Resume, My list with Undo, and Shuffle), keeping the smaller Recently added row.
+
+**Exit, in a development sandbox, each as a test in the repository or a browser check:**
+
+1. A limited person never gets an item from a hidden library (or a series whose files lie in one) at any `skip`, and `count` covers visible items only.
+2. Home videos, episodes and collections are never picked; watched, started and untouched films and series all are, and playing or marking never changes the day's pick.
+3. Away and missing files are excluded; when any eligible item has a backdrop, only items with a backdrop are picked, otherwise all of them are.
+4. `play_item` and `play_position_ms` match the film or the series' resume episode (falling back to the first playable episode when that episode cannot be played now), independent of another person's watch state.
+5. The order is deterministic per person and day, unrelated across days or people, wraps by `skip` modulo `count`, returns `pick: null` when nothing is eligible, and answers `304` on matching `ETag`.
+6. The banner works in a real browser at desktop width and at 360 px, in Lagoon and Paper, with the keyboard alone and with reduced motion: Play/Resume, My list with Undo, Shuffle, switching person, a limited person, a watched title, and an empty state.
+
 ## 8. Stage 6: the Android TV app
 
 The screens are those of `design/tv.md`. Kotlin, Compose for TV and libmpv (D42). Under its screens sits the core that the phone and tablet apps will share: the API client, the local copy, sync and the player's state (D43).

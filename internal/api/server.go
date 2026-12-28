@@ -65,6 +65,7 @@ var features = []string{
 	"nightly_copy",    // nightly_copy in GET /admin/stats: the last nightly copy of the database, when it failed (D93)
 	"browser_streams", // video.mp4, audio.mp4 and /external/{id}.ass for a page, mp4_codecs, and container and extract in prepare
 	"library_access",  // per-person library access on GET/POST/PATCH /admin/users, enforced on every route and /changes (D99)
+	"home_pick",       // GET /home/pick: one per-person daily pick of a visible film or series for the top of Home (D103)
 }
 
 // revision is api.revision: it rises by one with each name in features, so

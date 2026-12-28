@@ -106,21 +106,6 @@ export function sub(c: Card, ctx: Context): string {
   return c.year ? String(c.year) : ''
 }
 
-// over is the line above a hero card's title: what is new, and its genres;
-// a home video has its date there (A13).
-export function over(c: Card): string {
-  const genres = c.genres?.slice(0, 2).join(', ')
-  switch (c.type) {
-    case 'video':
-      return ['New video', recorded(c.date)].filter(Boolean).join(' · ')
-    case 'series':
-      return [c.new_episodes ? count(c.new_episodes, 'new episode', 'new episodes') : 'New series', genres].filter(Boolean).join(' · ')
-    case 'movie':
-      return ['New film', genres].filter(Boolean).join(' · ')
-  }
-  return kinds[c.type] ?? ''
-}
-
 // label is what a screen reader says for a card: its title and second
 // line, as one name.
 export function label(title: string, line: string, extra: (string | false | null | undefined)[] = []): string {
