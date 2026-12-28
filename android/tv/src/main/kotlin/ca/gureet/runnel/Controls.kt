@@ -37,8 +37,6 @@ import androidx.tv.material3.Text
 
 enum class ButtonKind { Primary, Tonal, Text, Danger }
 
-// Keep geometry fixed on focus. The inset keyline remains visible even
-// when a primary fill looks close to the focus colour.
 @Composable
 private fun Modifier.action(
     focused: Boolean,
@@ -47,16 +45,12 @@ private fun Modifier.action(
     pill: Boolean = false,
 ): Modifier {
     val shape = if (pill) CircleShape else ControlShape
-    val focus = if (focused) {
-        Modifier.background(LocalColors.current.focus, shape)
-            .padding(3.dp)
-            .border(1.dp, LocalColors.current.onFocus, shape)
-    } else Modifier.padding(3.dp)
+    val fill = if (focused) Modifier.background(LocalColors.current.focus, shape) else Modifier
     return focusProperties { canFocus = true }.onFocusChanged { onFocus(it.isFocused) }
         .clickable(
             interactionSource = remember { MutableInteractionSource() },
             indication = null, role = Role.Button, onClick = onClick,
-        ).then(focus)
+        ).then(fill)
 }
 
 @Composable
@@ -80,7 +74,7 @@ fun TvButton(
         modifier.height(40.dp)
             .background(if (focused) Color.Transparent else background, CircleShape)
             .action(focused, { focused = it }, onClick, pill = true)
-            .padding(horizontal = 21.dp),
+            .padding(horizontal = 24.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -97,7 +91,7 @@ fun TvListItem(title: String, icon: Int, detail: String? = null, onClick: () -> 
     Row(
         Modifier.fillMaxWidth().height(if (detail == null) 48.dp else 64.dp)
             .action(focused, { focused = it }, onClick)
-            .padding(horizontal = 13.dp),
+            .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

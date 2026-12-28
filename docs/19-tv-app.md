@@ -4,10 +4,10 @@ The Gradle build in `android/` stands on its own. `:core` has no screens. Its Ko
 
 ## Build and test
 
-Use JDK 21, set `ANDROID_HOME` to an SDK with platform 37.0 and build tools 36.0.0, then run from `android/`:
+Use JDK 21, set `ANDROID_HOME` to an SDK with platform 37.2 and build tools 36.0.0, then run from `android/`:
 
 ```
-./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk
+./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:compileReleaseKotlin
 ```
 
 `checkDebugApk` assembles the debug APK, then checks for the engine and JNI bridge under both `arm64-v8a` and `armeabi-v7a`. The build verifies the SHA-256 of the [release AAR](https://github.com/gureetk/plasma-libmpv/releases/tag/v0.42.0-plasma.1) before packaging. When updating it, check the new release digest and change the pin and digest together.
@@ -22,7 +22,7 @@ The launcher opens a sample of the sign-in controls. Use the arrows to move, OK 
 
 ## Drawing and comparing the gallery
 
-At xhdpi one dp is two pixels. Content starts 48 dp from either side and 27 dp from the top and bottom. Controls change fill and gain a contrasting inner line without moving. The field gets a 4 dp border, and OK starts editing. The dialog starts on Cancel.
+At xhdpi one dp is two pixels. Content starts 48 dp from either side and 27 dp from the top and bottom. Focused buttons and list items use the focus fill and contrasting text and icons without moving. The field gets a 4 dp border, and OK starts editing. The dialog starts on Cancel.
 
 The three Figtree files are static instances at weights 400, 500 and 600 of [Google Fonts' variable TTF](https://github.com/google/fonts/tree/main/ofl/figtree). Its OFL travels with the APK. Times and codes use the font's tabular figures.
 
