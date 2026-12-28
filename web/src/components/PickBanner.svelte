@@ -128,7 +128,7 @@
     flex-direction: column;
     justify-content: flex-end;
     height: 440px;
-    padding: 72px 32px 28px;
+    padding: 0;
     border-radius: var(--radius-m);
     color: var(--on-image);
   }
@@ -140,13 +140,13 @@
     overflow: hidden;
     background: var(--ph, var(--surface-3));
   }
+  /* Keep the top of the picture clear; the text block carries its own
+     darkening below so contrast holds on bright artwork at any text height. */
   .media::after {
     content: '';
     position: absolute;
     inset: 0;
-    background:
-      linear-gradient(180deg, rgba(0, 0, 0, 0.1) 0%, rgba(0, 0, 0, 0.2) 40%, rgba(0, 0, 0, 0.82) 100%),
-      linear-gradient(90deg, rgba(0, 0, 0, 0.55) 0%, rgba(0, 0, 0, 0) 65%);
+    background: linear-gradient(180deg, rgba(0, 0, 0, 0.1) 0%, rgba(0, 0, 0, 0.18) 40%, rgba(0, 0, 0, 0) 70%);
   }
   .media img {
     position: absolute;
@@ -166,6 +166,15 @@
     flex-direction: column;
     gap: 8px;
     min-width: 0;
+    padding: 56px 32px 28px;
+    border-radius: 0 0 var(--radius-m) var(--radius-m);
+    background: linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0) 0px,
+      rgba(0, 0, 0, 0.42) 30px,
+      rgba(0, 0, 0, 0.68) 56px,
+      rgba(0, 0, 0, 0.86) 100%
+    );
   }
   .eyebrow,
   .meta,
@@ -179,6 +188,11 @@
     font-weight: 400;
     color: var(--on-image);
     overflow-wrap: anywhere;
+    display: -webkit-box;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
   /* The picture and title open the item's page; the buttons sit above it. */
   .open {
@@ -259,10 +273,7 @@
     .banner {
       height: auto;
       aspect-ratio: 4 / 5;
-      padding: 64px 16px 16px;
-    }
-    .media::after {
-      background: linear-gradient(180deg, rgba(0, 0, 0, 0.1) 0%, rgba(0, 0, 0, 0.2) 40%, rgba(0, 0, 0, 0.82) 100%);
+      padding: 0;
     }
     .shuffle {
       top: 12px;
@@ -271,6 +282,14 @@
     }
     .content {
       gap: 6px;
+      padding: 48px 16px 16px;
+      background: linear-gradient(
+        180deg,
+        rgba(0, 0, 0, 0) 0px,
+        rgba(0, 0, 0, 0.42) 26px,
+        rgba(0, 0, 0, 0.68) 48px,
+        rgba(0, 0, 0, 0.86) 100%
+      );
     }
     .title {
       font-size: 30px;

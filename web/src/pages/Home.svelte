@@ -27,7 +27,9 @@
   let shuffling = $state(false)
   let announcement = $state('')
 
-  let reqSeq = 0
+  let homeSeq = 0
+  let pickSeq = 0
+  let shuffleSeq = 0
   let lastUserId = 0
 
   // Nothing carries over when the person is switched: not the pick, not skip,
@@ -50,27 +52,46 @@
     if (!token || !userId) return
     const t = token
     const u = userId
-    const seq = ++reqSeq
+    const hSeq = ++homeSeq
     let curSkip = skip
     let curDay = day
     if (forPersonSwitch) {
       const saved = rememberedPick(u)
       curSkip = saved.skip
       curDay = saved.day
+      home = null
+      pickRes = null
       skip = curSkip
       day = curDay
+      shuffleSeq++
       shuffling = false
       announcement = ''
     }
-    const [h, p] = await Promise.all([api.home(t).catch(() => null), fetchPick(t, curSkip, curDay)])
-    if (seq !== reqSeq || t !== token || u !== userId) return
-    if (h) home = h
-    else if (loadedFor !== u) home = null
-    pickRes = p.res
-    skip = p.skip
-    day = p.res?.day ?? curDay
-    if (p.res) rememberPick(u, p.res.day, p.skip)
-    loadedFor = u
+    const wantPick = forPersonSwitch || !shuffling
+    const pSeq = wantPick ? ++pickSeq : 0
+    const [h, p] = await Promise.all([
+      api.home(t).catch(() => null),
+      wantPick ? fetchPick(t, curSkip, curDay) : Promise.resolve(null),
+    ])
+    if (t !== token || u !== userId) return
+    const samePerson = loadedFor === u
+    if (hSeq === homeSeq) {
+      if (h) home = h
+      else if (!samePerson) home = null
+    }
+    if (p && pSeq === pickSeq) {
+      if (p.res) {
+        pickRes = p.res
+        skip = p.skip
+        day = p.res.day
+        rememberPick(u, p.res.day, p.skip)
+      } else if (!samePerson) {
+        pickRes = null
+      }
+    }
+    if (!samePerson && hSeq === homeSeq && (!wantPick || pSeq === pickSeq)) {
+      loadedFor = u
+    }
   }
 
   async function shuffle() {
@@ -78,11 +99,12 @@
     const t = token
     const u = userId
     const nextSkip = skip + 1
-    const seq = ++reqSeq
+    const pSeq = ++pickSeq
+    const sSeq = ++shuffleSeq
     shuffling = true
     try {
       const p = await fetchPick(t, nextSkip, day)
-      if (seq !== reqSeq || t !== token || u !== userId) return
+      if (pSeq !== pickSeq || t !== token || u !== userId) return
       if (p.res) {
         pickRes = p.res
         skip = p.skip
@@ -91,11 +113,11 @@
         if (p.res.pick) {
           announcement = ''
           await tick()
-          if (seq === reqSeq && u === userId) announcement = p.res.pick.item.title
+          if (pSeq === pickSeq && u === userId) announcement = p.res.pick.item.title
         }
       }
     } finally {
-      if (seq === reqSeq) shuffling = false
+      if (sSeq === shuffleSeq) shuffling = false
     }
   }
 
