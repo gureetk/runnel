@@ -1,0 +1,134 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package ca.gureet.runnel.core
+
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.*
+import io.ktor.http.*
+import io.ktor.http.content.TextContent
+import kotlinx.coroutines.*
+import kotlinx.coroutines.test.runTest
+import kotlin.test.*
+
+internal const val ADDRESS = "http://192.0.2.3:8610"
+internal const val INFO = """{"product":"runnel","version":"dev","name":"Orchid","instance_id":"alpha",
+    "setup_done":true,"extra":{"new":true},"api":{"version":1,"revision":38,
+    "features":["pairing","token_scope","future"]}}"""
+
+internal fun fake(handler: MockRequestHandler) = RunnelClient(
+    ClientIdentity("runnel-androidtv", "1.2.3", "android-tv"),
+    HttpClient(MockEngine(handler)) { followRedirects = false },
+)
+
+class RunnelClientTest {
+    @Test
+    fun openValuesAndUnknownFieldsDoNotLoseTheResponse() = runTest {
+        fake { request ->
+            assertEquals("runnel-androidtv/1.2.3 (android-tv)", request.headers["X-Runnel-Client"])
+            assertEquals("", request.url.encodedQuery)
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> {
+                    assertNull(request.headers["Authorization"])
+                    respond(INFO)
+                }
+                "/api/v1/auth/login" -> {
+                    assertEquals(HttpMethod.Post, request.method)
+                    val body = (request.body as TextContent).text
+                    assertContains(body, """"client":"runnel-androidtv/1.2.3"""")
+                    respond("""{"user":{"id":3,"name":"Iris","is_admin":true,"new":1},
+                        "scope":"future","token":"sample"}""")
+                }
+                "/api/v1/libraries" -> {
+                    assertEquals("Bearer sample", request.headers["Authorization"])
+                    respond("""{"libraries":[{"id":9,"name":"Lilac","kind":"new","items":3,"unplayed":2},
+                        {"id":10,"name":"Aster","kind":"shows","items":1,"unplayed":1}]}""")
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val server = client.check("192.0.2.3")
+            assertEquals(ADDRESS, server.address)
+            val login = client.login(server, client.device("id", "TV"), "Iris", "example")
+            assertEquals(Scope.OTHER, login.scope)
+            assertFalse(login.person.canAdminister)
+            assertFalse(login.toString().contains(login.token))
+            assertEquals(listOf(LibraryKind.OTHER, LibraryKind.SHOWS),
+                client.libraries(server, login.token).map { it.kind })
+        }
+    }
+
+    @Test
+    fun statusFallbackAndMissingCallAreDistinct() = runTest {
+        val replies = listOf(404 to "future", 404 to "no_route", 403 to "playback_only",
+            429 to "future", 401 to "wrong_login", 401 to "future").iterator()
+        fake { request ->
+            if (request.url.encodedPath.endsWith("/server")) return@fake respond(INFO)
+            val (status, code) = replies.next()
+            respond("""{"error":{"code":"$code","message":"detail","extra":1}}""",
+                HttpStatusCode.fromValue(status), headersOf("Retry-After", "17"))
+        }.use { client ->
+            val server = client.check(ADDRESS)
+            suspend fun me() = client.me(server, "sample")
+            val unknown = assertFailsWith<ApiError.Http> { me() }
+            assertEquals(404, unknown.status)
+            assertEquals("detail", unknown.detail)
+            assertFailsWith<ApiError.MissingCall> { me() }
+            assertFailsWith<ApiError.PlaybackOnly> { me() }
+            assertEquals(17L, assertFailsWith<ApiError.TooMany> { me() }.retryAfterSeconds)
+            assertFailsWith<ApiError.WrongPassword> {
+                client.login(server, client.device("id", "TV"), "Iris", "example")
+            }
+            assertFailsWith<ApiError.SignedOut> { me() }
+        }
+    }
+
+    @Test
+    fun updateRequiredStopsEvenAnotherProbe() = runTest {
+        var calls = 0
+        fake {
+            if (++calls == 1) respond(INFO) else respond(
+                """{"error":{"code":"client_too_old"},"min_client":{"runnel-androidtv":"2.0.0"}}""",
+                HttpStatusCode.BadRequest,
+            )
+        }.use { client ->
+            val server = client.check(ADDRESS)
+            val error = assertFailsWith<ApiError.AppTooOld> { client.me(server, "sample") }
+            assertEquals("2.0.0", error.minimum)
+            assertFailsWith<ApiError.AppTooOld> { client.check(ADDRESS) }
+            assertFailsWith<ApiError.AppTooOld> { client.start(server, client.device("id", "TV")) }
+            assertEquals(2, calls)
+        }
+    }
+
+    @Test
+    fun checkProductInstanceRevisionAndFeaturesBeforeSignIn() = runTest {
+        assertEquals("https://192.0.2.8/path", serverAddress("https://192.0.2.8/path/"))
+        assertFailsWith<ApiError.NotRunnel> { serverAddress("$ADDRESS?t=x") }
+        assertFailsWith<ApiError.NotRunnel> { serverAddress("http://name@192.0.2.1") }
+        val replies = listOf("<html>", INFO.replace("runnel", "other"), INFO,
+            INFO.replace("38", "37"), INFO.replace("pairing", "future2")).iterator()
+        fake { respond(replies.next()) }.use { client ->
+            repeat(2) { assertFailsWith<ApiError.NotRunnel> { client.check(ADDRESS) } }
+            assertFailsWith<ApiError.NotRunnel> { client.check(ADDRESS, "beta") }
+            assertFailsWith<ApiError.ServerTooOld> { client.check(ADDRESS) }
+            val server = client.check(ADDRESS)
+            assertFailsWith<ApiError.MissingCall> { client.start(server, client.device("id", "TV")) }
+        }
+    }
+
+    @Test
+    fun lossOfConnectionIsDifferentFromCancellation() = runTest {
+        fake { error("offline") }.use { client ->
+            assertFailsWith<ApiError.NoAnswer> { client.check(ADDRESS) }
+        }
+        val started = CompletableDeferred<Unit>()
+        fake {
+            started.complete(Unit)
+            awaitCancellation()
+        }.use { client ->
+            val job = async { client.check(ADDRESS) }
+            started.await()
+            job.cancel()
+            assertFailsWith<CancellationException> { job.await() }
+        }
+    }
+}

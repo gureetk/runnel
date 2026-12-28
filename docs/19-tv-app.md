@@ -1,6 +1,6 @@
 # Android TV
 
-The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). There is no player or server connection yet.
+The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). The sign-in code has no screen yet. There is no player.
 
 ## Build and test
 
@@ -15,6 +15,24 @@ Use JDK 21, set `ANDROID_HOME` to an SDK with platform 37.2 and build tools 36.0
 The TV tests use Robolectric on the JVM. They drive focus with key presses and compare the gallery against 1920 × 1080 images at xhdpi. Review both images when changing the UI. These checks cannot establish how the remote, keyboard or native libraries behave on a TV.
 
 The debug APK is `tv/build/outputs/apk/debug/tv-debug.apk`. Android's build tools sign it with the local debug key. CI restores the debug keystore from `ANDROID_DEBUG_KEYSTORE_BASE64` when available and otherwise uses the generated key. Keep keys out of Git. Download and unzip the Android workflow's APK artifact and run `adb install -r tv-debug.apk` with the TV connected. Updating in place requires the same signing key. Uninstalling first removes the app's data. No release key is configured.
+
+To include the sign-in test against this checkout, start at the repository root with the Go toolchain and a C compiler:
+
+```
+go build -tags sqlite_fts5 ./cmd/runnel
+cd android
+RUNNEL_TEST_BINARY="$PWD/../runnel" ./gradlew :core:jvmTest
+```
+
+The Android workflow supplies the binary. Without it the JVM suite skips that test. It starts a separate server on loopback with fresh data, makes the first person through setup and uses another device to approve the TV. Polling the spent code exercises the server's expiry response without waiting ten minutes.
+
+## Connecting
+
+The TV accepts a host (port 8610 by default), a host and port, or an HTTP or HTTPS base URL. Use plain HTTP only on a trusted network (D32). The Android discovery flow listens for the proposed `_runnel._tcp` service and checks its advertised id against the server's. The server has no responder yet. Discovery on a TV is untested. The app declares local network access. Asking for it belongs with the screens.
+
+The core probes `/api/v1/server` without credentials. It checks the product, instance id and API version before sign-in. Revision 38 is the list through `home_pick` in `internal/api/server.go`. A lower revision needs a server update. A missing feature or `404 no_route` identifies an unavailable call. A `400 client_too_old` stops the client, including probes, and carries the minimum app version.
+
+Calls suspend and can be cancelled. Each names the same build as the sign-in device. The client ignores extra fields, gives unfamiliar kinds and scopes the value `other` and reads unknown errors by status. Only a full token for an admin permits administration. A password refusal differs from a revoked token. A limit carries the server's wait in seconds. A pairing gives the screen the code, lifetime and polling interval in milliseconds. Its secret goes back to the same server in the poll body. A waiting poll gives no sign-in yet.
 
 ## Gallery (debug only)
 
