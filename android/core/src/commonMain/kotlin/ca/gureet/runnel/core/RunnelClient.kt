@@ -22,7 +22,7 @@ sealed class ApiError : Exception() {
     class TooMany(val retryAfterSeconds: Long?) : ApiError()
     class SignedOut : ApiError()
     class AppTooOld(val minimum: String?) : ApiError()
-    class ServerTooOld(val revision: Int) : ApiError()
+    class ServerTooOld(val revision: Int, val name: String) : ApiError()
     class MissingCall : ApiError()
     class Expired : ApiError()
     class PlaybackOnly : ApiError()
@@ -72,7 +72,7 @@ class RunnelClient internal constructor(
             (advertisedId != null && advertisedId != info.instanceId)
         ) throw ApiError.NotRunnel()
         if (info.api.version != 1 || info.api.revision < REVISION) {
-            throw ApiError.ServerTooOld(info.api.revision)
+            throw ApiError.ServerTooOld(info.api.revision, info.name)
         }
         return Server(base, info)
     }

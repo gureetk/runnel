@@ -4,8 +4,10 @@ package ca.gureet.runnel
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import ca.gureet.runnel.core.ApiError
+import ca.gureet.runnel.core.DiscoveryResult
 import ca.gureet.runnel.core.RunnelClient
-import ca.gureet.runnel.core.Server
+import ca.gureet.runnel.core.ServerCandidate
+import ca.gureet.runnel.core.discoverCandidate
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -14,7 +16,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 /** Collect while looking for servers, after obtaining local network access. */
-internal fun RunnelClient.discover(nsd: NsdManager): Flow<Server> =
+internal fun RunnelClient.discover(nsd: NsdManager): Flow<DiscoveryResult> =
     callbackFlow {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onServiceFound(service: NsdServiceInfo) {
@@ -40,17 +42,13 @@ internal fun RunnelClient.discover(nsd: NsdManager): Flow<Server> =
         }
     }.mapNotNull { service ->
         // Older Android releases resolve only one service at a time.
-        val resolved = nsd.resolve(service) ?: return@mapNotNull null
-        val id = resolved.attributes["id"]?.decodeToString() ?: return@mapNotNull null
-        @Suppress("DEPRECATION")
-        val host = resolved.host?.hostAddress ?: return@mapNotNull null
-        val address = if (':' in host) "[$host]" else host
-        try {
-            check("http://$address:${resolved.port}", id)
-        } catch (_: ApiError.NotRunnel) {
-            null
-        } catch (_: ApiError.NoAnswer) {
-            null
+        discoverCandidate {
+            val resolved = nsd.resolve(service) ?: return@discoverCandidate null
+            val id = resolved.attributes["id"]?.decodeToString() ?: return@discoverCandidate null
+            @Suppress("DEPRECATION")
+            val host = resolved.host?.hostAddress ?: return@discoverCandidate null
+            val address = if (':' in host) "[$host]" else host
+            ServerCandidate("http://$address:${resolved.port}", id)
         }
     }
 

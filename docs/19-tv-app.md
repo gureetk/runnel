@@ -28,7 +28,7 @@ The Android workflow supplies the binary. Without it the JVM suite skips that te
 
 ## Connecting
 
-The TV accepts a host (port 8610 by default), a host and port, or an HTTP or HTTPS base URL. Use plain HTTP only on a trusted network (D32). The Android discovery flow listens for the proposed `_runnel._tcp` service and checks its advertised id against the server's. The server has no responder yet. Discovery on a TV is untested. The app declares local network access. Asking for it belongs with the screens.
+The TV accepts a host (port 8610 by default), a host and port, or an HTTP or HTTPS base URL. Use plain HTTP only on a trusted network (D32). The Android discovery flow listens for the proposed `_runnel._tcp` service and checks its advertised id against the server's. A failed lookup or probe skips just that candidate. A matching server that needs an update is listed by name with its revision, but cannot receive credentials. If the app needs updating, discovery reports the required app version and the client stops sending requests. The server has no responder yet. Discovery on a TV is untested. The app declares local network access. Asking for it belongs with the screens.
 
 The core probes `/api/v1/server` without credentials. It checks the product, instance id and API version before sign-in. Revision 38 is the list through `home_pick` in `internal/api/server.go`. A lower revision needs a server update. A missing feature or `404 no_route` identifies an unavailable call. A `400 client_too_old` stops the client, including probes, and carries the minimum app version.
 
