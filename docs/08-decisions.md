@@ -314,13 +314,10 @@ The app takes libmpv from `github.com/gureetk/plasma-libmpv`, the maintainer's f
 **D101. Stage 6 does not wait for the decoding test. The TV app starts with D37's switch off.** 28 December 2026.
 The roadmap put the decoding test of `00-start-here.md`, section 6, ahead of stage 6's sync layer, to set D37's default on the TV. The default stays off: what the TV's chip cannot decode, such as AV1 on a TV with no decoder for it, the server converts. So the test changes nothing that stage 6 builds, and is no longer a condition of it. The switch is built as D37 says, and the test can be run later on a TV where someone wants it on. The time a request takes from the TV to the server is still measured first. The costs: on such a TV, every file of that kind needs the server, with a transcode slot (D76), an encoder that works and the longer start of a transcode (`00-start-here.md`, section 2). Decided by the owner. `01-roadmap.md`, sections 7a and 8.
 
-**D102. The TV app is written from scratch, not started from another app.** 28 December 2026.
-The app has its own code and screens, those of `design/tv.md`, and borrows pieces: from Plasma where they are needed, its player code first (D100). Two apps were looked at as a base, in copies of their repositories [checked: their licences, readmes and documents, 28 December 2026; their code was not reviewed]. Wholphin is an Android TV app for Jellyfin that plays with ExoPlayer or mpv. It is under GPL version 2, with no "or later" found, which does not combine with this project's GPL-3.0-or-later. Findroid is an Android app for Jellyfin under GPL version 3, whose TV app its documents call built and not yet released. Either one is made for Jellyfin's API, so its talk with the server would be replaced and its screens redone, and little would be left. The project's own code also keeps the shared core simple to publish (D69; O13). Wholphin may still be read for how it handles difficult TV devices, without copying its code. The cost: what a base would have brought, on screens and in handling devices, is written and tested here. Decided by the owner. `01-roadmap.md`, section 8.
-
-**D103. The TV app can start before the hardware checks. This amends D70.** 28 December 2026.
+**D104. The TV app can start before the hardware checks. This amends D70.** 28 December 2026.
 The hardening pass and library access are merged. The app's foundation, sign-in and the server's discovery responder can be built now. None needs a measurement of how long a request takes or which transcodes keep up. The local copy, sync and the player still wait for the run of stages 1 to 5 and the hardening pass on real hardware, with its findings dealt with as in D70. Stage 6 cannot be done until that run and its own checks have run. D101 still holds. Decided by the owner.
 
-**D104. The apps live in this repository.** 28 December 2026.
+**D105. The apps live in this repository.** 28 December 2026.
 The Android projects live under `android/`. The TV app's application id is `ca.gureet.runnel`. A change to the shared core and its callers can then be reviewed and tested together. A new third-party dependency needs an entry here first, as for the server. The app starts with:
 
 - Gradle and the Android Gradle plugin to build and package it, Kotlin Multiplatform for the common code and the Compose compiler for the screens.
@@ -329,6 +326,9 @@ The Android projects live under `android/`. The TV app's application id is `ca.g
 - Kotlin Test and JUnit for JVM tests, Robolectric for Android rendering without a device, and Compose UI Test and its test activity for remote input and screenshots.
 
 Decided by the owner. `19-tv-app.md` describes the build.
+
+**D102. The TV app is written from scratch, not started from another app.** 28 December 2026.
+The app has its own code and screens, those of `design/tv.md`, and borrows pieces: from Plasma where they are needed, its player code first (D100). Two apps were looked at as a base, in copies of their repositories [checked: their licences, readmes and documents, 28 December 2026; their code was not reviewed]. Wholphin is an Android TV app for Jellyfin that plays with ExoPlayer or mpv. It is under GPL version 2, with no "or later" found, which does not combine with this project's GPL-3.0-or-later. Findroid is an Android app for Jellyfin under GPL version 3, whose TV app its documents call built and not yet released. Either one is made for Jellyfin's API, so its talk with the server would be replaced and its screens redone, and little would be left. The project's own code also keeps the shared core simple to publish (D69; O13). Wholphin may still be read for how it handles difficult TV devices, without copying its code. The cost: what a base would have brought, on screens and in handling devices, is written and tested here. Decided by the owner. `01-roadmap.md`, section 8.
 
 ## Proposed, to confirm on real hardware or in use
 
