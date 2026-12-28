@@ -34,6 +34,14 @@ The core probes `/api/v1/server` without credentials. It checks the product, ins
 
 Calls suspend and can be cancelled. Each names the same build as the sign-in device. The client ignores extra fields, gives unfamiliar kinds and scopes the value `other` and reads unknown errors by status. Only a full token for an admin permits administration. A password refusal differs from a revoked token. A limit carries the server's wait in seconds. A pairing gives the screen the code, lifetime and polling interval in milliseconds. Its secret goes back to the same server in the poll body. A waiting poll gives no sign-in yet.
 
+## Stored sign-ins
+
+`TvAccounts.open` reads the TV's device name and opens the private file off the main thread. The installation gets one random UUID. The name sent with it ends at a whole character within the API's 100 UTF-8 bytes. If the system supplies no name the app sends Android TV.
+
+`SignIns.read` gives the picker the last address, instance id and people, with no tokens. Connect to the saved address before selecting a person. Another instance id replaces the whole set of people, even at the same address. The installation id stays. Password sign-in and a successful poll both replace just that person's record. Selecting a person calls `/auth/me` to check their sign-in and refresh their name, admin flag and scope. Library and sign-out requests take a person id explicitly. Logout revokes that token. A 401 on a signed-in call removes the rejected token and reports that the person needs to sign in again. A late rejection cannot remove a replacement token.
+
+The file holds the address, instance id, device id and all sign-ins together. Each replacement uses AES-GCM with a fresh IV and an Android Keystore key. Only encrypted bytes and the IV reach disk, under `noBackupFilesDir` to exclude backup and device transfer. Device tokens travel only in the Authorization header. The JVM tests use a temporary key. Android Keystore itself, backup and device transfer are untested on a TV.
+
 ## Gallery (debug only)
 
 The launcher opens a sample of the sign-in controls. Use the arrows to move, OK to activate a control and Back to dismiss the dialog. Switch between Paper and Lagoon to check the same controls with each palette. The version line reads the loaded engine's own version. On a TV check that it succeeds, that focus stays visible and that text entry works with the system keyboard. Release builds have no gallery.
