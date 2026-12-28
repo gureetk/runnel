@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
@@ -340,5 +341,308 @@ func TestNumberByCounts(t *testing.T) {
 		if e := s.Episodes[i]; e.Season != want[0] || e.Episode != want[1] || e.EpisodeEnd != want[2] {
 			t.Errorf("a file of several: S%dE%d to %d, want %v", e.Season, e.Episode, e.EpisodeEnd, want)
 		}
+	}
+}
+
+type recordedStills struct {
+	refs map[int64]string
+}
+
+func (r *recordedStills) Want(_ context.Context, _, itemID int64, kind, ref string, _ ...db.Title) error {
+	if kind == "thumb" && ref != "" {
+		r.refs[itemID] = ref
+	}
+	return nil
+}
+
+// runningContinued sets the pages of a series whose episode numbers run on
+// across seasons instead of restarting at 1 in each season.
+func (e *fetchEnv) runningContinued(id int, counts ...int) {
+	seasons := []any{map[string]any{"season_number": 0, "episode_count": 1}}
+	for i, n := range counts {
+		seasons = append(seasons, map[string]any{"season_number": i + 1, "episode_count": n})
+	}
+	b, _ := json.Marshal(map[string]any{"id": id, "name": "Salt Road", "first_air_date": "2010-01-01", "status": "Ended",
+		"seasons": seasons, "aggregate_credits": map[string]any{"cast": []any{}, "crew": []any{}}, "images": map[string]any{}})
+	e.page(tmdb.SeriesPath(fmt.Sprint(id)), tmdb.SeriesQuery(), string(b))
+	num := 1
+	for s, n := range counts {
+		var eps []any
+		for k := 1; k <= n; k++ {
+			eps = append(eps, map[string]any{
+				"episode_number": num,
+				"name":           fmt.Sprintf("Invented S%dE%d", s+1, num),
+				"overview":       fmt.Sprintf("Overview %d", num),
+				"air_date":       fmt.Sprintf("201%d-01-%02d", s, min(k, 28)),
+				"runtime":        24,
+				"still_path":     fmt.Sprintf("/still-%d.jpg", num),
+			})
+			num++
+		}
+		// Reverse order and append a duplicate in season 2 so sorting and
+		// keeping the first entry for a number are both exercised.
+		if s == 1 && len(eps) > 1 {
+			first := eps[0].(map[string]any)
+			for i, j := 0, len(eps)-1; i < j; i, j = i+1, j-1 {
+				eps[i], eps[j] = eps[j], eps[i]
+			}
+			eps = append(eps, map[string]any{
+				"episode_number": first["episode_number"],
+				"name":           "Duplicate Should Be Ignored",
+				"overview":       "Duplicate overview",
+				"air_date":       "2099-01-01",
+				"runtime":        99,
+				"still_path":     "/dup.jpg",
+			})
+		}
+		b, _ := json.Marshal(map[string]any{"season_number": s + 1, "name": fmt.Sprintf("Season %d", s+1), "episodes": eps})
+		e.page(tmdb.SeasonPath(fmt.Sprint(id), s+1), tmdb.SeasonQuery(), string(b))
+	}
+}
+
+// TestRunningCountContinuedNumbers: when a provider splits a series into
+// seasons whose episode numbers continue rather than restarting at 1, a
+// running-count episode is looked up by position in the sorted,
+// deduplicated season (including multi-episode files and stills), while an
+// episode with an explicit SxxEyy token is still looked up by number.
+func TestRunningCountContinuedNumbers(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "shows")
+	e.withMatcher()
+	e.withRemap()
+	stills := &recordedStills{refs: map[int64]string{}}
+	e.f.Images = stills
+
+	// Series A: running count files in season 1 (1, 61) and season 2 (62, 71, 72-73).
+	// File 72-73 is a single file holding two running-count episodes.
+	e.put("Salt Road (2010) [tmdbid-710]/[Grp] Salt Road - 0001.mkv")
+	e.put("Salt Road (2010) [tmdbid-710]/[Grp] Salt Road - 0061.mkv")
+	e.put("Salt Road (2010) [tmdbid-710]/[Grp] Salt Road - 0062.mkv")
+	e.put("Salt Road (2010) [tmdbid-710]/[Grp] Salt Road - 0071.mkv")
+	e.put("Salt Road (2010) [tmdbid-710]/[Grp] Salt Road - 0072-0073.mkv")
+	// An explicit token in the same series must still match by episode number.
+	e.put("Salt Road (2010) [tmdbid-710]/Salt Road - S02E62.mkv")
+	// Season 1 has 61 episodes (1..61); season 2 has 26 episodes (62..87).
+	e.runningContinued(710, 61, 26)
+	e.scan()
+
+	// In season 2, 0062 is S2 pos 1 (ep 62) and 0071 is S2 pos 10 (ep 71).
+	// 0072-0073 is S2 pos 11-12 (ep 72-73).
+	// S02E62 has absolute=0, season=2, episode=62, so it does not collide with
+	// running-count key (absolute=62) in the database.
+	series := e.itemIn("Salt Road (2010) [tmdbid-710]")
+	if err := e.db.SetOverride(ctx, series.ID, db.Override{Provider: "tmdb", Value: "710", Numbering: "absolute"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	e.scan()
+	if err := e.f.Refresh(ctx, series.ID, e.lib.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.drain()
+
+	items, err := e.db.LibraryItems(ctx, e.lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	byAbs := map[int]db.ItemSummary{}
+	var explicitS2E62 db.ItemSummary
+	for _, it := range items {
+		if it.Type != "episode" || it.SeriesID != series.ID {
+			continue
+		}
+		if it.Absolute > 0 {
+			byAbs[it.Absolute] = it
+		} else if it.Season == 2 && it.Episode == 62 {
+			explicitS2E62 = it
+		}
+	}
+
+	// Case 1: running count gets right title, overview, date and still in seasons 1 and 2.
+	for _, c := range []struct {
+		abs      int
+		season   int
+		pos      int
+		provider int
+		date     string
+	}{
+		{1, 1, 1, 1, "2010-01-01"},
+		{61, 1, 61, 61, "2010-01-28"},
+		{62, 2, 1, 62, "2011-01-01"},
+		{71, 2, 10, 71, "2011-01-10"},
+	} {
+		ep, ok := byAbs[c.abs]
+		if !ok {
+			t.Fatalf("missing running episode %d", c.abs)
+		}
+		card, err := e.db.Item(ctx, ep.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantTitle := fmt.Sprintf("Invented S%dE%d", c.season, c.provider)
+		wantOverview := fmt.Sprintf("Overview %d", c.provider)
+		wantStill := fmt.Sprintf("/still-%d.jpg", c.provider)
+		if card.Season != c.season || card.Episode != c.pos {
+			t.Errorf("abs %d: shown as S%dE%d, want S%dE%d", c.abs, card.Season, card.Episode, c.season, c.pos)
+		}
+		if card.Title != wantTitle || card.Overview != wantOverview || card.Date != c.date {
+			t.Errorf("abs %d: got title=%q overview=%q date=%q, want %q %q %q",
+				c.abs, card.Title, card.Overview, card.Date, wantTitle, wantOverview, c.date)
+		}
+		if gotStill := stills.refs[ep.ID]; gotStill != wantStill {
+			t.Errorf("abs %d: still %q, want %q", c.abs, gotStill, wantStill)
+		}
+	}
+
+	// Case 2: explicit S02E62 token is still found by its episode number.
+	if explicitS2E62.ID == 0 {
+		t.Fatal("missing explicit S02E62 episode")
+	}
+	card, err := e.db.Item(ctx, explicitS2E62.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Title != "Invented S2E62" || card.Overview != "Overview 62" || card.Date != "2011-01-01" {
+		t.Errorf("explicit S02E62: got title=%q overview=%q date=%q", card.Title, card.Overview, card.Date)
+	}
+	if gotStill := stills.refs[explicitS2E62.ID]; gotStill != "/still-62.jpg" {
+		t.Errorf("explicit S02E62: still %q, want /still-62.jpg", gotStill)
+	}
+
+	// Case 3: a file holding two episodes of a running count gets both titles.
+	multi, ok := byAbs[72]
+	if !ok {
+		t.Fatal("missing running multi-episode 72-73")
+	}
+	multiCard, err := e.db.Item(ctx, multi.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantMultiTitle := "Invented S2E72 / Invented S2E73"
+	if multiCard.Title != wantMultiTitle || multiCard.Overview != "Overview 72" || multiCard.Date != "2011-01-11" {
+		t.Errorf("multi 72-73: got title=%q overview=%q date=%q, want %q %q %q",
+			multiCard.Title, multiCard.Overview, multiCard.Date, wantMultiTitle, "Overview 72", "2011-01-11")
+	}
+	if gotStill := stills.refs[multi.ID]; gotStill != "/still-72.jpg" {
+		t.Errorf("multi 72-73: still %q, want /still-72.jpg", gotStill)
+	}
+
+	// Case 4: a season whose numbers start at 1 behaves as before (TestRunningCount
+	// covers it too; verify one more direct series here with season 2 starting at 1).
+	e.put("Glass Harbor (2020) [tmdbid-711]/[Grp] Glass Harbor - 001.mkv")
+	e.put("Glass Harbor (2020) [tmdbid-711]/[Grp] Glass Harbor - 027.mkv")
+	e.running(711, 26, 26)
+	e.scan()
+	harbor := e.itemIn("Glass Harbor (2020) [tmdbid-711]")
+	if err := e.f.Refresh(ctx, harbor.ID, e.lib.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.drain()
+	harborItems, err := e.db.LibraryItems(ctx, e.lib.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, it := range harborItems {
+		if it.Type != "episode" || it.SeriesID != harbor.ID {
+			continue
+		}
+		if it.Absolute == 27 && (it.Season != 2 || it.Episode != 1 || it.Title != "Invented S2E1") {
+			t.Errorf("season starting at 1: abs 27 got S%dE%d %q, want S2E1 Invented S2E1", it.Season, it.Episode, it.Title)
+		}
+	}
+}
+
+// TestRunningCountRefreshAfterFix verifies how existing affected episodes
+// get their details after updating: because the old ApplySeason already
+// stamped refreshed_at on the series, season, and unmatched episodes,
+// "Refresh all details" (Queue with again=true) does not re-queue the
+// series while its refreshed_at is younger than 30 days (7 days while
+// airing). An item refresh (POST /admin/items/{id}/refresh) mends it
+// immediately, and the nightly/library Queue mends it once it ages out.
+func TestRunningCountRefreshAfterFix(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "shows")
+	e.withMatcher()
+	e.withRemap()
+	now := time.Now()
+	e.f.now = func() time.Time { return now }
+	e.put("Salt Road (2010) [tmdbid-712]/[Grp] Salt Road - 0001.mkv")
+	e.put("Salt Road (2010) [tmdbid-712]/[Grp] Salt Road - 0071.mkv")
+	e.runningContinued(712, 61, 26)
+	// First return an empty episode list for season 2 so episode 71 keeps
+	// its fallback title "Episode 71" while series, season, and episode all
+	// have refreshed_at stamped — the state the bug left behind.
+	emptyS2, _ := json.Marshal(map[string]any{"season_number": 2, "name": "Season 2", "episodes": []any{}})
+	e.page(tmdb.SeasonPath("712", 2), tmdb.SeasonQuery(), string(emptyS2))
+	e.scan()
+
+	series := e.itemIn("Salt Road (2010) [tmdbid-712]")
+	if ep := e.episodes()[71]; ep.Title != "Episode 71" {
+		t.Fatalf("setup: abs 71 got %q, want Episode 71", ep.Title)
+	}
+
+	// Replace season 2 with the full continued-number episodes.
+	e.runningContinued(712, 61, 26)
+
+	// "Refresh all details" calls f.Queue(ctx, libID, true). Because
+	// refreshed_at is recent, it queues nothing and does not fix episode 71.
+	queued, err := e.f.Queue(ctx, e.lib.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued != 0 {
+		t.Fatalf("library refresh queued %d fetches for a freshly fetched series, want 0", queued)
+	}
+	if got := e.episodes()[71]; got.Title != "Episode 71" {
+		t.Fatalf("after library refresh: abs 71 got %q, want Episode 71", got.Title)
+	}
+
+	// Item refresh (POST /admin/items/{id}/refresh) forces a re-fetch and mends it now.
+	if err := e.f.Refresh(ctx, series.ID, e.lib.ID); err != nil {
+		t.Fatal(err)
+	}
+	e.drain()
+	if got := e.episodes()[71]; got.Title != "Invented S2E71" {
+		t.Fatalf("after item refresh: abs 71 got %q, want Invented S2E71", got.Title)
+	}
+
+	// Also prove an affected series mends by itself once refreshed_at passes
+	// 30 days (Every), when the nightly walk (or library refresh) calls Queue.
+	e.put("Glass Harbor (2020) [tmdbid-713]/[Grp] Glass Harbor - 0001.mkv")
+	e.put("Glass Harbor (2020) [tmdbid-713]/[Grp] Glass Harbor - 0071.mkv")
+	e.runningContinued(713, 61, 26)
+	s2Key := tmdb.CacheKey(tmdb.SeasonPath("713", 2), tmdb.SeasonQuery())
+	fullS2 := e.tmdb.Pages[s2Key]
+	e.page(tmdb.SeasonPath("713", 2), tmdb.SeasonQuery(), string(emptyS2))
+	e.scan()
+	harbor := e.itemIn("Glass Harbor (2020) [tmdbid-713]")
+	var ep71ID int64
+	for _, it := range e.episodes() {
+		if it.SeriesID == harbor.ID && it.Absolute == 71 {
+			ep71ID = it.ID
+			if it.Title != "Episode 71" {
+				t.Fatalf("setup harbor: abs 71 got %q, want Episode 71", it.Title)
+			}
+		}
+	}
+	// Put the full season 2 body in cache (as an already-updated server has
+	// after the bug) and advance the fetcher's clock past 30 days.
+	if err := e.db.CachePut(ctx, "tmdb", s2Key, 200, []byte(fullS2), now.UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(Every + time.Minute)
+	queued, err = e.f.Queue(ctx, e.lib.ID, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if queued != 2 {
+		t.Fatalf("after 30 days, Queue queued %d fetches, want 2", queued)
+	}
+	e.drain()
+	card, err := e.db.Item(ctx, ep71ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if card.Title != "Invented S2E71" {
+		t.Fatalf("after 30-day refresh: harbor abs 71 got %q, want Invented S2E71", card.Title)
 	}
 }

@@ -5,6 +5,7 @@
      asks of a client (docs/04-api.md, section 8.1;
      docs/06-library-and-metadata.md, sections 6.4 and 6.5). -->
 <script lang="ts">
+  import AnimeFileList from '../../components/AnimeFileList.svelte'
   import Banner from '../../components/Banner.svelte'
   import Block from '../../components/Block.svelte'
   import Button from '../../components/Button.svelte'
@@ -14,7 +15,7 @@
   import Switch from '../../components/Switch.svelte'
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type Settings, type Stats, type UpdateState } from '../../lib/api.ts'
-  import { animeLine, every, keyLine, updateLine } from '../../lib/serveradmin.ts'
+  import { keyLine, updateLine } from '../../lib/serveradmin.ts'
   import HowToUpdate from './HowToUpdate.svelte'
   import { server } from '../../lib/server.svelte.ts'
   import { session } from '../../lib/session.svelte.ts'
@@ -150,16 +151,6 @@
     if (on) setAnime(true)
     else askingOff = true
   }
-
-  // place is a project's address without its scheme: "github.com/a/b".
-  const place = (u: string) => {
-    try {
-      const x = new URL(u)
-      return (x.host + x.pathname).replace(/\/$/, '')
-    } catch {
-      return u
-    }
-  }
 </script>
 
 <div class="head">
@@ -208,18 +199,7 @@
     <Switch label="Download the anime files" bind:on={() => settings?.anime_files.enabled ?? false, turnAnime}>
       Two lists that map anime titles and episode numbers to TMDB's, fetched from their projects.
     </Switch>
-    {#each settings.anime_files.files ?? [] as f (f.name)}
-      <div class="file">
-        <span class="t-body-l">{f.name}</span>
-        <span class="t-body-m ink2">
-          From <a class="link" href={f.source} target="_blank" rel="noopener noreferrer">{place(f.source)}<Icon shape={external} size={16} /></a>.
-          {f.licence ? `${f.licence}.` : 'It names no licence.'}
-          {every(f.every_days)}.
-        </span>
-        {#if settings.anime_files.enabled}<span class="t-body-m ink2">{animeLine(f)}</span>{/if}
-        {#if f.error}<span class="t-body-m error">{f.error}</span>{/if}
-      </div>
-    {/each}
+    <AnimeFileList files={settings.anime_files.files ?? []} showStatus={settings.anime_files.enabled} />
   </Block>
 {/if}
 
@@ -290,12 +270,6 @@
     color: var(--ink);
     overflow-wrap: anywhere;
   }
-  .file {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: var(--space-2) var(--space-4);
-  }
   .error {
     color: var(--error);
     overflow-wrap: anywhere;
@@ -307,16 +281,6 @@
     color: var(--primary);
     font-weight: 500;
     white-space: nowrap;
-  }
-  .file .link {
-    display: inline;
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-  .file .link :global(svg) {
-    display: inline-block;
-    vertical-align: -3px;
-    margin-left: 2px;
   }
   .link:focus-visible {
     outline: var(--focus-web) solid var(--focus);

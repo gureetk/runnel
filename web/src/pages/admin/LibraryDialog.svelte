@@ -13,7 +13,7 @@
   import LibraryKind from '../../components/LibraryKind.svelte'
   import Switch from '../../components/Switch.svelte'
   import TextField from '../../components/TextField.svelte'
-  import { api, ApiError, type AdminLibrary, type Library } from '../../lib/api.ts'
+  import { api, ApiError, type AdminLibrary, type Library, type Settings } from '../../lib/api.ts'
   import { emptiedFolder, kindNames, movedLine, movingFolder, profileChange, profileOf, removingFolder } from '../../lib/libraryadmin.ts'
   import { close as closeIcon, folder as folderIcon, restart as undoIcon } from '../../lib/icons.ts'
 
@@ -23,18 +23,20 @@
     open = $bindable(false),
     library,
     names,
-    animeFiles,
+    animeSettings,
     token,
     onsaved,
+    onanimechanged,
   }: {
     open?: boolean
     // The library to edit, or null to add one.
     library: AdminLibrary | null
     // The other libraries' names, which this one cannot take.
     names: string[]
-    animeFiles: boolean
+    animeSettings: Settings['anime_files'] | null
     token: string
     onsaved: (l: AdminLibrary, added: boolean) => void
+    onanimechanged: (settings: Settings) => void
   } = $props()
 
   // The dialog starts from the library as it was when it opened.
@@ -142,7 +144,7 @@
 
 <Dialog bind:open title={start ? `Edit ${start.name}` : 'Add a library'} width={560}>
   <TextField label="Name" bind:value={name} bind:input={nameField} error={nameError} />
-  <LibraryKind bind:kind bind:anime {animeFiles} from={start?.kind} onchange={kindChanged} />
+  <LibraryKind bind:kind bind:anime {animeSettings} {token} from={start?.kind} onchange={kindChanged} {onanimechanged} />
   <Switch label="New items on Home" bind:on={onHome}>
     {onHome ? "What is added to it shows in Home's Recently added." : 'What is added to it shows in the library, not on Home.'}
   </Switch>

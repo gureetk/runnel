@@ -132,6 +132,16 @@ export function animeLine(f: AnimeFile, now: number = Date.now()): string {
 // every is "at most once a day" or "at most once every 7 days".
 export const every = (days: number): string => (days === 1 ? 'At most once a day' : `At most once every ${n(days)} days`)
 
+// sourcePlace is a project's address without its scheme: "github.com/a/b".
+export function sourcePlace(u: string): string {
+  try {
+    const x = new URL(u)
+    return (x.host + x.pathname).replace(/\/$/, '')
+  } catch {
+    return u
+  }
+}
+
 // updateLine is what the check for a newer release found, in words.
 export function updateLine(u: UpdateState, now: number = Date.now()): string {
   if (!u.check) return 'The check for a newer release is off: RUNNEL_UPDATE_CHECK=off.'

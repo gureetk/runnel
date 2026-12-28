@@ -3,6 +3,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"fmt"
@@ -298,6 +299,9 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 				byNumber[e.Number] = e
 			}
 		}
+		ordered := slices.Clone(m.Episodes)
+		slices.SortStableFunc(ordered, func(a, b EpisodeMetadata) int { return cmp.Compare(a.Number, b.Number) })
+		ordered = slices.CompactFunc(ordered, func(a, b EpisodeMetadata) bool { return a.Number == b.Number })
 		type ep struct {
 			id         int64
 			first, end int
@@ -336,8 +340,21 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 			}
 			var titles []string
 			var got []EpisodeMetadata
+			firstFound := false
 			for n := e.first; n <= e.end; n++ {
-				if pe, ok := byNumber[n]; ok {
+				var pe EpisodeMetadata
+				var ok bool
+				if e.absolute > 0 {
+					if n >= 1 && n <= len(ordered) {
+						pe, ok = ordered[n-1], true
+					}
+				} else {
+					pe, ok = byNumber[n]
+				}
+				if ok {
+					if n == e.first {
+						firstFound = true
+					}
 					got = append(got, pe)
 					if pe.Title != "" {
 						titles = append(titles, pe.Title)
@@ -352,7 +369,7 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 				}
 				continue
 			}
-			if got[0].Number == e.first && got[0].Still != "" {
+			if firstFound && got[0].Still != "" {
 				out.Stills[e.id] = got[0].Still
 			}
 			var runtime int64

@@ -138,7 +138,7 @@ test('people and devices as an admin reads them', async () => {
 })
 
 test('review and match as an admin reads it', async () => {
-  const { why, pill, kindName, sample, mapped, offset, score } = await import('./reviewadmin.ts')
+  const { why, pill, kindName, sample, mapped, offset, score, showNumbering } = await import('./reviewadmin.ts')
   assert.equal(why({ reason: 'no_results', candidates: 0 }), 'No results')
   assert.equal(why({ reason: 'low_score', candidates: 2, best: 0.86 }), '2 candidates, best 0.86')
   assert.equal(why({ reason: 'too_close', candidates: 2, best: 0.9, second: 0.9 }), '2 candidates too close to tell apart, 0.90 and 0.90')
@@ -158,6 +158,11 @@ test('review and match as an admin reads it', async () => {
   assert.equal(offset('-2', 100), -2)
   assert.equal(offset('-100', 100), -100)
   for (const bad of ['two', '1.5', '101', '-101']) assert.ok(Number.isNaN(offset(bad, 100)), bad)
+  assert.equal(showNumbering(false, null), false)
+  assert.equal(showNumbering(false, { unmapped: 0 }), false)
+  assert.equal(showNumbering(false, { unmapped: 1 }), true)
+  assert.equal(showNumbering(true, null), true)
+  assert.equal(showNumbering(true, { unmapped: 0 }), true)
 })
 
 test('an import from Jellyfin as an admin reads it', async () => {
@@ -225,6 +230,8 @@ test('playback and about as an admin reads them', async () => {
   assert.equal(s.animeLine({ ...f, version: null, fetched_at: null }, now), 'Not downloaded yet')
   assert.equal(s.every(1), 'At most once a day')
   assert.equal(s.every(7), 'At most once every 7 days')
+  assert.equal(s.sourcePlace('https://github.com/example/project/'), 'github.com/example/project')
+  assert.equal(s.sourcePlace('not a url'), 'not a url')
 })
 
 test('a newer release in words', async () => {
@@ -304,6 +311,8 @@ test('the anime profile of a library, for every kind that is looked up', async (
   assert.equal(animeLine('mixed', true), 'Each folder is matched through the anime lists first, then by TMDB.')
   assert.equal(animeLine('movies', false), 'The anime lists are off: until an admin turns them on in About, each film is matched by TMDB alone.')
   assert.equal(animeLine('shows', false), 'The anime lists are off: until an admin turns them on in About, each folder is matched by TMDB alone.')
+  assert.equal(animeLine('movies', false, true), 'The anime lists are off: until they are turned on below, each film is matched by TMDB alone.')
+  assert.equal(animeLine('shows', false, true), 'The anime lists are off: until they are turned on below, each folder is matched by TMDB alone.')
 })
 
 test('the arrows of the folder browser pass over folders that cannot be read', async () => {

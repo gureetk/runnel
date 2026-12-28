@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -561,6 +562,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		picked = append(picked[:previewSamples-1], picked[len(picked)-1])
 	}
 	titles := map[int]map[int]string{}
+	order := map[int][]int{}
 	for _, i := range picked {
 		rw := rows[i]
 		sample := previewSample{N: rw.n, File: rw.file}
@@ -577,8 +579,18 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 					return
 				}
 				titles[season] = t
+				order[season] = slices.Sorted(maps.Keys(t))
 			}
-			if t, ok := titles[season][episode]; ok && t != "" {
+			key := episode
+			if rw.n > 0 {
+				nums := order[season]
+				if episode >= 1 && episode <= len(nums) {
+					key = nums[episode-1]
+				} else {
+					key = -1
+				}
+			}
+			if t, ok := titles[season][key]; ok && t != "" {
 				sample.Title = &t
 			}
 		}
