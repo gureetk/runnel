@@ -42,6 +42,8 @@ Calls suspend and can be cancelled. Each names the same build as the sign-in dev
 
 The file holds the address, instance id, device id and all sign-ins together. Each replacement uses AES-GCM with a fresh IV and an Android Keystore key. Only encrypted bytes and the IV reach disk, under `noBackupFilesDir` to exclude backup and device transfer. Device tokens travel only in the Authorization header. The JVM tests use a temporary key. Android Keystore itself, backup and device transfer are untested on a TV.
 
+When the file is missing, too short to contain its IV and tag, fails authentication with the current key or contains unreadable UTF-8 or JSON, the TV replaces it with a new device id and no sign-ins. This also covers a lost or replaced key. Other read or Keystore failures leave the file in place for a retry. Opening reports a storage failure without the original message or cause, which could contain a token.
+
 ## Gallery (debug only)
 
 The launcher opens a sample of the sign-in controls. Use the arrows to move, OK to activate a control and Back to dismiss the dialog. Switch between Paper and Lagoon to check the same controls with each palette. The version line reads the loaded engine's own version. On a TV check that it succeeds, that focus stays visible and that text entry works with the system keyboard. Release builds have no gallery.

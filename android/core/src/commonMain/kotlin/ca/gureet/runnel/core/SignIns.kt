@@ -7,13 +7,17 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlin.uuid.Uuid
 
 /** Implementations encrypt at rest and do file and key operations off the UI thread. */
 interface SignInStorage {
+    /** Null means absent or conclusively unusable. Throw for failures worth retrying. */
     suspend fun read(): ByteArray?
     suspend fun replace(bytes: ByteArray)
 }
+
+class SignInStorageUnavailable : Exception("Could not open saved sign-ins")
 
 data class SavedServer(val address: String, val instanceId: String, val people: List<Person>)
 
@@ -33,14 +37,24 @@ class SignIns private constructor(
     private var saved: Saved,
 ) {
     companion object {
-        suspend fun open(client: RunnelClient, storage: SignInStorage, deviceName: String): SignIns {
-            val bytes = storage.read()
-            val saved = if (bytes == null) {
-                Saved(Uuid.random().toString()).also { storage.replace(json.encodeToString(it).encodeToByteArray()) }
-            } else {
-                json.decodeFromString<Saved>(bytes.decodeToString())
+        suspend fun open(client: RunnelClient, storage: SignInStorage, deviceName: String): SignIns = try {
+            val saved = storage.read()?.let { decode(it) } ?: Saved(Uuid.random().toString()).also {
+                storage.replace(json.encodeToString(it).encodeToByteArray())
             }
-            return SignIns(client, storage, client.device(saved.deviceId, shortName(deviceName)), saved)
+            SignIns(client, storage, client.device(saved.deviceId, shortName(deviceName)), saved)
+        } catch (_: CancellationException) {
+            throw CancellationException("Opening sign-ins was cancelled")
+        } catch (_: Exception) {
+            // Storage errors can quote the input, including in a nested cause.
+            throw SignInStorageUnavailable()
+        }
+
+        private fun decode(bytes: ByteArray): Saved? = try {
+            json.decodeFromString<Saved>(bytes.decodeToString(throwOnInvalidSequence = true))
+        } catch (_: CharacterCodingException) {
+            null
+        } catch (_: SerializationException) {
+            null
         }
 
         // The server counts UTF-8 bytes. Cut before a partial code point.

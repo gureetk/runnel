@@ -9,6 +9,7 @@ import io.ktor.http.*
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
@@ -38,7 +39,9 @@ private class Reason(val code: String, val message: String? = null)
 @Serializable
 private class Libraries(val libraries: List<Library>)
 
+@OptIn(ExperimentalSerializationApi::class)
 internal val json = Json {
+    exceptionsWithDebugInfo = false
     ignoreUnknownKeys = true
     // Open enums have an explicit OTHER default, including scope (D61, D62).
     coerceInputValues = true

@@ -23,6 +23,51 @@ class SignInsTest {
     private val sage = """{"user":{"id":2,"name":"Sage","is_admin":false},"token":"second","scope":"playback"}"""
 
     @Test
+    fun damagedBodyIsReplacedOnceWithANewDeviceId() = runTest {
+        val storage = Memory()
+        val old = Uuid.random().toString()
+        val broken = """{"deviceId":"$old","accounts":[{"token":"synthetic-token"}]}"""
+        fake { error("unexpected request") }.use { client ->
+            for (body in listOf(broken.encodeToByteArray(), byteArrayOf(-1))) {
+                storage.replace(body)
+                assertNull(SignIns.open(client, storage, "TV").read())
+                val replacement = assertNotNull(storage.read()).decodeToString()
+                val id = json.parseToJsonElement(replacement).jsonObject.getValue("deviceId").jsonPrimitive.content
+                assertNotEquals(old, Uuid.parse(id).toString())
+                assertFalse(replacement.contains("synthetic-token"))
+                assertNull(SignIns.open(client, storage, "TV").read())
+                assertEquals(replacement, storage.read()!!.decodeToString())
+            }
+        }
+    }
+
+    @Test
+    fun storageErrorsAreRetryableAndNeverQuoteInput() = runTest {
+        var writes = 0
+        var readFails = true
+        val storage = object : SignInStorage {
+            override suspend fun read(): ByteArray {
+                if (readFails) error("synthetic-token")
+                return "broken".encodeToByteArray()
+            }
+
+            override suspend fun replace(bytes: ByteArray) {
+                writes++
+                throw IllegalStateException("synthetic-token", Exception("synthetic-token"))
+            }
+        }
+        fake { error("unexpected request") }.use { client ->
+            for (expectedWrites in 0..1) {
+                val failure = assertFailsWith<SignInStorageUnavailable> { SignIns.open(client, storage, "TV") }
+                assertEquals(expectedWrites, writes)
+                assertFalse(failure.message.orEmpty().contains("synthetic-token"))
+                assertNull(failure.cause)
+                readFails = false
+            }
+        }
+    }
+
+    @Test
     fun twoPeopleSurviveRestartAndOnlyTheRejectedTokenGoes() = runTest {
         val storage = Memory()
         val ids = mutableListOf<String>()
