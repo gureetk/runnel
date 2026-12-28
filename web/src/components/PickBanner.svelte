@@ -40,6 +40,7 @@
 
   let failed = $state(false)
   let listBusy = $state(false)
+  let textHeight = $state(0)
 
   $effect(() => {
     void image?.key
@@ -66,6 +67,7 @@
   class="banner"
   aria-labelledby="pick-title"
   style:--ph={image?.color ?? card.images?.poster?.color ?? undefined}
+  style:--th="{textHeight}px"
 >
   <div class="media" aria-hidden="true">
     {#if image && !failed}
@@ -93,7 +95,7 @@
     </div>
   {/if}
 
-  <div class="content">
+  <div class="content" bind:offsetHeight={textHeight}>
     <p class="eyebrow t-body-m">{eyebrow}</p>
     <h2 class="title" id="pick-title">
       <a class="open" href={href(card)}>{card.title}</a>
@@ -140,13 +142,20 @@
     overflow: hidden;
     background: var(--ph, var(--surface-3));
   }
-  /* Keep the top of the picture clear; the text block carries its own
-     darkening below so contrast holds on bright artwork at any text height. */
+  /* Fade the darkening across the banner itself, following the measured height
+     of the text block so contrast holds on bright artwork without a hard edge. */
   .media::after {
     content: '';
     position: absolute;
     inset: 0;
-    background: linear-gradient(180deg, rgba(0, 0, 0, 0.1) 0%, rgba(0, 0, 0, 0.18) 40%, rgba(0, 0, 0, 0) 70%);
+    background: linear-gradient(
+      180deg,
+      rgba(0, 0, 0, 0.1) 0,
+      rgba(0, 0, 0, 0.14) calc(100% - var(--th, 240px) - 150px),
+      rgba(0, 0, 0, 0.4) calc(100% - var(--th, 240px) - 70px),
+      rgba(0, 0, 0, 0.66) calc(100% - var(--th, 240px) + 8px),
+      rgba(0, 0, 0, 0.86) 100%
+    );
   }
   .media img {
     position: absolute;
@@ -166,15 +175,7 @@
     flex-direction: column;
     gap: 8px;
     min-width: 0;
-    padding: 56px 32px 28px;
-    border-radius: 0 0 var(--radius-m) var(--radius-m);
-    background: linear-gradient(
-      180deg,
-      rgba(0, 0, 0, 0) 0px,
-      rgba(0, 0, 0, 0.42) 30px,
-      rgba(0, 0, 0, 0.68) 56px,
-      rgba(0, 0, 0, 0.86) 100%
-    );
+    padding: 0 32px 28px;
   }
   .eyebrow,
   .meta,
@@ -269,6 +270,15 @@
   .list-btn:active::before {
     opacity: var(--state-pressed);
   }
+  @media (min-width: 600px) {
+    .media::after {
+      -webkit-mask-image: linear-gradient(90deg, #000 760px, rgba(0, 0, 0, 0.35) 100%);
+      mask-image: linear-gradient(90deg, #000 760px, rgba(0, 0, 0, 0.35) 100%);
+    }
+    .title {
+      max-width: 720px;
+    }
+  }
   @media (max-width: 599px) {
     .banner {
       height: auto;
@@ -282,14 +292,7 @@
     }
     .content {
       gap: 6px;
-      padding: 48px 16px 16px;
-      background: linear-gradient(
-        180deg,
-        rgba(0, 0, 0, 0) 0px,
-        rgba(0, 0, 0, 0.42) 26px,
-        rgba(0, 0, 0, 0.68) 48px,
-        rgba(0, 0, 0, 0.86) 100%
-      );
+      padding: 0 16px 16px;
     }
     .title {
       font-size: 30px;
