@@ -4,7 +4,7 @@ The stages in which the server and its clients get built, what each one must pro
 
 Nothing here is to be started until it is asked for.
 
-**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55). Revised on 4 December 2026: a hardening pass comes between stages 5 and 6 (section 7a; D59 to D69), stage 6 waits for it and for the checks on real hardware (D70), and stages 6 to 10 gain what the pass leaves to them.
+**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55). Revised on 4 December 2026: a hardening pass comes between stages 5 and 6 (section 7a; D59 to D69), stage 6 waits for it and for the checks on real hardware (D70), and stages 6 to 10 gain what the pass leaves to them. Revised on 28 December 2026: the desktop apps come before the phone and tablet apps, and the two stages swap their numbers (D98).
 
 ## 1. Order
 
@@ -13,7 +13,7 @@ Design    done, from 10-clients.md ───────────────
 
 Server    0 prepare ─► 1 files ─► 2 library ─► 3 transcoding ─► 4 metadata ─► the hardening pass
 
-Clients                             5 web interface ────────────────────────────────────────────► 7 web player ─► 6 TV app ─► 8 phones and tablets ─► 9 desktop apps
+Clients                             5 web interface ────────────────────────────────────────────► 7 web player ─► 6 TV app ─► 8 desktop apps ─► 9 phones and tablets
 
 Later     10 polish
 ```
@@ -23,8 +23,8 @@ What depends on what:
 - Stage 5 needs stage 2 and the web design.
 - Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right. It also waits for the hardening pass, and for the checks of stages 1 to 5 on real hardware (D70; sections 7a and 8).
 - Stage 7 needs stage 3. How a browser is fed is designed (D39, D40). It was built before stage 6 (D96), and keeps its number.
-- Stage 8 starts with a spike (D43) and, for iOS, with O13. Stage 9 starts with the choice of a shell (O12).
-- The designs for every client exist and were reviewed (D29). They are kept outside the repository (D55). No stage waits for design any more, except the iOS drawings before the iOS half of stage 8. What the web design does not draw yet, such as the two kinds of library of D49, stage 5 builds from the design system's components and writes into `18-web-interface.md`.
+- Stage 8 starts with the choice of a shell (O12). Stage 9 starts with a spike (D43) and, for iOS, with O13.
+- The designs for every client exist and were reviewed (D29). They are kept outside the repository (D55). No stage waits for design any more, except the iOS drawings before the iOS half of stage 9. What the web design does not draw yet, such as the two kinds of library of D49, stage 5 builds from the design system's components and writes into `18-web-interface.md`.
 
 Why this order:
 
@@ -33,6 +33,7 @@ Why this order:
 - **The hardening pass comes before the first app.** An app on a TV is the client that is updated least, and it bakes in the change feed, the playback contract and the tokens. What a second reading of the built server found wrong in those is fixed while no app depends on them (section 7a).
 - **The TV app is second.** It is where most watching happens.
 - **The web player is third,** and was built second (D96). Once it exists, every device with a browser can watch. The apps after it make that better. They are no longer the only way in.
+- **The desktop apps are fourth,** before phones and tablets (D98). They are the web interface in a native window (D44), so they need neither the shared core nor an answer to O13.
 
 Seven client surfaces are more work than the server. Each stage is meant to leave something usable behind.
 
@@ -352,19 +353,19 @@ Do first: the browser tests of `05-playback.md`, section 12, item 10, in Firefox
 
 State on 24 December 2026: built (D48, D96). In a development sandbox, on generated files, on a plain-HTTP address with the policy in force, criteria 3 to 7 hold in Chrome, Firefox or WebKitGTK as `05-playback.md`, section 13.4, says: progress, the start of sound and picture together after a seek, the line on a film with picture subtitles, and a ten-minute pause, directly and behind nginx with its default settings. Criterion 1 is open: Safari and a phone have not played anything. Criterion 2 was met with the server and the browser on one machine, and not on a home network or with a hardware encoder. So the checks on real hardware hold, for this stage: an episode in each browser on a desktop and a phone, above all Safari, with styled subtitles; the times of criterion 2; and whether Safari starts by itself after Play is pressed. They are run with those of stages 1 to 5 (D96).
 
-## 10. Stage 8: phones and tablets
+## 10. Stage 8: desktop apps
+
+Linux first, then Windows and macOS. Until then a desktop has the web player, and mpv for anything a browser cannot play well.
+
+The screens are those of `design/desktop.md`. The desktop app is the web interface in a native window, with libmpv for playback (D44). Do first: choose the shell (O12). One thing is decided before that, in `08-decisions.md`: the web interface keeps no copy of the library and serves one origin (D58), while `10-clients.md`, section 3, has every app keep a copy. For the desktop app one of the two gives way. A small helper that plays with mpv beside the web interface in a browser is the cheap alternative to a shell, and is weighed with it.
+
+## 11. Stage 9: phones and tablets
 
 Android first, then iOS. Kotlin Multiplatform with Compose Multiplatform, on the core the TV app uses (D43). Do first: the spike of D43, mpv drawing inside a Compose screen on iOS. What is left of O13 is settled before the iOS half is built: D69 settled what a contribution to the shared core needs, and the player's libraries and the App Store's terms are still open.
 
 The screens are those of `design/mobile.md`. iOS uses the same screens with its own manners, described in words (section 12 there): it needs drawings before it is built. Away from home the apps use whatever address reaches the server (D32).
 
 Before either app is called done: which addresses it allows over plain HTTP is written down for Android and for iOS, the range a VPN gives its devices among them, and tried on each system. A server reached at home, over a VPN, and through a reverse proxy with TLS each works, or the document says which does not and why.
-
-## 11. Stage 9: desktop apps
-
-Linux first, then Windows and macOS. Until then a desktop has the web player, and mpv for anything a browser cannot play well.
-
-The screens are those of `design/desktop.md`. The desktop app is the web interface in a native window, with libmpv for playback (D44). Do first: choose the shell (O12). One thing is decided before that, in `08-decisions.md`: the web interface keeps no copy of the library and serves one origin (D58), while `10-clients.md`, section 3, has every app keep a copy. For the desktop app one of the two gives way. A small helper that plays with mpv beside the web interface in a browser is the cheap alternative to a shell, and is weighed with it.
 
 ## 12. Stage 10: polish
 
