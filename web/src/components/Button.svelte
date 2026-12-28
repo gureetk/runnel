@@ -12,6 +12,8 @@
     busy = false,
     disabled = false,
     form,
+    expanded,
+    controls,
     onclick,
     children,
   }: {
@@ -22,12 +24,24 @@
     disabled?: boolean
     // The form it submits, when it is outside it, as a dialog's actions are.
     form?: string
+    expanded?: boolean
+    controls?: string
     onclick?: (e: MouseEvent) => void
     children: Snippet
   } = $props()
 </script>
 
-<button class="btn {variant}" class:block {type} {form} disabled={disabled || busy} aria-busy={busy} {onclick}>
+<button
+  class="btn {variant}"
+  class:block
+  {type}
+  {form}
+  disabled={disabled || busy}
+  aria-busy={busy}
+  aria-expanded={expanded}
+  aria-controls={controls}
+  {onclick}
+>
   {#if busy}<span class="spin" aria-hidden="true"></span>{/if}
   <span>{@render children()}</span>
 </button>

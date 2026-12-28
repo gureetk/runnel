@@ -138,7 +138,7 @@ test('people and devices as an admin reads them', async () => {
 })
 
 test('review and match as an admin reads it', async () => {
-  const { why, pill, kindName, sample, mapped, offset, score } = await import('./reviewadmin.ts')
+  const { why, pill, kindName, sample, mapped, offset, score, showNumbering } = await import('./reviewadmin.ts')
   assert.equal(why({ reason: 'no_results', candidates: 0 }), 'No results')
   assert.equal(why({ reason: 'low_score', candidates: 2, best: 0.86 }), '2 candidates, best 0.86')
   assert.equal(why({ reason: 'too_close', candidates: 2, best: 0.9, second: 0.9 }), '2 candidates too close to tell apart, 0.90 and 0.90')
@@ -158,6 +158,11 @@ test('review and match as an admin reads it', async () => {
   assert.equal(offset('-2', 100), -2)
   assert.equal(offset('-100', 100), -100)
   for (const bad of ['two', '1.5', '101', '-101']) assert.ok(Number.isNaN(offset(bad, 100)), bad)
+  assert.equal(showNumbering(false, null), false)
+  assert.equal(showNumbering(false, { unmapped: 0 }), false)
+  assert.equal(showNumbering(false, { unmapped: 1 }), true)
+  assert.equal(showNumbering(true, null), true)
+  assert.equal(showNumbering(true, { unmapped: 0 }), true)
 })
 
 test('an import from Jellyfin as an admin reads it', async () => {

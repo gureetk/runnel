@@ -74,3 +74,11 @@ export function offset(v: string, most: number): number {
   if (!t) return 0
   return /^-?\d+$/.test(t) && Math.abs(Number(t)) <= most ? Number(t) : NaN
 }
+
+// showNumbering is whether the series match dialog shows its numbering
+// options: once shown (by the button or by a preview with unmapped files),
+// they stay shown until the dialog closes so nothing jumps while someone
+// uses them.
+export function showNumbering(wasShown: boolean, preview: Pick<MatchPreview, 'unmapped'> | null): boolean {
+  return wasShown || (preview?.unmapped ?? 0) > 0
+}
