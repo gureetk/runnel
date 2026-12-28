@@ -1,0 +1,229 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package ca.gureet.runnel
+
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.progressSemantics
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.tv.material3.Icon
+import androidx.tv.material3.Text
+
+enum class ButtonKind { Primary, Tonal, Text, Danger }
+
+// Keep geometry fixed on focus. The inset keyline remains visible even
+// when a primary fill looks close to the focus colour.
+@Composable
+private fun Modifier.action(
+    focused: Boolean,
+    onFocus: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    pill: Boolean = false,
+): Modifier {
+    val shape = if (pill) CircleShape else ControlShape
+    val focus = if (focused) {
+        Modifier.background(LocalColors.current.focus, shape)
+            .padding(3.dp)
+            .border(1.dp, LocalColors.current.onFocus, shape)
+    } else Modifier.padding(3.dp)
+    return focusProperties { canFocus = true }.onFocusChanged { onFocus(it.isFocused) }
+        .clickable(
+            interactionSource = remember { MutableInteractionSource() },
+            indication = null, role = Role.Button, onClick = onClick,
+        ).then(focus)
+}
+
+@Composable
+fun TvButton(
+    label: String,
+    modifier: Modifier = Modifier,
+    kind: ButtonKind = ButtonKind.Primary,
+    icon: Int? = null,
+    onClick: () -> Unit,
+) {
+    val c = LocalColors.current
+    var focused by remember { mutableStateOf(false) }
+    val (background, text) = when (kind) {
+        ButtonKind.Primary -> c.primary to c.onPrimary
+        ButtonKind.Tonal -> c.surface3 to c.ink
+        ButtonKind.Text -> Color.Transparent to c.primary
+        ButtonKind.Danger -> c.errorContainer to c.onErrorContainer
+    }
+    val color = if (focused) c.onFocus else text
+    Row(
+        modifier.height(40.dp)
+            .background(if (focused) Color.Transparent else background, CircleShape)
+            .action(focused, { focused = it }, onClick, pill = true)
+            .padding(horizontal = 21.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (icon != null) Icon(painterResource(icon), null, Modifier.size(20.dp), tint = color)
+        Text(label, color = color, style = TvType.labelLarge)
+    }
+}
+
+@Composable
+fun TvListItem(title: String, icon: Int, detail: String? = null, onClick: () -> Unit) {
+    val c = LocalColors.current
+    var focused by remember { mutableStateOf(false) }
+    val secondary = if (focused) c.onFocus else c.muted
+    Row(
+        Modifier.fillMaxWidth().height(if (detail == null) 48.dp else 64.dp)
+            .action(focused, { focused = it }, onClick)
+            .padding(horizontal = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = secondary)
+        Column(Modifier.weight(1f)) {
+            Text(title, color = if (focused) c.onFocus else c.ink, style = TvType.titleSmall)
+            if (detail != null) Text(detail, color = secondary, style = TvType.bodyMedium)
+        }
+        Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(24.dp), tint = secondary)
+    }
+}
+
+@Composable
+fun TvField(
+    label: String,
+    value: String,
+    onChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+    password: Boolean = false,
+    error: String? = null,
+    surface: Color = LocalColors.current.background,
+) {
+    var focused by remember { mutableStateOf(false) }
+    val c = LocalColors.current
+    var editing by remember { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val manager = LocalFocusManager.current
+    val line = when {
+        focused -> c.focus
+        error != null -> c.error
+        else -> c.outline
+    }
+    Column {
+        Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            BasicTextField(
+                value, onChange,
+                modifier.fillMaxWidth().height(56.dp)
+                    .onFocusChanged {
+                        focused = it.isFocused
+                        if (!focused) editing = false
+                    }
+                    .onPreviewKeyEvent {
+                        // A single line has no vertical cursor movement. Leave it with Up or Down.
+                        if (it.key == Key.DirectionUp || it.key == Key.DirectionDown) {
+                            if (it.type == KeyEventType.KeyDown) {
+                                val up = it.key == Key.DirectionUp
+                                manager.moveFocus(if (up) FocusDirection.Up else FocusDirection.Down)
+                            }
+                            return@onPreviewKeyEvent true
+                        }
+                        if (it.key != Key.DirectionCenter && it.key != Key.Enter) return@onPreviewKeyEvent false
+                        if (it.type == KeyEventType.KeyUp) {
+                            if (editing) keyboard?.show() else editing = true
+                        }
+                        true
+                    }
+                    .border(if (focused) 4.dp else 1.dp, line, ControlShape)
+                    .padding(horizontal = 16.dp, vertical = 16.dp),
+                singleLine = true,
+                cursorBrush = SolidColor(c.primary),
+                textStyle = TvType.bodyLarge.copy(color = c.ink),
+                readOnly = !editing,
+                visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
+            )
+            Text(
+                label,
+                Modifier.offset(x = 12.dp, y = (-8).dp).background(surface).padding(horizontal = 4.dp),
+                color = if (error != null) c.error else if (focused) c.focus else c.muted,
+                style = TvType.labelMedium,
+            )
+        }
+        if (error != null) Text(error, color = c.error, style = TvType.bodyMedium)
+    }
+}
+
+@Composable
+fun Banner(message: String, error: Boolean = false, action: @Composable () -> Unit = {}) {
+    val c = LocalColors.current
+    val color = if (error) c.onErrorContainer else c.onWarningContainer
+    Row(
+        Modifier.fillMaxWidth()
+            .background(if (error) c.errorContainer else c.warningContainer, ControlShape)
+            .padding(horizontal = 16.dp, vertical = 12.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(24.dp), tint = color)
+        Text(message, Modifier.weight(1f), color = color, style = TvType.bodyMedium)
+        action()
+    }
+}
+
+@Composable
+fun ProgressRing(progress: Float) {
+    val c = LocalColors.current
+    val value = progress.coerceIn(0f, 1f)
+    Canvas(Modifier.size(16.dp).progressSemantics(value).padding(1.dp)) {
+        val stroke = Stroke(2.dp.toPx(), cap = StrokeCap.Round)
+        drawArc(c.divider, 0f, 360f, false, style = stroke)
+        drawArc(c.primary, -90f, value * 360, false, style = stroke)
+    }
+}
+
+@Composable
+fun TvDialog(
+    title: String,
+    message: String,
+    cancel: String,
+    confirm: String,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val c = LocalColors.current
+    Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
+        val safe = remember { FocusRequester() }
+        Box(Modifier.fillMaxSize().background(c.scrim), contentAlignment = Alignment.Center) {
+            Column(
+                Modifier.width(480.dp).background(c.surface3, DialogShape).padding(32.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Text(title, color = c.ink, style = TvType.titleLarge)
+                Text(message, color = c.muted, style = TvType.bodyLarge)
+                TvButton(cancel, Modifier.fillMaxWidth().focusRequester(safe), onClick = onDismiss)
+                TvButton(confirm, Modifier.fillMaxWidth(), ButtonKind.Danger, onClick = onConfirm)
+            }
+        }
+        LaunchedEffect(Unit) { safe.requestFocus() }
+    }
+}

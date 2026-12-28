@@ -1,0 +1,10 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <group android:translateX="-2.05" android:translateY="-2.4" android:scaleX="0.225" android:scaleY="0.225">
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M27.26 46.56 L27.26 81.44 Q27.26 115.28 57.88 98.36 L89.43 80.92 Q120.05 64.00 89.43 47.08 L57.88 29.64 Q27.26 12.72 27.26 46.56 Z" />
+    </group>
+</vector>

@@ -17,3 +17,11 @@ The debug APK is `tv/build/outputs/apk/debug/tv-debug.apk`. Android's build tool
 ## Gallery (debug only)
 
 The launcher opens a sample of the sign-in controls. Use the arrows to move, OK to activate a control and Back to dismiss the dialog. Switch between Paper and Lagoon to check the same controls with each palette. The version line reads the loaded engine's own version. On a TV check that it succeeds, that focus stays visible and that text entry works with the system keyboard. Release builds have no gallery.
+
+## Drawing and comparing the gallery
+
+At xhdpi one dp is two pixels. Content starts 48 dp from either side and 27 dp from the top and bottom. Controls change fill and gain a contrasting inner line without moving. The field gets a 4 dp border, and OK starts editing. The dialog starts on Cancel.
+
+The three Figtree files are static instances at weights 400, 500 and 600 of [Google Fonts' variable TTF](https://github.com/google/fonts/tree/main/ofl/figtree). Its OFL travels with the APK. Times and codes use the font's tabular figures.
+
+For an intentional change run `RECORD_GALLERY=1 ./gradlew :tv:testDebugUnitTest --rerun` and review the changes in `tv/src/testDebug/screenshots/`. A normal run compares the pixels and leaves its own images in `tv/build/screenshots/`. The tests render the composable with sample data and skip the native probe.
