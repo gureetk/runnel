@@ -342,8 +342,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 36,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams"],
+    "revision": 37,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -396,6 +396,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `vp9_av1`: `v=vp9` and `v=av1` in a transcode and in its `prepare`, `vp9` and `av1` in `transcode.video` and `transcode.depth10`, and twelve rows in `GET /admin/encoders` (7.3, 8.7; D77).
   - `nightly_copy`: `nightly_copy` in `GET /admin/stats`, the last nightly copy of the database when it failed (8.7; D93).
   - `browser_streams`: `GET /files/{id}/video.mp4` and `audio.mp4`, fragmented MP4 for a page; `GET /files/{id}/external/{external_id}.ass`; `mp4_codecs` on `files[].video` and `files[].audio[]`; and `container` and `extract` in `prepare` (7.9, 2.2, 7.5).
+  - `library_access`: per-person library access: `libraries` on `GET /admin/users`, `POST /admin/users` and `PATCH /admin/users/{id}`, enforced across all content, media and change-feed routes (4, 5, 8.6; D99).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -727,9 +728,9 @@ Audio never needs a transcode for an mpv-based client: mpv decodes every codec t
 The file as it is on disk.
 
 - `Range` requests are supported and expected. Responses carry `Accept-Ranges: bytes`, the container's media type and an `ETag` made from the file's fingerprint: the fingerprint in quotes. A file not probed yet is served with the media type of its extension and no `ETag`.
-- `404` if the file is unknown. `503` with code `unavailable` while the file is missing or its disk is away.
+- `404` if the file is unknown or in a library the signed-in person may not see. `503` with code `unavailable` while the file is missing or its disk is away.
 - The server copies from disk to socket in the kernel. It holds no buffer of its own.
-- A player that cannot send the header opens `/files/{id}/raw?t=<media token>` (1, 3.5). Every range it asks for is a request of its own, and each is checked.
+- A player that cannot send the header opens `/files/{id}/raw?t=<media token>` (1, 3.5). Every range it asks for is a request of its own, and each is checked. When library access is taken away, a direct play's already-open request may run to its end; the next range request is `404`.
 
 `GET /files/{id}/external/{external_id}` returns a subtitle or audio file that sits next to the video, the same way: by range, without an `ETag`, as `application/x-subrip`, `text/x-ssa`, `text/vtt`, `audio/x-matroska`, `audio/ac3`, `audio/flac`, `audio/ogg` for Opus, `audio/vnd.dts`, `audio/mpeg` or `audio/aac` by its extension, and `application/octet-stream` for `.sub` and `.sup`. `404` for a track that is not that file's. `503` with code `unavailable` while the video is missing, its disk is away, or the track's file is gone. It takes `?t=<media token>` as `raw` does.
 
@@ -1225,15 +1226,16 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 
 | Endpoint | Purpose |
 |---|---|
-| `GET /admin/users` | `{"users": [{"id": 1, "name": "ada", "is_admin": true, "has_password": true, "devices": 3, "last_active_at": 1795203000000}]}`. |
-| `POST /admin/users` | `{"name": "noor", "password": "…", "is_admin": false}`. Without a password the person signs in by pairing only. Returns `201` with `{"id": 2, "name": "noor", "is_admin": false}`. |
-| `PATCH /admin/users/{id}` | Rename, set a new password, make admin or not: `{"name": "Noor", "password": "…", "is_admin": true}`, any of them. Returns the person as `GET /admin/users` lists them. |
+| `GET /admin/users` | `{"users": [{"id": 1, "name": "ada", "is_admin": true, "has_password": true, "devices": 3, "last_active_at": 1795203000000, "libraries": null}]}`. `libraries` is `null` for all libraries, or a sorted list of library ids (`[]` for none). |
+| `POST /admin/users` | `{"name": "noor", "password": "…", "is_admin": false, "libraries": [1, 2]}`. Without a password the person signs in by pairing only. `libraries` is optional; left out or `null` means all libraries. Returns `201` with `{"id": 2, "name": "noor", "is_admin": false, "libraries": [1, 2]}`. |
+| `PATCH /admin/users/{id}` | Rename, set a new password, make admin or not, or set library access: `{"name": "Noor", "password": "…", "is_admin": true, "libraries": [1]}`, any of them. Returns the person as `GET /admin/users` lists them. |
 | `DELETE /admin/users/{id}` | Removes the person, with their progress, their list and their sign-ins. Returns `204`. |
 | `GET /admin/tokens`, `DELETE /admin/tokens/{id}` | Signed-in devices, one entry for each person on a device, shaped as in 3.5, its `scope` too, with the `user` added: `{"devices": [{"id": 12, "name": "Living room TV", …, "scope": "playback", …, "current": false, "user": {"id": 1, "name": "ada"}}]}`, the one used last first. Deleting one signs it out, its media tokens with it, and returns `204`. |
 | `GET /admin/pairings` | Devices waiting with a pairing code: `{"pairings": [{"code": "K7Q2M9", "device": {"name": "Bedroom TV", "client": "runnel-androidtv/1.0.0"}, "created_at": 1795203000000, "expires_in_ms": 412000}]}`. |
 
 - The last admin cannot be removed or made a non-admin: `409` with code `last_admin`.
 - `PATCH` changes everything it is given or nothing, and any other field is `400`. A new password leaves the person's devices signed in: an admin signs them out with `DELETE /admin/tokens/{id}`, and the person's own change of password can sign the others out (3.5). `"password": null` takes the password away: the person signs in by pairing only.
+- **Library access (`libraries`, D99).** In `PATCH /admin/users/{id}`, leaving `libraries` out changes nothing, `null` sets all libraries (including libraries added later), a list sets those library ids, and `[]` sets none. A library id that does not exist is `400` in both `POST` and `PATCH`. Admins always see every library; a person's stored `libraries` list is kept while they are an admin and has no effect until admin status is removed. When effective library visibility changes, the person's change-feed `access_gen` rises (section 5) and a sequence value is taken so cached `ETag`s expire. Taking library access away stops that person's running or starting transcodes, stream copies (`video.mp4`, `audio.mp4`) and warm-ups of files they can no longer see; a direct play's already-open request may run to its end (7.2).
 - A removed person's rows of the start-time log keep their name, and their `user.id` is null (8.7). Their id is never given to another (`03-data-model.md`, section 4).
 - A name has 1 to 40 characters, no control characters and no space at either end. Names are compared without case. A name that is taken is `409` with code `conflict`.
 - The first person is always an admin, whatever `is_admin` says, so that a server always has one.
