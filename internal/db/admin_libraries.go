@@ -320,7 +320,7 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 	case err != nil:
 		return model.Library{}, fmt.Errorf("db: change library %d: %w", id, err)
 	}
-	return d.Library(ctx, id)
+	return d.Library(ctx, id, AllAccess())
 }
 
 // removeRoots deletes folders of a library with their files and what was

@@ -30,7 +30,7 @@ func kindsOf(items []db.ItemSummary) []string {
 
 func (e *env) report() map[string]ReportRow {
 	e.t.Helper()
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	rows, err := Report(context.Background(), e.db, []model.Library{lib})
 	if err != nil {
 		e.t.Fatal(err)
@@ -232,14 +232,14 @@ func (e *env) played(user int64, items ...*db.ItemSummary) {
 	for _, it := range items {
 		ids = append(ids, it.ID)
 	}
-	if _, err := e.db.MarkPlayed(context.Background(), user, ids, true, 5); err != nil {
+	if _, err := e.db.MarkPlayed(context.Background(), user, ids, true, 5, db.AllAccess()); err != nil {
 		e.t.Fatal(err)
 	}
 }
 
 func (e *env) isPlayed(user, item int64) bool {
 	e.t.Helper()
-	st, err := e.db.StatesOf(context.Background(), user, []int64{item})
+	st, err := e.db.StatesOf(context.Background(), user, []int64{item}, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestFilmsChangedToMixed(t *testing.T) {
 	if len(ts) != 1 || ts[0].ItemID != glass.ID {
 		t.Errorf("tombstones %+v, want the old film's", ts)
 	}
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if lib.Kind != "mixed" {
 		t.Errorf("kind %q", lib.Kind)
 	}
@@ -478,7 +478,7 @@ func TestOnlyToMixed(t *testing.T) {
 			t.Errorf("mixed to %s: %v", k, err)
 		}
 	}
-	if lib, _ := e.db.Library(ctx, e.lib.ID); lib.Kind != "mixed" {
+	if lib, _ := e.db.Library(ctx, e.lib.ID, db.AllAccess()); lib.Kind != "mixed" {
 		t.Errorf("kind %q", lib.Kind)
 	}
 }

@@ -74,7 +74,7 @@ func newTwoRoots(t *testing.T) *twoRoots {
 
 func (e *twoRoots) scanAll() {
 	e.t.Helper()
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if _, err := e.s.ScanLibrary(context.Background(), lib); err != nil {
 		e.t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestTheNearestCopiesAreGivenOutFirst(t *testing.T) {
 	}
 	scan := func(lib model.Library) {
 		t.Helper()
-		lib, _ = e.db.Library(ctx, lib.ID)
+		lib, _ = e.db.Library(ctx, lib.ID, db.AllAccess())
 		if _, err := e.s.ScanLibrary(ctx, lib); err != nil {
 			t.Fatal(err)
 		}

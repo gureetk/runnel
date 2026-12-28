@@ -59,7 +59,7 @@ func intOrNil(n int, ok bool) *int {
 // Left out, the files listed are those in guess and none, and the noted.
 func (s *Server) handleParseReport(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	libs, err := s.db.Libraries(r.Context())
+	libs, err := s.db.Libraries(r.Context(), db.AllAccess())
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -70,7 +70,7 @@ func (s *Server) handleParseReport(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "library is a library's id")
 			return
 		}
-		lib, err := s.db.Library(r.Context(), id)
+		lib, err := s.db.Library(r.Context(), id, db.AllAccess())
 		if errors.Is(err, db.ErrNotFound) {
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
 			return

@@ -86,7 +86,14 @@
   </ul>
 {/if}
 <TextField label="Name" bind:value={name} bind:input={nameField} width="420px" error={nameError} />
-<LibraryKind bind:kind bind:anime animeFiles={!!setup.settings?.anime_files.enabled} onchange={kindChanged} />
+<LibraryKind
+  bind:kind
+  bind:anime
+  animeSettings={setup.settings?.anime_files}
+  {token}
+  onchange={kindChanged}
+  onanimechanged={(s) => (setup.settings = s)}
+/>
 {#if token}<FolderBrowser {token} bind:path bind:chosen />{/if}
 <p class="t-body-m">The folder: <span class="tnum folder">{folder}</span></p>
 {#if message}<Banner kind="error">{message}</Banner>{/if}

@@ -45,8 +45,9 @@ func (s *Server) handleRaw(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
-	s.handOver(callerOf(r.Context()).tokenID, id)
-	f, err := s.db.RawFileOf(r.Context(), id)
+	c := callerOf(r.Context())
+	s.handOver(c.tokenID, id)
+	f, err := s.db.RawFileOf(r.Context(), id, c.access)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
@@ -140,7 +141,7 @@ func (s *Server) handleExternal(w http.ResponseWriter, r *http.Request) {
 // trackFile finds a file beside a video that is there to be read. It
 // answers the request itself, and returns false, when it is not.
 func (s *Server) trackFile(w http.ResponseWriter, r *http.Request, id, track int64) (db.TrackFile, bool) {
-	t, err := s.db.TrackFileOf(r.Context(), id, track)
+	t, err := s.db.TrackFileOf(r.Context(), id, track, callerOf(r.Context()).access)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file or track")

@@ -54,7 +54,7 @@ func TestIDsInNamesLeaveAManualMatch(t *testing.T) {
 	}
 	build(map[string]string{"tmdb": "202", "imdb": "tt0000202"})
 	for i, state := range []string{"manual", "ignored"} {
-		m, err := d.MatchOf(ctx, items[i].ID)
+		m, err := d.MatchOf(ctx, items[i].ID, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}

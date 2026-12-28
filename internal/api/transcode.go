@@ -139,7 +139,9 @@ const maxPageStreams = 8
 // finds it, ends it and takes its slot, as it does a stream that runs
 // (D63).
 type startingStream struct {
+	userID  int64
 	tokenID int64
+	fileID  int64
 	// order counts the requests as they arrive: a request ends only those
 	// that came before it.
 	order int64
@@ -174,9 +176,9 @@ type transcodeStreams struct {
 // the context to start it under, which ends with parent or when a later
 // request of the token ends this one. The request calls end when it is
 // over, whatever became of it.
-func (ss *transcodeStreams) begin(parent context.Context, tokenID int64, page *pageKey, copy bool) (*startingStream, context.Context) {
+func (ss *transcodeStreams) begin(parent context.Context, userID, tokenID, fileID int64, page *pageKey, copy bool) (*startingStream, context.Context) {
 	ctx, cancel := context.WithCancel(parent)
-	p := &startingStream{tokenID: tokenID, cancel: cancel, done: make(chan struct{}), page: page, copy: copy}
+	p := &startingStream{userID: userID, tokenID: tokenID, fileID: fileID, cancel: cancel, done: make(chan struct{}), page: page, copy: copy}
 	ss.mu.Lock()
 	defer ss.mu.Unlock()
 	if ss.starting == nil {
@@ -534,7 +536,7 @@ func (s *Server) serveTranscode(w http.ResponseWriter, r *http.Request, page boo
 	if page {
 		key = &pageKey{session: q.Get("session")}
 	}
-	pending, ctx := s.streams.begin(r.Context(), c.tokenID, key, false)
+	pending, ctx := s.streams.begin(r.Context(), c.user.ID, c.tokenID, id, key, false)
 	defer s.streams.end(pending)
 	src, t, ok := s.transcodeRequest(w, r, id, q, page)
 	if !ok {
@@ -927,7 +929,8 @@ type playable struct {
 // playSource reads a file to make a stream from. It answers the request
 // itself, and returns false, when there is no such file to play.
 func (s *Server) playSource(w http.ResponseWriter, r *http.Request, id int64) (playable, bool) {
-	f, err := s.db.RawFileOf(r.Context(), id)
+	acc := callerOf(r.Context()).access
+	f, err := s.db.RawFileOf(r.Context(), id, acc)
 	switch {
 	case errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrOutsideRoot):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
@@ -936,7 +939,7 @@ func (s *Server) playSource(w http.ResponseWriter, r *http.Request, id int64) (p
 		s.internal(w, r, err)
 		return playable{}, false
 	}
-	d, err := s.db.FileDetailOf(r.Context(), id)
+	d, err := s.db.FileDetailOf(r.Context(), id, acc)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file, or it is not offered for playback")
@@ -1036,4 +1039,95 @@ func (s *Server) startFailed(w http.ResponseWriter, r *http.Request, id int64, t
 		s.internal(w, r, err)
 	}
 	return true
+}
+
+// stopDisallowedStreams stops any running or starting transcodes, stream copies
+// and warm-ups belonging to userID for files in libraries they can no longer see
+// (docs/04-api.md, section 8.6; D99).
+func (s *Server) stopDisallowedStreams(ctx context.Context, userID int64) {
+	acc, err := s.db.UserAccess(ctx, userID)
+	if err != nil || acc.All() {
+		return
+	}
+	cache := map[int64]bool{}
+	allowed := func(fileID int64) bool {
+		if ok, seen := cache[fileID]; seen {
+			return ok
+		}
+		libID, err := s.db.FileLibrary(ctx, fileID)
+		ok := err == nil && acc.Allows(libID)
+		cache[fileID] = ok
+		return ok
+	}
+
+	// 1. Stop disallowed warm-ups first so no starting request can claim them.
+	type warmEntry struct {
+		tokenID int64
+		w       *warmup
+	}
+	s.warm.mu.Lock()
+	var warmCand []warmEntry
+	for tok, w := range s.warm.by {
+		if w.user == userID {
+			warmCand = append(warmCand, warmEntry{tok, w})
+		}
+	}
+	s.warm.mu.Unlock()
+	var dropWarm []*warmup
+	for _, e := range warmCand {
+		if !allowed(e.w.file) {
+			s.warm.mu.Lock()
+			if s.warm.by[e.tokenID] == e.w {
+				delete(s.warm.by, e.tokenID)
+				dropWarm = append(dropWarm, e.w)
+			}
+			s.warm.mu.Unlock()
+		}
+	}
+	for _, w := range dropWarm {
+		w.stop()
+	}
+
+	// 2. Cancel disallowed starting streams and wait for them to give up.
+	s.streams.mu.Lock()
+	var startCand []*startingStream
+	for p := range s.streams.starting {
+		if p.userID == userID {
+			startCand = append(startCand, p)
+		}
+	}
+	s.streams.mu.Unlock()
+	var stopStart []*startingStream
+	for _, p := range startCand {
+		if !allowed(p.fileID) {
+			s.streams.mu.Lock()
+			if s.streams.starting[p] && !p.taken {
+				p.taken = true
+				stopStart = append(stopStart, p)
+			}
+			s.streams.mu.Unlock()
+		}
+	}
+	for _, p := range stopStart {
+		p.cancel()
+	}
+	for _, p := range stopStart {
+		<-p.done
+	}
+
+	// 3. Stop disallowed running streams (transcodes and page stream copies).
+	// Snapshotted after step 2 so anything that raced into running is caught too.
+	s.streams.mu.Lock()
+	var runCand []*transcodeStream
+	for st := range s.streams.running {
+		if st.key.user == userID {
+			runCand = append(runCand, st)
+		}
+	}
+	s.streams.mu.Unlock()
+	for _, st := range runCand {
+		if !allowed(st.fileID) {
+			st.stop(play.EndStopped)
+		}
+	}
 }

@@ -18,7 +18,7 @@ import (
 // full build finds nothing left to change.
 func (e *env) scanFolders(folders ...string) {
 	e.t.Helper()
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if err := e.s.ScanFolders(context.Background(), lib, map[int64][]string{lib.Roots[0].ID: folders}); err != nil {
 		e.t.Fatal(err)
 	}

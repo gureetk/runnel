@@ -15,7 +15,7 @@ import (
 func (e *env) tracks(rel string) []db.ExternalTrack {
 	e.t.Helper()
 	k := e.known()[rel]
-	f, err := e.db.FileDetailOf(context.Background(), k.ID)
+	f, err := e.db.FileDetailOf(context.Background(), k.ID, db.AllAccess())
 	if err != nil {
 		e.t.Fatalf("%s: %v", rel, err)
 	}

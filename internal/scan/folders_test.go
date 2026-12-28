@@ -18,7 +18,7 @@ import (
 // scanFolders scans some folders of the env's root.
 func (e *env) scanFolders(folders ...string) model.ScanResult {
 	e.t.Helper()
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	r, err := e.s.scanRoot(context.Background(), lib.Roots[0], lib.Kind, folders)
 	if err != nil {
 		e.t.Fatal(err)
@@ -182,7 +182,7 @@ func TestTheScopeOfABuild(t *testing.T) {
 		return nil
 	}
 	root := e.lib.Roots[0].ID
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	last := func() db.Scope { return scopes[len(scopes)-1] }
 
 	// A scan of the library builds all of it.

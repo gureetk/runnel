@@ -19,11 +19,11 @@ var ErrNotListable = errors.New("db: only films, series and home videos go on My
 // sequence value, so that /changes can say it went
 // (docs/03-data-model.md, section 4). Putting an item on that is on, or
 // taking off one that is not, writes nothing. ErrNotFound: no such item,
-// or the item is gone.
-func (d *DB) SetListed(ctx context.Context, userID, itemID int64, listed bool, at int64) error {
+// the item is gone, or its library is hidden under acc.
+func (d *DB) SetListed(ctx context.Context, userID, itemID int64, listed bool, at int64, acc Access) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var typ string
-		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`, itemID).Scan(&typ)
+		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`+acc.and("library_id"), itemID).Scan(&typ)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -63,9 +63,9 @@ func (d *DB) SetListed(ctx context.Context, userID, itemID int64, listed bool, a
 	return nil
 }
 
-// ListedOf reads when a user put each of some items on the list. An item
-// that is not on it is absent from the map.
-func (d *DB) ListedOf(ctx context.Context, userID int64, ids []int64) (map[int64]int64, error) {
+// ListedOf reads when a user put each of some visible items on the list. An item
+// that is not on it, or is hidden under acc, is absent from the map.
+func (d *DB) ListedOf(ctx context.Context, userID int64, ids []int64, acc Access) (map[int64]int64, error) {
 	out := map[int64]int64{}
 	if len(ids) == 0 {
 		return out, nil
@@ -74,8 +74,13 @@ func (d *DB) ListedOf(ctx context.Context, userID int64, ids []int64) (map[int64
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.r.QueryContext(ctx, `SELECT item_id, listed_at FROM user_list
-		WHERE user_id = ? AND listed_at IS NOT NULL AND item_id IN (SELECT value FROM json_each(?))`, userID, string(list))
+	query := `SELECT item_id, listed_at FROM user_list
+		WHERE user_id = ? AND listed_at IS NOT NULL AND item_id IN (SELECT value FROM json_each(?))`
+	if !acc.All() {
+		query = `SELECT l.item_id, l.listed_at FROM user_list l JOIN items i ON i.id = l.item_id AND i.gone_since IS NULL` + acc.and("i.library_id") + `
+			WHERE l.user_id = ? AND l.listed_at IS NOT NULL AND l.item_id IN (SELECT value FROM json_each(?))`
+	}
+	rows, err := d.r.QueryContext(ctx, query, userID, string(list))
 	if err != nil {
 		return nil, fmt.Errorf("db: read My list: %w", err)
 	}

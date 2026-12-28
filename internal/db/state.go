@@ -46,17 +46,17 @@ type querier interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
-// StatesOf reads a user's states of some items. An item without a row was
-// never started, and is absent from the map.
-func (d *DB) StatesOf(ctx context.Context, userID int64, ids []int64) (map[int64]State, error) {
-	out, err := statesOf(ctx, d.r, userID, ids)
+// StatesOf reads a user's states of some items visible under acc. An item
+// without a row, or hidden under acc, is absent from the map.
+func (d *DB) StatesOf(ctx context.Context, userID int64, ids []int64, acc Access) (map[int64]State, error) {
+	out, err := statesOf(ctx, d.r, userID, ids, acc)
 	if err != nil {
 		return nil, fmt.Errorf("db: read watch state: %w", err)
 	}
 	return out, nil
 }
 
-func statesOf(ctx context.Context, q querier, userID int64, ids []int64) (map[int64]State, error) {
+func statesOf(ctx context.Context, q querier, userID int64, ids []int64, acc Access) (map[int64]State, error) {
 	out := map[int64]State{}
 	if len(ids) == 0 {
 		return out, nil
@@ -65,8 +65,14 @@ func statesOf(ctx context.Context, q querier, userID int64, ids []int64) (map[in
 	if err != nil {
 		return nil, err
 	}
-	rows, err := q.QueryContext(ctx, `SELECT item_id, position_ms, played, play_count, last_played_at, file_id FROM user_state
-		WHERE user_id = ? AND item_id IN (SELECT value FROM json_each(?))`, userID, string(list))
+	query := `SELECT item_id, position_ms, played, play_count, last_played_at, file_id FROM user_state
+		WHERE user_id = ? AND item_id IN (SELECT value FROM json_each(?))`
+	if !acc.All() {
+		query = `SELECT s.item_id, s.position_ms, s.played, s.play_count, s.last_played_at, s.file_id
+			FROM user_state s JOIN items i ON i.id = s.item_id AND i.gone_since IS NULL` + acc.and("i.library_id") + `
+			WHERE s.user_id = ? AND s.item_id IN (SELECT value FROM json_each(?))`
+	}
+	rows, err := q.QueryContext(ctx, query, userID, string(list))
 	if err != nil {
 		return nil, err
 	}
@@ -211,22 +217,22 @@ type Saved struct {
 }
 
 // SaveProgress applies a report to the user's state of its item. It
-// returns ErrNotFound when there is no such item, ErrNoState when the item
-// is not a film, an episode or a home video, and ErrWrongFile when the
-// file is not one of the item's.
+// returns ErrNotFound when there is no such item or its library is hidden
+// under acc, ErrNoState when the item is not a film, an episode or a home
+// video, and ErrWrongFile when the file is not one of the item's visible files.
 //
 // An item that is gone is not found (D59), but for the file it played
 // when it went: a playback that began before a build made its item go
 // still reports, and its last position is kept on the item's row, which a
 // build can take back. Nothing of it is sent to clients while the item is
 // gone (Changes).
-func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved, error) {
+func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress, acc Access) (Saved, error) {
 	var saved Saved
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		saved = Saved{}
 		var typ string
 		var gone bool
-		err := tx.tx.QueryRowContext(ctx, `SELECT type, gone_since IS NOT NULL FROM items WHERE id = ?`, p.ItemID).Scan(&typ, &gone)
+		err := tx.tx.QueryRowContext(ctx, `SELECT type, gone_since IS NOT NULL FROM items WHERE id = ?`+acc.and("library_id"), p.ItemID).Scan(&typ, &gone)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
@@ -235,7 +241,7 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved,
 		}
 		var runtime int64
 		if gone {
-			if runtime, err = goneRuntime(ctx, tx, p.ItemID, p.FileID); err != nil {
+			if runtime, err = goneRuntime(ctx, tx, p.ItemID, p.FileID, acc); err != nil {
 				return err
 			}
 		} else {
@@ -243,7 +249,12 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved,
 				return ErrNoState
 			}
 			var label sql.NullString
-			err = tx.tx.QueryRowContext(ctx, `SELECT label FROM item_files WHERE item_id = ? AND file_id = ?`, p.ItemID, p.FileID).Scan(&label)
+			fJoin, fCond := fileAccessJoin("f", "r", acc)
+			if acc.All() {
+				err = tx.tx.QueryRowContext(ctx, `SELECT label FROM item_files WHERE item_id = ? AND file_id = ?`, p.ItemID, p.FileID).Scan(&label)
+			} else {
+				err = tx.tx.QueryRowContext(ctx, `SELECT l.label FROM item_files l JOIN files f ON f.id = l.file_id`+fJoin+` WHERE l.item_id = ? AND l.file_id = ?`+fCond, p.ItemID, p.FileID).Scan(&label)
+			}
 			if errors.Is(err, sql.ErrNoRows) {
 				return ErrWrongFile
 			}
@@ -255,7 +266,7 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved,
 			// duration.
 			var files, known int
 			if err := tx.tx.QueryRowContext(ctx, `SELECT count(*), count(f.duration_ms), COALESCE(sum(f.duration_ms), 0)
-				FROM item_files l JOIN files f ON f.id = l.file_id WHERE l.item_id = ? AND l.label IS ?`,
+				FROM item_files l JOIN files f ON f.id = l.file_id`+fJoin+` WHERE l.item_id = ? AND l.label IS ?`+fCond,
 				p.ItemID, label).Scan(&files, &known, &runtime); err != nil {
 				return err
 			}
@@ -269,7 +280,7 @@ func (d *DB) SaveProgress(ctx context.Context, userID int64, p Progress) (Saved,
 		if p.IfSeq != nil && *p.IfSeq != saved.Seq {
 			return nil
 		}
-		cur, err := statesOf(ctx, tx.tx, userID, []int64{p.ItemID})
+		cur, err := statesOf(ctx, tx.tx, userID, []int64{p.ItemID}, AllAccess())
 		if err != nil {
 			return err
 		}
@@ -314,16 +325,17 @@ func stateSeq(ctx context.Context, q querier, userID, itemID int64) (int64, erro
 
 // goneRuntime is the runtime of an item that is gone, for a report of a
 // file it played when it went. ErrNotFound: the file was not one of
-// them, as for any other call that names a gone item. Which of its files
-// were versions and which were parts is not kept, so the runtime is
-// known only for an item that played one file: for any other it is 0,
-// and a stop keeps the position.
-func goneRuntime(ctx context.Context, tx *Tx, itemID, fileID int64) (int64, error) {
+// them, or its folder's library is hidden under acc, as for any other call
+// that names a gone item. Which of its files were versions and which were
+// parts is not kept, so the runtime is known only for an item that played
+// one file: for any other it is 0, and a stop keeps the position.
+func goneRuntime(ctx context.Context, tx *Tx, itemID, fileID int64, acc Access) (int64, error) {
 	var files int
 	var played bool
 	var runtime sql.NullInt64
+	fJoin, fCond := fileAccessJoin("f", "r", acc)
 	if err := tx.tx.QueryRowContext(ctx, `SELECT count(*), COALESCE(max(g.file_id = ?2), 0), sum(f.duration_ms)
-		FROM gone_files g JOIN files f ON f.id = g.file_id WHERE g.item_id = ?1`, itemID, fileID).Scan(&files, &played, &runtime); err != nil {
+		FROM gone_files g JOIN files f ON f.id = g.file_id`+fJoin+` WHERE g.item_id = ?1`+fCond, itemID, fileID).Scan(&files, &played, &runtime); err != nil {
 		return 0, err
 	}
 	if !played {
@@ -369,22 +381,22 @@ type Marked struct {
 	Seq      int64
 }
 
-// MarkPlayed marks played, or unplayed, every film and episode that ids
+// MarkPlayed marks played, or unplayed, every visible film and episode that ids
 // reach (docs/04-api.md, section 7.7): a film or an episode itself, a
 // season's episodes, a series' episodes with its specials, a collection's
-// films. An id that no item has is skipped, and so is an item that is
-// gone: its state stays as it is (D59). It returns the states it
+// films. An id that no item has, or whose item is gone or hidden under acc,
+// is skipped: its state stays as it is (D59, D99). It returns the states it
 // replaced, for Undo, and the sequence value of its writes.
-func (d *DB) MarkPlayed(ctx context.Context, userID int64, ids []int64, played bool, at int64) (Marked, error) {
+func (d *DB) MarkPlayed(ctx context.Context, userID int64, ids []int64, played bool, at int64, acc Access) (Marked, error) {
 	var prev []State
 	var seq int64
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		prev = nil
-		reached, err := tx.reach(ctx, ids)
+		reached, err := tx.reach(ctx, ids, acc)
 		if err != nil {
 			return err
 		}
-		cur, err := statesOf(ctx, tx.tx, userID, reached)
+		cur, err := statesOf(ctx, tx.tx, userID, reached, AllAccess())
 		if err != nil {
 			return err
 		}
@@ -418,10 +430,10 @@ func (d *DB) MarkPlayed(ctx context.Context, userID int64, ids []int64, played b
 	return Marked{Previous: prev, Seq: seq}, nil
 }
 
-// reach lists, once each, the films and episodes that ids stand for: in
+// reach lists, once each, the visible films and episodes that ids stand for: in
 // the order of ids, and the episodes of a season or a series in their
 // order, specials last, the films of a collection by release date.
-func (t *Tx) reach(ctx context.Context, ids []int64) ([]int64, error) {
+func (t *Tx) reach(ctx context.Context, ids []int64, acc Access) ([]int64, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -429,20 +441,22 @@ func (t *Tx) reach(ctx context.Context, ids []int64) ([]int64, error) {
 	if err != nil {
 		return nil, err
 	}
+	cCond := acc.and("c.library_id")
+	iCond := acc.and("i.library_id")
 	rows, err := t.tx.QueryContext(ctx, `
 		WITH asked(ord, id) AS (SELECT key, value FROM json_each(?)),
 		reached(ord, id) AS (
-		  SELECT a.ord, i.id FROM asked a JOIN items i ON i.id = a.id WHERE i.type IN ('movie', 'episode', 'video')
+		  SELECT a.ord, i.id FROM asked a JOIN items i ON i.id = a.id WHERE i.type IN ('movie', 'episode', 'video')`+iCond+`
 		  UNION ALL
-		  SELECT a.ord, i.id FROM asked a JOIN items c ON c.id = a.id AND c.type = 'season'
-		    JOIN items i ON i.parent_id = c.id AND i.type = 'episode'
+		  SELECT a.ord, i.id FROM asked a JOIN items c ON c.id = a.id AND c.type = 'season' AND c.gone_since IS NULL`+cCond+`
+		    JOIN items i ON i.parent_id = c.id AND i.type = 'episode'`+iCond+`
 		  UNION ALL
-		  SELECT a.ord, i.id FROM asked a JOIN items c ON c.id = a.id AND c.type = 'series'
-		    JOIN items i ON i.series_id = c.id AND i.type = 'episode'
+		  SELECT a.ord, i.id FROM asked a JOIN items c ON c.id = a.id AND c.type = 'series' AND c.gone_since IS NULL`+cCond+`
+		    JOIN items i ON i.series_id = c.id AND i.type = 'episode'`+iCond+`
 		  UNION ALL
-		  SELECT a.ord, i.id FROM asked a JOIN items c ON c.id = a.id AND c.type = 'collection'
-		    JOIN items i ON i.collection_id = c.id AND i.type = 'movie')
-		SELECT r.id FROM reached r JOIN items i ON i.id = r.id AND i.gone_since IS NULL
+		  SELECT a.ord, i.id FROM asked a JOIN items c ON c.id = a.id AND c.type = 'collection' AND c.gone_since IS NULL`+cCond+`
+		    JOIN items i ON i.collection_id = c.id AND i.type = 'movie'`+iCond+`)
+		SELECT r.id FROM reached r JOIN items i ON i.id = r.id AND i.gone_since IS NULL`+iCond+`
 		ORDER BY r.ord, i.season_number = 0, i.season_number, `+episodePlace("i")+`, COALESCE(i.absolute_number, 0),
 		  i.release_date, i.sort_title, i.id`, string(list))
 	if err != nil {
@@ -466,17 +480,18 @@ func (t *Tx) reach(ctx context.Context, ids []int64) ([]int64, error) {
 
 // RestoreStates writes states as they are given, for Undo
 // (docs/04-api.md, section 7.7). The state of an item that no longer
-// exists, or is gone, is skipped, and one that equals what is stored is not written. A
-// later state of the same item wins. ErrNoState: a state is for an item
-// that is not a film or an episode. A state's file is written when it is
-// one of the item's files; a FileID of 0, or of a file that is not the
-// item's now, keeps the file the stored state has.
+// exists, is gone, or is hidden under acc is skipped, and one that equals
+// what is stored is not written. A later state of the same item wins.
+// ErrNoState: a state is for a visible item that is not a film or an episode.
+// A state's file is written when it is one of the item's visible files;
+// a FileID of 0, or of a file that is not the item's now, keeps the file
+// the stored state has.
 //
 // With ifSeq, an item whose stored state was written after that sequence
 // value, by a playback or a mark since, is left as it is, and its id is
 // returned, in the order the items first come in states. Without it every
 // state is written, whatever happened since.
-func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State, ifSeq *int64) ([]int64, error) {
+func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State, ifSeq *int64, acc Access) ([]int64, error) {
 	var skipped []int64
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		skipped = nil
@@ -488,15 +503,15 @@ func (d *DB) RestoreStates(ctx context.Context, userID int64, states []State, if
 			}
 			last[s.ItemID] = i
 		}
-		types, err := tx.typesOf(ctx, ids)
+		types, err := tx.typesOf(ctx, ids, acc)
 		if err != nil {
 			return err
 		}
-		cur, err := statesOf(ctx, tx.tx, userID, ids)
+		cur, err := statesOf(ctx, tx.tx, userID, ids, AllAccess())
 		if err != nil {
 			return err
 		}
-		files, err := tx.filesOf(ctx, ids)
+		files, err := tx.filesOf(ctx, ids, acc)
 		if err != nil {
 			return err
 		}
@@ -565,9 +580,9 @@ func (t *Tx) changedSince(ctx context.Context, userID int64, ids []int64, seq in
 	return out, rows.Err()
 }
 
-// filesOf reads which files play each item of ids, as pairs of an item
+// filesOf reads which visible files play each item of ids, as pairs of an item
 // and a file.
-func (t *Tx) filesOf(ctx context.Context, ids []int64) (map[[2]int64]bool, error) {
+func (t *Tx) filesOf(ctx context.Context, ids []int64, acc Access) (map[[2]int64]bool, error) {
 	out := map[[2]int64]bool{}
 	if len(ids) == 0 {
 		return out, nil
@@ -576,7 +591,12 @@ func (t *Tx) filesOf(ctx context.Context, ids []int64) (map[[2]int64]bool, error
 	if err != nil {
 		return nil, err
 	}
-	rows, err := t.tx.QueryContext(ctx, `SELECT item_id, file_id FROM item_files WHERE item_id IN (SELECT value FROM json_each(?))`, string(list))
+	query := `SELECT item_id, file_id FROM item_files WHERE item_id IN (SELECT value FROM json_each(?))`
+	if !acc.All() {
+		query = `SELECT l.item_id, l.file_id FROM item_files l JOIN files f ON f.id = l.file_id JOIN roots r ON r.id = f.root_id
+			WHERE l.item_id IN (SELECT value FROM json_each(?))` + acc.and("r.library_id")
+	}
+	rows, err := t.tx.QueryContext(ctx, query, string(list))
 	if err != nil {
 		return nil, err
 	}
@@ -591,8 +611,9 @@ func (t *Tx) filesOf(ctx context.Context, ids []int64) (map[[2]int64]bool, error
 	return out, rows.Err()
 }
 
-// typesOf reads the type of each item of ids that exists and is not gone.
-func (t *Tx) typesOf(ctx context.Context, ids []int64) (map[int64]string, error) {
+// typesOf reads the type of each item of ids that exists, is not gone,
+// and is visible under acc.
+func (t *Tx) typesOf(ctx context.Context, ids []int64, acc Access) (map[int64]string, error) {
 	out := map[int64]string{}
 	if len(ids) == 0 {
 		return out, nil
@@ -601,7 +622,7 @@ func (t *Tx) typesOf(ctx context.Context, ids []int64) (map[int64]string, error)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := t.tx.QueryContext(ctx, `SELECT id, type FROM items WHERE id IN (SELECT value FROM json_each(?)) AND gone_since IS NULL`, string(list))
+	rows, err := t.tx.QueryContext(ctx, `SELECT id, type FROM items WHERE id IN (SELECT value FROM json_each(?)) AND gone_since IS NULL`+acc.and("library_id"), string(list))
 	if err != nil {
 		return nil, err
 	}
@@ -622,7 +643,7 @@ func (t *Tx) typesOf(ctx context.Context, ids []int64) (map[int64]string, error)
 // are the ones Next up goes through (D51), and for each season of seasons,
 // all of its own (docs/04-api.md, section 2.1). An id that is missing from
 // the map has none.
-func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64) (map[int64]int, error) {
+func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64, acc Access) (map[int64]int, error) {
 	out := map[int64]int{}
 	for _, q := range []struct {
 		ids   []int64
@@ -630,11 +651,11 @@ func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64
 	}{
 		{series, `SELECT e.series_id, count(*) FROM items e
 			WHERE e.series_id IN (SELECT value FROM json_each(?)) AND e.type = 'episode' AND e.season_number > 0
-			  AND e.episode_number IS NOT NULL AND e.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
+			  AND e.episode_number IS NOT NULL AND e.gone_since IS NULL` + acc.and("e.library_id") + ` AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
 			GROUP BY e.series_id`},
 		{seasons, `SELECT e.parent_id, count(*) FROM items e
 			WHERE e.parent_id IN (SELECT value FROM json_each(?)) AND e.type = 'episode'
-			  AND e.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
+			  AND e.gone_since IS NULL` + acc.and("e.library_id") + ` AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ? AND s.item_id = e.id AND s.played = 1)
 			GROUP BY e.parent_id`},
 	} {
 		if len(q.ids) == 0 {
@@ -651,14 +672,14 @@ func (d *DB) Unplayed(ctx context.Context, userID int64, series, seasons []int64
 	return out, nil
 }
 
-// UnplayedByLibrary counts, for each library, the films and home videos
+// UnplayedByLibrary counts, for each visible library, the films and home videos
 // a user has not played and the series with an episode the user has not
 // played, outside the specials and with a number (docs/04-api.md, section
 // 4.1).
-func (d *DB) UnplayedByLibrary(ctx context.Context, userID int64) (map[int64]int, error) {
+func (d *DB) UnplayedByLibrary(ctx context.Context, userID int64, acc Access) (map[int64]int, error) {
 	out := map[int64]int{}
 	err := d.countInto(ctx, out, `SELECT i.library_id, count(*) FROM items i
-		WHERE i.gone_since IS NULL AND ((i.type IN ('movie', 'video')
+		WHERE i.gone_since IS NULL`+acc.and("i.library_id")+` AND ((i.type IN ('movie', 'video')
 		       AND NOT EXISTS (SELECT 1 FROM user_state s WHERE s.user_id = ?1 AND s.item_id = i.id AND s.played = 1))
 		   OR (i.type = 'series'
 		       AND EXISTS (SELECT 1 FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0
@@ -698,34 +719,34 @@ type Resume struct {
 	PositionMS      int64 // 0 unless the episode is in progress
 }
 
-// ResumeOf finds where a user's Play on a series starts: the episode in
+// ResumeOf finds where a user's Play on a visible series starts: the episode in
 // progress, the one played last if several are; else the first episode
 // after the one played most recently that is neither played nor started,
 // as Next up finds it, with specials and episodes without a number being
 // neither where it counts from nor what it offers (docs/03-data-model.md,
-// section 6); else the first episode. False when the series has no episode.
-func (d *DB) ResumeOf(ctx context.Context, userID, seriesID int64) (Resume, bool, error) {
+// section 6); else the first episode. False when the series has no visible episode.
+func (d *DB) ResumeOf(ctx context.Context, userID, seriesID int64, acc Access) (Resume, bool, error) {
 	var r Resume
 	for _, q := range []struct {
 		query    string
 		position bool
 	}{
 		{`SELECT e.id, e.season_number, COALESCE(e.episode_number, 0), e.episode_number IS NULL, s.position_ms FROM user_state s JOIN items e ON e.id = s.item_id
-			WHERE s.user_id = ?1 AND e.series_id = ?2 AND e.type = 'episode' AND e.gone_since IS NULL AND s.played = 0 AND s.position_ms > 0
+			WHERE s.user_id = ?1 AND e.series_id = ?2 AND e.type = 'episode' AND e.gone_since IS NULL` + acc.and("e.library_id") + ` AND s.played = 0 AND s.position_ms > 0
 			ORDER BY s.last_played_at DESC, e.season_number DESC, ` + episodePlace("e") + ` DESC LIMIT 1`, true},
 		{`WITH last(s, n) AS (
 			  SELECT e.season_number, e.episode_number FROM user_state us JOIN items e ON e.id = us.item_id
 			  WHERE us.user_id = ?1 AND e.series_id = ?2 AND e.type = 'episode' AND us.played = 1
-			    AND e.season_number > 0 AND e.episode_number IS NOT NULL AND e.gone_since IS NULL
+			    AND e.season_number > 0 AND e.episode_number IS NOT NULL AND e.gone_since IS NULL` + acc.and("e.library_id") + `
 			  ORDER BY us.last_played_at DESC, e.season_number DESC, e.episode_number DESC LIMIT 1)
 			SELECT c.id, c.season_number, c.episode_number, 0 FROM items c
 			WHERE c.series_id = ?2 AND c.type = 'episode' AND c.season_number > 0 AND c.episode_number IS NOT NULL
-			  AND c.gone_since IS NULL
+			  AND c.gone_since IS NULL` + acc.and("c.library_id") + `
 			  AND (c.season_number, c.episode_number) > (SELECT COALESCE((SELECT s FROM last), 0), COALESCE((SELECT n FROM last), 0))
 			  AND NOT EXISTS (SELECT 1 FROM user_state u WHERE u.user_id = ?1 AND u.item_id = c.id AND (u.played = 1 OR u.position_ms > 0))
 			ORDER BY c.season_number, c.episode_number, COALESCE(c.absolute_number, 0), c.id LIMIT 1`, false},
 		{`SELECT e.id, e.season_number, COALESCE(e.episode_number, 0), e.episode_number IS NULL FROM items e
-			WHERE e.series_id = ?2 AND e.type = 'episode' AND e.gone_since IS NULL
+			WHERE e.series_id = ?2 AND e.type = 'episode' AND e.gone_since IS NULL` + acc.and("e.library_id") + `
 			ORDER BY e.season_number = 0, e.season_number, ` + episodePlace("e") + `, COALESCE(e.absolute_number, 0), e.sort_title, e.id LIMIT 1`, false},
 	} {
 		row := d.r.QueryRowContext(ctx, q.query, userID, seriesID)

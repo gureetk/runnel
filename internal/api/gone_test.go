@@ -92,7 +92,7 @@ func newGoneLibraries(t *testing.T) *goneLibraries {
 		}
 	}
 	for title, into := range map[string]*int64{"Keeps": &g.person, "Zebra One": &g.lonePerson} {
-		credits, err := ts.db.Credits(ctx, g.ids[title])
+		credits, err := ts.db.Credits(ctx, g.ids[title], db.AllAccess())
 		if err != nil || len(credits) == 0 {
 			t.Fatalf("credits of %s: %v (%v)", title, credits, err)
 		}
@@ -106,22 +106,22 @@ func newGoneLibraries(t *testing.T) *goneLibraries {
 	g.token = a.Token
 	played := []int64{g.ids["Keeps"], g.ids["Zebra One"], g.ids["Stays Show S01E01"], g.ids["Stays Show S01E03"],
 		g.ids["Zebra Show S01E01"], g.ids["Zebra clip"]}
-	if _, err := ts.db.MarkPlayed(ctx, g.user.ID, played, true, 50); err != nil {
+	if _, err := ts.db.MarkPlayed(ctx, g.user.ID, played, true, 50, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	for _, title := range []string{"Zebra Two", "Zebra Show S01E02"} {
 		file := g.fileOfItem(t, g.ids[title])
-		if _, err := ts.db.SaveProgress(ctx, g.user.ID, db.Progress{ItemID: g.ids[title], FileID: file, PositionMS: 60_000, At: 60}); err != nil {
+		if _, err := ts.db.SaveProgress(ctx, g.user.ID, db.Progress{ItemID: g.ids[title], FileID: file, PositionMS: 60_000, At: 60}, db.AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, title := range []string{"Stays", "Zebra Two", "Zebra Show", "Zebra walk"} {
-		if err := ts.db.SetListed(ctx, g.user.ID, g.ids[title], true, 70); err != nil {
+		if err := ts.db.SetListed(ctx, g.user.ID, g.ids[title], true, 70, db.AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, title := range []string{"Stays Show", "Zebra Show"} {
-		if err := ts.db.SetSeriesPrefs(ctx, g.user.ID, g.ids[title], db.Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}); err != nil {
+		if err := ts.db.SetSeriesPrefs(ctx, g.user.ID, g.ids[title], db.Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}, db.AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -428,7 +428,7 @@ func TestGoneItemsAreInNoAnswer(t *testing.T) {
 	if rec := g.call(t, "PUT", "/api/v1/items/played", g.token, local, map[string]any{"ids": ids, "played": false}, nil); rec.Code != 204 {
 		t.Errorf("unmark gone items: %d %s", rec.Code, rec.Body.String())
 	}
-	if st, err := g.db.StatesOf(ctx, g.user.ID, []int64{g.ids["Zebra One"]}); err != nil || !st[g.ids["Zebra One"]].Played {
+	if st, err := g.db.StatesOf(ctx, g.user.ID, []int64{g.ids["Zebra One"]}, db.AllAccess()); err != nil || !st[g.ids["Zebra One"]].Played {
 		t.Errorf("a gone film's played mark after it was unmarked with others: %+v (%v)", st, err)
 	}
 

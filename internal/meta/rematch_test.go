@@ -98,7 +98,7 @@ func TestMatchChangedDuringAFetch(t *testing.T) {
 			byHand("101")
 			e.scan()
 			e.scan()
-			got, err := e.db.Item(ctx, film.ID)
+			got, err := e.db.Item(ctx, film.ID, db.AllAccess())
 			if err != nil {
 				t.Fatal(err)
 			}

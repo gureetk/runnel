@@ -238,7 +238,7 @@ func (d *DB) importStates(ctx context.Context, in []ImportState, write bool, dry
 			for i, s := range list {
 				ids[i] = s.ItemID
 			}
-			have, err := statesOf(ctx, q, user, ids)
+			have, err := statesOf(ctx, q, user, ids, AllAccess())
 			if err != nil {
 				return nil, err
 			}

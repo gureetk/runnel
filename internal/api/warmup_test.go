@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/play"
 	"github.com/gureetk/runnel/internal/probe"
 	"github.com/gureetk/runnel/internal/scan"
@@ -298,7 +299,7 @@ func TestAWarmUpOfAReplacedFileIsNotClaimed(t *testing.T) {
 	s := scan.New(b.db, logger)
 	q := tasks.New(b.db, tasks.NewGate(), logger)
 	q.Register(scan.NewProbes(b.db, probe.New(ffprobe, 2), logger).Kind())
-	lib, _ := b.db.Library(ctx, 1)
+	lib, _ := b.db.Library(ctx, 1, db.AllAccess())
 	if _, err := s.ScanLibrary(ctx, lib); err != nil {
 		t.Fatal(err)
 	}

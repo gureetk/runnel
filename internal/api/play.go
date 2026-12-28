@@ -64,6 +64,7 @@ const (
 // from before its ffmpeg starts, so that a playback that needs its slot
 // finds it while it starts, and can put it aside (dropTranscodeWarmups).
 type warmup struct {
+	user    int64
 	file    int64
 	since   int64 // unix ms
 	cancel  context.CancelFunc
@@ -161,9 +162,9 @@ func (s *Server) expire(tokenID int64, w *warmup, ctx context.Context, life time
 // the file's playback starts, the token's next prepare replaces it, or
 // prepareHold passes, and reads the file's head and tail in the
 // background.
-func (s *Server) startWarmup(tokenID, fileID int64, path string) {
+func (s *Server) startWarmup(userID, tokenID, fileID int64, path string) {
 	ctx, cancel := context.WithCancel(context.Background())
-	w := &warmup{file: fileID, since: s.now().UnixMilli(), cancel: cancel, release: s.holdForPrepare()}
+	w := &warmup{user: userID, file: fileID, since: s.now().UnixMilli(), cancel: cancel, release: s.holdForPrepare()}
 	s.listWarmup(tokenID, w)
 	go readHeadAndTail(ctx, path)
 	go s.expire(tokenID, w, ctx, s.prepareHold)
@@ -351,7 +352,7 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", `mode is "direct" or "transcode"`)
 		return
 	}
-	f, err := s.db.RawFileOf(r.Context(), id)
+	f, err := s.db.RawFileOf(r.Context(), id, callerOf(r.Context()).access)
 	switch {
 	case errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrOutsideRoot):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
@@ -367,7 +368,8 @@ func (s *Server) handlePrepare(w http.ResponseWriter, r *http.Request) {
 	if req.Extract {
 		s.startExtract(r.Context(), id)
 	}
-	s.startWarmup(callerOf(r.Context()).tokenID, id, f.Path)
+	c := callerOf(r.Context())
+	s.startWarmup(c.user.ID, c.tokenID, id, f.Path)
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -395,10 +397,11 @@ func (s *Server) prepareTranscode(w http.ResponseWriter, r *http.Request, id int
 	// claimed by a request with fonts=false, and one with fonts=true starts
 	// fresh.
 	t.Fonts = false
-	token := callerOf(r.Context()).tokenID
+	c := callerOf(r.Context())
+	token := c.tokenID
 	now := s.now().UnixMilli()
 	ctx, cancel := context.WithCancel(context.Background())
-	wu := &warmup{file: id, since: now, cancel: cancel, transcode: true, ticket: newTicket(), target: t,
+	wu := &warmup{user: c.user.ID, file: id, since: now, cancel: cancel, transcode: true, ticket: newTicket(), target: t,
 		fingerprint: src.Fingerprint, started: make(chan struct{})}
 	s.warm.mu.Lock()
 	if wait := s.warm.last[token] + prepareEvery.Milliseconds() - now; wait > 0 {
@@ -544,7 +547,7 @@ func (s *Server) handleFile(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
 		return
 	}
-	f, err := s.db.FileDetailOf(r.Context(), id)
+	f, err := s.db.FileDetailOf(r.Context(), id, callerOf(r.Context()).access)
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file, or it is not offered for playback")
 		return

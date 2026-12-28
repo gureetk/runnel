@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -17,11 +18,52 @@ var ErrNotFound = errors.New("db: not found")
 // ErrNameTaken is returned when a name must be new and is not.
 var ErrNameTaken = errors.New("db: the name is taken")
 
-// CreateUser adds a user. The first user is always an admin, so that a
-// new server has one. Names compare without case, as the column does.
+// ErrNoLibrary is returned when a library id in a person's access list does not exist.
+var ErrNoLibrary = errors.New("db: no such library")
+
+// checkLibraries deduplicates ids and verifies every library exists in tx.
+func checkLibraries(ctx context.Context, tx *Tx, ids []int64) ([]int64, error) {
+	if len(ids) == 0 {
+		return []int64{}, nil
+	}
+	clean := slices.Clone(ids)
+	slices.Sort(clean)
+	clean = slices.Compact(clean)
+	for _, id := range clean {
+		if id <= 0 {
+			return nil, ErrNoLibrary
+		}
+		var exists bool
+		if err := tx.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM libraries WHERE id = ?)`, id).Scan(&exists); err != nil {
+			return nil, err
+		}
+		if !exists {
+			return nil, ErrNoLibrary
+		}
+	}
+	return clean, nil
+}
+
+// CreateUser adds a user with access to all libraries. The first user is
+// always an admin, so that a new server has one. Names compare without case,
+// as the column does.
 func (d *DB) CreateUser(ctx context.Context, name string, pw *model.Password, isAdmin bool, now int64) (model.User, error) {
+	return d.CreateUserWithLibraries(ctx, name, pw, isAdmin, nil, now)
+}
+
+// CreateUserWithLibraries adds a user with either all libraries (libraries == nil)
+// or a picked list of library ids (non-nil slice, empty meaning none).
+// ErrNoLibrary is returned if any library id does not exist.
+func (d *DB) CreateUserWithLibraries(ctx context.Context, name string, pw *model.Password, isAdmin bool, libraries []int64, now int64) (model.User, error) {
 	u := model.User{Name: name, IsAdmin: isAdmin}
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		var picked []int64
+		if libraries != nil {
+			var err error
+			if picked, err = checkLibraries(ctx, tx, libraries); err != nil {
+				return err
+			}
+		}
 		var taken, anyUser bool
 		if err := tx.tx.QueryRowContext(ctx,
 			`SELECT EXISTS (SELECT 1 FROM users WHERE name = ?), EXISTS (SELECT 1 FROM users)`, name,
@@ -42,10 +84,16 @@ func (d *DB) CreateUser(ctx context.Context, name string, pw *model.Password, is
 		if u.ID, err = tx.newID(ctx, "last_user_id", "users"); err != nil {
 			return err
 		}
+		allLibs := libraries == nil
 		if _, err := tx.tx.ExecContext(ctx,
-			`INSERT INTO users (id, name, pw_hash, pw_salt, pw_iter, is_admin, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			u.ID, name, hash, salt, iter, u.IsAdmin, now); err != nil {
+			`INSERT INTO users (id, name, pw_hash, pw_salt, pw_iter, is_admin, all_libraries, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+			u.ID, name, hash, salt, iter, u.IsAdmin, allLibs, now); err != nil {
 			return err
+		}
+		for _, libID := range picked {
+			if _, err := tx.tx.ExecContext(ctx, `INSERT INTO user_libraries (user_id, library_id) VALUES (?, ?)`, u.ID, libID); err != nil {
+				return err
+			}
 		}
 		// The setup code goes with the first person, however they were
 		// made (docs/03-data-model.md, section 4).
@@ -53,12 +101,38 @@ func (d *DB) CreateUser(ctx context.Context, name string, pw *model.Password, is
 		return err
 	})
 	if err != nil {
-		if errors.Is(err, ErrNameTaken) {
+		if errors.Is(err, ErrNameTaken) || errors.Is(err, ErrNoLibrary) {
 			return model.User{}, err
 		}
 		return model.User{}, fmt.Errorf("db: create user: %w", err)
 	}
 	return u, nil
+}
+
+// UserAccess reads a user's current effective library access, or ErrNotFound.
+func (d *DB) UserAccess(ctx context.Context, userID int64) (Access, error) {
+	var raw sql.NullString
+	err := d.r.QueryRowContext(ctx, `SELECT `+accessColumn("u")+` FROM users u WHERE u.id = ?`, userID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return Access{}, ErrNotFound
+	}
+	if err != nil {
+		return Access{}, fmt.Errorf("db: read user access: %w", err)
+	}
+	return parseAccess(raw)
+}
+
+// FileLibrary returns the library id of a file's folder (roots.library_id), or ErrNotFound.
+func (d *DB) FileLibrary(ctx context.Context, fileID int64) (int64, error) {
+	var libID int64
+	err := d.r.QueryRowContext(ctx, `SELECT r.library_id FROM files f JOIN roots r ON r.id = f.root_id WHERE f.id = ?`, fileID).Scan(&libID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrNotFound
+	}
+	if err != nil {
+		return 0, fmt.Errorf("db: read file library: %w", err)
+	}
+	return libID, nil
 }
 
 // UserForLogin returns the user with this name and their password. A user
@@ -113,30 +187,36 @@ func (t *Tx) putToken(ctx context.Context, userID int64, dev model.Device, hash 
 	return err
 }
 
-// TokenUser is a token that is in use, with its user.
+// TokenUser is a token that is in use, with its user and library access.
 type TokenUser struct {
 	TokenID    int64
 	LastUsedAt int64 // 0 if never written
 	User       model.User
 	Scope      model.Scope // what the token may do (D62)
+	Access     Access      // which libraries the user may see (D99)
 }
 
 // tokenUserColumns are read by scanTokenUser, from tokens t and users u.
-const tokenUserColumns = `t.id, t.last_used_at, t.scope, u.id, u.name, u.is_admin`
+var tokenUserColumns = `t.id, t.last_used_at, t.scope, u.id, u.name, u.is_admin, ` + accessColumn("u")
 
 // scanTokenUser reads tokenUserColumns, and then what more follows them.
 func scanTokenUser(row *sql.Row, more ...any) (TokenUser, error) {
 	var t TokenUser
 	var last sql.NullInt64
 	var scope string
-	err := row.Scan(append([]any{&t.TokenID, &last, &scope, &t.User.ID, &t.User.Name, &t.User.IsAdmin}, more...)...)
+	var rawAccess sql.NullString
+	err := row.Scan(append([]any{&t.TokenID, &last, &scope, &t.User.ID, &t.User.Name, &t.User.IsAdmin, &rawAccess}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenUser{}, ErrNotFound
 	}
 	if err != nil {
 		return TokenUser{}, fmt.Errorf("db: read token: %w", err)
 	}
-	t.LastUsedAt, t.Scope = last.Int64, model.ScopeOf(scope)
+	acc, err := parseAccess(rawAccess)
+	if err != nil {
+		return TokenUser{}, fmt.Errorf("db: read token access: %w", err)
+	}
+	t.LastUsedAt, t.Scope, t.Access = last.Int64, model.ScopeOf(scope), acc
 	return t, nil
 }
 

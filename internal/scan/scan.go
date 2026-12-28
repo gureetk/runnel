@@ -296,7 +296,7 @@ func (s *Scanner) runAsked(ctx context.Context) bool {
 		return false
 	}
 
-	libs, err := s.db.Libraries(ctx)
+	libs, err := s.db.Libraries(ctx, db.AllAccess())
 	if err != nil {
 		if ctx.Err() == nil {
 			s.log.Error("scan: cannot read the libraries", "err", err)

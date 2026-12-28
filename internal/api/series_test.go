@@ -118,7 +118,7 @@ func TestAvailableFollowsTheFiles(t *testing.T) {
 		_, err := library.BuildIn(ctx, b.db, id, scope, 2)
 		return err
 	}
-	lib, _ := b.db.Library(ctx, 2)
+	lib, _ := b.db.Library(ctx, 2, db.AllAccess())
 	if _, err := s.ScanLibrary(ctx, lib); err != nil {
 		t.Fatal(err)
 	}

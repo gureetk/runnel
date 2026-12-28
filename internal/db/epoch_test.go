@@ -944,7 +944,7 @@ func TestAStopWithAReadStillOpen(t *testing.T) {
 	seen := takeSeq(t, d, 3)
 	// A page of the feed that a client is still reading as the server
 	// stops: it holds a read transaction.
-	page, err := d.Changes(ctx, 1, 0, 10)
+	page, err := d.Changes(ctx, 1, 0, 10, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

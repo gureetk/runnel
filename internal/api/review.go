@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"net/http"
 	"path"
 	"slices"
@@ -180,7 +181,7 @@ func (s *Server) handleCandidates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, err := s.db.Item(r.Context(), id)
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
 		return
@@ -297,7 +298,7 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	c, err := s.db.Item(r.Context(), id)
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
 		return
@@ -390,7 +391,7 @@ func (s *Server) handleForgetMatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, err := s.db.Item(r.Context(), id)
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
 		return
@@ -431,7 +432,7 @@ func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID
 			s.scans.Request(libraryID)
 		}
 	}
-	m, err := s.db.MatchOf(r.Context(), id)
+	m, err := s.db.MatchOf(r.Context(), id, db.AllAccess())
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -561,6 +562,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		picked = append(picked[:previewSamples-1], picked[len(picked)-1])
 	}
 	titles := map[int]map[int]string{}
+	order := map[int][]int{}
 	for _, i := range picked {
 		rw := rows[i]
 		sample := previewSample{N: rw.n, File: rw.file}
@@ -577,8 +579,18 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 					return
 				}
 				titles[season] = t
+				order[season] = slices.Sorted(maps.Keys(t))
 			}
-			if t, ok := titles[season][episode]; ok && t != "" {
+			key := episode
+			if rw.n > 0 {
+				nums := order[season]
+				if episode >= 1 && episode <= len(nums) {
+					key = nums[episode-1]
+				} else {
+					key = -1
+				}
+			}
+			if t, ok := titles[season][key]; ok && t != "" {
 				sample.Title = &t
 			}
 		}

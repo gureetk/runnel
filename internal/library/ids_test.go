@@ -13,7 +13,7 @@ import (
 // match reads an item's match state and its provider ids.
 func (e *env) match(id int64) db.Match {
 	e.t.Helper()
-	m, err := e.db.MatchOf(context.Background(), id)
+	m, err := e.db.MatchOf(context.Background(), id, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}

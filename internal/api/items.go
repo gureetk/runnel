@@ -44,22 +44,23 @@ type formatBody struct {
 
 // handleLibraries is GET /libraries (docs/04-api.md, section 4.1).
 func (s *Server) handleLibraries(w http.ResponseWriter, r *http.Request) {
-	libs, err := s.db.Libraries(r.Context())
+	c := callerOf(r.Context())
+	libs, err := s.db.Libraries(r.Context(), c.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	counts, err := s.db.ItemCounts(r.Context())
+	counts, err := s.db.ItemCounts(r.Context(), c.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	unplayed, err := s.db.UnplayedByLibrary(r.Context(), callerOf(r.Context()).user.ID)
+	unplayed, err := s.db.UnplayedByLibrary(r.Context(), c.user.ID, c.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	formats, err := s.db.LibraryFormats(r.Context())
+	formats, err := s.db.LibraryFormats(r.Context(), c.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -300,13 +301,14 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 	}
 	first := q.Get("cursor") == ""
 
+	acc := callerOf(r.Context()).access
 	var cards []db.Card
 	var total int
 	var next func(db.Card) string
 	var err error
 	if v := q.Get("parent"); v != "" {
 		id, perr := strconv.ParseInt(v, 10, 64)
-		parent, gerr := s.db.Item(r.Context(), id)
+		parent, gerr := s.db.Item(r.Context(), id, acc)
 		switch {
 		case perr != nil || errors.Is(gerr, db.ErrNotFound) || (gerr == nil && parent.Type != "series" && parent.Type != "season"):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such series or season")
@@ -326,7 +328,7 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if first {
-			total, err = s.db.CountChildren(r.Context(), id, child)
+			total, err = s.db.CountChildren(r.Context(), id, child, acc)
 		}
 		if child == "season" {
 			var c seasonCursor
@@ -338,7 +340,7 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 				c = seasonCursor{S: math.MinInt32}
 			}
 			if err == nil {
-				cards, err = s.db.SeasonsOf(r.Context(), id, db.SeasonKey{Specials: c.Z, Season: c.S, ID: c.I}, limit+1)
+				cards, err = s.db.SeasonsOf(r.Context(), id, db.SeasonKey{Specials: c.Z, Season: c.S, ID: c.I}, limit+1, acc)
 			}
 			next = func(c db.Card) string { return encodeCursor(seasonCursor{Z: c.Season == 0, S: c.Season, I: c.ID}) }
 		} else {
@@ -351,7 +353,7 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 				c = numberCursor{P: math.Inf(-1)}
 			}
 			if err == nil {
-				cards, err = s.db.EpisodesOfSeason(r.Context(), id, db.NumberKey{Place: c.P, Absolute: c.A, Sort: c.T, ID: c.I}, limit+1)
+				cards, err = s.db.EpisodesOfSeason(r.Context(), id, db.NumberKey{Place: c.P, Absolute: c.A, Sort: c.T, ID: c.I}, limit+1, acc)
 			}
 			next = func(c db.Card) string {
 				return encodeCursor(numberCursor{P: c.Place, A: c.Absolute, T: c.SortTitle, I: c.ID})
@@ -359,7 +361,7 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 		}
 	} else if v := q.Get("series"); v != "" {
 		id, perr := strconv.ParseInt(v, 10, 64)
-		series, gerr := s.db.Item(r.Context(), id)
+		series, gerr := s.db.Item(r.Context(), id, acc)
 		switch {
 		case perr != nil || errors.Is(gerr, db.ErrNotFound) || (gerr == nil && series.Type != "series"):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such series")
@@ -379,10 +381,10 @@ func (s *Server) handleItems(w http.ResponseWriter, r *http.Request) {
 		}
 		if first {
 			c = episodeCursor{S: math.MinInt32, P: math.Inf(-1)}
-			total, err = s.db.CountEpisodes(r.Context(), id)
+			total, err = s.db.CountEpisodes(r.Context(), id, acc)
 		}
 		if err == nil {
-			cards, err = s.db.EpisodesOfSeries(r.Context(), id, db.EpisodeKey{Specials: c.Z, Season: c.S, Place: c.P, Absolute: c.A, Sort: c.T, ID: c.I}, limit+1)
+			cards, err = s.db.EpisodesOfSeries(r.Context(), id, db.EpisodeKey{Specials: c.Z, Season: c.S, Place: c.P, Absolute: c.A, Sort: c.T, ID: c.I}, limit+1, acc)
 		}
 		next = func(c db.Card) string {
 			return encodeCursor(episodeCursor{Z: c.Season == 0, S: c.Season, P: c.Place, A: c.Absolute, T: c.SortTitle, I: c.ID})
@@ -584,8 +586,10 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 	if !s.etag(w, r, "") {
 		return
 	}
+	caller := callerOf(r.Context())
+	acc := caller.access
 	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-	c, gerr := s.db.Item(r.Context(), id)
+	c, gerr := s.db.Item(r.Context(), id, acc)
 	switch {
 	case err != nil || errors.Is(gerr, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
@@ -598,15 +602,15 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		s.collectionDetail(w, r, c)
 		return
 	}
-	m, err := s.db.MatchOf(r.Context(), id)
+	m, err := s.db.MatchOf(r.Context(), id, acc)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	user := callerOf(r.Context()).user.ID
+	user := caller.user.ID
 	var seasons []db.Card
 	if c.Type == "series" {
-		if seasons, err = s.db.SeasonsOf(r.Context(), id, db.SeasonKey{Season: math.MinInt32}, 1000); err != nil {
+		if seasons, err = s.db.SeasonsOf(r.Context(), id, db.SeasonKey{Season: math.MinInt32}, 1000, acc); err != nil {
 			s.internal(w, r, err)
 			return
 		}
@@ -630,7 +634,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		if c.Type == "series" {
 			series = c.ID
 		}
-		p, err := s.db.PrefsFor(r.Context(), user, series)
+		p, err := s.db.PrefsFor(r.Context(), user, series, acc)
 		if err != nil {
 			s.internal(w, r, err)
 			return
@@ -639,7 +643,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		body.Prefs = &pb
 	}
 	if c.CollectionID != 0 {
-		coll, err := s.db.Item(r.Context(), c.CollectionID)
+		coll, err := s.db.Item(r.Context(), c.CollectionID, acc)
 		if err != nil && !errors.Is(err, db.ErrNotFound) {
 			s.internal(w, r, err)
 			return
@@ -649,7 +653,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if c.Type == "movie" || c.Type == "series" {
-		credits, err := s.db.Credits(r.Context(), id)
+		credits, err := s.db.Credits(r.Context(), id, acc)
 		if err != nil {
 			s.internal(w, r, err)
 			return
@@ -658,7 +662,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 	}
 	switch c.Type {
 	case "movie", "episode", "video":
-		files, err := s.db.ItemFiles(r.Context(), id)
+		files, err := s.db.ItemFiles(r.Context(), id, acc)
 		if err != nil {
 			s.internal(w, r, err)
 			return
@@ -669,7 +673,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		}
 		body.Files = &list
 		if c.Type == "episode" {
-			prev, next, err := s.db.Neighbours(r.Context(), c)
+			prev, next, err := s.db.Neighbours(r.Context(), c, acc)
 			if err != nil {
 				s.internal(w, r, err)
 				return
@@ -690,7 +694,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 				Counts: countsBody{Episodes: &se.Episodes, Unplayed: mine.unplayedOf(se.ID)}})
 		}
 		body.Seasons = &list
-		at, ok, err := s.db.ResumeOf(r.Context(), user, id)
+		at, ok, err := s.db.ResumeOf(r.Context(), user, id, acc)
 		if err != nil {
 			s.internal(w, r, err)
 			return
@@ -789,8 +793,9 @@ type collectionResume struct {
 // its library that point at it, by release date, then title; resume is
 // the first of them that is not played.
 func (s *Server) collectionDetail(w http.ResponseWriter, r *http.Request, c db.Card) {
-	lq := db.ListQuery{UserID: callerOf(r.Context()).user.ID, Collection: c.ID, Types: []string{"movie"}, Played: -1, Sort: "date"}
-	films, _, err := s.db.ListItems(r.Context(), lq, nil, 0, 1000)
+	caller := callerOf(r.Context())
+	lq := db.ListQuery{UserID: caller.user.ID, Collection: c.ID, Types: []string{"movie"}, Played: -1, Sort: "date"}
+	films, _, err := s.db.ListItems(r.Context(), lq, nil, 0, 1000, caller.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return

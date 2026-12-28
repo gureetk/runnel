@@ -172,11 +172,15 @@ func overlaps(a, b string) bool {
 	return within(a, b) || within(b, a)
 }
 
-// Libraries lists every library with its roots, in id order.
-func (d *DB) Libraries(ctx context.Context) ([]model.Library, error) {
+// Libraries lists the libraries visible under acc, with their roots, in id order.
+func (d *DB) Libraries(ctx context.Context, acc Access) ([]model.Library, error) {
+	where := ""
+	if w := acc.where("l.id"); w != "" {
+		where = " WHERE " + w
+	}
 	rows, err := d.r.QueryContext(ctx,
 		`SELECT l.id, l.name, l.kind, l.profile, l.new_on_home, l.updated_seq, r.id, r.path, r.available
-		 FROM libraries l LEFT JOIN roots r ON r.library_id = l.id
+		 FROM libraries l LEFT JOIN roots r ON r.library_id = l.id`+where+`
 		 ORDER BY l.id, r.id`)
 	if err != nil {
 		return nil, fmt.Errorf("db: read libraries: %w", err)
@@ -202,9 +206,12 @@ func (d *DB) Libraries(ctx context.Context) ([]model.Library, error) {
 	return out, rows.Err()
 }
 
-// Library is one library with its roots, or ErrNotFound.
-func (d *DB) Library(ctx context.Context, id int64) (model.Library, error) {
-	all, err := d.Libraries(ctx)
+// Library is one library visible under acc, with its roots, or ErrNotFound.
+func (d *DB) Library(ctx context.Context, id int64, acc Access) (model.Library, error) {
+	if !acc.Allows(id) {
+		return model.Library{}, ErrNotFound
+	}
+	all, err := d.Libraries(ctx, acc)
 	if err != nil {
 		return model.Library{}, err
 	}

@@ -4,7 +4,7 @@ The stages in which the server and its clients get built, what each one must pro
 
 Nothing here is to be started until it is asked for.
 
-**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55). Revised on 4 December 2026: a hardening pass comes between stages 5 and 6 (section 7a; D59 to D69), stage 6 waits for it and for the checks on real hardware (D70), and stages 6 to 10 gain what the pass leaves to them. Revised on 28 December 2026: the desktop apps come before the phone and tablet apps, and the two stages swap their numbers (D98). Revised again the same day: the TV app's build of mpv is named (D100), and stage 6 does not wait for the decoding test (D101), and the app is written from scratch (D102).
+**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55). Revised on 4 December 2026: a hardening pass comes between stages 5 and 6 (section 7a; D59 to D69), stage 6 waits for it and for the checks on real hardware (D70), and stages 6 to 10 gain what the pass leaves to them. Revised on 28 December 2026: the desktop apps come before the phone and tablet apps, and the two stages swap their numbers (D98). Revised again the same day: the TV app's build of mpv is named (D100), stage 6 does not wait for the decoding test (D101), and the app is written from scratch (D102).
 
 ## 1. Order
 
@@ -21,7 +21,7 @@ Later     10 polish
 What depends on what:
 
 - Stage 5 needs stage 2 and the web design.
-- Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right. It also waits for the hardening pass, and for the checks of stages 1 to 5 on real hardware (D70; sections 7a and 8).
+- Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right. It also waits for the hardening pass, per-person library access (D99; section 7b), and the checks of stages 1 to 5 on real hardware (D70; sections 7a and 8).
 - Stage 7 needs stage 3. How a browser is fed is designed (D39, D40). It was built before stage 6 (D96), and keeps its number.
 - Stage 8 starts with the choice of a shell (O12). Stage 9 starts with a spike (D43) and, for iOS, with O13.
 - The designs for every client exist and were reviewed (D29). They are kept outside the repository (D55). No stage waits for design any more, except the iOS drawings before the iOS half of stage 9. What the web design does not draw yet, such as the two kinds of library of D49, stage 5 builds from the design system's components and writes into `18-web-interface.md`.
@@ -288,6 +288,29 @@ The pass is built when the twenty-one are merged with their tests. What it chang
 - VP9 and AV1, on the GPU where its encoders exist and in software: `runnel doctor` for which rows work, a transcode of each with its speed, its time to the first output and its child's memory, and a real player on each (`05-playback.md`, section 12, item 13; D77).
 
 State on 4 December 2026: the decisions are written (D59 to D71), and the milestone holds an issue for each line.
+
+## 7b. Library access per person
+
+Before stage 6, numbered 7b so that the sections after it keep their numbers (D99). An admin chooses whether each non-admin person sees all libraries (including libraries added later) or a picked list; admins always see every library.
+
+Build:
+
+- Schema (`0017_library_access.sql`): `users.all_libraries` (default 1), `user_libraries(user_id, library_id)` and `users.access_gen` (default 0).
+- One access rule in `internal/db`, loaded with the person on every device and media token lookup, failing closed on its empty value, and enforced across every library, item, search, genre, person, media, prepare, progress, played, list, preference and `/changes` path, including files whose library differs from their item's while a build has not caught up.
+- Per-person change-feed epochs (`<server epoch>.<access_gen>` when `access_gen > 0`) so gaining a library, changing admin visibility or an item moving out of a limited person's libraries triggers a clean `reset`, while clean restarts keep carrying on and untouched accounts are not reset.
+- Admin API (`GET /admin/users`, `POST /admin/users`, `PATCH /admin/users/{id}`) with a `libraries` field (`null` for all, or a list of library ids), stopping active transcodes, stream copies and warm-ups for files a person can no longer see.
+- Web interface: a Libraries column and picker in Server → People and Add a person, admin notice without a control, and an honest empty state on Home and Libraries for a person with no shared libraries.
+
+**Exit, in a development sandbox, each as a test in the repository:**
+
+1. A test walks every route as a limited person with one visible and one hidden library, fails on any route it has no line for, and finds no hidden title or hidden library, item or file id in any answer.
+2. Every write to a hidden item is refused and changes nothing; a media token issued before access was taken away no longer reaches the file; a cross-library file is hidden from an item's files and card `play`.
+3. A new library is visible to a person on all libraries and hidden from one on a picked list.
+4. On `/changes`, losing a library, gaining a library, a multi-page sync after a reset, a clean restart between syncs and an item moving between libraries all leave the client's copy matching the server.
+5. An upgrade from an earlier database leaves everyone on all libraries and resets no local copy.
+6. Taking access away stops the person's running transcodes, stream copies and warm-ups for files they can no longer see.
+7. Resident memory at rest stays within budget (`02-architecture.md`, section 8).
+8. Setting a person's libraries and browsing as that person works in a real browser, at desktop width and at 360 px, and with the keyboard alone.
 
 ## 8. Stage 6: the Android TV app
 

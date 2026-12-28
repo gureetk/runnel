@@ -103,17 +103,24 @@ type CardImage struct {
 // folder (docs/04-api.md, section 2.1). An item that is gone (D59) is in
 // no count; every query that reads cards leaves the gone items out
 // itself, with "i.gone_since IS NULL".
-var cardColumns = `i.id, i.type, i.library_id, i.root_id, i.title, i.sort_title, i.year, i.parent_id, i.series_id,
+//
+// When acc is restricted, available and play consider only files whose
+// folder is in an allowed library (roots.library_id), so a file moved
+// across libraries before a build catches up is never exposed. When
+// acc.All() is true, no join or predicate is added.
+func cardColumns(acc Access) string {
+	fJoin, fCond := fileAccessJoin("f", "rf", acc)
+	return `i.id, i.type, i.library_id, i.root_id, i.title, i.sort_title, i.year, i.parent_id, i.series_id,
   (SELECT s.title FROM items s WHERE s.id = i.series_id), i.season_number, i.episode_number,
   i.episode_number_end, i.absolute_number, COALESCE(i.episode_number, i.episode_order, 1e9),
   CASE i.type
-    WHEN 'series' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id
-                               WHERE e.series_id = i.id AND e.type = 'episode' AND e.gone_since IS NULL AND f.missing_since IS NULL)
-    WHEN 'season' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id
-                               WHERE e.parent_id = i.id AND e.gone_since IS NULL AND f.missing_since IS NULL)
-    WHEN 'collection' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id
-                               WHERE e.collection_id = i.id AND e.gone_since IS NULL AND f.missing_since IS NULL)
-    ELSE EXISTS (SELECT 1 FROM item_files l JOIN files f ON f.id = l.file_id WHERE l.item_id = i.id AND f.missing_since IS NULL)
+    WHEN 'series' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id` + fJoin + `
+                               WHERE e.series_id = i.id AND e.type = 'episode' AND e.gone_since IS NULL AND f.missing_since IS NULL` + fCond + `)
+    WHEN 'season' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id` + fJoin + `
+                               WHERE e.parent_id = i.id AND e.gone_since IS NULL AND f.missing_since IS NULL` + fCond + `)
+    WHEN 'collection' THEN EXISTS (SELECT 1 FROM items e JOIN item_files l ON l.item_id = e.id JOIN files f ON f.id = l.file_id` + fJoin + `
+                               WHERE e.collection_id = i.id AND e.gone_since IS NULL AND f.missing_since IS NULL` + fCond + `)
+    ELSE EXISTS (SELECT 1 FROM item_files l JOIN files f ON f.id = l.file_id` + fJoin + ` WHERE l.item_id = i.id AND f.missing_since IS NULL` + fCond + `)
   END,
   CASE i.type
     WHEN 'series' THEN (SELECT count(*) FROM items e WHERE e.series_id = i.id AND e.type = 'episode' AND e.season_number > 0 AND e.gone_since IS NULL)
@@ -130,7 +137,15 @@ var cardColumns = `i.id, i.type, i.library_id, i.root_id, i.title, i.sort_title,
   CASE WHEN i.type IN ('movie', 'series') THEN (SELECT json_group_array(g.genre) FROM
     (SELECT genre FROM item_genres WHERE item_id = i.id ORDER BY genre) g) END,
   i.collection_id, CASE WHEN i.type = 'video' THEN i.path_key END,
-  ` + playColumn
+  ` + playColumn(acc)
+}
+
+func fileAccessJoin(fileAlias, rootAlias string, acc Access) (join, cond string) {
+	if acc.All() {
+		return "", ""
+	}
+	return " JOIN roots " + rootAlias + " ON " + rootAlias + ".id = " + fileAlias + ".root_id", acc.and(rootAlias + ".library_id")
+}
 
 // offered is, as SQL, whether the file f is offered for playback: probed,
 // and read by ffprobe (docs/06-library-and-metadata.md, section 3).
@@ -162,18 +177,22 @@ func versionOrder(l string) string {
 // item's files, and each change to them stamps the item
 // (docs/03-data-model.md, section 5), so a copy kept by the change feed
 // holds it as it is.
-var playColumn = `CASE WHEN i.type IN ('movie', 'episode', 'video') THEN (
+func playColumn(acc Access) string {
+	fJoin, fCond := fileAccessJoin("f", "rf", acc)
+	gJoin, gCond := fileAccessJoin("g", "rg", acc)
+	return `CASE WHEN i.type IN ('movie', 'episode', 'video') THEN (
     SELECT json_object('file_id', f.id, 'codec', v.codec, 'profile', v.profile, 'bit_depth', v.bit_depth, 'hdr', v.hdr,
-      'versions', (SELECT count(DISTINCT COALESCE(m.label, '')) FROM item_files m JOIN files g ON g.id = m.file_id
-                   WHERE m.item_id = i.id AND ` + offered("g") + `))
-    FROM item_files l JOIN files f ON f.id = l.file_id
+      'versions', (SELECT count(DISTINCT COALESCE(m.label, '')) FROM item_files m JOIN files g ON g.id = m.file_id` + gJoin + `
+                   WHERE m.item_id = i.id AND ` + offered("g") + gCond + `))
+    FROM item_files l JOIN files f ON f.id = l.file_id` + fJoin + `
     LEFT JOIN streams v ON v.file_id = f.id
       AND v.idx = (SELECT min(s.idx) FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
-    WHERE l.item_id = i.id AND ` + offered("f") + `
-    ORDER BY EXISTS (SELECT 1 FROM item_files m JOIN files g ON g.id = m.file_id
-                     WHERE m.item_id = i.id AND m.label IS l.label AND g.missing_since IS NOT NULL),
+    WHERE l.item_id = i.id AND ` + offered("f") + fCond + `
+    ORDER BY EXISTS (SELECT 1 FROM item_files m JOIN files g ON g.id = m.file_id` + gJoin + `
+                     WHERE m.item_id = i.id AND m.label IS l.label AND g.missing_since IS NOT NULL` + gCond + `),
       ` + versionOrder("l") + `, f.id
     LIMIT 1) END`
+}
 
 func scanCards(rows *sql.Rows) ([]Card, error) { return scanCardsWith(rows, nil) }
 
@@ -257,10 +276,10 @@ func episodePlace(a string) string {
 	return "COALESCE(" + a + ".episode_number, " + a + ".episode_order, 1e9)"
 }
 
-// ItemCounts counts the films, series and home videos of each library.
-func (d *DB) ItemCounts(ctx context.Context) (map[int64]int, error) {
+// ItemCounts counts the films, series and home videos of each visible library.
+func (d *DB) ItemCounts(ctx context.Context, acc Access) (map[int64]int, error) {
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT library_id, count(*) FROM items WHERE type IN ('movie', 'series', 'video') AND gone_since IS NULL GROUP BY library_id`)
+		`SELECT library_id, count(*) FROM items WHERE type IN ('movie', 'series', 'video') AND gone_since IS NULL`+acc.and("library_id")+` GROUP BY library_id`)
 	if err != nil {
 		return nil, fmt.Errorf("db: count items: %w", err)
 	}
@@ -286,7 +305,7 @@ type Format struct {
 	Files    int
 }
 
-// LibraryFormats lists, for each library, the kinds of video it holds
+// LibraryFormats lists, for each visible library, the kinds of video it holds
 // (docs/04-api.md, section 4.1): the first video stream of each file that
 // is offered for playback, is there, and plays an item that is there,
 // counted by codec and bit depth, the most files first. Versions and parts
@@ -295,12 +314,12 @@ type Format struct {
 // The files are counted here and not by a GROUP BY: SQLite would sort a
 // row for every file of every library, and the memory of that sort stays
 // with the process after the answer (docs/03-data-model.md, section 6).
-func (d *DB) LibraryFormats(ctx context.Context) (map[int64][]Format, error) {
+func (d *DB) LibraryFormats(ctx context.Context, acc Access) (map[int64][]Format, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT r.library_id, COALESCE(v.codec, ''), COALESCE(v.bit_depth, 0)
 		FROM files f JOIN roots r ON r.id = f.root_id
 		JOIN streams v ON v.file_id = f.id AND v.idx = (SELECT min(s.idx) FROM streams s WHERE s.file_id = f.id AND s.kind = 'video')
-		WHERE f.kind = 'video' AND `+offered("f")+` AND f.missing_since IS NULL
-		  AND EXISTS (SELECT 1 FROM item_files l JOIN items i ON i.id = l.item_id WHERE l.file_id = f.id AND i.gone_since IS NULL)`)
+		WHERE f.kind = 'video' AND `+offered("f")+` AND f.missing_since IS NULL`+acc.and("r.library_id")+`
+		  AND EXISTS (SELECT 1 FROM item_files l JOIN items i ON i.id = l.item_id WHERE l.file_id = f.id AND i.gone_since IS NULL`+acc.and("i.library_id")+`)`)
 	if err != nil {
 		return nil, fmt.Errorf("db: read the formats of libraries: %w", err)
 	}
@@ -336,9 +355,9 @@ func (d *DB) LibraryFormats(ctx context.Context) (map[int64][]Format, error) {
 // ItemsByTitle is a page of a library's films or series, sorted by title,
 // after the row (afterTitle, afterID), as docs/03-data-model.md,
 // section 6, has it.
-func (d *DB) ItemsByTitle(ctx context.Context, libraryID int64, typ, afterTitle string, afterID int64, limit int) ([]Card, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-		WHERE i.library_id = ? AND i.type = ? AND i.gone_since IS NULL AND (i.sort_title, i.id) > (?, ?)
+func (d *DB) ItemsByTitle(ctx context.Context, libraryID int64, typ, afterTitle string, afterID int64, limit int, acc Access) ([]Card, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns(acc)+` FROM items i
+		WHERE i.library_id = ? AND i.type = ? AND i.gone_since IS NULL`+acc.and("i.library_id")+` AND (i.sort_title, i.id) > (?, ?)
 		ORDER BY i.sort_title, i.id LIMIT ?`, libraryID, typ, afterTitle, afterID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("db: read items: %w", err)
@@ -347,9 +366,9 @@ func (d *DB) ItemsByTitle(ctx context.Context, libraryID int64, typ, afterTitle 
 }
 
 // CountByType counts a library's items of one type.
-func (d *DB) CountByType(ctx context.Context, libraryID int64, typ string) (int, error) {
+func (d *DB) CountByType(ctx context.Context, libraryID int64, typ string, acc Access) (int, error) {
 	var n int
-	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE library_id = ? AND type = ? AND gone_since IS NULL`, libraryID, typ).Scan(&n)
+	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE library_id = ? AND type = ? AND gone_since IS NULL`+acc.and("library_id"), libraryID, typ).Scan(&n)
 	return n, err
 }
 
@@ -365,9 +384,9 @@ type EpisodeKey struct {
 }
 
 // EpisodesOfSeries is a page of a series' episodes after key.
-func (d *DB) EpisodesOfSeries(ctx context.Context, seriesID int64, after EpisodeKey, limit int) ([]Card, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-		WHERE i.series_id = ? AND i.type = 'episode' AND i.gone_since IS NULL
+func (d *DB) EpisodesOfSeries(ctx context.Context, seriesID int64, after EpisodeKey, limit int, acc Access) ([]Card, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns(acc)+` FROM items i
+		WHERE i.series_id = ? AND i.type = 'episode' AND i.gone_since IS NULL`+acc.and("i.library_id")+`
 		  AND (i.season_number = 0, i.season_number, `+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id) > (?, ?, ?, ?, ?, ?)
 		ORDER BY i.season_number = 0, i.season_number, `+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id LIMIT ?`,
 		seriesID, after.Specials, after.Season, after.Place, after.Absolute, after.Sort, after.ID, limit)
@@ -378,9 +397,9 @@ func (d *DB) EpisodesOfSeries(ctx context.Context, seriesID int64, after Episode
 }
 
 // CountEpisodes counts a series' episodes.
-func (d *DB) CountEpisodes(ctx context.Context, seriesID int64) (int, error) {
+func (d *DB) CountEpisodes(ctx context.Context, seriesID int64, acc Access) (int, error) {
 	var n int
-	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE series_id = ? AND type = 'episode' AND gone_since IS NULL`, seriesID).Scan(&n)
+	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE series_id = ? AND type = 'episode' AND gone_since IS NULL`+acc.and("library_id"), seriesID).Scan(&n)
 	return n, err
 }
 
@@ -393,9 +412,9 @@ type SeasonKey struct {
 }
 
 // SeasonsOf is a page of a series' seasons after key.
-func (d *DB) SeasonsOf(ctx context.Context, seriesID int64, after SeasonKey, limit int) ([]Card, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-		WHERE i.parent_id = ? AND i.type = 'season' AND i.gone_since IS NULL AND (i.season_number = 0, i.season_number, i.id) > (?, ?, ?)
+func (d *DB) SeasonsOf(ctx context.Context, seriesID int64, after SeasonKey, limit int, acc Access) ([]Card, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns(acc)+` FROM items i
+		WHERE i.parent_id = ? AND i.type = 'season' AND i.gone_since IS NULL`+acc.and("i.library_id")+` AND (i.season_number = 0, i.season_number, i.id) > (?, ?, ?)
 		ORDER BY i.season_number = 0, i.season_number, i.id LIMIT ?`, seriesID, after.Specials, after.Season, after.ID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("db: read seasons: %w", err)
@@ -412,9 +431,9 @@ type NumberKey struct {
 }
 
 // EpisodesOfSeason is a page of a season's episodes after key, in order.
-func (d *DB) EpisodesOfSeason(ctx context.Context, seasonID int64, after NumberKey, limit int) ([]Card, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-		WHERE i.parent_id = ? AND i.type = 'episode' AND i.gone_since IS NULL
+func (d *DB) EpisodesOfSeason(ctx context.Context, seasonID int64, after NumberKey, limit int, acc Access) ([]Card, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns(acc)+` FROM items i
+		WHERE i.parent_id = ? AND i.type = 'episode' AND i.gone_since IS NULL`+acc.and("i.library_id")+`
 		  AND (`+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id) > (?, ?, ?, ?)
 		ORDER BY `+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id LIMIT ?`,
 		seasonID, after.Place, after.Absolute, after.Sort, after.ID, limit)
@@ -425,23 +444,23 @@ func (d *DB) EpisodesOfSeason(ctx context.Context, seasonID int64, after NumberK
 }
 
 // CountChildren counts an item's children of one type.
-func (d *DB) CountChildren(ctx context.Context, parentID int64, typ string) (int, error) {
+func (d *DB) CountChildren(ctx context.Context, parentID int64, typ string, acc Access) (int, error) {
 	var n int
-	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE parent_id = ? AND type = ? AND gone_since IS NULL`, parentID, typ).Scan(&n)
+	err := d.r.QueryRowContext(ctx, `SELECT count(*) FROM items WHERE parent_id = ? AND type = ? AND gone_since IS NULL`+acc.and("library_id"), parentID, typ).Scan(&n)
 	return n, err
 }
 
 // Neighbours are the episodes before and after one in its series' order:
 // season and place, specials last; an episode without a number is among
 // them (D51). An empty card stands for none.
-func (d *DB) Neighbours(ctx context.Context, c Card) (prev, next Card, err error) {
+func (d *DB) Neighbours(ctx context.Context, c Card, acc Access) (prev, next Card, err error) {
 	here := []any{c.SeriesID, c.Season == 0, c.Season, c.Place, c.Absolute, c.SortTitle, c.ID}
 	for _, q := range []struct {
 		cmp, dir string
 		out      *Card
 	}{{"<", " DESC", &prev}, {">", "", &next}} {
-		rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i
-			WHERE i.series_id = ? AND i.type = 'episode' AND i.gone_since IS NULL
+		rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns(acc)+` FROM items i
+			WHERE i.series_id = ? AND i.type = 'episode' AND i.gone_since IS NULL`+acc.and("i.library_id")+`
 			  AND (i.season_number = 0, i.season_number, `+episodePlace("i")+`, COALESCE(i.absolute_number, 0), i.sort_title, i.id) `+q.cmp+` (?, ?, ?, ?, ?, ?)
 			ORDER BY i.season_number = 0`+q.dir+`, i.season_number`+q.dir+`, `+episodePlace("i")+q.dir+`,
 			  COALESCE(i.absolute_number, 0)`+q.dir+`, i.sort_title`+q.dir+`, i.id`+q.dir+` LIMIT 1`, here...)
@@ -468,11 +487,11 @@ type Match struct {
 }
 
 // MatchOf reads an item's match and its provider ids, or ErrNotFound.
-func (d *DB) MatchOf(ctx context.Context, id int64) (Match, error) {
+func (d *DB) MatchOf(ctx context.Context, id int64, acc Access) (Match, error) {
 	m := Match{ExternalIDs: map[string]string{}}
 	var conf sql.NullFloat64
 	var numbering sql.NullString
-	err := d.r.QueryRowContext(ctx, `SELECT match_state, match_confidence, numbering FROM items WHERE id = ? AND gone_since IS NULL`, id).Scan(&m.State, &conf, &numbering)
+	err := d.r.QueryRowContext(ctx, `SELECT match_state, match_confidence, numbering FROM items WHERE id = ? AND gone_since IS NULL`+acc.and("library_id"), id).Scan(&m.State, &conf, &numbering)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Match{}, ErrNotFound
 	}
@@ -495,10 +514,10 @@ func (d *DB) MatchOf(ctx context.Context, id int64) (Match, error) {
 	return m, rows.Err()
 }
 
-// Item is one item's card, or ErrNotFound: an item that is gone is not
-// found (D59).
-func (d *DB) Item(ctx context.Context, id int64) (Card, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM items i WHERE i.id = ? AND i.gone_since IS NULL`, id)
+// Item is one item's card, or ErrNotFound: an item that is gone or hidden
+// under acc is not found (D59, D99).
+func (d *DB) Item(ctx context.Context, id int64, acc Access) (Card, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns(acc)+` FROM items i WHERE i.id = ? AND i.gone_since IS NULL`+acc.and("i.library_id"), id)
 	if err != nil {
 		return Card{}, fmt.Errorf("db: read item: %w", err)
 	}
@@ -530,27 +549,32 @@ type FileDetail struct {
 	Tracks           []ExternalTrack // files beside it
 }
 
-// ItemFiles lists the files that play an item, with their streams and
-// chapters, in the order of its versions and their parts (versionOrder). A
-// file not probed yet, or that ffprobe could not read, is left out: it is
-// not offered for playback (docs/06-library-and-metadata.md, section 3).
-func (d *DB) ItemFiles(ctx context.Context, itemID int64) ([]FileDetail, error) {
+// ItemFiles lists the files that play an item and whose folder is in a library
+// visible under acc, with their streams and chapters, in the order of its
+// versions and their parts (versionOrder). A file not probed yet, or that
+// ffprobe could not read, is left out: it is not offered for playback
+// (docs/06-library-and-metadata.md, section 3).
+func (d *DB) ItemFiles(ctx context.Context, itemID int64, acc Access) ([]FileDetail, error) {
+	itemCond := ""
+	if !acc.All() {
+		itemCond = ` AND EXISTS (SELECT 1 FROM items i WHERE i.id = l.item_id AND i.gone_since IS NULL` + acc.and("i.library_id") + `)`
+	}
 	return d.fileDetails(ctx,
 		`SELECT `+fileColumns+`
 		 FROM item_files l JOIN files f ON f.id = l.file_id JOIN roots r ON r.id = f.root_id
-		 WHERE l.item_id = ? AND `+offered("f")+`
+		 WHERE l.item_id = ? AND `+offered("f")+acc.and("r.library_id")+itemCond+`
 		 ORDER BY `+versionOrder("l")+`, f.id`, itemID)
 }
 
 // FileDetailOf is one file as the detail shows it, with the label and
-// part it has in its item, or ErrNotFound for a file that does not exist
-// or is not offered for playback: an extra, a file not probed yet, or one
-// that ffprobe could not read.
-func (d *DB) FileDetailOf(ctx context.Context, fileID int64) (FileDetail, error) {
+// part it has in its item, or ErrNotFound for a file that does not exist,
+// whose folder's library is hidden under acc, or that is not offered for
+// playback: an extra, a file not probed yet, or one that ffprobe could not read.
+func (d *DB) FileDetailOf(ctx context.Context, fileID int64, acc Access) (FileDetail, error) {
 	out, err := d.fileDetails(ctx,
 		`SELECT `+fileColumns+`
 		 FROM files f JOIN roots r ON r.id = f.root_id LEFT JOIN item_files l ON l.file_id = f.id
-		 WHERE f.id = ? AND f.kind = 'video' AND f.probe_version > 0 AND f.probe_error IS NULL
+		 WHERE f.id = ? AND f.kind = 'video' AND f.probe_version > 0 AND f.probe_error IS NULL`+acc.and("r.library_id")+`
 		 LIMIT 1`, fileID)
 	if err != nil {
 		return FileDetail{}, err
@@ -692,17 +716,17 @@ type RawFile struct {
 	Available   bool // not missing, and its root is not away
 }
 
-// RawFileOf finds a file by id, or ErrNotFound. The path from the
-// database is joined to its root and checked to be inside it, links
-// included, before anything opens it (docs/02-architecture.md, section
-// 10).
-func (d *DB) RawFileOf(ctx context.Context, id int64) (RawFile, error) {
+// RawFileOf finds a file by id whose folder is in a library visible under acc,
+// or ErrNotFound. The path from the database is joined to its root and checked
+// to be inside it, links included, before anything opens it
+// (docs/02-architecture.md, section 10).
+func (d *DB) RawFileOf(ctx context.Context, id int64, acc Access) (RawFile, error) {
 	var root, rel string
 	var f RawFile
 	var container, fp sql.NullString
 	err := d.r.QueryRowContext(ctx,
 		`SELECT r.path, f.rel_path, f.container, f.fingerprint, f.missing_since IS NULL AND r.available = 1
-		 FROM files f JOIN roots r ON r.id = f.root_id WHERE f.id = ?`, id).
+		 FROM files f JOIN roots r ON r.id = f.root_id WHERE f.id = ?`+acc.and("r.library_id"), id).
 		Scan(&root, &rel, &container, &fp, &f.Available)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RawFile{}, ErrNotFound

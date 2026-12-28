@@ -64,7 +64,7 @@ func dualAudioShow(t *testing.T) *browse {
 		_, err := library.BuildIn(ctx, b.db, id, scope, 1)
 		return err
 	}
-	lib, err := b.db.Library(ctx, 2)
+	lib, err := b.db.Library(ctx, 2, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
