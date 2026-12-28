@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { duration, episodeCode, href, left, over, played, progress, recorded, sub } from './cards.ts'
+import { duration, episodeCode, href, left, played, progress, recorded, sub } from './cards.ts'
 import type { Card } from './api.ts'
 
 const base: Card = { id: 1, type: 'movie', library_id: 1, title: 'Paper Comets', sort_title: 'paper comets', available: true, seq: 1 }
@@ -43,10 +43,7 @@ test('second lines by row', () => {
   assert.equal(sub({ ...base, type: 'video', date: '2019-03-12', runtime_ms: 125_000 }, 'folder'), '12 March 2019 · 2 min')
 })
 
-test('a hero card says what is new', () => {
-  assert.equal(over({ ...base, genres: ['Drama', 'Comedy', 'Family'] }), 'New film · Drama, Comedy')
-  assert.equal(over({ ...base, type: 'series', new_episodes: 2, genres: ['Drama'] }), '2 new episodes · Drama')
-  assert.equal(over({ ...base, type: 'video', date: '2019-03-12', genres: ['x'] }), 'New video · 12 March 2019')
+test('invalid recorded dates return null', () => {
   assert.equal(recorded('nonsense'), null)
 })
 

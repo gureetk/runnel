@@ -571,6 +571,18 @@ export interface HomeRows {
   list: Card[]
 }
 
+export interface PickEntry {
+  item: Card
+  play_item: number
+  play_position_ms: number
+}
+
+export interface HomePick {
+  day: string
+  count: number
+  pick: PickEntry | null
+}
+
 export interface ItemsPage {
   items: Card[]
   next: string | null
@@ -811,6 +823,7 @@ export const api = {
   playlog: (token: string, cursor?: string, limit = 100) =>
     call<{ rows: PlayRow[]; next: string | null }>('GET', '/admin/playlog', { token, query: { limit, cursor } }),
   home: (token: string, q: { limit?: number; library?: number } = {}) => call<HomeRows>('GET', '/home', { token, query: q }),
+  homePick: (token: string, skip?: number) => call<HomePick>('GET', '/home/pick', { token, query: skip ? { skip } : undefined }),
   items: (token: string, q: ItemsQuery) => call<ItemsPage>('GET', '/items', { token, query: q }),
   letters: (token: string, q: ItemsQuery) => call<Letters>('GET', '/items/letters', { token, query: q }),
   search: (token: string, q: string, limit = 60) => call<{ items: Card[] }>('GET', '/search', { token, query: { q, limit } }),

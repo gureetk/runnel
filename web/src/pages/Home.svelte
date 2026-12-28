@@ -1,40 +1,122 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Home (docs/18-web-interface.md, section 5, Home): the hero row drawn
-     from Recently added, then Continue watching, Next up, Recently added,
-     My list, and the libraries. A row with nothing in it is left out. -->
+<!-- Home (docs/18-web-interface.md, section 5, Home): one daily pick banner
+     chosen by the server (D103), then Continue watching, Next up, Recently
+     added, My list, and the libraries. A row with nothing in it is left out. -->
 <script lang="ts">
+  import { tick, untrack } from 'svelte'
   import LibraryTile from '../components/LibraryTile.svelte'
   import EmptyState from '../components/EmptyState.svelte'
-  import HeroCard from '../components/HeroCard.svelte'
+  import PickBanner from '../components/PickBanner.svelte'
   import Card from '../components/Card.svelte'
   import Row from '../components/Row.svelte'
   import SearchField from '../components/SearchField.svelte'
-  import { api, type HomeRows } from '../lib/api.ts'
+  import { api, type HomePick, type HomeRows } from '../lib/api.ts'
   import { libraries } from '../lib/libraries.svelte.ts'
+  import { rememberPick, rememberedPick } from '../lib/pick.ts'
   import { session } from '../lib/session.svelte.ts'
   import { here } from '../lib/location.svelte.ts'
 
+  const userId = $derived(session.current?.id ?? 0)
   const token = $derived(session.current?.token ?? '')
-  let home = $state<HomeRows | null>(null)
 
-  function load() {
-    if (!token) return
-    const t = token
-    api
-      .home(t)
-      .then((h) => t === token && (home = h))
-      .catch(() => {})
+  let home = $state<HomeRows | null>(null)
+  let pickRes = $state<HomePick | null>(null)
+  let loadedFor = $state(0)
+  let skip = $state(0)
+  let day = $state('')
+  let shuffling = $state(false)
+  let announcement = $state('')
+
+  let reqSeq = 0
+  let lastUserId = 0
+
+  // Nothing carries over when the person is switched: not the pick, not skip,
+  // not for a moment.
+  const ready = $derived(loadedFor === userId && userId !== 0)
+  const activeHome = $derived(ready ? home : null)
+  const activePick = $derived(ready ? pickRes : null)
+  const activeSkip = $derived(ready ? skip : 0)
+
+  async function fetchPick(t: string, s: number, prevDay: string): Promise<{ res: HomePick | null; skip: number }> {
+    const res = await api.homePick(t, s).catch(() => null)
+    if (res && prevDay && res.day !== prevDay && s !== 0) {
+      const fresh = await api.homePick(t, 0).catch(() => null)
+      return { res: fresh ?? res, skip: fresh ? 0 : s }
+    }
+    return { res, skip: s }
   }
 
-  $effect(load)
+  async function load(forPersonSwitch: boolean) {
+    if (!token || !userId) return
+    const t = token
+    const u = userId
+    const seq = ++reqSeq
+    let curSkip = skip
+    let curDay = day
+    if (forPersonSwitch) {
+      const saved = rememberedPick(u)
+      curSkip = saved.skip
+      curDay = saved.day
+      skip = curSkip
+      day = curDay
+      shuffling = false
+      announcement = ''
+    }
+    const [h, p] = await Promise.all([api.home(t).catch(() => null), fetchPick(t, curSkip, curDay)])
+    if (seq !== reqSeq || t !== token || u !== userId) return
+    if (h) home = h
+    else if (loadedFor !== u) home = null
+    pickRes = p.res
+    skip = p.skip
+    day = p.res?.day ?? curDay
+    if (p.res) rememberPick(u, p.res.day, p.skip)
+    loadedFor = u
+  }
+
+  async function shuffle() {
+    if (!token || !userId || !activePick?.pick || activePick.count <= 1 || shuffling) return
+    const t = token
+    const u = userId
+    const nextSkip = skip + 1
+    const seq = ++reqSeq
+    shuffling = true
+    try {
+      const p = await fetchPick(t, nextSkip, day)
+      if (seq !== reqSeq || t !== token || u !== userId) return
+      if (p.res) {
+        pickRes = p.res
+        skip = p.skip
+        day = p.res.day
+        rememberPick(u, p.res.day, p.skip)
+        if (p.res.pick) {
+          announcement = ''
+          await tick()
+          if (seq === reqSeq && u === userId) announcement = p.res.pick.item.title
+        }
+      }
+    } finally {
+      if (seq === reqSeq) shuffling = false
+    }
+  }
 
   $effect(() => {
-    const again = () => document.visibilityState === 'visible' && load()
+    const u = userId
+    const t = token
+    if (!u || !t) return
+    untrack(() => {
+      const switched = u !== lastUserId
+      lastUserId = u
+      void load(switched)
+    })
+  })
+
+  $effect(() => {
+    const again = () => {
+      if (document.visibilityState === 'visible') void load(false)
+    }
     document.addEventListener('visibilitychange', again)
     return () => document.removeEventListener('visibilitychange', again)
   })
-
-  const hero = $derived(home?.recent.slice(0, 3) ?? [])
 </script>
 
 <div class="top">
@@ -48,31 +130,36 @@
   {:else}
     <EmptyState title="No libraries have been shared with you yet" heading="h2">Ask an admin to share one with you.</EmptyState>
   {/if}
-{:else}
+{:else if ready}
   <div class="rows">
-    {#if hero.length}
-      <ul class="hero" aria-label="New">
-        {#each hero as c, i (c.id)}<li><HeroCard card={c} eager={i < 2} /></li>{/each}
-      </ul>
+    {#if activePick?.pick}
+      <PickBanner
+        pick={activePick.pick}
+        skip={activeSkip}
+        count={activePick.count}
+        {shuffling}
+        {announcement}
+        onshuffle={shuffle}
+      />
     {/if}
-    {#if home?.continue.length}
+    {#if activeHome?.continue.length}
       <Row title="Continue watching" id="row-continue" all="/home/continue">
-        {#each home.continue as c (c.id)}<li class="wide"><Card card={c} shape="wide" ctx="continue" /></li>{/each}
+        {#each activeHome.continue as c (c.id)}<li class="wide"><Card card={c} shape="wide" ctx="continue" /></li>{/each}
       </Row>
     {/if}
-    {#if home?.next_up.length}
+    {#if activeHome?.next_up.length}
       <Row title="Next up" id="row-next" all="/home/next-up">
-        {#each home.next_up as c (c.id)}<li class="wide"><Card card={c} shape="wide" ctx="next" /></li>{/each}
+        {#each activeHome.next_up as c (c.id)}<li class="wide"><Card card={c} shape="wide" ctx="next" /></li>{/each}
       </Row>
     {/if}
-    {#if home?.recent.length}
+    {#if activeHome?.recent.length}
       <Row title="Recently added" id="row-recent" all="/home/recent">
-        {#each home.recent as c (c.id)}<li class="poster"><Card card={c} ctx="recent" /></li>{/each}
+        {#each activeHome.recent as c (c.id)}<li class="poster"><Card card={c} ctx="recent" /></li>{/each}
       </Row>
     {/if}
-    {#if home?.list.length}
+    {#if activeHome?.list.length}
       <Row title="My list" id="row-list" all="/my-list">
-        {#each home.list as c (c.id)}<li class="poster"><Card card={c} /></li>{/each}
+        {#each activeHome.list as c (c.id)}<li class="poster"><Card card={c} /></li>{/each}
       </Row>
     {/if}
     {#if libraries.list.length}
@@ -103,25 +190,6 @@
     flex-direction: column;
     gap: 36px;
   }
-  .hero {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 20px;
-  }
-  .hero li:nth-child(3) {
-    display: none;
-  }
-  @media (min-width: 1600px) {
-    .hero {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
-    }
-    .hero li:nth-child(3) {
-      display: block;
-    }
-  }
   .wide {
     width: 300px;
   }
@@ -148,20 +216,6 @@
     }
     .rows {
       gap: var(--space-6);
-    }
-    .hero {
-      display: flex;
-      overflow-x: auto;
-      scroll-snap-type: x mandatory;
-      scrollbar-width: none;
-      gap: var(--space-3);
-    }
-    .hero li,
-    .hero li:nth-child(3) {
-      display: block;
-      flex: none;
-      width: 100%;
-      scroll-snap-align: start;
     }
     .wide {
       width: 240px;
