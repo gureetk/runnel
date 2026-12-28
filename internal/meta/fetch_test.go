@@ -91,7 +91,7 @@ func (e *fetchEnv) put(rel string) {
 // scan scans the library, and runs the fetches its build queued.
 func (e *fetchEnv) scan() {
 	e.t.Helper()
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if _, err := e.s.ScanLibrary(context.Background(), lib); err != nil {
 		e.t.Fatal(err)
 	}
@@ -135,7 +135,7 @@ func (e *fetchEnv) item(typ, title string) db.Card {
 	}
 	for _, it := range items {
 		if it.Type == typ && it.Title == title {
-			c, err := e.db.Item(context.Background(), it.ID)
+			c, err := e.db.Item(context.Background(), it.ID, db.AllAccess())
 			if err != nil {
 				e.t.Fatal(err)
 			}
@@ -147,7 +147,7 @@ func (e *fetchEnv) item(typ, title string) db.Card {
 }
 
 func (e *fetchEnv) match(id int64) db.Match {
-	m, err := e.db.MatchOf(context.Background(), id)
+	m, err := e.db.MatchOf(context.Background(), id, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -310,7 +310,7 @@ func TestFetchSeries(t *testing.T) {
 	if m := e.match(s.ID); m.ExternalIDs["tvdb"] != "5000" || m.ExternalIDs["imdb"] != "tt0000500" {
 		t.Errorf("its ids: %v", m.ExternalIDs)
 	}
-	if found, _ := e.db.Search(ctx, "Harbour", []string{"series"}, 5); len(found) != 1 {
+	if found, _ := e.db.Search(ctx, "Harbour", []string{"series"}, 5, db.AllAccess()); len(found) != 1 {
 		t.Errorf("its alternative title is not searched: %+v", found)
 	}
 	for _, want := range []string{"The Quiet Morning", "Low Tide", "Ice on the Bay", "The Lantern Maker"} {

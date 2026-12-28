@@ -442,7 +442,7 @@ func TestSeriesWhoseEpisodesFollowAreHeld(t *testing.T) {
 	e.remove("series/Stray - S20E01.mkv")
 	e.scan()
 	same("back")
-	if _, err := e.db.PrefsFor(ctx, user, chosen); err != nil {
+	if _, err := e.db.PrefsFor(ctx, user, chosen, db.AllAccess()); err != nil {
 		t.Error(err)
 	}
 	e.unchanged("back")

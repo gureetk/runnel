@@ -25,7 +25,7 @@ func (e *env) playAll(user int64) map[int64]bool {
 			ids = append(ids, it.ID)
 		}
 	}
-	if _, err := e.db.MarkPlayed(context.Background(), user, ids, true, 5); err != nil {
+	if _, err := e.db.MarkPlayed(context.Background(), user, ids, true, 5, db.AllAccess()); err != nil {
 		e.t.Fatal(err)
 	}
 	out := map[int64]bool{}
@@ -42,7 +42,7 @@ func (e *env) marks(user int64) map[int64]bool {
 	for _, it := range e.items() {
 		ids = append(ids, it.ID)
 	}
-	states, err := e.db.StatesOf(context.Background(), user, ids)
+	states, err := e.db.StatesOf(context.Background(), user, ids, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -270,7 +270,7 @@ func TestBuildNeverDeletesAnItem(t *testing.T) {
 	user := e.user()
 	ids, played := thirtyFilms(e, user)
 	listed := ids["Film 07"]
-	if err := e.db.SetListed(ctx, user, listed, true, 9); err != nil {
+	if err := e.db.SetListed(ctx, user, listed, true, 9, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	if err := e.db.SetOverride(ctx, ids["Film 08"], db.Override{Provider: "tmdb", Value: "808"}, 9); err != nil {
@@ -345,7 +345,7 @@ func TestBuildNeverDeletesAnItem(t *testing.T) {
 	if s := byTitle(e.items(), "movie", "unsorted"); s == nil || s.ID != stray.ID {
 		t.Errorf("the stray folder's film with the folder back: %+v, want id %d", s, stray.ID)
 	}
-	if on, err := e.db.ListedOf(ctx, user, []int64{listed}); err != nil || on[listed] != 9 {
+	if on, err := e.db.ListedOf(ctx, user, []int64{listed}, db.AllAccess()); err != nil || on[listed] != 9 {
 		t.Errorf("My list with the folder back: %v (%v), want film %d listed at 9", on, err, listed)
 	}
 	if m := e.match(ids["Film 08"]); m.State != "manual" || m.ExternalIDs["tmdb"] != "808" {
@@ -518,7 +518,7 @@ func TestLetThroughAndBack(t *testing.T) {
 	if g := e.gone(); len(g) != 0 || e.seq() != seq {
 		t.Errorf("after the sweep: gone %+v, sequence from %d to %d", g, seq, e.seq())
 	}
-	if st, _ := e.db.StatesOf(ctx, user, []int64{ids["Film 30"]}); len(st) != 0 {
+	if st, _ := e.db.StatesOf(ctx, user, []int64{ids["Film 30"]}, db.AllAccess()); len(st) != 0 {
 		t.Errorf("watch state of a swept film: %+v", st)
 	}
 	// Its folder made again is a new film.
@@ -550,7 +550,7 @@ func TestStrayFileAmongSeries(t *testing.T) {
 	played := e.playAll(user)
 	prefs := db.Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}
 	chosen := before["series series/Show 04 (2004)"].ID
-	if err := e.db.SetSeriesPrefs(ctx, user, chosen, prefs); err != nil {
+	if err := e.db.SetSeriesPrefs(ctx, user, chosen, prefs, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	same := func(when string) {
@@ -570,7 +570,7 @@ func TestStrayFileAmongSeries(t *testing.T) {
 				t.Errorf("%s: episode %d lost its played mark", when, id)
 			}
 		}
-		if p, err := e.db.PrefsFor(ctx, user, chosen); err != nil || p != prefs {
+		if p, err := e.db.PrefsFor(ctx, user, chosen, db.AllAccess()); err != nil || p != prefs {
 			t.Errorf("%s: the series' track choice: %+v (%v)", when, p, err)
 		}
 	}

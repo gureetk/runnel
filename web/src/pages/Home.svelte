@@ -43,9 +43,11 @@
 </div>
 
 {#if libraries.loaded && libraries.list.length === 0}
-  <EmptyState title="There are no libraries yet" heading="h2">
-    {session.current?.is_admin ? 'Add a folder of films or shows as a library.' : 'An admin adds them.'}
-  </EmptyState>
+  {#if session.current?.is_admin}
+    <EmptyState title="There are no libraries yet" heading="h2">Add a folder of films or shows as a library.</EmptyState>
+  {:else}
+    <EmptyState title="No libraries have been shared with you yet" heading="h2">Ask an admin to share one with you.</EmptyState>
+  {/if}
 {:else}
   <div class="rows">
     {#if hero.length}

@@ -119,7 +119,7 @@ func TestUpgradeProbesOnce(t *testing.T) {
 		t.Fatalf("tasks left: %+v", ts)
 	}
 	phoneID := e.known()["Phone Clip (2024)/Phone Clip (2024).mov"].ID
-	d, err := e.db.FileDetailOf(ctx, phoneID)
+	d, err := e.db.FileDetailOf(ctx, phoneID, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/scan"
 )
 
@@ -134,7 +135,7 @@ func TestPrepareAndTheGate(t *testing.T) {
 	os.Rename(path, path+".away")
 	ctx := context.Background()
 	s := scan.New(b.db, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	lib, _ := b.db.Library(ctx, 1)
+	lib, _ := b.db.Library(ctx, 1, db.AllAccess())
 	s.ScanLibrary(ctx, lib)
 	e = apiError{}
 	if rec := b.call(t, "POST", "/api/v1/files/"+idStr(f.ID)+"/prepare", b.token, "", map[string]any{"mode": "direct"}, &e); rec.Code != 503 || e.Error.Code != "unavailable" {

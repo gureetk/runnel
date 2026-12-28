@@ -174,6 +174,7 @@ type link struct {
 // existing is an item as the database holds it.
 type existing struct {
 	id                   int64
+	libraryID            int64
 	typ                  string
 	rootID               int64
 	key                  string
@@ -348,6 +349,7 @@ type builder struct {
 	overrides    map[string]Override   // "root|key" -> the manual match kept for that folder; nil until read
 	wanted       map[string]bool       // the keys of the series the build is asked for, as byKey has them
 	takenAt      map[int64]topFolder   // where the titles of other libraries that lose their files lie (taken)
+	movedFrom    map[int64]bool        // source libraries that lost an item to b.lib in this build
 	profile      string                // the library's profile; "" until read
 }
 
@@ -397,11 +399,12 @@ func (b *builder) load() error {
 	b.written = map[int64]bool{}
 	b.touched = map[int64]bool{}
 	b.retitled = map[int64]bool{}
+	b.movedFrom = map[int64]bool{}
 
 	// A film or a series is in the scope by its folder, a season or an
 	// episode by its series'. The items that are gone are read with the
 	// others: a build can take them back.
-	query := `SELECT i.id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
+	query := `SELECT i.id, i.library_id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
 		   i.episode_number_end, i.absolute_number, i.numbering, i.title, i.sort_title, i.year, i.added_at, i.episode_order,
 		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, ''), COALESCE(i.release_date, ''), COALESCE(i.runtime_ms, 0),
 		   i.gone_since, COALESCE(i.collection_id, 0), COALESCE(i.stray, 0)
@@ -432,7 +435,7 @@ func (b *builder) load() error {
 			var root, parent, series, season, episode, end, absolute, year, gone sql.NullInt64
 			var key, numbering sql.NullString
 			var order sql.NullFloat64
-			if err := rows.Scan(&e.id, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
+			if err := rows.Scan(&e.id, &e.libraryID, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
 				&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime, &gone,
 				&e.collection, &e.stray); err != nil {
 				return err
@@ -1184,6 +1187,9 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			return err
 		}
 	}
+	if err := b.bumpMovedAccess(); err != nil {
+		return err
+	}
 	if err := b.release(); err != nil {
 		return err
 	}
@@ -1505,12 +1511,31 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), e.id); err != nil {
 		return 0, err
 	}
+	if e.libraryID != 0 && e.libraryID != b.lib {
+		b.movedFrom[e.libraryID] = true
+	}
 	if e.foreign {
 		// It came from another library with its files, and is this
 		// library's now: with it a series' seasons and episodes, those
 		// that are gone too. A film is in no collection of the library
 		// it left: this library's are made from its films after the
 		// build (SyncCollections).
+		childLibs, err := b.tx.tx.QueryContext(b.ctx, `SELECT DISTINCT library_id FROM items WHERE series_id = ?2 AND library_id <> ?1 AND gone_since IS NULL`, b.lib, e.id)
+		if err != nil {
+			return 0, err
+		}
+		for childLibs.Next() {
+			var libID int64
+			if err := childLibs.Scan(&libID); err != nil {
+				childLibs.Close()
+				return 0, err
+			}
+			b.movedFrom[libID] = true
+		}
+		childLibs.Close()
+		if err := childLibs.Err(); err != nil {
+			return 0, err
+		}
 		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET library_id = ?1 WHERE series_id = ?2 AND library_id <> ?1`, b.lib, e.id); err != nil {
 			return 0, err
 		}
@@ -1898,6 +1923,31 @@ func (d *DB) SearchTitles(ctx context.Context, q string) ([]int64, error) {
 		out = append(out, id)
 	}
 	return out, rows.Err()
+}
+
+// bumpMovedAccess raises access_gen for every limited person who can see a
+// library an item moved out of and cannot see the library it moved into
+// (b.lib). The item kept its id when it moved, so without a reset their
+// local copy would keep a stale card (D99).
+func (b *builder) bumpMovedAccess() error {
+	if len(b.movedFrom) == 0 {
+		return nil
+	}
+	var in strings.Builder
+	args := make([]any, 0, len(b.movedFrom)+1)
+	for i, libID := range slices.Sorted(maps.Keys(b.movedFrom)) {
+		if i > 0 {
+			in.WriteByte(',')
+		}
+		in.WriteByte('?')
+		args = append(args, libID)
+	}
+	args = append(args, b.lib)
+	_, err := b.tx.tx.ExecContext(b.ctx, `UPDATE users SET access_gen = access_gen + 1
+		WHERE is_admin = 0 AND all_libraries = 0
+		  AND EXISTS (SELECT 1 FROM user_libraries ul WHERE ul.user_id = users.id AND ul.library_id IN (`+in.String()+`))
+		  AND NOT EXISTS (SELECT 1 FROM user_libraries ul WHERE ul.user_id = users.id AND ul.library_id = ?)`, args...)
+	return err
 }
 
 func btoi(b bool) int64 {

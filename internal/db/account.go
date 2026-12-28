@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -168,14 +169,17 @@ type UserRow struct {
 	model.User
 	HasPassword  bool
 	Devices      int
-	LastActiveAt int64 // the latest use of one of their tokens; 0 never
+	LastActiveAt int64   // the latest use of one of their tokens; 0 never
+	Libraries    []int64 // nil for all libraries, sorted slice (possibly empty) for a picked list
 }
 
 // Users lists every user, by name.
 func (d *DB) Users(ctx context.Context) ([]UserRow, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT u.id, u.name, u.is_admin, u.pw_hash IS NOT NULL,
 		  (SELECT count(*) FROM tokens t WHERE t.user_id = u.id AND t.revoked_at IS NULL),
-		  (SELECT max(COALESCE(t.last_used_at, t.created_at)) FROM tokens t WHERE t.user_id = u.id AND t.revoked_at IS NULL)
+		  (SELECT max(COALESCE(t.last_used_at, t.created_at)) FROM tokens t WHERE t.user_id = u.id AND t.revoked_at IS NULL),
+		  u.all_libraries,
+		  (SELECT json_group_array(library_id) FROM (SELECT library_id FROM user_libraries WHERE user_id = u.id ORDER BY library_id))
 		FROM users u ORDER BY u.name`)
 	if err != nil {
 		return nil, fmt.Errorf("db: read users: %w", err)
@@ -185,10 +189,18 @@ func (d *DB) Users(ctx context.Context) ([]UserRow, error) {
 	for rows.Next() {
 		var u UserRow
 		var last sql.NullInt64
-		if err := rows.Scan(&u.ID, &u.Name, &u.IsAdmin, &u.HasPassword, &u.Devices, &last); err != nil {
+		var allLibs bool
+		var rawLibs string
+		if err := rows.Scan(&u.ID, &u.Name, &u.IsAdmin, &u.HasPassword, &u.Devices, &last, &allLibs, &rawLibs); err != nil {
 			return nil, err
 		}
 		u.LastActiveAt = last.Int64
+		if !allLibs {
+			u.Libraries = []int64{}
+			if err := json.Unmarshal([]byte(rawLibs), &u.Libraries); err != nil {
+				return nil, fmt.Errorf("db: read libraries of user %d: %w", u.ID, err)
+			}
+		}
 		out = append(out, u)
 	}
 	return out, rows.Err()
@@ -199,29 +211,61 @@ func (d *DB) Users(ctx context.Context) ([]UserRow, error) {
 var ErrLastAdmin = errors.New("db: the server would have no admin")
 
 // UserChange is what a change to a user asks for. Nil fields stay as they
-// are, and NoPassword takes the password away.
+// are, NoPassword takes the password away, and SetLibraries updates library
+// access (Libraries == nil for all libraries, non-nil slice for a picked list).
 type UserChange struct {
-	Name       *string
-	Password   *model.Password
-	NoPassword bool
-	IsAdmin    *bool
+	Name         *string
+	Password     *model.Password
+	NoPassword   bool
+	IsAdmin      *bool
+	SetLibraries bool
+	Libraries    []int64
+}
+
+func effectiveAccess(isAdmin, allLibs bool, libs []int64) Access {
+	if isAdmin || allLibs {
+		return AllAccess()
+	}
+	return OnlyLibraries(libs)
 }
 
 // ChangeUser renames a user, gives them a new password or takes it away,
-// and makes them an admin or not, all in one transaction. Their tokens
-// stay valid. ErrNotFound: no such user. ErrNameTaken: another user has
-// the name, compared without case. ErrLastAdmin: the change would leave
-// the server without an admin.
+// makes them an admin or not, and updates their library access, all in one
+// transaction. Their tokens stay valid. When effective library visibility
+// changes, access_gen rises and a sequence value is taken so cached ETags
+// expire. ErrNotFound: no such user. ErrNameTaken: another user has the
+// name, compared without case. ErrLastAdmin: the change would leave the
+// server without an admin. ErrNoLibrary: a library id does not exist.
 func (d *DB) ChangeUser(ctx context.Context, id int64, c UserChange) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var u model.User
-		err := tx.tx.QueryRowContext(ctx, `SELECT name, is_admin FROM users WHERE id = ?`, id).Scan(&u.Name, &u.IsAdmin)
+		var beforeAll bool
+		err := tx.tx.QueryRowContext(ctx, `SELECT name, is_admin, all_libraries FROM users WHERE id = ?`, id).Scan(&u.Name, &u.IsAdmin, &beforeAll)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrNotFound
 		}
 		if err != nil {
 			return err
 		}
+		beforeAdmin := u.IsAdmin
+		var beforeLibs []int64
+		lrows, err := tx.tx.QueryContext(ctx, `SELECT library_id FROM user_libraries WHERE user_id = ? ORDER BY library_id`, id)
+		if err != nil {
+			return err
+		}
+		for lrows.Next() {
+			var libID int64
+			if err := lrows.Scan(&libID); err != nil {
+				lrows.Close()
+				return err
+			}
+			beforeLibs = append(beforeLibs, libID)
+		}
+		lrows.Close()
+		if err := lrows.Err(); err != nil {
+			return err
+		}
+
 		if c.Name != nil {
 			var taken bool
 			if err := tx.tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE name = ? AND id <> ?)`, *c.Name, id).Scan(&taken); err != nil {
@@ -240,9 +284,47 @@ func (d *DB) ChangeUser(ctx context.Context, id int64, c UserChange) error {
 			}
 			u.IsAdmin = *c.IsAdmin
 		}
-		if _, err := tx.tx.ExecContext(ctx, `UPDATE users SET name = ?, is_admin = ? WHERE id = ?`, u.Name, u.IsAdmin, id); err != nil {
+
+		afterAll := beforeAll
+		afterLibs := beforeLibs
+		if c.SetLibraries {
+			if c.Libraries == nil {
+				afterAll = true
+				afterLibs = nil
+			} else {
+				picked, err := checkLibraries(ctx, tx, c.Libraries)
+				if err != nil {
+					return err
+				}
+				afterAll = false
+				afterLibs = picked
+			}
+		}
+
+		if _, err := tx.tx.ExecContext(ctx, `UPDATE users SET name = ?, is_admin = ?, all_libraries = ? WHERE id = ?`, u.Name, u.IsAdmin, afterAll, id); err != nil {
 			return err
 		}
+		if c.SetLibraries {
+			if _, err := tx.tx.ExecContext(ctx, `DELETE FROM user_libraries WHERE user_id = ?`, id); err != nil {
+				return err
+			}
+			for _, libID := range afterLibs {
+				if _, err := tx.tx.ExecContext(ctx, `INSERT INTO user_libraries (user_id, library_id) VALUES (?, ?)`, id, libID); err != nil {
+					return err
+				}
+			}
+		}
+		before := effectiveAccess(beforeAdmin, beforeAll, beforeLibs)
+		after := effectiveAccess(u.IsAdmin, afterAll, afterLibs)
+		if !before.Equal(after) {
+			if _, err := tx.tx.ExecContext(ctx, `UPDATE users SET access_gen = access_gen + 1 WHERE id = ?`, id); err != nil {
+				return err
+			}
+			if _, err := tx.Seq(ctx); err != nil {
+				return err
+			}
+		}
+
 		switch {
 		case c.Password != nil:
 			_, err = tx.tx.ExecContext(ctx, `UPDATE users SET pw_hash = ?, pw_salt = ?, pw_iter = ? WHERE id = ?`,
@@ -252,7 +334,7 @@ func (d *DB) ChangeUser(ctx context.Context, id int64, c UserChange) error {
 		}
 		return err
 	})
-	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNameTaken) && !errors.Is(err, ErrLastAdmin) {
+	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNameTaken) && !errors.Is(err, ErrLastAdmin) && !errors.Is(err, ErrNoLibrary) {
 		return fmt.Errorf("db: change user %d: %w", id, err)
 	}
 	return err

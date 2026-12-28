@@ -151,7 +151,7 @@ func TestMatchFilms(t *testing.T) {
 		if m.State != "matched" || m.ExternalIDs["tmdb"] != want || m.Confidence < Accept {
 			t.Errorf("%s: %+v, want matched to %s", f, m, want)
 		}
-		if c, _ := e.db.Item(ctx, ids[f]); c.Title != "Fetched "+want {
+		if c, _ := e.db.Item(ctx, ids[f], db.AllAccess()); c.Title != "Fetched "+want {
 			t.Errorf("%s: not fetched after its match: %q", f, c.Title)
 		}
 	}
@@ -240,7 +240,7 @@ func (e *fetchEnv) itemIn(folder string) db.Card {
 	}
 	for _, it := range items {
 		if (it.Type == "movie" || it.Type == "series") && it.PathKey == folder {
-			c, err := e.db.Item(context.Background(), it.ID)
+			c, err := e.db.Item(context.Background(), it.ID, db.AllAccess())
 			if err != nil {
 				e.t.Fatal(err)
 			}

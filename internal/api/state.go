@@ -72,30 +72,31 @@ type personal struct {
 
 // personalOf reads the signed-in user's parts of some cards.
 func (s *Server) personalOf(ctx context.Context, cards []db.Card) (personal, error) {
-	user := callerOf(ctx).user.ID
+	c := callerOf(ctx)
+	user := c.user.ID
 	var items, series, seasons, listable []int64
-	for _, c := range cards {
-		switch c.Type {
+	for _, card := range cards {
+		switch card.Type {
 		case "movie", "episode", "video":
-			items = append(items, c.ID)
+			items = append(items, card.ID)
 		case "series":
-			series = append(series, c.ID)
+			series = append(series, card.ID)
 		case "season":
-			seasons = append(seasons, c.ID)
+			seasons = append(seasons, card.ID)
 		}
-		if c.Type == "movie" || c.Type == "series" || c.Type == "video" {
-			listable = append(listable, c.ID)
+		if card.Type == "movie" || card.Type == "series" || card.Type == "video" {
+			listable = append(listable, card.ID)
 		}
 	}
 	var p personal
 	var err error
-	if p.states, err = s.db.StatesOf(ctx, user, items); err != nil {
+	if p.states, err = s.db.StatesOf(ctx, user, items, c.access); err != nil {
 		return personal{}, err
 	}
-	if p.unplayed, err = s.db.Unplayed(ctx, user, series, seasons); err != nil {
+	if p.unplayed, err = s.db.Unplayed(ctx, user, series, seasons, c.access); err != nil {
 		return personal{}, err
 	}
-	if p.listed, err = s.db.ListedOf(ctx, user, listable); err != nil {
+	if p.listed, err = s.db.ListedOf(ctx, user, listable, c.access); err != nil {
 		return personal{}, err
 	}
 	return p, nil
@@ -444,7 +445,7 @@ func (s *Server) closeSession(ctx context.Context, key sessionKey, se *session, 
 		return
 	}
 	saved, err := s.db.SaveProgress(ctx, key.user, db.Progress{ItemID: c.last.itemID, FileID: c.last.fileID,
-		PositionMS: c.last.positionMS, Stopped: true, Counted: c.counted, At: c.at, IfSeq: &c.wrote})
+		PositionMS: c.last.positionMS, Stopped: true, Counted: c.counted, At: c.at, IfSeq: &c.wrote}, db.AllAccess())
 	switch {
 	case errors.Is(err, db.ErrNotFound), errors.Is(err, db.ErrNoState), errors.Is(err, db.ErrWrongFile):
 		// Its item or its file went since: there is nothing to judge.
@@ -545,7 +546,7 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 	if v.write {
 		var err error
 		saved, err = s.db.SaveProgress(r.Context(), c.user.ID, db.Progress{ItemID: *b.ItemID, FileID: *b.FileID,
-			PositionMS: *b.PositionMS, Stopped: b.State == "stopped", Counted: v.counted, At: now})
+			PositionMS: *b.PositionMS, Stopped: b.State == "stopped", Counted: v.counted, At: now}, c.access)
 		switch {
 		case errors.Is(err, db.ErrNotFound):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
@@ -557,6 +558,14 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "file_id is not one of the item's files")
 			return
 		case err != nil:
+			s.internal(w, r, err)
+			return
+		}
+	} else if !c.access.All() {
+		if _, err := s.db.Item(r.Context(), *b.ItemID, c.access); errors.Is(err, db.ErrNotFound) {
+			s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
+			return
+		} else if err != nil {
 			s.internal(w, r, err)
 			return
 		}
@@ -648,8 +657,9 @@ func (s *Server) handlePlayed(played bool) http.HandlerFunc {
 		if !ok {
 			return
 		}
+		c := callerOf(r.Context())
 		id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		_, gerr := s.db.Item(r.Context(), id)
+		_, gerr := s.db.Item(r.Context(), id, c.access)
 		switch {
 		case err != nil || errors.Is(gerr, db.ErrNotFound):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
@@ -658,7 +668,7 @@ func (s *Server) handlePlayed(played bool) http.HandlerFunc {
 			s.internal(w, r, gerr)
 			return
 		}
-		m, err := s.db.MarkPlayed(r.Context(), callerOf(r.Context()).user.ID, []int64{id}, played, s.now().UnixMilli())
+		m, err := s.db.MarkPlayed(r.Context(), c.user.ID, []int64{id}, played, s.now().UnixMilli(), c.access)
 		if err != nil {
 			s.internal(w, r, err)
 			return
@@ -686,7 +696,8 @@ func (s *Server) handlePlayedMany(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "at most 1000 ids")
 		return
 	}
-	m, err := s.db.MarkPlayed(r.Context(), callerOf(r.Context()).user.ID, b.IDs, b.Played == nil || *b.Played, s.now().UnixMilli())
+	c := callerOf(r.Context())
+	m, err := s.db.MarkPlayed(r.Context(), c.user.ID, b.IDs, b.Played == nil || *b.Played, s.now().UnixMilli(), c.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -740,7 +751,8 @@ func (s *Server) handleRestore(w http.ResponseWriter, r *http.Request) {
 		}
 		states = append(states, st)
 	}
-	skipped, err := s.db.RestoreStates(r.Context(), callerOf(r.Context()).user.ID, states, b.IfSeq)
+	c := callerOf(r.Context())
+	skipped, err := s.db.RestoreStates(r.Context(), c.user.ID, states, b.IfSeq, c.access)
 	switch {
 	case errors.Is(err, db.ErrNoState):
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "watch state is for films, episodes and home videos")
@@ -873,7 +885,8 @@ func (s *Server) handleSeriesPrefs(reset bool) http.HandlerFunc {
 		id, perr := strconv.ParseInt(r.PathValue("id"), 10, 64)
 		err := db.ErrNotFound
 		if perr == nil {
-			err = s.db.SetSeriesPrefs(r.Context(), callerOf(r.Context()).user.ID, id, p)
+			c := callerOf(r.Context())
+			err = s.db.SetSeriesPrefs(r.Context(), c.user.ID, id, p, c.access)
 		}
 		switch {
 		case err == nil:
@@ -905,10 +918,11 @@ type seriesPrefsBody struct {
 	prefsBody
 }
 
-// handleMyPrefs is GET /auth/me/prefs: the defaults, and every series with
-// a choice of its own.
+// handleMyPrefs is GET /auth/me/prefs: the defaults, and every visible series
+// with a choice of its own.
 func (s *Server) handleMyPrefs(w http.ResponseWriter, r *http.Request) {
-	defaults, series, err := s.db.AllPrefs(r.Context(), callerOf(r.Context()).user.ID)
+	c := callerOf(r.Context())
+	defaults, series, err := s.db.AllPrefs(r.Context(), c.user.ID, c.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return

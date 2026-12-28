@@ -181,7 +181,7 @@ func (s *Server) handleCandidates(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, err := s.db.Item(r.Context(), id)
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
 		return
@@ -298,7 +298,7 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	if !s.decode(w, r, &req) {
 		return
 	}
-	c, err := s.db.Item(r.Context(), id)
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
 		return
@@ -391,7 +391,7 @@ func (s *Server) handleForgetMatch(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	c, err := s.db.Item(r.Context(), id)
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
 		return
@@ -432,7 +432,7 @@ func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID
 			s.scans.Request(libraryID)
 		}
 	}
-	m, err := s.db.MatchOf(r.Context(), id)
+	m, err := s.db.MatchOf(r.Context(), id, db.AllAccess())
 	if err != nil {
 		s.internal(w, r, err)
 		return

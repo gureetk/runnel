@@ -198,7 +198,7 @@ func (s *Server) serveCopy(w http.ResponseWriter, r *http.Request, audio bool) {
 	c := callerOf(r.Context())
 	q := r.URL.Query()
 	key := pageKey{session: q.Get("session"), audio: audio}
-	pending, ctx := s.streams.begin(r.Context(), c.tokenID, &key, true)
+	pending, ctx := s.streams.begin(r.Context(), c.user.ID, c.tokenID, id, &key, true)
 	defer s.streams.end(pending)
 	src, ps, unread, ok := s.pageRequest(w, r, id, audio)
 	if !ok {

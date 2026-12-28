@@ -78,14 +78,14 @@ type SeriesPrefs struct {
 // sequence value so that /changes carries it. Prefs without a SubMode
 // reset it: the row stays, with every choice null (docs/03-data-model.md,
 // section 4). A choice that is already stored writes nothing.
-// ErrNotFound: no such series, or the series is gone.
-func (d *DB) SetSeriesPrefs(ctx context.Context, userID, seriesID int64, p Prefs) error {
+// ErrNotFound: no such series, the series is gone, or its library is hidden under acc.
+func (d *DB) SetSeriesPrefs(ctx context.Context, userID, seriesID int64, p Prefs, acc Access) error {
 	if p.SubMode == "" {
 		p = Prefs{}
 	}
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		var typ string
-		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`, seriesID).Scan(&typ)
+		err := tx.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`+acc.and("library_id"), seriesID).Scan(&typ)
 		if errors.Is(err, sql.ErrNoRows) || (err == nil && typ != "series") {
 			return ErrNotFound
 		}
@@ -156,14 +156,18 @@ func (d *DB) SetDefaultPrefs(ctx context.Context, userID int64, p Prefs) error {
 }
 
 // PrefsFor is the track choice a user starts with: the user's choice for
-// the series if there is one, otherwise the user's defaults. A series of
-// 0, for a film, is the defaults.
-func (d *DB) PrefsFor(ctx context.Context, userID, seriesID int64) (Prefs, error) {
+// the series if there is one and the series is visible under acc, otherwise
+// the user's defaults. A series of 0, for a film, is the defaults.
+func (d *DB) PrefsFor(ctx context.Context, userID, seriesID int64, acc Access) (Prefs, error) {
 	var own sql.NullString
 	var series, defaults storedPrefs
 	dest := append(append([]any{&own}, series.dest()...), defaults.dest()...)
+	extra := ""
+	if seriesID != 0 && !acc.All() {
+		extra = ` AND EXISTS (SELECT 1 FROM items i WHERE i.id = p.series_id AND i.gone_since IS NULL` + acc.and("i.library_id") + `)`
+	}
 	err := d.r.QueryRowContext(ctx, `SELECT p.sub_mode, `+prefsColumns("p")+`, `+prefsColumns("u")+`
-		FROM users u LEFT JOIN series_prefs p ON p.user_id = u.id AND p.series_id = ? WHERE u.id = ?`, seriesID, userID).
+		FROM users u LEFT JOIN series_prefs p ON p.user_id = u.id AND p.series_id = ?`+extra+` WHERE u.id = ?`, seriesID, userID).
 		Scan(dest...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Prefs{}, ErrNotFound
@@ -177,15 +181,15 @@ func (d *DB) PrefsFor(ctx context.Context, userID, seriesID int64) (Prefs, error
 	return defaults.prefs(), nil
 }
 
-// AllPrefs is a user's track defaults and every series with a choice of
+// AllPrefs is a user's track defaults and every visible series with a choice of
 // its own, by title.
-func (d *DB) AllPrefs(ctx context.Context, userID int64) (Prefs, []SeriesPrefs, error) {
-	defaults, err := d.PrefsFor(ctx, userID, 0)
+func (d *DB) AllPrefs(ctx context.Context, userID int64, acc Access) (Prefs, []SeriesPrefs, error) {
+	defaults, err := d.PrefsFor(ctx, userID, 0, acc)
 	if err != nil {
 		return Prefs{}, nil, err
 	}
 	rows, err := d.r.QueryContext(ctx, `SELECT p.series_id, i.title, `+prefsColumns("p")+`
-		FROM series_prefs p JOIN items i ON i.id = p.series_id AND i.gone_since IS NULL
+		FROM series_prefs p JOIN items i ON i.id = p.series_id AND i.gone_since IS NULL`+acc.and("i.library_id")+`
 		WHERE p.user_id = ? AND p.sub_mode IS NOT NULL ORDER BY i.sort_title, i.id`, userID)
 	if err != nil {
 		return Prefs{}, nil, fmt.Errorf("db: read track choices: %w", err)

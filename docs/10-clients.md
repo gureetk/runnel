@@ -153,7 +153,7 @@ All of it is in `04-api.md`. In a designer's terms:
 - A one-time import from Jellyfin, with a dry-run report before anything is written.
 - What the server can encode. Playbacks in progress. A log of how long playbacks took to start.
 
-**Not there in version 1.** Trailers, playlists, favourites, personal ratings, recommendations, parental controls, downloads for offline viewing, casting to another device, music, live TV. (Cast and crew, collections and a watchlist were on this list. They are in version 1 now: D33.) Do not design for these as if they exist. If a design needs one, it goes in the list of asks (section 8), and it is decided before it is drawn in detail.
+**Not there in version 1.** Trailers, playlists, favourites, personal ratings, recommendations, parental controls, downloads for offline viewing, casting to another device, music, live TV. (Cast and crew, collections and a watchlist were on this list. They are in version 1 now: D33. Choosing which whole libraries a person sees is in too — D99 — and is not parental controls, which stay out: no age-rating or single-title limits, and no PIN on switching person.) Do not design for these as if they exist. If a design needs one, it goes in the list of asks (section 8), and it is decided before it is drawn in detail.
 
 ## 5. Screens
 

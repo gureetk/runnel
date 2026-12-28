@@ -29,14 +29,14 @@ func (e *env) films(folder string, n int) map[string]int64 {
 
 func (e *env) list(user, item, at int64) {
 	e.t.Helper()
-	if err := e.db.SetListed(context.Background(), user, item, true, at); err != nil {
+	if err := e.db.SetListed(context.Background(), user, item, true, at, db.AllAccess()); err != nil {
 		e.t.Fatal(err)
 	}
 }
 
 func (e *env) listed(user int64, item int64) int64 {
 	e.t.Helper()
-	on, err := e.db.ListedOf(context.Background(), user, []int64{item})
+	on, err := e.db.ListedOf(context.Background(), user, []int64{item}, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -224,7 +224,7 @@ func TestEachEpisodeTakesItsOwnRowBack(t *testing.T) {
 		t.Fatalf("the first episodes: %+v and %+v", first, second)
 	}
 	// Only the second series' first episode is played.
-	if _, err := e.db.MarkPlayed(ctx, user, []int64{second.ID}, true, 5); err != nil {
+	if _, err := e.db.MarkPlayed(ctx, user, []int64{second.ID}, true, 5, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	e.fingerprint()

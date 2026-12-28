@@ -355,7 +355,7 @@ func (im *Importer) Report(ctx context.Context, full bool) (Report, error) {
 // person's pass holds and the first did not is joined there. It waits at
 // the playback gate before each page.
 func (im *Importer) passes(ctx context.Context, c *Client, req Request, people []person, rep *Report) error {
-	libs, err := im.db.Libraries(ctx)
+	libs, err := im.db.Libraries(ctx, db.AllAccess())
 	if err != nil {
 		return err
 	}

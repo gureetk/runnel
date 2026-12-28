@@ -124,7 +124,7 @@ func (e *env) letThrough() {
 // scan scans the library, which builds its items.
 func (e *env) scan() {
 	e.t.Helper()
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if _, err := e.s.ScanLibrary(context.Background(), lib); err != nil {
 		e.t.Fatal(err)
 	}

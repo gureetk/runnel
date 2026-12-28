@@ -104,7 +104,7 @@ func TestPhotosOnFirstRequest(t *testing.T) {
 	if got := e.downloads(); len(got) != 0 {
 		t.Fatalf("matching downloaded photos: %v", got)
 	}
-	credits, err := e.db.Credits(ctx, e.film)
+	credits, err := e.db.Credits(ctx, e.film, db.AllAccess())
 	if err != nil || len(credits) != 3 || credits[0].PhotoKey != e.photoKey(1) || credits[0].PhotoColor != "" {
 		t.Fatalf("credits before any photo: %+v %v", credits, err)
 	}
@@ -127,7 +127,7 @@ func TestPhotosOnFirstRequest(t *testing.T) {
 	if got := e.downloads(); strings.Join(got, " ") != "/h632/person1.jpg /h632/person2.jpg" {
 		t.Errorf("downloads: %v", got)
 	}
-	credits, _ = e.db.Credits(ctx, e.film)
+	credits, _ = e.db.Credits(ctx, e.film, db.AllAccess())
 	if !strings.HasPrefix(credits[0].PhotoColor, "#") || credits[2].PhotoColor != "" {
 		t.Errorf("colours: %+v", credits)
 	}
@@ -178,7 +178,7 @@ func TestPhotosOnFirstRequest(t *testing.T) {
 			t.Errorf("person %d's file stayed", i)
 		}
 	}
-	credits, _ = e.db.Credits(ctx, e.film)
+	credits, _ = e.db.Credits(ctx, e.film, db.AllAccess())
 	if credits[0].PhotoKey != e.photoKey(1) || credits[0].PhotoColor != "" {
 		t.Errorf("after the drop: %+v", credits[0])
 	}

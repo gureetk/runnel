@@ -171,9 +171,9 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 		"not played":               {Types: all, Played: 0},
 	} {
 		q.UserID = 1
-		cards, keys, err := d.ListItems(ctx, q, nil, 0, 100)
+		cards, keys, err := d.ListItems(ctx, q, nil, 0, 100, AllAccess())
 		check("ListItems, "+name, []any{cards, keys}, err)
-		letters, n, err := d.Letters(ctx, q)
+		letters, n, err := d.Letters(ctx, q, AllAccess())
 		check("Letters, "+name, letters, err)
 		if n != len(cards) {
 			t.Errorf("Letters, %s: %d items, and the list holds %d", name, n, len(cards))
@@ -185,81 +185,81 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 	}
 	// A series was added when its newest episode that is there was, and
 	// is played when each of those is.
-	cards, keys, err := d.ListItems(ctx, ListQuery{UserID: 4, LibraryID: 1, Types: all, Played: 1, Sort: "added"}, nil, 0, 100)
+	cards, keys, err := d.ListItems(ctx, ListQuery{UserID: 4, LibraryID: 1, Types: all, Played: 1, Sort: "added"}, nil, 0, 100, AllAccess())
 	check("ListItems, the series di played", []any{cards, keys}, err)
 	same("the series di played", cardIDs(cards), []int64{30})
 
-	cards, err = d.ItemsByTitle(ctx, 2, "movie", "", 0, 100)
+	cards, err = d.ItemsByTitle(ctx, 2, "movie", "", 0, 100, AllAccess())
 	check("ItemsByTitle", cards, err)
 	same("ItemsByTitle", cardIDs(cards), []int64{50, 51, 52})
-	n, err := d.CountByType(ctx, 2, "movie")
+	n, err := d.CountByType(ctx, 2, "movie", AllAccess())
 	same("CountByType", []any{n, err}, []any{3, nil})
-	cards, err = d.ItemsByID(ctx, append([]int64{50, 10, 101}, goneIDs...))
+	cards, err = d.ItemsByID(ctx, append([]int64{50, 10, 101}, goneIDs...), AllAccess())
 	check("ItemsByID", cards, err)
 	same("ItemsByID", cardIDs(cards), []int64{50, 10, 101})
-	cards, err = d.EpisodesOfSeries(ctx, 10, EpisodeKey{}, 100)
+	cards, err = d.EpisodesOfSeries(ctx, 10, EpisodeKey{}, 100, AllAccess())
 	check("EpisodesOfSeries", cards, err)
 	same("EpisodesOfSeries", cardIDs(cards), []int64{101, 103})
-	n, err = d.CountEpisodes(ctx, 10)
+	n, err = d.CountEpisodes(ctx, 10, AllAccess())
 	same("CountEpisodes", []any{n, err}, []any{2, nil})
-	cards, err = d.SeasonsOf(ctx, 10, SeasonKey{}, 100)
+	cards, err = d.SeasonsOf(ctx, 10, SeasonKey{}, 100, AllAccess())
 	check("SeasonsOf", cards, err)
 	same("SeasonsOf", cardIDs(cards), []int64{11})
-	cards, err = d.EpisodesOfSeason(ctx, 11, NumberKey{}, 100)
+	cards, err = d.EpisodesOfSeason(ctx, 11, NumberKey{}, 100, AllAccess())
 	check("EpisodesOfSeason", cards, err)
 	same("EpisodesOfSeason", cardIDs(cards), []int64{101, 103})
-	n, err = d.CountChildren(ctx, 10, "season")
+	n, err = d.CountChildren(ctx, 10, "season", AllAccess())
 	same("CountChildren of a series", []any{n, err}, []any{1, nil})
-	n, err = d.CountChildren(ctx, 11, "episode")
+	n, err = d.CountChildren(ctx, 11, "episode", AllAccess())
 	same("CountChildren of a season", []any{n, err}, []any{2, nil})
 
 	// A card's counts, and an episode's neighbours.
-	series, err := d.Item(ctx, 10)
+	series, err := d.Item(ctx, 10, AllAccess())
 	check("Item, a series", series, err)
 	same("a series' seasons and episodes", []int{series.Seasons, series.Episodes}, []int{1, 2})
-	season, err := d.Item(ctx, 11)
+	season, err := d.Item(ctx, 11, AllAccess())
 	check("Item, a season", season, err)
 	same("a season's episodes", season.Episodes, 2)
-	collection, err := d.Item(ctx, 70)
+	collection, err := d.Item(ctx, 70, AllAccess())
 	check("Item, a collection", collection, err)
 	same("a collection's films", collection.Episodes, 2)
-	first, err := d.Item(ctx, 101)
+	first, err := d.Item(ctx, 101, AllAccess())
 	check("Item, an episode", first, err)
-	prev, next, err := d.Neighbours(ctx, first)
+	prev, next, err := d.Neighbours(ctx, first, AllAccess())
 	check("Neighbours", []Card{prev, next}, err)
 	same("the episode after the first", next.ID, 103)
-	last, err := d.Item(ctx, 103)
+	last, err := d.Item(ctx, 103, AllAccess())
 	check("Item, the last episode", last, err)
-	prev, next, err = d.Neighbours(ctx, last)
+	prev, next, err = d.Neighbours(ctx, last, AllAccess())
 	check("Neighbours of the last episode", []Card{prev, next}, err)
 	same("the episodes around the last", []int64{prev.ID, next.ID}, []int64{101, 0})
 
 	// Search, genres, folders, people, counts.
 	for _, q := range []string{"zebra", "ze", "road", "ro", "days", "collection"} {
-		cards, err = d.Search(ctx, q, []string{"movie", "series", "video", "collection", "episode", "season"}, 100)
+		cards, err = d.Search(ctx, q, []string{"movie", "series", "video", "collection", "episode", "season"}, 100, AllAccess())
 		check("Search for "+q, cards, err)
 		ids, err := d.SearchTitles(ctx, q)
 		check("SearchTitles for "+q, ids, err)
 	}
-	if cards, _ = d.Search(ctx, "road", []string{"movie", "collection"}, 100); len(cards) != 2 {
+	if cards, _ = d.Search(ctx, "road", []string{"movie", "collection"}, 100, AllAccess()); len(cards) != 2 {
 		t.Errorf("a search for road: %v, want a film and a collection", cardIDs(cards))
 	}
 	if ids, _ := d.SearchTitles(ctx, "road"); len(ids) != 2 {
 		t.Errorf("titles with road: %v, want a film and a collection", ids)
 	}
-	genres, err := d.Genres(ctx, 0)
+	genres, err := d.Genres(ctx, 0, AllAccess())
 	check("Genres", genres, err)
 	same("Genres", genres, []Genre{{Name: "Drama", Items: 1, Libraries: []int64{2}}})
-	folders, videos, err := d.FoldersIn(ctx, 3, "")
+	folders, videos, err := d.FoldersIn(ctx, 3, "", AllAccess())
 	check("FoldersIn", folders, err)
 	same("FoldersIn", []any{folders, videos}, []any{[]Folder{{Name: "trip", Path: "trip", Videos: 1}}, 0})
-	if _, _, err := d.FoldersIn(ctx, 3, "zebra walks"); !errors.Is(err, ErrNotFound) {
+	if _, _, err := d.FoldersIn(ctx, 3, "zebra walks", AllAccess()); !errors.Is(err, ErrNotFound) {
 		t.Errorf("FoldersIn, a folder of gone videos: %v, want ErrNotFound", err)
 	}
-	person, err := d.PersonOf(ctx, 1)
+	person, err := d.PersonOf(ctx, 1, AllAccess())
 	check("PersonOf", person, err)
 	same("a person's titles", person.Titles, 1)
-	counts, err := d.ItemCounts(ctx)
+	counts, err := d.ItemCounts(ctx, AllAccess())
 	check("ItemCounts", counts, err)
 	same("ItemCounts", counts, map[int64]int{1: 2, 2: 3, 3: 1})
 	libs, err := d.AdminLibraries(ctx)
@@ -287,44 +287,44 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 	}
 
 	// Home, at one card a row: a gone item takes no place of another's.
-	home, err := d.HomeOf(ctx, 1, 0, 0, 1)
+	home, err := d.HomeOf(ctx, 1, 0, 0, 1, AllAccess())
 	check("HomeOf", home, err)
 	same("Continue", cardIDs(home.Continue), []int64{50})
 	same("Next up", cardIDs(home.NextUp), []int64{103})
 	same("Recently added", cardIDs(home.Recent), []int64{52})
-	home, err = d.HomeOf(ctx, 1, 0, 0, 100)
+	home, err = d.HomeOf(ctx, 1, 0, 0, 100, AllAccess())
 	check("HomeOf, long rows", home, err)
 	same("new episodes", home.NewEpisodes, map[int64]int{10: 2, 30: 1})
-	home, err = d.HomeOf(ctx, 2, 1, 0, 100)
+	home, err = d.HomeOf(ctx, 2, 1, 0, 100, AllAccess())
 	check("HomeOf, bo", home, err)
 	same("Next up after a gone episode was played last", cardIDs(home.NextUp), []int64{103})
 
 	// Watch state.
-	unplayed, err := d.Unplayed(ctx, 1, []int64{10, 30, 77720}, []int64{11, 31, 77712, 77721})
+	unplayed, err := d.Unplayed(ctx, 1, []int64{10, 30, 77720}, []int64{11, 31, 77712, 77721}, AllAccess())
 	check("Unplayed", unplayed, err)
 	same("Unplayed", unplayed, map[int64]int{10: 1, 30: 1, 11: 1, 31: 1})
-	byLibrary, err := d.UnplayedByLibrary(ctx, 1)
+	byLibrary, err := d.UnplayedByLibrary(ctx, 1, AllAccess())
 	check("UnplayedByLibrary", byLibrary, err)
 	same("UnplayedByLibrary", byLibrary, map[int64]int{1: 2, 2: 3, 3: 1})
 	// di played the one episode of a series that is there: its gone
 	// episode does not make the series one with something to play.
-	byLibrary, err = d.UnplayedByLibrary(ctx, 4)
+	byLibrary, err = d.UnplayedByLibrary(ctx, 4, AllAccess())
 	check("UnplayedByLibrary, di", byLibrary, err)
 	same("UnplayedByLibrary, di", byLibrary, map[int64]int{1: 1, 2: 3, 3: 1})
 	for user, want := range map[int64]int64{1: 103, 2: 103, 3: 101} {
-		r, ok, err := d.ResumeOf(ctx, user, 10)
+		r, ok, err := d.ResumeOf(ctx, user, 10, AllAccess())
 		check("ResumeOf", r, err)
 		if !ok || r.ID != want {
 			t.Errorf("user %d resumes the series at %+v (%v), want episode %d", user, r, ok, want)
 		}
 	}
-	if r, ok, err := d.ResumeOf(ctx, 4, 30); err != nil || !ok || r.ID != 302 {
+	if r, ok, err := d.ResumeOf(ctx, 4, 30, AllAccess()); err != nil || !ok || r.ID != 302 {
 		t.Errorf("a series whose first episode is gone starts at %+v (%v, %v), want 302", r, ok, err)
 	}
-	if _, ok, err := d.ResumeOf(ctx, 1, 77720); err != nil || ok {
+	if _, ok, err := d.ResumeOf(ctx, 1, 77720, AllAccess()); err != nil || ok {
 		t.Errorf("a gone series resumes (%v, %v)", ok, err)
 	}
-	prefs, each, err := d.AllPrefs(ctx, 1)
+	prefs, each, err := d.AllPrefs(ctx, 1, AllAccess())
 	check("AllPrefs", []any{prefs, each}, err)
 	same("AllPrefs", len(each), 1)
 
@@ -333,7 +333,7 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 	noGone(t, "the feed's items", page.items)
 	rows := len(page.items) + page.states + page.prefs + page.list + len(page.libraries)
 	same("the feed's rows", []int{len(page.items), page.states, page.prefs, page.list, len(page.libraries)}, []int{13, 2, 1, 1, 3})
-	c, err := d.Changes(ctx, 1, 0, 1000)
+	c, err := d.Changes(ctx, 1, 0, 1000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -383,17 +383,17 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 	// By id, a gone item is not found.
 	for _, id := range goneIDs {
 		for what, err := range map[string]error{
-			"Item":           second(d.Item(ctx, id)),
-			"MatchOf":        second(d.MatchOf(ctx, id)),
+			"Item":           second(d.Item(ctx, id, AllAccess())),
+			"MatchOf":        second(d.MatchOf(ctx, id, AllAccess())),
 			"FetchTargetOf":  second(d.FetchTargetOf(ctx, id)),
 			"MatchTargetOf":  second(d.MatchTargetOf(ctx, id)),
 			"MatchNote":      second(d.MatchNote(ctx, id)),
 			"FetchOwner":     third(d.FetchOwner(ctx, id)),
 			"ScopeOfItem":    second(d.ScopeOfItem(ctx, id)),
 			"FolderOf":       third(d.FolderOf(ctx, id)),
-			"SetListed":      d.SetListed(ctx, 1, id, true, 9),
-			"SetSeriesPrefs": d.SetSeriesPrefs(ctx, 1, id, Prefs{SubMode: "off"}),
-			"SaveProgress":   second(d.SaveProgress(ctx, 1, Progress{ItemID: id, FileID: 500, PositionMS: 700000, At: 60})),
+			"SetListed":      d.SetListed(ctx, 1, id, true, 9, AllAccess()),
+			"SetSeriesPrefs": d.SetSeriesPrefs(ctx, 1, id, Prefs{SubMode: "off"}, AllAccess()),
+			"SaveProgress":   second(d.SaveProgress(ctx, 1, Progress{ItemID: id, FileID: 500, PositionMS: 700000, At: 60}, AllAccess())),
 			"SetOverride":    d.SetOverride(ctx, id, Override{Provider: "tmdb", Value: "1"}, 9),
 			"ForgetMatch":    d.ForgetMatch(ctx, id),
 		} {
@@ -423,7 +423,7 @@ func TestNoWriterReachesAGoneItem(t *testing.T) {
 	before := count(t, d, `SELECT count(*) FROM user_state WHERE item_id > 77700`)
 
 	// Marking a series, a season and gone items themselves.
-	done, err := d.MarkPlayed(ctx, 3, append([]int64{10, 31}, goneIDs...), true, 90)
+	done, err := d.MarkPlayed(ctx, 3, append([]int64{10, 31}, goneIDs...), true, 90, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,7 +437,7 @@ func TestNoWriterReachesAGoneItem(t *testing.T) {
 	if !slices.Equal(marked, []int64{101, 103, 302}) {
 		t.Errorf("marking a series and a season wrote %v, want their episodes that are there", marked)
 	}
-	if _, err := d.RestoreStates(ctx, 3, []State{{ItemID: 777102, Played: true, PlayCount: 1}, {ItemID: 77760, PositionMS: 5000}}, nil); err != nil {
+	if _, err := d.RestoreStates(ctx, 3, []State{{ItemID: 777102, Played: true, PlayCount: 1}, {ItemID: 77760, PositionMS: 5000}}, nil, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	if n := count(t, d, `SELECT count(*) FROM user_state WHERE item_id > 77700`); n != before {

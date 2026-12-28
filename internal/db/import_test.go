@@ -11,8 +11,8 @@ import (
 func TestImportJoins(t *testing.T) {
 	d, filmsID, showsID := adminFixture(t)
 	ctx := context.Background()
-	films, _ := d.Library(ctx, filmsID)
-	shows, _ := d.Library(ctx, showsID)
+	films, _ := d.Library(ctx, filmsID, AllAccess())
+	shows, _ := d.Library(ctx, showsID, AllAccess())
 	if j, err := d.ItemOfFile(ctx, films.Roots[0].ID, "Low Water/Low Water.mkv"); err != nil || j.Type != "movie" || j.FileID == 0 || j.MatchState != "unmatched" {
 		t.Fatalf("%+v %v", j, err)
 	}
@@ -49,10 +49,10 @@ func TestImportMatches(t *testing.T) {
 	if n, err := d.ImportMatches(ctx, in, true); err != nil || n != 1 {
 		t.Fatalf("write: %d %v", n, err)
 	}
-	if m, _ := d.MatchOf(ctx, ids[0]); m.State != "matched" || m.ExternalIDs["tmdb"] != "1" {
+	if m, _ := d.MatchOf(ctx, ids[0], AllAccess()); m.State != "matched" || m.ExternalIDs["tmdb"] != "1" {
 		t.Fatalf("%+v", m)
 	}
-	if m, _ := d.MatchOf(ctx, ids[1]); m.State != "manual" || len(m.ExternalIDs) != 0 {
+	if m, _ := d.MatchOf(ctx, ids[1], AllAccess()); m.State != "manual" || len(m.ExternalIDs) != 0 {
 		t.Fatalf("a manual match: %+v", m)
 	}
 	if after, _ := d.Seq(ctx); after == seq {
@@ -66,7 +66,7 @@ func TestImportMatches(t *testing.T) {
 	if n, _ := d.ImportMatches(ctx, []ImportMatch{{ItemID: ids[0], IDs: map[string]string{"tmdb": "5"}}}, true); n != 1 {
 		t.Fatalf("a changed id: %d", n)
 	}
-	if m, _ := d.MatchOf(ctx, ids[0]); m.ExternalIDs["tmdb"] != "5" || m.ExternalIDs["anidb"] != "9" {
+	if m, _ := d.MatchOf(ctx, ids[0], AllAccess()); m.ExternalIDs["tmdb"] != "5" || m.ExternalIDs["anidb"] != "9" {
 		t.Fatalf("%+v", m)
 	}
 
@@ -77,7 +77,7 @@ func TestImportMatches(t *testing.T) {
 	if n, err := d.ImportMatches(ctx, only, true); err != nil || n != 1 {
 		t.Fatalf("an AniDB id alone: %d %v", n, err)
 	}
-	if m, _ := d.MatchOf(ctx, ids[2]); m.State != "unmatched" || m.ExternalIDs["anidb"] != "9101" {
+	if m, _ := d.MatchOf(ctx, ids[2], AllAccess()); m.State != "unmatched" || m.ExternalIDs["anidb"] != "9101" {
 		t.Fatalf("an AniDB id alone: %+v", m)
 	}
 	if n, _ := d.ImportMatches(ctx, only, true); n != 0 {
@@ -90,7 +90,7 @@ func TestImportStates(t *testing.T) {
 	ctx := context.Background()
 	ids := itemIDs(t, d, filmsID)
 	u, _ := d.CreateUser(ctx, "ada", nil, true, 1)
-	if _, err := d.MarkPlayed(ctx, u.ID, []int64{ids[2]}, true, 5000); err != nil {
+	if _, err := d.MarkPlayed(ctx, u.ID, []int64{ids[2]}, true, 5000, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	in := []ImportState{
@@ -107,7 +107,7 @@ func TestImportStates(t *testing.T) {
 	if n, err := d.ImportStates(ctx, in, true); err != nil || n != 2 {
 		t.Fatalf("write: %d %v", n, err)
 	}
-	got, _ := d.StatesOf(ctx, u.ID, ids)
+	got, _ := d.StatesOf(ctx, u.ID, ids, AllAccess())
 	if s := got[ids[0]]; !s.Played || s.PositionMS != 0 || s.PlayCount != 3 || s.LastPlayedAt != 4000 {
 		t.Fatalf("played: %+v", s)
 	}
@@ -124,7 +124,7 @@ func TestImportStates(t *testing.T) {
 	if n, _ := d.ImportStates(ctx, []ImportState{{UserID: u.ID, ItemID: ids[0], Played: true, PlayCount: 1, LastPlayedAt: 4500}}, true); n != 1 {
 		t.Fatalf("a later play: %d", n)
 	}
-	if s, _ := d.StatesOf(ctx, u.ID, ids[:1]); s[ids[0]].PlayCount != 3 || s[ids[0]].LastPlayedAt != 4500 {
+	if s, _ := d.StatesOf(ctx, u.ID, ids[:1], AllAccess()); s[ids[0]].PlayCount != 3 || s[ids[0]].LastPlayedAt != 4500 {
 		t.Fatalf("%+v", s[ids[0]])
 	}
 }
@@ -151,7 +151,7 @@ func TestImportStatesOfOneDate(t *testing.T) {
 		if _, err := d.ImportStates(ctx, in, true); err != nil {
 			t.Fatal(err)
 		}
-		got, _ := d.StatesOf(ctx, u.ID, []int64{id})
+		got, _ := d.StatesOf(ctx, u.ID, []int64{id}, AllAccess())
 		if s := got[id]; !s.Played || s.PositionMS != 0 {
 			t.Errorf("%s: %+v, want played with no position", name, s)
 		}
@@ -163,7 +163,7 @@ func TestImportStatesOfOneDate(t *testing.T) {
 	if _, err := d.ImportStates(ctx, []ImportState{{UserID: u.ID, ItemID: id, PlayCount: 1, LastPlayedAt: 5, PositionMS: -5000}}, true); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := d.StatesOf(ctx, u.ID, []int64{id}); got[id].PositionMS != 0 {
+	if got, _ := d.StatesOf(ctx, u.ID, []int64{id}, AllAccess()); got[id].PositionMS != 0 {
 		t.Errorf("a negative position was stored: %+v", got[id])
 	}
 }
@@ -184,7 +184,7 @@ func TestADryRunCountsAgainstItsEarlierCalls(t *testing.T) {
 	if a != 1 || b != 0 {
 		t.Fatalf("a dry run counts %d and %d, a real one writes 1 and 0", a, b)
 	}
-	if got, _ := d.StatesOf(ctx, u.ID, []int64{id}); len(got) != 0 {
+	if got, _ := d.StatesOf(ctx, u.ID, []int64{id}, AllAccess()); len(got) != 0 {
 		t.Fatalf("a dry run wrote %+v", got)
 	}
 	if n, _ := d.ImportStates(ctx, older, false); n != 1 {

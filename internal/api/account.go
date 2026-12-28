@@ -3,6 +3,7 @@
 package api
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -176,13 +177,39 @@ func (s *Server) handleSignOutDevice(w http.ResponseWriter, r *http.Request) {
 
 type adminUserBody struct {
 	userBody
-	HasPassword  bool   `json:"has_password"`
-	Devices      int    `json:"devices"`
-	LastActiveAt *int64 `json:"last_active_at"`
+	HasPassword  bool    `json:"has_password"`
+	Devices      int     `json:"devices"`
+	LastActiveAt *int64  `json:"last_active_at"`
+	Libraries    []int64 `json:"libraries"`
 }
 
 func adminUserJSON(u db.UserRow) adminUserBody {
-	return adminUserBody{userJSON(u.User), u.HasPassword, u.Devices, int64OrNil(u.LastActiveAt)}
+	return adminUserBody{userJSON(u.User), u.HasPassword, u.Devices, int64OrNil(u.LastActiveAt), u.Libraries}
+}
+
+// parseLibrariesField parses a JSON "libraries" field: null (isNull=true), or
+// an array of positive integer library ids (possibly empty).
+func parseLibrariesField(raw json.RawMessage) (libs []int64, isNull bool, ok bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if bytes.Equal(trimmed, []byte("null")) {
+		return nil, true, true
+	}
+	if len(trimmed) == 0 || trimmed[0] != '[' {
+		return nil, false, false
+	}
+	var vals []int64
+	if err := json.Unmarshal(trimmed, &vals); err != nil {
+		return nil, false, false
+	}
+	for _, id := range vals {
+		if id <= 0 {
+			return nil, false, false
+		}
+	}
+	if vals == nil {
+		vals = []int64{}
+	}
+	return vals, false, true
 }
 
 // handleAdminUsers is GET /admin/users (docs/04-api.md, section 8.6).
@@ -210,8 +237,9 @@ func (s *Server) pathID(w http.ResponseWriter, r *http.Request, what string) (in
 }
 
 // handleChangeUser is PATCH /admin/users/{id}: a new name, a new password
-// or none, and admin or not, all of it or none (docs/04-api.md, section
-// 8.6). It returns the person as GET /admin/users lists them.
+// or none, admin or not, and library access, all of it or none
+// (docs/04-api.md, section 8.6). It returns the person as GET /admin/users
+// lists them.
 func (s *Server) handleChangeUser(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.pathID(w, r, "user")
 	if !ok {
@@ -254,8 +282,18 @@ func (s *Server) handleChangeUser(w http.ResponseWriter, r *http.Request) {
 				s.fail(w, r, http.StatusBadRequest, "bad_request", "is_admin is true or false")
 				return
 			}
+		case "libraries":
+			libs, isNull, ok := parseLibrariesField(raw)
+			if !ok {
+				s.fail(w, r, http.StatusBadRequest, "bad_request", "libraries is null for all libraries, or a list of library ids")
+				return
+			}
+			c.SetLibraries = true
+			if !isNull {
+				c.Libraries = libs
+			}
 		default:
-			s.fail(w, r, http.StatusBadRequest, "bad_request", "a person's changes are name, password and is_admin")
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "a person's changes are name, password, is_admin and libraries")
 			return
 		}
 	}
@@ -269,10 +307,14 @@ func (s *Server) handleChangeUser(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, db.ErrLastAdmin):
 		s.fail(w, r, http.StatusConflict, "last_admin", "the server would have no admin")
 		return
+	case errors.Is(err, db.ErrNoLibrary):
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "no such library")
+		return
 	case err != nil:
 		s.internal(w, r, err)
 		return
 	}
+	s.stopDisallowedStreams(r.Context(), id)
 	list, err := s.db.Users(r.Context())
 	if err != nil {
 		s.internal(w, r, err)

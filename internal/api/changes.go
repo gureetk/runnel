@@ -54,19 +54,40 @@ func (s *Server) tag(seq, userID int64, extra string) string {
 	return `W/"` + instance + "-" + s.info.Epoch + "-" + strconv.FormatInt(seq, 10) + "-" + strconv.FormatInt(userID, 10) + extra + `"`
 }
 
+// feedEpoch returns a person's change-feed epoch: the server's epoch alone
+// while access_gen is 0, or "<epoch>.<gen>" when above 0 (D99).
+func feedEpoch(base string, gen int64) string {
+	if gen > 0 && base != "" {
+		return base + "." + strconv.FormatInt(gen, 10)
+	}
+	return base
+}
+
 // vouchesFor reports whether a copy that names epoch, at since, carries on
-// in this server's epoch: it is this server's own, or one that this
-// server's carries on from, at or below where that one's clean stop left
-// the sequence (D73). The epoch is any text, and is never a bad request: it
-// is one the server vouches for, given once, or the copy starts again.
-func (s *Server) vouchesFor(epoch []string, since int64) bool {
+// in this server's epoch for a user at access_gen gen: the base epoch is
+// this server's own, or one that this server's carries on from at or below
+// where that one's clean stop left the sequence (D73), and its ".gen"
+// suffix matches gen (absent when gen is 0; D99). The epoch is any text,
+// and is never a bad request: it is one the server vouches for, given once,
+// or the copy starts again.
+func (s *Server) vouchesFor(epoch []string, since, gen int64) bool {
 	if s.info.Epoch == "" || len(epoch) != 1 {
 		return false
 	}
-	if epoch[0] == s.info.Epoch {
+	base, suf, hasDot := strings.Cut(epoch[0], ".")
+	if gen == 0 {
+		if hasDot {
+			return false
+		}
+	} else {
+		if !hasDot || base == "" || suf != strconv.FormatInt(gen, 10) {
+			return false
+		}
+	}
+	if base == s.info.Epoch {
 		return true
 	}
-	stopped, ok := s.info.CarriesOn[epoch[0]]
+	stopped, ok := s.info.CarriesOn[base]
 	return ok && since <= stopped
 }
 
@@ -187,16 +208,14 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx := r.Context()
 	// A copy carries on from since only when the server vouches for the
-	// epoch it names; any other starts again, wherever the sequence
-	// stands: the sequence went back, and may have passed since again with
-	// other rows (D60). From 0 there is nothing to carry on.
-	var page *db.Changes
-	var err error
-	if since > 0 && !s.vouchesFor(q["epoch"], since) {
-		page, err = s.db.StartAgain(ctx, callerOf(ctx).user.ID, since)
-	} else {
-		page, err = s.db.Changes(ctx, callerOf(ctx).user.ID, since, limit)
+	// epoch it names and the user's access_gen read inside the page's own
+	// read transaction; any other starts again, wherever the sequence
+	// stands (D60, D99). From 0 there is nothing to carry on.
+	var vouch func(gen int64) bool
+	if since > 0 {
+		vouch = func(gen int64) bool { return s.vouchesFor(q["epoch"], since, gen) }
 	}
+	page, err := s.db.Changes(ctx, callerOf(ctx).user.ID, since, limit, vouch)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -215,7 +234,7 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	st.raw(`{"instance_id":`)
 	st.value(s.info.InstanceID)
 	st.raw(`,"epoch":`)
-	st.value(s.info.Epoch)
+	st.value(feedEpoch(s.info.Epoch, page.AccessGen))
 	st.raw(`,"since":` + strconv.FormatInt(page.Since, 10) + `,"upto":` + strconv.FormatInt(page.Upto, 10) +
 		`,"latest":` + strconv.FormatInt(page.Latest, 10) + `,"reset":` + strconv.FormatBool(page.Reset))
 	if page.Total >= 0 {

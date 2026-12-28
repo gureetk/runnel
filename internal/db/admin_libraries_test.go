@@ -150,7 +150,7 @@ func TestIDsAreNeverGivenAgain(t *testing.T) {
 	if left := itemIDs(t, d, lib.ID); len(left) != 0 {
 		t.Fatalf("items left: %v", left)
 	}
-	films, _ := d.Library(ctx, filmsID)
+	films, _ := d.Library(ctx, filmsID, AllAccess())
 	addFilms(t, d, filmsID, films.Roots[0].ID, "Tidewater")
 	if got := slices.Max(itemIDs(t, d, filmsID)); got <= slices.Max(removed) {
 		t.Fatalf("a new film took id %d; the removed items went up to %d", got, slices.Max(removed))
@@ -160,8 +160,8 @@ func TestIDsAreNeverGivenAgain(t *testing.T) {
 func TestChangeLibrary(t *testing.T) {
 	d, filmsID, showsID := adminFixture(t)
 	ctx := context.Background()
-	films, _ := d.Library(ctx, filmsID)
-	shows, _ := d.Library(ctx, showsID)
+	films, _ := d.Library(ctx, filmsID, AllAccess())
+	shows, _ := d.Library(ctx, showsID, AllAccess())
 	seqBefore, _ := d.Seq(ctx)
 	str := func(s string) *string { return &s }
 
@@ -253,7 +253,7 @@ func TestDeleteLibrary(t *testing.T) {
 		t.Fatal(err)
 	}
 	seq, _ := d.Seq(ctx)
-	films, _ := d.Library(ctx, filmsID)
+	films, _ := d.Library(ctx, filmsID, AllAccess())
 	roots, err := d.DeleteLibrary(ctx, filmsID)
 	if err != nil || len(roots) != 2 || roots[0] != films.Roots[0].ID || roots[1] != films.Roots[1].ID {
 		t.Fatalf("%v %v", roots, err)

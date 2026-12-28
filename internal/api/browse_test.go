@@ -269,7 +269,7 @@ func TestRaw(t *testing.T) {
 	}
 	ctx := context.Background()
 	s := scan.New(b.db, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	lib, _ := b.db.Library(ctx, 1)
+	lib, _ := b.db.Library(ctx, 1, db.AllAccess())
 	s.ScanLibrary(ctx, lib)
 	os.Rename(path+".away", path) // back on disk, but still marked missing until the next scan
 	var e apiError

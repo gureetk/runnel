@@ -6,6 +6,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/gureetk/runnel/internal/db"
 )
 
 // A name on disk need not be UTF-8: a disk filled from an old system has
@@ -33,7 +35,7 @@ func TestAHeldBuildOfAFolderWhoseNameIsNotUTF8(t *testing.T) {
 			// stack that overflows, long after this.
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			lib, _ := e.db.Library(ctx, e.lib.ID)
+			lib, _ := e.db.Library(ctx, e.lib.ID, db.AllAccess())
 			if _, err := e.s.ScanLibrary(ctx, lib); err != nil {
 				t.Fatalf("the scan: %v", err)
 			}

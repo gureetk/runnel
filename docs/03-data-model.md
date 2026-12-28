@@ -605,6 +605,19 @@ Migration `0016_file_ids.sql`: a file's id is no longer given again (section 4),
 INSERT INTO meta (key, value) SELECT 'last_file_id', COALESCE(max(id), 0) FROM files;
 ```
 
+Migration `0017_library_access.sql`, for choosing which libraries each person sees (D99; section 4 below): `all_libraries` defaults to 1 so an upgrade leaves everyone seeing all libraries, `user_libraries` holds the picked list for a person with `all_libraries = 0`, and `access_gen` counts changes to what a person can see for the change feed's epoch. The columns are added in place and the new table rebuilds nothing:
+
+```sql
+ALTER TABLE users ADD COLUMN all_libraries INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE users ADD COLUMN access_gen    INTEGER NOT NULL DEFAULT 0;
+
+CREATE TABLE user_libraries (
+  user_id    INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  library_id INTEGER NOT NULL REFERENCES libraries(id) ON DELETE CASCADE,
+  PRIMARY KEY (user_id, library_id)
+) WITHOUT ROWID;
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -770,6 +783,7 @@ INSERT INTO meta (key, value) SELECT 'last_file_id', COALESCE(max(id), 0) FROM f
 - A media token is not in the database (`02-architecture.md`, section 10). It names a `tokens` row by its id and is signed over that row's `hash`, so it ends when the row is deleted, and nothing is written when one is given.
 - A person's change of password that signs their other devices out deletes their other `tokens` rows in the transaction that writes the password, and with them the `pairings` rows approved as them (`approved_user_id`) that are not claimed, so that none of them gives a token afterwards (`04-api.md`, section 3.5). A claimed row stays for its hour.
 - A pairing is deleted an hour after it expires or is claimed. Until then a lookup can say that the code has expired. The deleting is done when a pairing starts, and a row older than the hour answers as if it were gone already.
+- **Library access** (D99). Each user has `all_libraries` (default 1) and rows in `user_libraries`. An admin (`is_admin = 1`) always sees every library; their `all_libraries` flag and `user_libraries` rows are kept while they are an admin and take effect again if admin status is removed. A non-admin with `all_libraries = 1` sees every library, including libraries added later; one with `all_libraries = 0` sees only the libraries in `user_libraries`. Watch state, My list and series preferences for a hidden library stay in the database and return if access is restored. A file's library is the library of its folder (`files.root_id` → `roots.library_id`), which may temporarily differ from its item's library while a build catches up or is held; a limited user sees a file only if its folder's library is allowed.
 
 **Background work and the start-time log**
 
@@ -801,14 +815,15 @@ Clients keep a local copy of the library and ask "what changed since I last look
 - Within a transaction, a parent is written before its children and children are deleted before their parent. A client that applies a page before the rest of a large transaction has arrived then never holds an episode without its season.
 - A client that last saw sequence S asks for items, state and tombstones above S, and names the epoch its copy is of.
 - **The sequence belongs to an epoch** (`meta.epoch`; section 4). Every start of the server makes one. Within an epoch, and from an epoch into one that carries on from it, the sequence only moves forward, and S means what it meant. A client that names an epoch the server does not vouch for, or none, is told to start again from a full copy, wherever S stands (D60, D73).
+- **Per-person access generation (`users.access_gen`, D99).** A person's feed carries the server's epoch, followed by `.` and their `access_gen` when that is above 0 (for example `9f2c41d07b3a6e55.3`). People whose access has never changed keep the plain epoch, so an upgrade resets nobody. A clean restart carries on across epochs with the same `.access_gen` suffix. `access_gen` rises — and a sequence value is taken so cached `ETag`s expire — whenever what a person's picked list lets them see changes, when a limited person is made an admin or an admin with a picked list is made a non-admin, and when a build moves an item from one library to another (raised for every limited person who can see the library the item left and not the one it moved into, so their local copy drops the stale card).
 - A client whose S is ahead of the sequence is told to start again too.
 - Tombstones older than 90 days are pruned, at start and each night before the walk at 04:00, and `meta.tombstone_floor` moves up to the highest pruned value. A client whose S is below the floor is told to start again from a full copy. The same pruning deletes the rows of `user_list` taken off and of `series_prefs` reset at or below the floor (section 4).
-- A transaction may take a value and stamp no row, when what changed shows only through other rows: a user's track defaults, which a detail's `prefs` applies. That moves the `ETag`s (`04-api.md`, section 1).
+- A transaction may take a value and stamp no row, when what changed shows only through other rows: a user's track defaults, which a detail's `prefs` applies, or a change to a person's library access. That moves the `ETag`s (`04-api.md`, section 1).
 - An image change, a genre change, a credits change or a file change bumps the `updated_seq` of the item it belongs to. That includes a file going missing or coming back, and a probe, which changes what a card plays (`04-api.md`, section 2.1). A new episode also bumps its season and series, because their counts changed.
 - **A card shows more than its own row**, and a change to what it shows stamps it. A file that goes missing, comes back or moves also stamps the season, the series and the collection of its items, whose `available` follows their files. A file purged after 30 days stamps the items that keep another version of it, whose `play.versions` is fewer, and so does a folder or a library that is removed. A series whose title changes, by a build or by a provider's answer, stamps its seasons and episodes, which show it as `series_title`. A folder removed from a library stamps the collections of the films that went. A film that joins or leaves a collection that stays stamps it too. An item that moves to another library is stamped with the rows of `user_state`, `user_list` and `series_prefs` that name it, as one that comes back is: a client that dropped its old library, and the item with it, reads them again with the item.
 - A file that is deleted stamps the rows of `user_state` that name it, which it sets to no file (section 4).
 - A root going away or coming back bumps its library, not the items under it.
-- Removing a library writes no tombstones. `/changes` lists the libraries that exist, and a client drops a removed library together with its items.
+- Removing a library writes no tombstones. `/changes` lists the libraries the signed-in user may see, and a client drops a removed or hidden library together with its items.
 
 Taking the next value, inside the write transaction:
 

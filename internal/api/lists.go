@@ -44,7 +44,8 @@ func (c listCursor) valid() bool {
 // reports false when they are not right.
 func (s *Server) listQuery(w http.ResponseWriter, r *http.Request) (db.ListQuery, bool) {
 	q := r.URL.Query()
-	lq := db.ListQuery{UserID: callerOf(r.Context()).user.ID, Genre: q.Get("genre"), Played: -1}
+	c := callerOf(r.Context())
+	lq := db.ListQuery{UserID: c.user.ID, Genre: q.Get("genre"), Played: -1}
 	switch on, _, ok := flag(q, "list"); {
 	case !ok:
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "list is true or false")
@@ -57,7 +58,7 @@ func (s *Server) listQuery(w http.ResponseWriter, r *http.Request) (db.ListQuery
 	}
 	if v := q.Get("collection"); v != "" || q.Has("collection") {
 		id, perr := strconv.ParseInt(v, 10, 64)
-		coll, gerr := s.db.Item(r.Context(), id)
+		coll, gerr := s.db.Item(r.Context(), id, c.access)
 		switch {
 		case perr != nil || errors.Is(gerr, db.ErrNotFound) || (gerr == nil && coll.Type != "collection"):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such collection")
@@ -70,7 +71,7 @@ func (s *Server) listQuery(w http.ResponseWriter, r *http.Request) (db.ListQuery
 	}
 	if v := q.Get("person"); v != "" || q.Has("person") {
 		id, perr := strconv.ParseInt(v, 10, 64)
-		_, gerr := s.db.PersonOf(r.Context(), id)
+		_, gerr := s.db.PersonOf(r.Context(), id, c.access)
 		switch {
 		case perr != nil || errors.Is(gerr, db.ErrNotFound):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such person")
@@ -84,7 +85,7 @@ func (s *Server) listQuery(w http.ResponseWriter, r *http.Request) (db.ListQuery
 	var kind string
 	if v := q.Get("library"); v != "" || (!lq.Listed && lq.Genre == "" && lq.Collection == 0 && lq.Person == 0) {
 		id, perr := strconv.ParseInt(v, 10, 64)
-		lib, gerr := s.db.Library(r.Context(), id)
+		lib, gerr := s.db.Library(r.Context(), id, c.access)
 		switch {
 		case v == "":
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "library, series, parent, ids, genre or list is needed")
@@ -162,6 +163,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, limit int) {
 	if !ok {
 		return
 	}
+	acc := callerOf(r.Context()).access
 	q := r.URL.Query()
 	if q.Has("cursor") && q.Has("offset") {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "offset takes the place of cursor")
@@ -189,12 +191,12 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, limit int) {
 	total := 0
 	if withTotal {
 		var err error
-		if total, err = s.db.CountItems(r.Context(), lq); err != nil {
+		if total, err = s.db.CountItems(r.Context(), lq, acc); err != nil {
 			s.internal(w, r, err)
 			return
 		}
 	}
-	cards, keys, err := s.db.ListItems(r.Context(), lq, after, offset, limit+1)
+	cards, keys, err := s.db.ListItems(r.Context(), lq, after, offset, limit+1, acc)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -213,7 +215,7 @@ func (s *Server) list(w http.ResponseWriter, r *http.Request, limit int) {
 		for i, c := range cards {
 			ids[i] = c.ID
 		}
-		if credits, err = s.db.CreditsOfPerson(r.Context(), lq.Person, ids); err != nil {
+		if credits, err = s.db.CreditsOfPerson(r.Context(), lq.Person, ids, acc); err != nil {
 			s.internal(w, r, err)
 			return
 		}
@@ -260,7 +262,7 @@ func (s *Server) itemsByID(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "at most 200 ids")
 		return
 	}
-	cards, err := s.db.ItemsByID(r.Context(), ids)
+	cards, err := s.db.ItemsByID(r.Context(), ids, callerOf(r.Context()).access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -282,7 +284,7 @@ func (s *Server) handleLetters(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	lq.Sort, lq.Desc = "title", false
-	letters, total, err := s.db.Letters(r.Context(), lq)
+	letters, total, err := s.db.Letters(r.Context(), lq, callerOf(r.Context()).access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -318,10 +320,11 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
+	c := callerOf(r.Context())
 	var library int64
 	if v := q.Get("library"); v != "" {
 		id, perr := strconv.ParseInt(v, 10, 64)
-		_, gerr := s.db.Library(r.Context(), id)
+		_, gerr := s.db.Library(r.Context(), id, c.access)
 		switch {
 		case perr != nil || errors.Is(gerr, db.ErrNotFound):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
@@ -339,7 +342,7 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 	if !s.etag(w, r, "-"+day.Format("20060102")) {
 		return
 	}
-	home, err := s.db.HomeOf(r.Context(), callerOf(r.Context()).user.ID, library, day.UnixMilli(), limit)
+	home, err := s.db.HomeOf(r.Context(), c.user.ID, library, day.UnixMilli(), limit, c.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -408,7 +411,7 @@ func (s *Server) handleSearch(w http.ResponseWriter, r *http.Request) {
 		}
 		limit = n
 	}
-	cards, err := s.db.Search(r.Context(), text, types, limit)
+	cards, err := s.db.Search(r.Context(), text, types, limit, callerOf(r.Context()).access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -434,10 +437,11 @@ func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	acc := callerOf(r.Context()).access
 	var library int64
 	if v := q.Get("library"); v != "" {
 		id, perr := strconv.ParseInt(v, 10, 64)
-		_, gerr := s.db.Library(r.Context(), id)
+		_, gerr := s.db.Library(r.Context(), id, acc)
 		switch {
 		case perr != nil || errors.Is(gerr, db.ErrNotFound):
 			s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
@@ -448,7 +452,7 @@ func (s *Server) handleGenres(w http.ResponseWriter, r *http.Request) {
 		}
 		library = id
 	}
-	genres, err := s.db.Genres(r.Context(), library)
+	genres, err := s.db.Genres(r.Context(), library, acc)
 	if err != nil {
 		s.internal(w, r, err)
 		return
@@ -476,8 +480,9 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	acc := callerOf(r.Context()).access
 	id, perr := strconv.ParseInt(q.Get("library"), 10, 64)
-	lib, gerr := s.db.Library(r.Context(), id)
+	lib, gerr := s.db.Library(r.Context(), id, acc)
 	switch {
 	case q.Get("library") == "":
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "library is needed")
@@ -496,7 +501,7 @@ func (s *Server) handleFolders(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	folder := strings.Trim(q.Get("folder"), "/")
-	folders, direct, err := s.db.FoldersIn(r.Context(), lib.ID, folder)
+	folders, direct, err := s.db.FoldersIn(r.Context(), lib.ID, folder, acc)
 	if errors.Is(err, db.ErrNotFound) {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no video is in that folder")
 		return

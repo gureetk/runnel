@@ -102,7 +102,7 @@ func TestCreditsAndPeople(t *testing.T) {
 	if _, err := b.db.DropStale(ctx, 2); err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := b.db.Credits(ctx, film.ID); len(list) != 0 {
+	if list, _ := b.db.Credits(ctx, film.ID, db.AllAccess()); len(list) != 0 {
 		t.Errorf("credits kept after the drop: %+v", list)
 	}
 	if n, err := b.db.DropUncredited(ctx); err != nil || n != 2 {

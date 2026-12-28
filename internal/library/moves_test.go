@@ -66,7 +66,7 @@ func (e *env) library(name, kind string) *env {
 func (e *env) probed() {
 	e.t.Helper()
 	ctx := context.Background()
-	lib, _ := e.db.Library(ctx, e.lib.ID)
+	lib, _ := e.db.Library(ctx, e.lib.ID, db.AllAccess())
 	for _, r := range lib.Roots {
 		known, _ := e.db.KnownFiles(ctx, r.ID)
 		for _, k := range known {
@@ -209,7 +209,7 @@ func (e *env) same(w watched, root int64, when string) {
 	if at := e.listed(w.user, w.series); at != 7 {
 		e.t.Errorf("%s: on My list since %d, want 7", when, at)
 	}
-	if m, err := e.db.MatchOf(ctx, w.series); err != nil || m.State != "manual" || m.ExternalIDs["tmdb"] != "7" {
+	if m, err := e.db.MatchOf(ctx, w.series, db.AllAccess()); err != nil || m.State != "manual" || m.ExternalIDs["tmdb"] != "7" {
 		e.t.Errorf("%s: the match is %+v (%v), want the one made by hand", when, m, err)
 	}
 	if all, missing := e.files(); all != 3 || missing != 0 {
@@ -253,7 +253,7 @@ func TestASeriesFollowsItsFilesToAnotherFolderOfItsLibrary(t *testing.T) {
 
 	// Only the folder it arrived in is scanned, and under another name.
 	rename(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "shelf", "Tidewater (2019)"))
-	lib, _ := e.db.Library(ctx, e.lib.ID)
+	lib, _ := e.db.Library(ctx, e.lib.ID, db.AllAccess())
 	if err := e.s.ScanFolders(ctx, lib, map[int64][]string{second: {"shelf"}}); err != nil {
 		t.Fatal(err)
 	}
@@ -292,7 +292,7 @@ func TestAFileStillOnDiskDidNotMove(t *testing.T) {
 	os.MkdirAll(e.root, 0o755)
 	os.RemoveAll(filepath.Join(more, "Tidewater"))
 	copyTree(t, filepath.Join(away, "Tidewater"), filepath.Join(more, "Tidewater again"))
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	e.s.ScanLibrary(context.Background(), lib) // the folder that is away fails its scan
 	if got := byTitle(e.items(), "series", "Tidewater"); got == nil || got.ID != w.series || got.RootID != e.lib.Roots[0].ID {
 		t.Fatalf("the series of the folder that is away: %+v, want it where it was", got)
@@ -353,7 +353,7 @@ func TestACopySomeoneWatchedStaysItsOwnTitle(t *testing.T) {
 	if len(copied) != 3 {
 		t.Fatalf("%d episodes of the copy, want 3", len(copied))
 	}
-	if _, err := e.db.MarkPlayed(context.Background(), w.user, copied[:1], true, 9); err != nil {
+	if _, err := e.db.MarkPlayed(context.Background(), w.user, copied[:1], true, 9, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	os.RemoveAll(filepath.Join(e.root, "Tidewater"))

@@ -55,7 +55,7 @@ func watchFixture(t *testing.T) *DB {
 
 func stateOf(t *testing.T, d *DB, user, item int64) State {
 	t.Helper()
-	states, err := d.StatesOf(context.Background(), user, []int64{item})
+	states, err := d.StatesOf(context.Background(), user, []int64{item}, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -143,14 +143,14 @@ func TestSaveProgress(t *testing.T) {
 		{Progress{ItemID: 11, FileID: 1101}, ErrNoState},
 		{Progress{ItemID: 50, FileID: 601}, ErrWrongFile},
 	} {
-		if _, err := d.SaveProgress(ctx, 1, c.p); !errors.Is(err, c.want) {
+		if _, err := d.SaveProgress(ctx, 1, c.p, AllAccess()); !errors.Is(err, c.want) {
 			t.Errorf("%+v: %v, want %v", c.p, err, c.want)
 		}
 	}
 
 	// A report that changes nothing takes no sequence value.
 	before := seqNow(t, d)
-	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 50, FileID: 500, PositionMS: 10_000, At: 10}); err != nil || saved.Changed {
+	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 50, FileID: 500, PositionMS: 10_000, At: 10}, AllAccess()); err != nil || saved.Changed {
 		t.Fatalf("a start: %+v %v", saved, err)
 	}
 	if seqNow(t, d) != before {
@@ -158,7 +158,7 @@ func TestSaveProgress(t *testing.T) {
 	}
 
 	// The 1080p version of film 60 runs 95 minutes: 87% of it is not played.
-	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: 5_000_000, Stopped: true, At: 20}); err != nil || saved != (Saved{Changed: true, Seq: seqNow(t, d)}) {
+	if saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: 5_000_000, Stopped: true, At: 20}, AllAccess()); err != nil || saved != (Saved{Changed: true, Seq: seqNow(t, d)}) {
 		t.Fatalf("a stop: %+v %v", saved, err)
 	}
 	if s := stateOf(t, d, 1, 60); s != (State{ItemID: 60, PositionMS: 5_000_000, LastPlayedAt: 20, FileID: 603}) {
@@ -174,7 +174,7 @@ func TestSaveProgress(t *testing.T) {
 
 	// The main version is in two parts of 50 minutes: 91 minutes in is the
 	// second part, past 90% of the whole.
-	if saved, err := d.SaveProgress(ctx, 2, Progress{ItemID: 60, FileID: 602, PositionMS: 5_460_000, Stopped: true, At: 30}); err != nil ||
+	if saved, err := d.SaveProgress(ctx, 2, Progress{ItemID: 60, FileID: 602, PositionMS: 5_460_000, Stopped: true, At: 30}, AllAccess()); err != nil ||
 		saved != (Saved{Changed: true, Counted: true, Seq: seqNow(t, d)}) {
 		t.Fatalf("a stop past 90%%: %+v %v", saved, err)
 	}
@@ -186,7 +186,7 @@ func TestSaveProgress(t *testing.T) {
 	}
 
 	// An episode whose file has no duration keeps the position at a stop.
-	if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: 103, FileID: 1103, PositionMS: 1_400_000, Stopped: true, At: 40}); err != nil {
+	if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: 103, FileID: 1103, PositionMS: 1_400_000, Stopped: true, At: 40}, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	if s := stateOf(t, d, 1, 103); s.Played || s.PositionMS != 1_400_000 {
@@ -201,7 +201,7 @@ func TestSaveProgressIfSeq(t *testing.T) {
 	ctx := context.Background()
 	save := func(position, ifSeq, at int64) Saved {
 		t.Helper()
-		saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: position, IfSeq: &ifSeq, At: at})
+		saved, err := d.SaveProgress(ctx, 1, Progress{ItemID: 60, FileID: 603, PositionMS: position, IfSeq: &ifSeq, At: at}, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,13 +229,13 @@ func TestSaveProgressIfSeq(t *testing.T) {
 func TestMarkPlayedAndRestore(t *testing.T) {
 	d := watchFixture(t)
 	ctx := context.Background()
-	if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: 102, FileID: 1102, PositionMS: 600_000, At: 5}); err != nil {
+	if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: 102, FileID: 1102, PositionMS: 600_000, At: 5}, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	exec(t, d, `UPDATE user_state SET play_count = 3 WHERE item_id = 102`)
 
 	// A series reaches every episode, the specials too, in order.
-	marked, err := d.MarkPlayed(ctx, 1, []int64{10}, true, 100)
+	marked, err := d.MarkPlayed(ctx, 1, []int64{10}, true, 100, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -259,12 +259,12 @@ func TestMarkPlayedAndRestore(t *testing.T) {
 
 	// Marking again changes nothing and takes no sequence value.
 	before := seqNow(t, d)
-	if again, err := d.MarkPlayed(ctx, 1, []int64{11, 101, 999}, true, 200); err != nil || len(again.Previous) != 0 || seqNow(t, d) != before {
+	if again, err := d.MarkPlayed(ctx, 1, []int64{11, 101, 999}, true, 200, AllAccess()); err != nil || len(again.Previous) != 0 || seqNow(t, d) != before {
 		t.Fatalf("again: %v %v, seq %d after %d", again, err, seqNow(t, d), before)
 	}
 
 	// Undo puts back what was there, a never-started item as one.
-	if _, err := d.RestoreStates(ctx, 1, prev, nil); err != nil {
+	if _, err := d.RestoreStates(ctx, 1, prev, nil, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	for _, p := range prev {
@@ -274,13 +274,13 @@ func TestMarkPlayedAndRestore(t *testing.T) {
 	}
 	// Nothing differs now, so writing it again writes nothing.
 	before = seqNow(t, d)
-	if _, err := d.RestoreStates(ctx, 1, prev, nil); err != nil || seqNow(t, d) != before {
+	if _, err := d.RestoreStates(ctx, 1, prev, nil, AllAccess()); err != nil || seqNow(t, d) != before {
 		t.Fatalf("restoring the same: %v, seq %d after %d", err, seqNow(t, d), before)
 	}
-	if _, err := d.RestoreStates(ctx, 1, []State{{ItemID: 11}}, nil); !errors.Is(err, ErrNoState) {
+	if _, err := d.RestoreStates(ctx, 1, []State{{ItemID: 11}}, nil, AllAccess()); !errors.Is(err, ErrNoState) {
 		t.Fatalf("restoring a season: %v", err)
 	}
-	if _, err := d.RestoreStates(ctx, 1, []State{{ItemID: 999, Played: true}, {ItemID: 50, PlayCount: 1}, {ItemID: 50, PlayCount: 2}}, nil); err != nil {
+	if _, err := d.RestoreStates(ctx, 1, []State{{ItemID: 999, Played: true}, {ItemID: 50, PlayCount: 1}, {ItemID: 50, PlayCount: 2}}, nil, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	if s := stateOf(t, d, 1, 50); s.PlayCount != 2 {
@@ -289,10 +289,10 @@ func TestMarkPlayedAndRestore(t *testing.T) {
 
 	// Unplayed clears played and the position, and keeps the count and the
 	// time; an item neither played nor started is left alone.
-	if _, err := d.MarkPlayed(ctx, 1, []int64{12}, true, 300); err != nil {
+	if _, err := d.MarkPlayed(ctx, 1, []int64{12}, true, 300, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
-	marked, err = d.MarkPlayed(ctx, 1, []int64{12, 11}, false, 400)
+	marked, err = d.MarkPlayed(ctx, 1, []int64{12, 11}, false, 400, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,7 +321,7 @@ func TestMarkingManyStampsInBatches(t *testing.T) {
 	exec(t, d, `WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < 1203)
 		INSERT INTO items (id, library_id, type, parent_id, series_id, season_number, episode_number, title, sort_title, added_at, updated_seq)
 		SELECT 10000 + i, 1, 'episode', 12, 10, 2, i + 1, 'Episode', 'episode', 1, 0 FROM k`)
-	marked, err := d.MarkPlayed(ctx, 1, []int64{12}, true, 100)
+	marked, err := d.MarkPlayed(ctx, 1, []int64{12}, true, 100, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -365,22 +365,22 @@ func TestMarkingManyStampsInBatches(t *testing.T) {
 func TestRestoreStatesLeavesWhatChangedSince(t *testing.T) {
 	d := watchFixture(t)
 	ctx := context.Background()
-	marked, err := d.MarkPlayed(ctx, 1, []int64{11}, true, 100)
+	marked, err := d.MarkPlayed(ctx, 1, []int64{11}, true, 100, AllAccess())
 	if err != nil || len(marked.Previous) != 3 || marked.Seq == 0 {
 		t.Fatalf("mark: %+v %v", marked, err)
 	}
 	// Another device reports on the second episode, and a second person
 	// marks the third: that one is another person's state, not in the way.
-	if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: 102, FileID: 1102, PositionMS: 600_000, At: 150}); err != nil {
+	if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: 102, FileID: 1102, PositionMS: 600_000, At: 150}, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.MarkPlayed(ctx, 2, []int64{103}, true, 160); err != nil {
+	if _, err := d.MarkPlayed(ctx, 2, []int64{103}, true, 160, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	theirs := stateOf(t, d, 1, 102)
 
 	ifSeq := marked.Seq
-	skipped, err := d.RestoreStates(ctx, 1, marked.Previous, &ifSeq)
+	skipped, err := d.RestoreStates(ctx, 1, marked.Previous, &ifSeq, AllAccess())
 	if err != nil || !slices.Equal(skipped, []int64{102}) {
 		t.Fatalf("skipped %v, %v", skipped, err)
 	}
@@ -395,25 +395,25 @@ func TestRestoreStatesLeavesWhatChangedSince(t *testing.T) {
 
 	// A value below the mark skips all it wrote, and one at the sequence
 	// skips nothing.
-	if _, err := d.MarkPlayed(ctx, 1, []int64{101}, true, 200); err != nil {
+	if _, err := d.MarkPlayed(ctx, 1, []int64{101}, true, 200, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	zero := int64(0)
-	if skipped, err = d.RestoreStates(ctx, 1, []State{{ItemID: 101}}, &zero); err != nil || !slices.Equal(skipped, []int64{101}) || !stateOf(t, d, 1, 101).Played {
+	if skipped, err = d.RestoreStates(ctx, 1, []State{{ItemID: 101}}, &zero, AllAccess()); err != nil || !slices.Equal(skipped, []int64{101}) || !stateOf(t, d, 1, 101).Played {
 		t.Errorf("if_seq 0: skipped %v %v", skipped, err)
 	}
 	now := seqNow(t, d)
-	if skipped, err = d.RestoreStates(ctx, 1, []State{{ItemID: 101}}, &now); err != nil || skipped != nil || stateOf(t, d, 1, 101).Played {
+	if skipped, err = d.RestoreStates(ctx, 1, []State{{ItemID: 101}}, &now, AllAccess()); err != nil || skipped != nil || stateOf(t, d, 1, 101).Played {
 		t.Errorf("if_seq at the sequence: skipped %v %v", skipped, err)
 	}
 
 	// Without ifSeq the report is overwritten, and a mark that changed
 	// nothing says where the sequence stands.
-	if skipped, err = d.RestoreStates(ctx, 1, marked.Previous, nil); err != nil || skipped != nil || stateOf(t, d, 1, 102).PositionMS != 0 {
+	if skipped, err = d.RestoreStates(ctx, 1, marked.Previous, nil, AllAccess()); err != nil || skipped != nil || stateOf(t, d, 1, 102).PositionMS != 0 {
 		t.Errorf("a blind restore: skipped %v %v, %+v", skipped, err, stateOf(t, d, 1, 102))
 	}
 	before := seqNow(t, d)
-	none, err := d.MarkPlayed(ctx, 1, []int64{101}, false, 300)
+	none, err := d.MarkPlayed(ctx, 1, []int64{101}, false, 300, AllAccess())
 	if err != nil || len(none.Previous) != 0 || none.Seq != before || seqNow(t, d) != before {
 		t.Errorf("a mark that changed nothing: %+v %v, the sequence was at %d", none, err, before)
 	}
@@ -422,33 +422,33 @@ func TestRestoreStatesLeavesWhatChangedSince(t *testing.T) {
 func TestUnplayed(t *testing.T) {
 	d := watchFixture(t)
 	ctx := context.Background()
-	if _, err := d.MarkPlayed(ctx, 1, []int64{101, 301}, true, 100); err != nil {
+	if _, err := d.MarkPlayed(ctx, 1, []int64{101, 301}, true, 100, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
-	got, err := d.Unplayed(ctx, 1, []int64{10}, []int64{11, 12, 13})
+	got, err := d.Unplayed(ctx, 1, []int64{10}, []int64{11, 12, 13}, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := map[int64]int{10: 3, 11: 2, 12: 1}; !maps.Equal(got, want) {
 		t.Fatalf("unplayed %v, want %v (the specials' season has none left)", got, want)
 	}
-	if other, _ := d.Unplayed(ctx, 2, []int64{10}, nil); other[10] != 4 {
+	if other, _ := d.Unplayed(ctx, 2, []int64{10}, nil, AllAccess()); other[10] != 4 {
 		t.Fatalf("another user's: %v", other)
 	}
 
-	byLib, err := d.UnplayedByLibrary(ctx, 1)
+	byLib, err := d.UnplayedByLibrary(ctx, 1, AllAccess())
 	if err != nil || !maps.Equal(byLib, map[int64]int{1: 1, 2: 2}) {
 		t.Fatalf("by library %v %v", byLib, err)
 	}
 	// With every episode outside the specials played, the series is not
 	// unplayed, whatever the specials are.
-	if _, err := d.MarkPlayed(ctx, 1, []int64{102, 103, 201, 50}, true, 100); err != nil {
+	if _, err := d.MarkPlayed(ctx, 1, []int64{102, 103, 201, 50}, true, 100, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.MarkPlayed(ctx, 1, []int64{301}, false, 100); err != nil {
+	if _, err := d.MarkPlayed(ctx, 1, []int64{301}, false, 100, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
-	byLib, _ = d.UnplayedByLibrary(ctx, 1)
+	byLib, _ = d.UnplayedByLibrary(ctx, 1, AllAccess())
 	if !maps.Equal(byLib, map[int64]int{2: 1}) {
 		t.Fatalf("by library %v", byLib)
 	}
@@ -459,7 +459,7 @@ func TestResume(t *testing.T) {
 	ctx := context.Background()
 	where := func(user int64) string {
 		t.Helper()
-		r, ok, err := d.ResumeOf(ctx, user, 10)
+		r, ok, err := d.ResumeOf(ctx, user, 10, AllAccess())
 		if err != nil || !ok {
 			t.Fatalf("resume: %v %v", ok, err)
 		}
@@ -467,13 +467,13 @@ func TestResume(t *testing.T) {
 	}
 	mark := func(played bool, at int64, ids ...int64) {
 		t.Helper()
-		if _, err := d.MarkPlayed(ctx, 1, ids, played, at); err != nil {
+		if _, err := d.MarkPlayed(ctx, 1, ids, played, at, AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	progress := func(item, file, pos, at int64) {
 		t.Helper()
-		if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: item, FileID: file, PositionMS: pos, At: at}); err != nil {
+		if _, err := d.SaveProgress(ctx, 1, Progress{ItemID: item, FileID: file, PositionMS: pos, At: at}, AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -502,7 +502,7 @@ func TestResume(t *testing.T) {
 	}
 	exec(t, d, `INSERT INTO items (id, library_id, type, root_id, path_key, title, sort_title, added_at, updated_seq)
 		VALUES (20, 1, 'series', 1, 'Empty', 'Empty', 'empty', 1, 0)`)
-	if _, ok, err := d.ResumeOf(ctx, 1, 20); ok || err != nil {
+	if _, ok, err := d.ResumeOf(ctx, 1, 20, AllAccess()); ok || err != nil {
 		t.Fatalf("a series without episodes: %v %v", ok, err)
 	}
 }
@@ -512,7 +512,7 @@ func TestPrefs(t *testing.T) {
 	ctx := context.Background()
 	prefs := func(user, series int64) Prefs {
 		t.Helper()
-		p, err := d.PrefsFor(ctx, user, series)
+		p, err := d.PrefsFor(ctx, user, series, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -537,29 +537,29 @@ func TestPrefs(t *testing.T) {
 	}
 
 	own := Prefs{AudioLang: "eng", SubMode: "off"}
-	if err := d.SetSeriesPrefs(ctx, 1, 10, own); err != nil {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, own, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	stamped := seqNow(t, d)
 	if prefs(1, 10) != own || prefs(1, 0) != defaults || prefs(2, 10) != (Prefs{SubMode: "auto"}) || stamped == before {
 		t.Fatalf("a series' choice: %+v %+v %+v", prefs(1, 10), prefs(1, 0), prefs(2, 10))
 	}
-	if err := d.SetSeriesPrefs(ctx, 1, 10, own); err != nil || seqNow(t, d) != stamped {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, own, AllAccess()); err != nil || seqNow(t, d) != stamped {
 		t.Fatalf("the same choice again: %v, seq %d after %d", err, seqNow(t, d), stamped)
 	}
 	for _, id := range []int64{50, 101, 999} {
-		if err := d.SetSeriesPrefs(ctx, 1, id, own); !errors.Is(err, ErrNotFound) {
+		if err := d.SetSeriesPrefs(ctx, 1, id, own, AllAccess()); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("a choice for %d: %v", id, err)
 		}
 	}
-	def, series, err := d.AllPrefs(ctx, 1)
+	def, series, err := d.AllPrefs(ctx, 1, AllAccess())
 	if err != nil || def != defaults || len(series) != 1 || series[0] != (SeriesPrefs{SeriesID: 10, Title: "Harbor Lantern", Prefs: own}) {
 		t.Fatalf("all: %+v %+v %v", def, series, err)
 	}
 
 	// A reset keeps the row, with its three choices null, so that /changes
 	// can carry it.
-	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}); err != nil {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	var mode any
@@ -570,15 +570,15 @@ func TestPrefs(t *testing.T) {
 	if mode != nil || seq <= stamped || prefs(1, 10) != defaults {
 		t.Fatalf("reset: %v %d, %+v", mode, seq, prefs(1, 10))
 	}
-	if _, series, _ := d.AllPrefs(ctx, 1); len(series) != 0 {
+	if _, series, _ := d.AllPrefs(ctx, 1, AllAccess()); len(series) != 0 {
 		t.Fatalf("after a reset: %+v", series)
 	}
 	// Nothing to reset: no row is written.
 	reset := seqNow(t, d)
-	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}); err != nil || seqNow(t, d) != reset {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil || seqNow(t, d) != reset {
 		t.Fatalf("a second reset: %v", err)
 	}
-	if err := d.SetSeriesPrefs(ctx, 2, 10, Prefs{}); err != nil || seqNow(t, d) != reset {
+	if err := d.SetSeriesPrefs(ctx, 2, 10, Prefs{}, AllAccess()); err != nil || seqNow(t, d) != reset {
 		t.Fatalf("a reset without a choice: %v", err)
 	}
 }
@@ -593,7 +593,7 @@ func TestPrefsKeepTheTracksChosen(t *testing.T) {
 	ctx := context.Background()
 	prefs := func(user, series int64) Prefs {
 		t.Helper()
-		p, err := d.PrefsFor(ctx, user, series)
+		p, err := d.PrefsFor(ctx, user, series, AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -631,35 +631,35 @@ func TestPrefsKeepTheTracksChosen(t *testing.T) {
 
 	// A series' own choice: the second of two English subtitle tracks.
 	second := Prefs{AudioLang: "jpn", AudioTitle: "FLAC 2.0", AudioChannels: 2, SubLang: "eng", SubTitle: "Signs & Songs", SubForced: flag(false), SubMode: "on"}
-	if err := d.SetSeriesPrefs(ctx, 1, 10, second); err != nil {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, second, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	stamped := seqNow(t, d)
 	if prefs(1, 10) != second || prefs(1, 0) == second || prefs(2, 10) != (Prefs{SubMode: "auto"}) {
 		t.Fatalf("a series' choice: %+v, defaults %+v, another person's %+v", prefs(1, 10), prefs(1, 0), prefs(2, 10))
 	}
-	if err := d.SetSeriesPrefs(ctx, 1, 10, second); err != nil || seqNow(t, d) != stamped {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, second, AllAccess()); err != nil || seqNow(t, d) != stamped {
 		t.Fatalf("the same choice again: %v, seq %d after %d", err, seqNow(t, d), stamped)
 	}
 	// Another title of the same language is a change: it is what tells two tracks apart.
 	first := second
 	first.SubTitle = "Full"
-	if err := d.SetSeriesPrefs(ctx, 1, 10, first); err != nil || prefs(1, 10) != first || seqNow(t, d) <= stamped {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, first, AllAccess()); err != nil || prefs(1, 10) != first || seqNow(t, d) <= stamped {
 		t.Fatalf("another title: %v %+v, seq %d after %d", err, prefs(1, 10), seqNow(t, d), stamped)
 	}
 	forced := first
 	forced.SubForced = flag(true)
 	forcedSeq := seqNow(t, d)
-	if err := d.SetSeriesPrefs(ctx, 1, 10, forced); err != nil || prefs(1, 10) != forced || seqNow(t, d) <= forcedSeq {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, forced, AllAccess()); err != nil || prefs(1, 10) != forced || seqNow(t, d) <= forcedSeq {
 		t.Fatalf("another flag: %v %+v", err, prefs(1, 10))
 	}
-	def, series, err := d.AllPrefs(ctx, 1)
+	def, series, err := d.AllPrefs(ctx, 1, AllAccess())
 	if err != nil || def != prefs(1, 0) || len(series) != 1 || series[0] != (SeriesPrefs{SeriesID: 10, Title: "Harbor Lantern", Prefs: forced}) {
 		t.Fatalf("all: %+v %+v %v", def, series, err)
 	}
 
 	// The feed carries the same, with the sequence value of the write.
-	c, err := d.Changes(ctx, 1, 0, 100)
+	c, err := d.Changes(ctx, 1, 0, 100, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -673,7 +673,7 @@ func TestPrefsKeepTheTracksChosen(t *testing.T) {
 	}
 
 	// A reset clears every choice, the new four with the rest, and the series follows the defaults.
-	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}); err != nil {
+	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	var cleared int
@@ -701,20 +701,20 @@ func TestChoicesMadeBeforeTheTracksWereKept(t *testing.T) {
 	if v, _ := d.schemaVersion(ctx); v != SchemaVersion() {
 		t.Fatalf("schema version %d", v)
 	}
-	own, err := d.PrefsFor(ctx, 1, 20)
+	own, err := d.PrefsFor(ctx, 1, 20, AllAccess())
 	if err != nil || own != (Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}) {
 		t.Fatalf("a series' choice from before: %+v (%v)", own, err)
 	}
-	defaults, err := d.PrefsFor(ctx, 1, 0)
+	defaults, err := d.PrefsFor(ctx, 1, 0, AllAccess())
 	if err != nil || defaults != (Prefs{AudioLang: "jpn", SubMode: "auto"}) {
 		t.Fatalf("defaults from before: %+v (%v)", defaults, err)
 	}
 	// A choice made now keeps the tracks.
 	chosen := Prefs{AudioLang: "jpn", AudioChannels: 6, SubLang: "eng", SubTitle: "Signs & Songs", SubMode: "on"}
-	if err := d.SetSeriesPrefs(ctx, 1, 20, chosen); err != nil {
+	if err := d.SetSeriesPrefs(ctx, 1, 20, chosen, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := d.PrefsFor(ctx, 1, 20); err != nil || p != chosen {
+	if p, err := d.PrefsFor(ctx, 1, 20, AllAccess()); err != nil || p != chosen {
 		t.Fatalf("a choice made after: %+v (%v)", p, err)
 	}
 }

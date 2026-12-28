@@ -103,7 +103,9 @@ var addedColumns = map[string]any{"episode_order": nil, "airing": nil, "season_c
 	// A track choice that was there before 0013 is a choice of languages.
 	"audio_title": nil, "audio_channels": nil, "sub_title": nil, "sub_forced": nil,
 	// No item waits for a build before 0015.
-	"awaits_build": nil}
+	"awaits_build": nil,
+	// Every user before 0017 sees all libraries, with access_gen 0 (D99).
+	"all_libraries": int64(1), "access_gen": int64(0)}
 
 // dump reads every row of the kept tables, as text, in order.
 func dump(t *testing.T, db *sql.DB, skipMeta ...string) map[string][]string {

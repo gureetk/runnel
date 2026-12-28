@@ -69,7 +69,7 @@ func (e *env) put(rel string, size int) string {
 
 func (e *env) scan() model.ScanResult {
 	e.t.Helper()
-	lib, err := e.db.Library(context.Background(), e.lib.ID)
+	lib, err := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func (e *env) queue(prober *probe.Prober) *tasks.Queue {
 
 func (e *env) available() bool {
 	e.t.Helper()
-	lib, err := e.db.Library(context.Background(), e.lib.ID)
+	lib, err := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -327,7 +327,7 @@ func TestRootAway(t *testing.T) {
 			t.Fatal("a file was marked missing while its root was away")
 		}
 	}
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if lib.UpdatedSeq <= seq0 {
 		t.Fatal("the library's sequence did not move when its root went away")
 	}
@@ -380,7 +380,7 @@ func TestScanStopsWithItsContext(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	lib, _ := e.db.Library(context.Background(), e.lib.ID)
+	lib, _ := e.db.Library(context.Background(), e.lib.ID, db.AllAccess())
 	if _, err := e.s.ScanLibrary(ctx, lib); err == nil {
 		t.Fatal("a cancelled scan reported no error")
 	}

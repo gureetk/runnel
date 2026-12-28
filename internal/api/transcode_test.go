@@ -93,7 +93,7 @@ func newTranscodesWith(t *testing.T, c play.TranscoderConfig) (*browse, *play.Tr
 		_, err := library.BuildIn(ctx, b.db, id, scope, 1)
 		return err
 	}
-	lib, _ := b.db.Library(ctx, 1)
+	lib, _ := b.db.Library(ctx, 1, db.AllAccess())
 	if _, err := s.ScanLibrary(ctx, lib); err != nil {
 		t.Fatal(err)
 	}

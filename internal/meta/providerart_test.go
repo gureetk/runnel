@@ -96,7 +96,7 @@ func (e *fetchEnv) withArtwork(t *testing.T) (*Artwork, *imageServer) {
 // images reads an item's images as its card has them.
 func (e *fetchEnv) images(id int64) map[string]db.CardImage {
 	e.t.Helper()
-	c, err := e.db.Item(context.Background(), id)
+	c, err := e.db.Item(context.Background(), id, db.AllAccess())
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestThumbsWait(t *testing.T) {
 	art := NewArtwork(e.db, t.TempDir(), "", "", slog.New(slog.NewTextHandler(io.Discard, nil)))
 	e.put("Harbor Lantern (2021)/Season 01/Harbor Lantern - S01E01.mkv")
 	e.put("Harbor Lantern (2021)/Season 02/Harbor Lantern - S02E01.mkv")
-	lib, _ := e.db.Library(ctx, e.lib.ID)
+	lib, _ := e.db.Library(ctx, e.lib.ID, db.AllAccess())
 	if _, err := e.s.ScanLibrary(ctx, lib); err != nil {
 		t.Fatal(err)
 	}

@@ -80,7 +80,8 @@ func (s *Server) extractable(w http.ResponseWriter, r *http.Request) (play.Extra
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "fp is needed: the file's fingerprint, from files[]")
 		return play.Extractable{}, db.FileDetail{}, false
 	}
-	raw, err := s.db.RawFileOf(r.Context(), id)
+	acc := callerOf(r.Context()).access
+	raw, err := s.db.RawFileOf(r.Context(), id, acc)
 	switch {
 	case errors.Is(err, db.ErrNotFound) || errors.Is(err, db.ErrOutsideRoot):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file")
@@ -89,7 +90,7 @@ func (s *Server) extractable(w http.ResponseWriter, r *http.Request) (play.Extra
 		s.internal(w, r, err)
 		return play.Extractable{}, db.FileDetail{}, false
 	}
-	d, err := s.db.FileDetailOf(r.Context(), id)
+	d, err := s.db.FileDetailOf(r.Context(), id, acc)
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such file, or it is not offered for playback")
@@ -145,11 +146,12 @@ func (s *Server) startExtract(ctx context.Context, id int64) {
 	if s.extracts == nil {
 		return
 	}
-	raw, err := s.db.RawFileOf(ctx, id)
+	acc := callerOf(ctx).access
+	raw, err := s.db.RawFileOf(ctx, id, acc)
 	if err != nil || !raw.Available {
 		return
 	}
-	d, err := s.db.FileDetailOf(ctx, id)
+	d, err := s.db.FileDetailOf(ctx, id, acc)
 	if err != nil || d.Fingerprint == "" {
 		return
 	}

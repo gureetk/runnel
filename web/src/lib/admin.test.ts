@@ -121,7 +121,7 @@ test('a library as an admin reads it', async () => {
 })
 
 test('people and devices as an admin reads them', async () => {
-  const { role, devices, waiting, lastAdmin } = await import('./peopleadmin.ts')
+  const { role, devices, waiting, lastAdmin, libraryAccess, libraryPayload } = await import('./peopleadmin.ts')
   assert.equal(role({ is_admin: true }), 'Admin')
   assert.equal(role({ is_admin: false }), 'Person')
   assert.equal(devices(0), 'None')
@@ -135,6 +135,14 @@ test('people and devices as an admin reads them', async () => {
   assert.equal(lastAdmin(ada, [ada, { is_admin: false }]), true)
   assert.equal(lastAdmin(ada, [ada, { is_admin: true }]), false)
   assert.equal(lastAdmin({ id: 2, is_admin: false }, [ada]), false)
+  assert.equal(libraryAccess({ is_admin: true, libraries: null }, 4), 'All')
+  assert.equal(libraryAccess({ is_admin: true, libraries: [1] }, 4), 'All')
+  assert.equal(libraryAccess({ is_admin: false, libraries: null }, 4), 'All')
+  assert.equal(libraryAccess({ is_admin: false, libraries: [1, 3] }, 4), '2 of 4')
+  assert.equal(libraryAccess({ is_admin: false, libraries: [] }, 4), '0 of 4')
+  assert.equal(libraryPayload(true, [1, 2]), null)
+  assert.deepEqual(libraryPayload(false, [3, 1, 3]), [1, 3])
+  assert.deepEqual(libraryPayload(false, []), [])
 })
 
 test('review and match as an admin reads it', async () => {

@@ -52,7 +52,7 @@ func TestADatabaseOfAnEarlierReleaseIsProbedAgain(t *testing.T) {
 		t.Errorf("%d files are due to be probed, want all 4: %v", len(due), due)
 	}
 	// What it held is still there.
-	states, err := d.StatesOf(ctx, 1, []int64{1})
+	states, err := d.StatesOf(ctx, 1, []int64{1}, AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}

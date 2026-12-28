@@ -190,7 +190,7 @@ func TestImport(t *testing.T) {
 	if after, _ := e.db.Seq(ctx); after != seq {
 		t.Fatalf("a dry run moved the sequence from %d to %d", seq, after)
 	}
-	if states, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{e.itemOfPath["Low Water (2001)/Low Water (2001).mkv"]}); len(states) != 0 {
+	if states, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{e.itemOfPath["Low Water (2001)/Low Water (2001).mkv"]}, db.AllAccess()); len(states) != 0 {
 		t.Fatalf("a dry run wrote %+v", states)
 	}
 
@@ -201,7 +201,7 @@ func TestImport(t *testing.T) {
 	low := e.itemOfPath["Low Water (2001)/Low Water (2001).mkv"]
 	e1 := e.itemOfPath["Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E01.mkv"]
 	e2 := e.itemOfPath["Harbor Lantern (2010)/Season 01/Harbor Lantern - S01E02.mkv"]
-	ada, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{low, e1, e2})
+	ada, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{low, e1, e2}, db.AllAccess())
 	// A position is in the file it was saved from, which the import
 	// writes: the file Jellyfin's item was.
 	var e2File int64
@@ -222,15 +222,15 @@ func TestImport(t *testing.T) {
 			t.Errorf("ada's %d: %+v, want %+v", id, ada[id], w)
 		}
 	}
-	noor, _ := e.db.StatesOf(ctx, e.noor.ID, []int64{low})
+	noor, _ := e.db.StatesOf(ctx, e.noor.ID, []int64{low}, db.AllAccess())
 	if s := noor[low]; s.Played || s.PositionMS != 600_000 {
 		t.Fatalf("noor's: %+v", s)
 	}
-	m, err := e.db.MatchOf(ctx, low)
+	m, err := e.db.MatchOf(ctx, low, db.AllAccess())
 	if err != nil || m.State != "matched" || m.ExternalIDs["tmdb"] != "101" || m.ExternalIDs["imdb"] != "tt0101" || len(m.ExternalIDs) != 2 {
 		t.Fatalf("Low Water: %+v %v", m, err)
 	}
-	if m, _ := e.db.MatchOf(ctx, e.itemOfPath["Harbor Lantern (2010)"]); m.State != "matched" || m.ExternalIDs["tvdb"] != "555" {
+	if m, _ := e.db.MatchOf(ctx, e.itemOfPath["Harbor Lantern (2010)"], db.AllAccess()); m.State != "matched" || m.ExternalIDs["tvdb"] != "555" {
 		t.Fatalf("the series: %+v", m)
 	}
 
@@ -243,11 +243,11 @@ func TestImport(t *testing.T) {
 
 	// A state played later here is kept.
 	e.jf.Items[8].UserData[adaJF] = standin.UserData{PositionTicks: 9_000_000_000, LastPlayedDate: "2026-10-05T20:00:00Z"}
-	if _, err := e.db.MarkPlayed(ctx, e.ada.ID, []int64{e2}, true, 1_800_000_000_000); err != nil {
+	if _, err := e.db.MarkPlayed(ctx, e.ada.ID, []int64{e2}, true, 1_800_000_000_000, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	checkCounts(t, e.run(e.request(false)), 0, 0, 0)
-	if s, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{e2}); !s[e2].Played {
+	if s, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{e2}, db.AllAccess()); !s[e2].Played {
 		t.Fatalf("a newer state here was lowered: %+v", s[e2])
 	}
 
@@ -281,8 +281,8 @@ func TestAFilmTheFirstUserCannotSeeStillJoins(t *testing.T) {
 			}
 		}
 		salt := e.itemOfPath["Salt Road (2004)/Salt Road (2004).mkv"]
-		states, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{salt})
-		match, err := e.db.MatchOf(ctx, salt)
+		states, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{salt}, db.AllAccess())
+		match, err := e.db.MatchOf(ctx, salt, db.AllAccess())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -448,7 +448,7 @@ func TestTwoJellyfinUsersOfOnePersonCountAsTheImportWrites(t *testing.T) {
 			counts[i] = rep.States
 			if !dry {
 				low := e.itemOfPath["Low Water (2001)/Low Water (2001).mkv"]
-				s, _ := e.db.StatesOf(context.Background(), e.ada.ID, []int64{low})
+				s, _ := e.db.StatesOf(context.Background(), e.ada.ID, []int64{low}, db.AllAccess())
 				if s[low].LastPlayedAt != time.Date(2026, 10, 2, 20, 0, 0, 0, time.UTC).UnixMilli() {
 					t.Errorf("the later play was not kept: %+v", s[low])
 				}
@@ -507,19 +507,19 @@ func TestImportHomeVideos(t *testing.T) {
 	}
 	lake, steps := e.itemOfPath["2019/Lake Day.mp4"], e.itemOfPath["First Steps.mov"]
 	salt := e.itemOfPath["Salt Road (2004)/Salt Road (2004).mkv"]
-	ada, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{lake, steps})
+	ada, _ := e.db.StatesOf(ctx, e.ada.ID, []int64{lake, steps}, db.AllAccess())
 	if s := ada[lake]; s.PositionMS != 400_000 || s.Played {
 		t.Errorf("a video's position: %+v", s)
 	}
 	if s := ada[steps]; !s.Played || s.PlayCount != 3 {
 		t.Errorf("a film there that is a video here: %+v", s)
 	}
-	if noor, _ := e.db.StatesOf(ctx, e.noor.ID, []int64{salt}); !noor[salt].Played {
+	if noor, _ := e.db.StatesOf(ctx, e.noor.ID, []int64{salt}, db.AllAccess()); !noor[salt].Played {
 		t.Errorf("a video there that is a film here: %+v", noor[salt])
 	}
 	// A home video takes no ids, whatever Jellyfin says of it.
 	for _, id := range []int64{lake, steps} {
-		if m, _ := e.db.MatchOf(ctx, id); m.State != "unmatched" || len(m.ExternalIDs) != 0 {
+		if m, _ := e.db.MatchOf(ctx, id, db.AllAccess()); m.State != "unmatched" || len(m.ExternalIDs) != 0 {
 			t.Errorf("video %d: %+v", id, m)
 		}
 	}

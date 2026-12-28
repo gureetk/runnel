@@ -63,7 +63,7 @@ const playedSQL = `((i.type IN ('movie', 'video') AND EXISTS (SELECT 1 FROM user
 
 // from is the FROM and WHERE of the query, without paging. An item that
 // is gone is in no list (D59).
-func (q ListQuery) from() (string, []any) {
+func (q ListQuery) from(acc Access) (string, []any) {
 	var b strings.Builder
 	var args []any
 	b.WriteString(` FROM items i`)
@@ -79,6 +79,7 @@ func (q ListQuery) from() (string, []any) {
 	for _, t := range types {
 		args = append(args, t)
 	}
+	b.WriteString(acc.and("i.library_id"))
 	if q.LibraryID != 0 {
 		b.WriteString(` AND i.library_id = ?`)
 		args = append(args, q.LibraryID)
@@ -123,9 +124,9 @@ type ListKey struct {
 
 // ListItems reads a page of a list: after key when it is not nil, or from
 // offset, at most limit cards, with the key of each.
-func (d *DB) ListItems(ctx context.Context, q ListQuery, after *ListKey, offset, limit int) ([]Card, []ListKey, error) {
+func (d *DB) ListItems(ctx context.Context, q ListQuery, after *ListKey, offset, limit int, acc Access) ([]Card, []ListKey, error) {
 	expr, nullable := q.sortExpr()
-	from, args := q.from()
+	from, args := q.from(acc)
 	dir, cmp := "", ">"
 	if q.Desc {
 		dir, cmp = " DESC", "<"
@@ -155,7 +156,7 @@ func (d *DB) ListItems(ctx context.Context, q ListQuery, after *ListKey, offset,
 	case nullable:
 		order = ` ORDER BY ` + expr + ` IS NULL, ` + expr + dir + `, i.sort_title, i.id`
 	}
-	query := `SELECT ` + cardColumns + `, ` + expr + from + where + order + ` LIMIT ? OFFSET ?`
+	query := `SELECT ` + cardColumns(acc) + `, ` + expr + from + where + order + ` LIMIT ? OFFSET ?`
 	rows, err := d.r.QueryContext(ctx, query, append(args, limit, offset)...)
 	if err != nil {
 		return nil, nil, fmt.Errorf("db: read a list: %w", err)
@@ -180,8 +181,8 @@ func (d *DB) ListItems(ctx context.Context, q ListQuery, after *ListKey, offset,
 }
 
 // CountItems counts a list's rows.
-func (d *DB) CountItems(ctx context.Context, q ListQuery) (int, error) {
-	from, args := q.from()
+func (d *DB) CountItems(ctx context.Context, q ListQuery, acc Access) (int, error) {
+	from, args := q.from(acc)
 	var n int
 	if err := d.r.QueryRowContext(ctx, `SELECT count(*)`+from, args...).Scan(&n); err != nil {
 		return 0, fmt.Errorf("db: count a list: %w", err)
@@ -199,8 +200,8 @@ type Letter struct {
 
 // Letters is the letters of a list sorted by title: A to Z, # for titles
 // that sort before A and ~ for those after Z, and the total.
-func (d *DB) Letters(ctx context.Context, q ListQuery) ([]Letter, int, error) {
-	from, args := q.from()
+func (d *DB) Letters(ctx context.Context, q ListQuery, acc Access) ([]Letter, int, error) {
+	from, args := q.from(acc)
 	rows, err := d.r.QueryContext(ctx, `WITH f AS (SELECT i.sort_title`+from+`),
 		letters AS (
 		  SELECT CASE WHEN substr(sort_title, 1, 1) < 'a' THEN '#'
@@ -227,14 +228,14 @@ func (d *DB) Letters(ctx context.Context, q ListQuery) ([]Letter, int, error) {
 	return out, total, rows.Err()
 }
 
-// ItemsByID reads the cards of some items, in the order of ids. An id
-// that no item has, or whose item is gone, is left out.
-func (d *DB) ItemsByID(ctx context.Context, ids []int64) ([]Card, error) {
+// ItemsByID reads the cards of some items visible under acc, in the order of ids.
+// An id that no item has, or whose item is gone or hidden, is left out.
+func (d *DB) ItemsByID(ctx context.Context, ids []int64, acc Access) ([]Card, error) {
 	list, err := json.Marshal(ids)
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns+` FROM json_each(?) a JOIN items i ON i.id = a.value AND i.gone_since IS NULL ORDER BY a.key`, string(list))
+	rows, err := d.r.QueryContext(ctx, `SELECT `+cardColumns(acc)+` FROM json_each(?) a JOIN items i ON i.id = a.value AND i.gone_since IS NULL`+acc.and("i.library_id")+` ORDER BY a.key`, string(list))
 	if err != nil {
 		return nil, fmt.Errorf("db: read items: %w", err)
 	}
@@ -253,18 +254,18 @@ func (d *DB) ItemsByID(ctx context.Context, ids []int64) ([]Card, error) {
 // Search finds films and series, or other types, whose titles hold q
 // (docs/04-api.md, section 4.5): by the search table, in relevance order,
 // or for a query shorter than three characters by the start of the title.
-func (d *DB) Search(ctx context.Context, q string, types []string, limit int) ([]Card, error) {
+func (d *DB) Search(ctx context.Context, q string, types []string, limit int, acc Access) ([]Card, error) {
 	in := `(` + strings.TrimSuffix(strings.Repeat("?, ", len(types)), ", ") + `)`
 	var args []any
 	var query string
 	if len([]rune(q)) >= 3 {
-		query = `SELECT ` + cardColumns + ` FROM items_fts f JOIN items i ON i.id = f.rowid
-			WHERE items_fts MATCH ? AND i.gone_since IS NULL AND i.type IN ` + in + ` ORDER BY f.rank, i.sort_title, i.id LIMIT ?`
+		query = `SELECT ` + cardColumns(acc) + ` FROM items_fts f JOIN items i ON i.id = f.rowid
+			WHERE items_fts MATCH ? AND i.gone_since IS NULL` + acc.and("i.library_id") + ` AND i.type IN ` + in + ` ORDER BY f.rank, i.sort_title, i.id LIMIT ?`
 		args = append(args, `"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
 	} else {
 		pattern := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q)) + `%`
-		query = `SELECT ` + cardColumns + ` FROM items i
-			WHERE (i.sort_title LIKE ? ESCAPE '\' OR i.title LIKE ? ESCAPE '\') AND i.gone_since IS NULL AND i.type IN ` + in + `
+		query = `SELECT ` + cardColumns(acc) + ` FROM items i
+			WHERE (i.sort_title LIKE ? ESCAPE '\' OR i.title LIKE ? ESCAPE '\') AND i.gone_since IS NULL` + acc.and("i.library_id") + ` AND i.type IN ` + in + `
 			ORDER BY i.sort_title, i.id LIMIT ?`
 		args = append(args, pattern, pattern)
 	}
@@ -291,11 +292,11 @@ type Genre struct {
 }
 
 // Genres lists the genres of the films and series of one library, or of
-// every library with libraryID 0, by name.
-func (d *DB) Genres(ctx context.Context, libraryID int64) ([]Genre, error) {
+// every visible library with libraryID 0, by name.
+func (d *DB) Genres(ctx context.Context, libraryID int64, acc Access) ([]Genre, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT g.genre, count(*), group_concat(DISTINCT i.library_id)
 		FROM item_genres g JOIN items i ON i.id = g.item_id
-		WHERE i.type IN ('movie', 'series') AND i.gone_since IS NULL AND (?1 = 0 OR i.library_id = ?1)
+		WHERE i.type IN ('movie', 'series') AND i.gone_since IS NULL AND (?1 = 0 OR i.library_id = ?1)`+acc.and("i.library_id")+`
 		GROUP BY g.genre ORDER BY g.genre`, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("db: read genres: %w", err)
@@ -325,10 +326,10 @@ type Home struct {
 	NewEpisodes                    map[int64]int // a recent series: its episodes added since the row's start
 }
 
-// HomeOf reads a user's Home, of one library or of every one with
+// HomeOf reads a user's Home, of one library or of every visible one with
 // libraryID 0: at most limit cards in each row. recentSince is when
 // Recently added begins.
-func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince int64, limit int) (Home, error) {
+func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince int64, limit int, acc Access) (Home, error) {
 	h := Home{NewEpisodes: map[int64]int{}}
 	var err error
 	read := func(query string, args ...any) []Card {
@@ -343,11 +344,12 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 		cards, err = scanCards(rows)
 		return cards
 	}
+	cols := cardColumns(acc)
 	h.Continue = read(`WITH top(id, t) AS (
 		  SELECT s.item_id, s.last_played_at FROM user_state s JOIN items e ON e.id = s.item_id
-		  WHERE s.user_id = ?1 AND s.played = 0 AND s.position_ms > 0 AND (?2 = 0 OR e.library_id = ?2) AND e.gone_since IS NULL
+		  WHERE s.user_id = ?1 AND s.played = 0 AND s.position_ms > 0 AND (?2 = 0 OR e.library_id = ?2) AND e.gone_since IS NULL`+acc.and("e.library_id")+`
 		  ORDER BY s.last_played_at DESC, s.item_id DESC LIMIT ?3)
-		SELECT `+cardColumns+` FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
+		SELECT `+cols+` FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
 	// Next up: for each series, the first episode that is not played after
 	// the one played most recently, specials and episodes without a number
 	// being neither where it counts from nor what it offers. A series whose
@@ -358,10 +360,10 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 		                            ORDER BY us.last_played_at DESC, e.season_number DESC, e.episode_number DESC) AS r
 		  FROM user_state us JOIN items e ON e.id = us.item_id
 		  WHERE us.user_id = ?1 AND us.played = 1 AND e.type = 'episode' AND e.season_number > 0 AND e.episode_number IS NOT NULL
-		    AND (?2 = 0 OR e.library_id = ?2) AND e.gone_since IS NULL)
+		    AND (?2 = 0 OR e.library_id = ?2) AND e.gone_since IS NULL`+acc.and("e.library_id")+`)
 		, nx(id, t) AS (
 		  SELECT (SELECT c.id FROM items c
-		          WHERE c.series_id = lp.series_id AND c.type = 'episode' AND c.season_number > 0 AND c.gone_since IS NULL
+		          WHERE c.series_id = lp.series_id AND c.type = 'episode' AND c.season_number > 0 AND c.gone_since IS NULL`+acc.and("c.library_id")+`
 		            AND c.episode_number IS NOT NULL AND (c.season_number, c.episode_number) > (lp.s, lp.n)
 		            AND NOT EXISTS (SELECT 1 FROM user_state u WHERE u.user_id = ?1 AND u.item_id = c.id AND u.played = 1)
 		          ORDER BY c.season_number, c.episode_number, COALESCE(c.absolute_number, 0), c.id
@@ -371,13 +373,13 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 		  SELECT id, t FROM nx
 		  WHERE id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM user_state u WHERE u.user_id = ?1 AND u.item_id = nx.id AND u.position_ms > 0)
 		  ORDER BY t DESC, id DESC LIMIT ?3)
-		SELECT `+cardColumns+` FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
+		SELECT `+cols+` FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`, userID, libraryID, limit)
 	if err == nil {
 		var rows *sql.Rows
 		// The libraries are named, so that the search goes by the index
 		// on (library, type, added). Home for every library leaves out a
 		// library whose new items an admin keeps off it (D56).
-		rows, err = d.r.QueryContext(ctx, `WITH libs(id) AS (SELECT id FROM libraries WHERE (?2 = 0 AND new_on_home = 1) OR id = ?2),
+		rows, err = d.r.QueryContext(ctx, `WITH libs(id) AS (SELECT id FROM libraries WHERE ((?2 = 0 AND new_on_home = 1) OR id = ?2)`+acc.and("id")+`),
 			r(id, t, n) AS (
 			  SELECT id, added_at, 0 FROM items WHERE type IN ('movie', 'video') AND added_at > ?1 AND library_id IN (SELECT id FROM libs)
 			    AND gone_since IS NULL
@@ -385,7 +387,7 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 			  SELECT series_id, max(added_at), count(*) FROM items
 			  WHERE type = 'episode' AND added_at > ?1 AND library_id IN (SELECT id FROM libs) AND gone_since IS NULL GROUP BY series_id),
 			top(id, t, n) AS (SELECT id, t, n FROM r ORDER BY t DESC, id DESC LIMIT ?3)
-			SELECT `+cardColumns+`, top.n FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`,
+			SELECT `+cols+`, top.n FROM top JOIN items i ON i.id = top.id AND i.gone_since IS NULL ORDER BY top.t DESC, i.id DESC`,
 			recentSince, libraryID, limit)
 		if err == nil {
 			var counts []int
@@ -402,7 +404,7 @@ func (d *DB) HomeOf(ctx context.Context, userID, libraryID int64, recentSince in
 	}
 	if err == nil {
 		h.List, _, err = d.ListItems(ctx, ListQuery{UserID: userID, LibraryID: libraryID, Listed: true, Played: -1,
-			Sort: "listed", Desc: true}, nil, 0, limit)
+			Sort: "listed", Desc: true}, nil, 0, limit, acc)
 	}
 	if err != nil {
 		return Home{}, fmt.Errorf("db: read Home: %w", err)
@@ -426,11 +428,15 @@ type Folder struct {
 // FoldersIn lists the folders directly in a folder of a home-videos
 // library, "" being the top, by name, with the number of videos directly
 // in that folder. Folders of the same path below different roots are one.
-// ErrNotFound: no video is in the folder, at any depth, other than the top.
-func (d *DB) FoldersIn(ctx context.Context, libraryID int64, folder string) ([]Folder, int, error) {
+// ErrNotFound: no video is in the folder, at any depth, other than the top,
+// or the library is hidden under acc.
+func (d *DB) FoldersIn(ctx context.Context, libraryID int64, folder string, acc Access) ([]Folder, int, error) {
+	if !acc.Allows(libraryID) {
+		return nil, 0, ErrNotFound
+	}
 	rows, err := d.r.QueryContext(ctx, `WITH v(rest) AS (
 		  SELECT CASE WHEN ?1 = '' THEN path_key ELSE substr(path_key, length(?1) + 2) END FROM items
-		  WHERE library_id = ?2 AND type = 'video' AND gone_since IS NULL AND (?1 = '' OR substr(path_key, 1, length(?1) + 1) = ?1 || '/'))
+		  WHERE library_id = ?2 AND type = 'video' AND gone_since IS NULL`+acc.and("library_id")+` AND (?1 = '' OR substr(path_key, 1, length(?1) + 1) = ?1 || '/'))
 		SELECT CASE WHEN instr(rest, '/') > 0 THEN substr(rest, 1, instr(rest, '/') - 1) END AS name, count(*) FROM v
 		GROUP BY name ORDER BY name IS NOT NULL, lower(name), name`, folder, libraryID)
 	if err != nil {

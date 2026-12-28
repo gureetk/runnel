@@ -160,16 +160,17 @@ type TrackFile struct {
 	Available bool   // its video is not missing, and its root is not away
 }
 
-// TrackFileOf finds an external track of a file, or ErrNotFound when the
-// file has no such track. The stored path is joined to its root and
-// checked to be inside it, links included, before anything opens it.
-func (d *DB) TrackFileOf(ctx context.Context, fileID, trackID int64) (TrackFile, error) {
+// TrackFileOf finds an external track of a file visible under acc, or ErrNotFound
+// when the file has no such track or its folder's library is hidden. The stored
+// path is joined to its root and checked to be inside it, links included, before
+// anything opens it.
+func (d *DB) TrackFileOf(ctx context.Context, fileID, trackID int64, acc Access) (TrackFile, error) {
 	var root, rel string
 	var t TrackFile
 	err := d.r.QueryRowContext(ctx,
 		`SELECT r.path, t.rel_path, f.missing_since IS NULL AND r.available = 1
 		 FROM external_tracks t JOIN files f ON f.id = t.file_id JOIN roots r ON r.id = f.root_id
-		 WHERE t.id = ? AND t.file_id = ?`, trackID, fileID).Scan(&root, &rel, &t.Available)
+		 WHERE t.id = ? AND t.file_id = ?`+acc.and("r.library_id"), trackID, fileID).Scan(&root, &rel, &t.Available)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TrackFile{}, ErrNotFound
 	}

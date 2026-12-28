@@ -42,7 +42,7 @@ func TestAnItemThatGoesWhilePlayedKeepsItsPosition(t *testing.T) {
 	}
 	second, third := byTitle(e.items(), "movie", "Film 02"), byTitle(e.items(), "movie", "Film 03")
 	report := func(item, file, position int64, stopped bool, at int64) (bool, error) {
-		saved, err := e.db.SaveProgress(ctx, user, db.Progress{ItemID: item, FileID: file, PositionMS: position, Stopped: stopped, At: at})
+		saved, err := e.db.SaveProgress(ctx, user, db.Progress{ItemID: item, FileID: file, PositionMS: position, Stopped: stopped, At: at}, db.AllAccess())
 		return saved.Changed, err
 	}
 	if changed, err := report(second.ID, second.FileIDs[0], 600_000, false, 50); err != nil || !changed {
@@ -66,7 +66,7 @@ func TestAnItemThatGoesWhilePlayedKeepsItsPosition(t *testing.T) {
 	if _, err := report(second.ID, third.FileIDs[0], 900_000, false, 61); !errors.Is(err, db.ErrNotFound) {
 		t.Errorf("a report for the film that went, with another film's file: %v, want ErrNotFound", err)
 	}
-	if _, err := e.db.Item(ctx, second.ID); !errors.Is(err, db.ErrNotFound) {
+	if _, err := e.db.Item(ctx, second.ID, db.AllAccess()); !errors.Is(err, db.ErrNotFound) {
 		t.Errorf("the film that went, read by id: %v, want ErrNotFound", err)
 	}
 	// Watched to its end, the third film is played.
@@ -85,7 +85,7 @@ func TestAnItemThatGoesWhilePlayedKeepsItsPosition(t *testing.T) {
 			t.Errorf("%s has id %d, want %d", title, now[title], id)
 		}
 	}
-	states, err := e.db.StatesOf(ctx, user, []int64{second.ID, third.ID})
+	states, err := e.db.StatesOf(ctx, user, []int64{second.ID, third.ID}, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -36,6 +36,7 @@ type caller struct {
 	user    model.User
 	tokenID int64       // the token the user signed in with
 	scope   model.Scope // what that token may do (D62); the local admin token has none
+	access  db.Access   // which libraries the caller may see (D99)
 	local   bool
 }
 
@@ -86,7 +87,7 @@ func (s *Server) signedIn(h http.HandlerFunc) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope}))
+		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope, access: t.Access}))
 	}
 }
 
@@ -112,7 +113,7 @@ func (s *Server) media(h http.HandlerFunc) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope}))
+		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope, access: t.Access}))
 	}
 }
 
@@ -128,7 +129,7 @@ func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 				s.fail(w, r, http.StatusUnauthorized, "unauthorized", "the local admin token is taken only from the server's own host")
 				return
 			}
-			h(w, withCaller(r, caller{local: true}))
+			h(w, withCaller(r, caller{access: db.AllAccess(), local: true}))
 			return
 		}
 		t, ok := s.userOf(w, r, token)
@@ -143,7 +144,7 @@ func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 			s.playbackOnly(w, r, "this device is signed in to browse and to watch: managing the server needs a sign-in with a password, or a device that was let in to manage it")
 			return
 		}
-		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope}))
+		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope, access: t.Access}))
 	}
 }
 
@@ -404,9 +405,10 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 type createUserRequest struct {
-	Name     string  `json:"name"`
-	Password *string `json:"password"`
-	IsAdmin  bool    `json:"is_admin"`
+	Name      string          `json:"name"`
+	Password  *string         `json:"password"`
+	IsAdmin   bool            `json:"is_admin"`
+	Libraries json.RawMessage `json:"libraries"`
 }
 
 // validName is a user name of 1 to 40 characters, with no control
@@ -434,6 +436,17 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "a name has 1 to 40 characters, no control characters, and no space at either end")
 		return
 	}
+	var libs []int64
+	if len(req.Libraries) > 0 {
+		parsed, isNull, ok := parseLibrariesField(req.Libraries)
+		if !ok {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "libraries is null for all libraries, or a list of library ids")
+			return
+		}
+		if !isNull {
+			libs = parsed
+		}
+	}
 	var pw *model.Password
 	if req.Password != nil {
 		p, err := auth.HashPassword(*req.Password)
@@ -447,14 +460,27 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		}
 		pw = &p
 	}
-	u, err := s.db.CreateUser(r.Context(), req.Name, pw, req.IsAdmin, s.now().UnixMilli())
-	if errors.Is(err, db.ErrNameTaken) {
+	u, err := s.db.CreateUserWithLibraries(r.Context(), req.Name, pw, req.IsAdmin, libs, s.now().UnixMilli())
+	switch {
+	case errors.Is(err, db.ErrNameTaken):
 		s.fail(w, r, http.StatusConflict, "conflict", "a user with that name exists")
 		return
-	}
-	if err != nil {
+	case errors.Is(err, db.ErrNoLibrary):
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "no such library")
+		return
+	case err != nil:
 		s.internal(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, userJSON(u))
+	var outLibs []int64
+	if libs != nil {
+		outLibs = db.OnlyLibraries(libs).Libraries()
+		if outLibs == nil {
+			outLibs = []int64{}
+		}
+	}
+	writeJSON(w, http.StatusCreated, struct {
+		userBody
+		Libraries []int64 `json:"libraries"`
+	}{userJSON(u), outLibs})
 }
