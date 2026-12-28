@@ -92,6 +92,7 @@ var routeAccess = map[string]access{
 	"GET /items/letters":                     signedIn,
 	"GET /items/folders":                     signedIn,
 	"GET /home":                              signedIn,
+	"GET /home/pick":                         signedIn,
 	"GET /search":                            signedIn,
 	"GET /genres":                            signedIn,
 	"GET /changes":                           signedIn,

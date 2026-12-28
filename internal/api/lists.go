@@ -371,6 +371,72 @@ func (s *Server) handleHome(w http.ResponseWriter, r *http.Request) {
 		"recent": row(home.Recent), "list": row(home.List)})
 }
 
+type homePickEntry struct {
+	Item           cardBody `json:"item"`
+	PlayItem       int64    `json:"play_item"`
+	PlayPositionMS int64    `json:"play_position_ms"`
+}
+
+type homePickBody struct {
+	Day   string         `json:"day"`
+	Count int            `json:"count"`
+	Pick  *homePickEntry `json:"pick"`
+}
+
+// handleHomePick is GET /home/pick: one per-person daily pick for the top of
+// Home (docs/04-api.md, section 4.2; D103).
+func (s *Server) handleHomePick(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	for k := range q {
+		if k != "skip" {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "the parameter is skip")
+			return
+		}
+	}
+	var skip int64
+	if q.Has("skip") {
+		if len(q["skip"]) > 1 {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "skip is a whole number, 0 or more")
+			return
+		}
+		v := q.Get("skip")
+		n, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || n < 0 || strings.HasPrefix(v, "+") {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "skip is a whole number, 0 or more")
+			return
+		}
+		skip = n
+	}
+	day := s.now().Format("2006-01-02")
+	if !s.etag(w, r, "-"+day+"-"+strconv.FormatInt(skip, 10)) {
+		return
+	}
+	c := callerOf(r.Context())
+	res, err := s.db.HomePick(r.Context(), c.user.ID, day, skip, c.access)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	if !res.Found {
+		writeJSON(w, http.StatusOK, homePickBody{Day: day, Count: 0, Pick: nil})
+		return
+	}
+	mine, err := s.personalOf(r.Context(), []db.Card{res.Card})
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, homePickBody{
+		Day:   day,
+		Count: res.Count,
+		Pick: &homePickEntry{
+			Item:           cardJSON(res.Card, mine),
+			PlayItem:       res.PlayItem,
+			PlayPositionMS: res.PlayPositionMS,
+		},
+	})
+}
+
 var searchTypes = map[string]bool{"movie": true, "series": true, "season": true, "episode": true, "collection": true, "video": true}
 
 // handleSearch is GET /search (docs/04-api.md, section 4.5).

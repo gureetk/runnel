@@ -215,6 +215,16 @@ type cvHome struct {
 	List     []cvCard `json:"list"`
 }
 
+type cvHomePick struct {
+	Day   string `json:"day"`
+	Count int    `json:"count"`
+	Pick  *struct {
+		Item           cvCard `json:"item"`
+		PlayItem       int64  `json:"play_item"`
+		PlayPositionMS int64  `json:"play_position_ms"`
+	} `json:"pick"`
+}
+
 type cvReview struct {
 	Items []struct {
 		cvCard
@@ -413,6 +423,7 @@ func TestAClientTakesWhatItDoesNotKnow(t *testing.T) {
 	add("a series", "/api/v1/items/"+strconv.FormatInt(series, 10), b.token, func() any { return new(cvDetail) })
 	add("the feed from the start", "/api/v1/changes?since=0", b.token, func() any { return new(cvChanges) })
 	add("Home", "/api/v1/home", b.token, func() any { return new(cvHome) })
+	add("Home pick", "/api/v1/home/pick", b.token, func() any { return new(cvHomePick) })
 	add("the review list", "/api/v1/admin/review", b.token, func() any { return new(cvReview) })
 
 	// Failures, each with the status a client sees: a code of section 9,

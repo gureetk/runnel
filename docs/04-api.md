@@ -30,7 +30,7 @@ Added the same day, after the research on browsers (D39, D40): playing in a brow
 | Bodies | A body is JSON. A call that takes one reads at most 64 KiB of it, `PUT /items/state` 512 KiB (7.7), and the calls that need no token, `POST /setup`, `POST /auth/login`, `POST /auth/pair/start` and `POST /auth/pair/poll`, 4 KiB: anyone can send those. A larger body is `413` with code `too_large`, refused without being read when its length was announced. A `DELETE` has no body, and one that is sent is not read. |
 | Retries | The calls that mark items played or unplayed (7.7) take an `Idempotency-Key` header, so that a retry after a lost answer is answered as the first request was. Other calls ignore it. |
 | Paging | `limit` and `cursor`. A response carries `next`, a cursor for the following page, or `null`. Cursors are opaque, and one that this server did not give is `400`. |
-| Caching | `GET /home`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the epoch of its change sequence (3.1), the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. The epoch is in it because the sequence can come to the same value again for other content, after a copy of the database was put back or a stop that was not clean: a tag from before is then never answered `304` (D60). Every start of the server makes an epoch (D73), so no tag from before a start is answered `304`: a page kept across one is sent once in full. A tag is opaque: a client sends back what it was given and reads nothing from it. Other JSON is sent with `Cache-Control: no-store`, and so is every error, which carries no `ETag`. Images are immutable and cache forever, and so are a file's fonts and subtitle tracks, under addresses that carry its fingerprint (7.9). |
+| Caching | `GET /home`, `GET /home/pick`, `GET /items` and `GET /items/{id}` send a weak `ETag` built from the server's instance, the epoch of its change sequence (3.1), the change sequence and the user, with `Cache-Control: private, no-cache`. `If-None-Match` gets `304` when nothing changed. The epoch is in it because the sequence can come to the same value again for other content, after a copy of the database was put back or a stop that was not clean: a tag from before is then never answered `304` (D60). Every start of the server makes an epoch (D73), so no tag from before a start is answered `304`: a page kept across one is sent once in full. A tag is opaque: a client sends back what it was given and reads nothing from it. Other JSON is sent with `Cache-Control: no-store`, and so is every error, which carries no `ETag`. Images are immutable and cache forever, and so are a file's fonts and subtitle tracks, under addresses that carry its fingerprint (7.9). |
 | Compression | JSON is gzip-compressed when the request allows it: `Accept-Encoding` names `gzip` with a weight above zero. Media is never compressed. |
 | Versioning | `/api/v1` only grows: new endpoints, new optional parameters, new response fields, new values in a list that may grow (Values, below). Anything else is `/api/v2`, with one exception, made once and before any app used the API: D75 renamed what no app had yet written against, in the same release as the additions it names. From the first release of an app on, the rule holds with no exception. Every addition has one name in `api.features`, added in the change that builds it, and `api.revision` rises by one with each name, so a client can ask before it uses something newer, and can tell a server that is too old for it (3.1). A call described here that this server has not built answers `404` with the code `no_route`; `not_found` is for a thing that is not there (section 9). |
 | Client | Every official client names itself and its version in `X-Runnel-Client`, on every request it can put a header on: `<app>/<version> (<platform>)`, such as `runnel-androidtv/1.0.0 (android-tv)`. `<app>/<version>` is what the client sends as `device.client` when it signs in (3.2). The version is `MAJOR.MINOR.PATCH`, with a `v` before it allowed, as a release's tag has one, and what follows a `-` or a `+` is left out when versions are compared. `<platform>` is one lower-case word for what the app runs on, such as `web`, `android-tv`, `android`, `ios`, `linux`, `windows` or `macos`. It is for a log and a bug report, and nothing is decided by it. A call from an app below its `api.min_client` (3.1) is refused with `400`, the code `client_too_old`, and in the body the version it needs: `{"error": {…}, "min_client": {"runnel-androidtv": "1.2.0"}}`. The app tells the person that it must be updated. `GET /server` is never refused, since it is where a client reads what it needs. A request without the header, one whose header does not read this way, and a client that is not one of Runnel's are served as before: the API is private to nobody. A raised minimum stops every copy of that app until someone updates it, so it is not a way around "only grows". It is for what growing cannot do, such as a fix to what a token may do. |
@@ -342,8 +342,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 37,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access"],
+    "revision": 38,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -397,6 +397,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `nightly_copy`: `nightly_copy` in `GET /admin/stats`, the last nightly copy of the database when it failed (8.7; D93).
   - `browser_streams`: `GET /files/{id}/video.mp4` and `audio.mp4`, fragmented MP4 for a page; `GET /files/{id}/external/{external_id}.ass`; `mp4_codecs` on `files[].video` and `files[].audio[]`; and `container` and `extract` in `prepare` (7.9, 2.2, 7.5).
   - `library_access`: per-person library access: `libraries` on `GET /admin/users`, `POST /admin/users` and `PATCH /admin/users/{id}`, enforced across all content, media and change-feed routes (4, 5, 8.6; D99).
+  - `home_pick`: `GET /home/pick`, one per-person daily pick of a visible film or series for the top of Home (4.2; D103).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -565,7 +566,38 @@ The first screen in one response. Parameters: `limit` (each row, default 20, at 
 - `library` keeps every row to one library. `404` for a library that does not exist.
 - Home's `ETag` also carries the day, so that it moves when Recently added does.
 
-The cards are shortened here. They are whole cards, so `recent` carries the `overview` and `genres` that Home's large cards draw, and every card of a film, an episode or a home video carries its `play` (2.1), so that Play on Home starts without another request.
+The cards are shortened here. They are whole cards, so every card carries its `overview` and `genres`, and every card of a film, an episode or a home video carries its `play` (2.1), so that Play on Home starts without another request.
+
+#### `GET /home/pick`
+
+One pick for the top of Home, chosen by the server once a day per person (D103). Optional parameter: `skip` (a whole number, 0 or more, default 0). Any other parameter, or a `skip` that is not a non-negative whole number, is `400`.
+
+```json
+{
+  "day": "2026-12-28",
+  "count": 37,
+  "pick": {
+    "item": {"id": 377, "type": "series", "library_id": 2, "title": "Harbor Lantern", "year": 2021, "overview": "A storm closes the harbor.", "genres": ["Drama"], "counts": {"episodes": 24, "unplayed": 20, "seasons": 2}, "seq": 1258},
+    "play_item": 4812,
+    "play_position_ms": 0
+  }
+}
+```
+
+With nothing eligible to offer:
+
+```json
+{"day": "2026-12-28", "count": 0, "pick": null}
+```
+
+- `day` is the server's local date (`YYYY-MM-DD`).
+- `count` is how many items are eligible for the signed-in person.
+- `pick.item` is a whole card (2.1), shortened in the example above, with the signed-in person's `state`, `counts`, `listed_at`, `overview`, `genres` and `images`.
+- `pick.play_item` is what Play starts: the film itself, or for a series the episode `resume` of `GET /items/{id}` names (2.2: the one in progress, else the next unplayed one, else the first). If that episode cannot be played now (its file is missing, its library folder is away, or its file lies in a library the person cannot see), `play_item` is the first episode of the series that can.
+- `pick.play_position_ms` is the signed-in person's saved position in `play_item`, or 0 when `play_item` is not in progress.
+- **Eligible items:** a film or a series that is not gone, in a library the signed-in person can see, with at least one file present now (the file is not missing, its library folder is not away, and the folder belongs to a library the person can see). Home videos, episodes and collections are never picked. If any eligible item has a backdrop, only those with a backdrop count; otherwise all of them do. `new_on_home` (D56) is about new items, so it does not apply here.
+- **Order:** the server orders the eligible items deterministically from the person's id, `day` and each item's id, so the same three give the same place on every device and after a restart, while another day or another person gives an unrelated order. The pick is the item at `skip` modulo `count`. Watch state plays no part in the order: watched, half-watched and unwatched titles are picked alike, and playing or marking an item never changes the day's pick.
+- Sends a weak `ETag` that carries `day` and `skip`, with `Cache-Control: private, no-cache`, answering `304` when nothing changed.
 
 ### 4.3 `GET /items`
 
