@@ -28,3 +28,17 @@ export function waiting(p: Pick<Pairing, 'device'>[]): string {
 export function lastAdmin(u: Pick<AdminUser, 'id' | 'is_admin'>, all: Pick<AdminUser, 'is_admin'>[]): boolean {
   return u.is_admin && all.filter((x) => x.is_admin).length === 1
 }
+
+// libraryAccess is what the People table's Libraries column shows: "All" for
+// admins and people on all libraries, or "2 of 4" for a picked list.
+export function libraryAccess(u: Pick<AdminUser, 'is_admin' | 'libraries'>, total: number): string {
+  if (u.is_admin || u.libraries === null) return 'All'
+  return `${n(u.libraries.length)} of ${n(total)}`
+}
+
+// libraryPayload is the libraries value sent on POST or PATCH /admin/users:
+// null for all libraries, or the picked ids sorted with no duplicates.
+export function libraryPayload(all: boolean, chosen: readonly number[]): number[] | null {
+  if (all) return null
+  return [...new Set(chosen)].sort((a, b) => a - b)
+}

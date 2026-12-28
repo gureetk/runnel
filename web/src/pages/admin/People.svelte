@@ -16,8 +16,9 @@
   import Pairing from '../../components/Pairing.svelte'
   import Switch from '../../components/Switch.svelte'
   import TextField from '../../components/TextField.svelte'
-  import { api, ApiError, type AdminDevice, type AdminUser, type Pairing as Waiting } from '../../lib/api.ts'
-  import { devices as deviceCount, lastAdmin, role, waiting } from '../../lib/peopleadmin.ts'
+  import LibraryPicker from './LibraryPicker.svelte'
+  import { api, ApiError, type AdminDevice, type AdminLibrary, type AdminUser, type Pairing as Waiting } from '../../lib/api.ts'
+  import { devices as deviceCount, lastAdmin, libraryAccess, libraryPayload, role, waiting } from '../../lib/peopleadmin.ts'
   import { deviceLine, lastUsed, shortDate } from '../../lib/settings.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { here } from '../../lib/location.svelte.ts'
@@ -30,6 +31,7 @@
   let users = $state<AdminUser[] | null>(null)
   let signedIn = $state<AdminDevice[] | null>(null)
   let pairings = $state<Waiting[]>([])
+  let allLibraries = $state<AdminLibrary[]>([])
   let failed = $state(false)
   // Who is an admin: a device of theirs with a full token can manage the
   // server, and its line says so.
@@ -38,11 +40,12 @@
 
   function load() {
     if (!token || document.hidden) return
-    return Promise.all([api.users(token), api.tokens(token), api.pairings(token)])
-      .then(([u, d, p]) => {
+    return Promise.all([api.users(token), api.tokens(token), api.pairings(token), api.adminLibraries(token)])
+      .then(([u, d, p, l]) => {
         users = u.users
         signedIn = d.devices
         pairings = p.pairings
+        allLibraries = l.libraries
         failed = false
       })
       .catch(() => (failed = true))
@@ -60,6 +63,7 @@
       if (e.code === 'weak_password') return 'A password has at least 10 characters.'
       if (e.status === 404) return 'They were removed meanwhile.'
       if (e.status === 0) return "Can't reach the server. Try again."
+      if (e.code === 'bad_request' && /library/i.test(e.message)) return 'A library in the list was removed meanwhile.'
       if (e.code === 'bad_request') return 'A name has 1 to 40 characters, and no space at either end.'
       return e.message
     }
@@ -71,12 +75,16 @@
   let newName = $state('')
   let newPassword = $state('')
   let newAdmin = $state(false)
+  let newAllLibraries = $state(true)
+  let newChosenLibraries = $state<number[]>([])
   let addError = $state('')
   let busy = $state(false)
   function openAdd() {
     newName = ''
     newPassword = ''
     newAdmin = false
+    newAllLibraries = true
+    newChosenLibraries = allLibraries.map((l) => l.id)
     addError = ''
     adding = true
   }
@@ -88,7 +96,12 @@
     if (newPassword && newPassword.length < 10) return (addError = 'A password has at least 10 characters.')
     busy = true
     try {
-      await api.addUser(token, { name, password: newPassword || undefined, is_admin: newAdmin })
+      await api.addUser(token, {
+        name,
+        password: newPassword || undefined,
+        is_admin: newAdmin,
+        libraries: newAdmin || newAllLibraries ? undefined : libraryPayload(false, newChosenLibraries),
+      })
       adding = false
       snack.show(newPassword ? `${name} added` : `${name} added: they sign in by pairing`)
       load()
@@ -99,14 +112,23 @@
     }
   }
 
-  // Rename and set a new password.
+  // Rename, set a new password, and choose libraries.
   let renaming = $state<AdminUser | null>(null)
   let rename = $state('')
   let renameError = $state('')
   let passwording = $state<AdminUser | null>(null)
   let password = $state('')
   let passwordError = $state('')
-  async function change(u: AdminUser, c: { name?: string; password?: string | null; is_admin?: boolean }, done: string, undo?: () => void) {
+  let choosingLibraries = $state<AdminUser | null>(null)
+  let editAllLibraries = $state(true)
+  let editChosenLibraries = $state<number[]>([])
+  let librariesError = $state('')
+  async function change(
+    u: AdminUser,
+    c: { name?: string; password?: string | null; is_admin?: boolean; libraries?: number[] | null },
+    done: string,
+    undo?: () => void,
+  ) {
     busy = true
     try {
       const after = await api.changeUser(token, u.id, c)
@@ -134,6 +156,19 @@
     if (!take && password.length < 10) return (passwordError = 'A password has at least 10 characters.')
     passwordError = await change(u, { password: take ? null : password }, take ? `${u.name} signs in by pairing only now` : `${u.name} has a new password`)
     if (!passwordError) passwording = null
+  }
+  function openLibraries(u: AdminUser) {
+    editAllLibraries = u.libraries === null
+    editChosenLibraries = u.libraries === null ? allLibraries.map((l) => l.id) : [...u.libraries]
+    librariesError = ''
+    choosingLibraries = u
+  }
+  async function saveLibraries() {
+    const u = choosingLibraries
+    if (!u || busy) return
+    const next = libraryPayload(editAllLibraries, editChosenLibraries)
+    librariesError = await change(u, { libraries: next }, `Libraries updated for ${u.name}`)
+    if (!librariesError) choosingLibraries = null
   }
   async function setAdmin(u: AdminUser, on: boolean) {
     // Whoever stops being an admin cannot take it back, so there is no Undo
@@ -180,33 +215,37 @@
     const b = ev.currentTarget as HTMLElement
     const r = b.getBoundingClientRect()
     const only = lastAdmin(u, users ?? [])
+    const items: MenuItem[] = [
+      {
+        label: 'Rename',
+        run: () => {
+          rename = u.name
+          renameError = ''
+          renaming = u
+        },
+      },
+      {
+        label: u.has_password ? 'Set a new password' : 'Give a password',
+        run: () => {
+          password = ''
+          passwordError = ''
+          passwording = u
+        },
+      },
+    ]
+    if (!u.is_admin) items.push({ label: 'Libraries…', run: () => openLibraries(u) })
+    items.push(
+      u.is_admin
+        ? { label: 'Make a person', run: () => (u.id === me?.id ? (stepping = u) : setAdmin(u, false)), disabled: only }
+        : { label: 'Make an admin', run: () => setAdmin(u, true) },
+      { label: 'Remove', run: () => (removing = u), disabled: only },
+    )
     menu = {
       x: r.right - 240,
       y: r.bottom + 4,
       back: b,
       label: `More for ${u.name}`,
-      items: [
-        {
-          label: 'Rename',
-          run: () => {
-            rename = u.name
-            renameError = ''
-            renaming = u
-          },
-        },
-        {
-          label: u.has_password ? 'Set a new password' : 'Give a password',
-          run: () => {
-            password = ''
-            passwordError = ''
-            passwording = u
-          },
-        },
-        u.is_admin
-          ? { label: 'Make a person', run: () => (u.id === me?.id ? (stepping = u) : setAdmin(u, false)), disabled: only }
-          : { label: 'Make an admin', run: () => setAdmin(u, true) },
-        { label: 'Remove', run: () => (removing = u), disabled: only },
-      ],
+      items,
     }
   }
 
@@ -240,6 +279,7 @@
   const peopleColumns = [
     { key: 'name', label: 'Person' },
     { key: 'role', label: 'Role' },
+    { key: 'libraries', label: 'Libraries' },
     { key: 'devices', label: 'Devices' },
     { key: 'active', label: 'Last active' },
     { key: 'act', label: '' },
@@ -283,6 +323,12 @@
           </span>
         {:else if key === 'role'}
           {role(u)}
+        {:else if key === 'libraries'}
+          {#if u.is_admin}
+            <span class="two"><span>All</span><span class="sub">Admins see every library</span></span>
+          {:else}
+            <span class="tnum">{libraryAccess(u, allLibraries.length)}</span>
+          {/if}
         {:else if key === 'devices'}
           <span class="tnum">{deviceCount(u.devices)}</span>
         {:else if key === 'active'}
@@ -319,7 +365,7 @@
 </section>
 
 <Dialog bind:open={adding} title="Add a person">
-  <TextField label="Name" bind:value={newName} autocomplete="off" error={addError && !addError.includes('password') ? addError : ''} />
+  <TextField label="Name" bind:value={newName} autocomplete="off" error={addError && !addError.includes('password') && !addError.includes('library') ? addError : ''} />
   <TextField
     label="Password"
     type="password"
@@ -328,10 +374,29 @@
     help="At least 10 characters. Without one, they sign in by pairing a device only."
     error={addError.includes('password') ? addError : ''}
   />
-  <Switch label="Admin" bind:on={newAdmin}>Admins run the server: libraries, people, matches and settings.</Switch>
+  <Switch label="Admin" flush bind:on={newAdmin}>Admins run the server: libraries, people, matches and settings.</Switch>
+  {#if newAdmin}
+    <p class="t-body-m ink2">Admins see every library.</p>
+  {:else}
+    <LibraryPicker libraries={allLibraries} bind:all={newAllLibraries} bind:chosen={newChosenLibraries} />
+  {/if}
+  {#if addError && addError.includes('library')}
+    <p class="t-body-m err" role="alert">{addError}</p>
+  {/if}
   {#snippet actions()}
     <Button variant="text" onclick={() => (adding = false)}>Cancel</Button>
     <Button variant="primary" {busy} onclick={add}>Add person</Button>
+  {/snippet}
+</Dialog>
+
+<Dialog open={choosingLibraries !== null} title="Libraries for {choosingLibraries?.name ?? ''}" onclose={() => (choosingLibraries = null)}>
+  <LibraryPicker libraries={allLibraries} bind:all={editAllLibraries} bind:chosen={editChosenLibraries} />
+  {#if librariesError}
+    <p class="t-body-m err" role="alert">{librariesError}</p>
+  {/if}
+  {#snippet actions()}
+    <Button variant="text" onclick={() => (choosingLibraries = null)}>Cancel</Button>
+    <Button variant="primary" {busy} onclick={saveLibraries}>Save</Button>
   {/snippet}
 </Dialog>
 
@@ -441,6 +506,9 @@
   .ink2,
   .none {
     color: var(--ink-2);
+  }
+  .err {
+    color: var(--error);
   }
   p {
     margin: 0;

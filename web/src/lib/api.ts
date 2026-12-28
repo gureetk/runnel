@@ -86,6 +86,7 @@ export interface AdminUser {
   has_password: boolean
   devices: number
   last_active_at: number | null
+  libraries: number[] | null
 }
 
 // MyDevice is one of a person's signed-in devices (section 3.5). Its scope
@@ -753,8 +754,9 @@ export const api = {
       body: library === undefined ? {} : allowRemoves === undefined ? { library_id: library } : { library_id: library, allow_removes: allowRemoves },
     }),
   users: (token: string) => call<{ users: AdminUser[] }>('GET', '/admin/users', { token }),
-  addUser: (token: string, u: { name: string; password?: string; is_admin: boolean }) => call<{ id: number }>('POST', '/admin/users', { token, body: u }),
-  changeUser: (token: string, id: number, c: { name?: string; password?: string | null; is_admin?: boolean }) =>
+  addUser: (token: string, u: { name: string; password?: string; is_admin: boolean; libraries?: number[] | null }) =>
+    call<{ id: number }>('POST', '/admin/users', { token, body: u }),
+  changeUser: (token: string, id: number, c: { name?: string; password?: string | null; is_admin?: boolean; libraries?: number[] | null }) =>
     call<AdminUser>('PATCH', `/admin/users/${id}`, { token, body: c }),
   removeUser: (token: string, id: number) => call<void>('DELETE', `/admin/users/${id}`, { token }),
   tokens: (token: string) => call<{ devices: AdminDevice[] }>('GET', '/admin/tokens', { token }),
