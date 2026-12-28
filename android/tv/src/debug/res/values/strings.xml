@@ -1,0 +1,26 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="mpv_unavailable">mpv unavailable</string>
+    <string name="mpv_loading">Loading mpv…</string>
+    <string name="gallery">Component gallery</string>
+    <string name="paper">Paper</string>
+    <string name="lagoon">Lagoon</string>
+    <string name="address">Server address</string>
+    <string name="sample_address">192.0.2.18</string>
+    <string name="sample_server">Meadow</string>
+    <string name="servers">Saved servers</string>
+    <string name="code">Pairing code</string>
+    <string name="sample_code">K7Q  2M9</string>
+    <string name="remaining">03:45 remaining</string>
+    <string name="offline">This server is offline. Choose another server or check its address.</string>
+    <string name="invalid">Enter a server address to continue.</string>
+    <string name="preview">Preview code</string>
+    <string name="hide">Hide code</string>
+    <string name="reset">Reset</string>
+    <string name="clear_field">Clear</string>
+    <string name="remove">Remove</string>
+    <string name="remove_title">Remove this address?</string>
+    <string name="remove_body">This clears the address in the gallery. Reset restores the sample.</string>
+    <string name="cancel">Cancel</string>
+    <string name="controls">Use the arrows to move and OK to select.</string>
+</resources>
