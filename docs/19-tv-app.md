@@ -7,8 +7,10 @@ The Gradle build in `android/` stands on its own. `:core` has no screens. Its Ko
 Use JDK 21, set `ANDROID_HOME` to an SDK with platform 37.0 and build tools 36.0.0, then run from `android/`:
 
 ```
-./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:assembleDebug
+./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk
 ```
+
+`checkDebugApk` assembles the debug APK, then checks for the engine and JNI bridge under both `arm64-v8a` and `armeabi-v7a`. The build verifies the SHA-256 of the [release AAR](https://github.com/gureetk/plasma-libmpv/releases/tag/v0.42.0-plasma.1) before packaging. When updating it, check the new release digest and change the pin and digest together.
 
 The TV tests use Robolectric on the JVM. They drive focus with key presses and compare the gallery against 1920 × 1080 images at xhdpi. Review both images when changing the UI. These checks cannot establish how the remote, keyboard or native libraries behave on a TV.
 

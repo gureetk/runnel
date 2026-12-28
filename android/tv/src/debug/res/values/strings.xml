@@ -1,5 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <resources>
+    <string name="mpv_unavailable">mpv unavailable</string>
+    <string name="mpv_loading">Loading mpv…</string>
     <string name="gallery">Component gallery</string>
     <string name="paper">Paper</string>
     <string name="lagoon">Lagoon</string>

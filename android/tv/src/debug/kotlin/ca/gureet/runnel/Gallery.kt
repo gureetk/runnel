@@ -16,9 +16,6 @@ import androidx.tv.material3.Text
 import ca.gureet.runnel.core.ClientIdentity
 
 @Composable
-fun AppScreen() = Gallery()
-
-@Composable
 fun Gallery(version: String = "") {
     var theme by rememberSaveable { mutableStateOf(Colorway.Paper) }
     val sample = stringResource(R.string.sample_address)

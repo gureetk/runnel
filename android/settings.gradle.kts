@@ -12,6 +12,20 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        exclusiveContent {
+            forRepository {
+                ivy {
+                    name = "plasmaLibmpv"
+                    url = uri("https://github.com/gureetk/plasma-libmpv/releases/download/")
+                    patternLayout {
+                        ivy("v[revision]/ivy-[revision].xml")
+                        artifact("v[revision]/[module]-[revision].[ext]")
+                    }
+                    metadataSources { ivyDescriptor() }
+                }
+            }
+            filter { includeModule("ca.gureet.plasma", "libmpv") }
+        }
     }
 }
 
