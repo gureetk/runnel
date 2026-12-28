@@ -4,7 +4,7 @@ The stages in which the server and its clients get built, what each one must pro
 
 Nothing here is to be started until it is asked for.
 
-**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55). Revised on 4 December 2026: a hardening pass comes between stages 5 and 6 (section 7a; D59 to D69), stage 6 waits for it and for the checks on real hardware (D70), and stages 6 to 10 gain what the pass leaves to them. Revised on 28 December 2026: the desktop apps come before the phone and tablet apps, and the two stages swap their numbers (D98).
+**Revised, 20 November 2026,** after the design review (`11-design-review.md`, D29 to D37): the designs exist, their asks are in `04-api.md` and `03-data-model.md`, and the stages below say where each new piece lands. Revised again the same day after the research that closed the planning: the licence (D38), how a browser is fed (D39, D40), what the clients are built with (D41 to D44), and discovery (P6). Revised on 21 November 2026: installing and updating join stage 5 (D46, D47). Revised again the same day: a stage may start once the stage before it is built, and is done only when its checks have run on real hardware (D48, section 15). Revised on 29 November 2026: the design documents stay outside the repository, and the second pull request of stage 0 is dropped (D55). Revised on 4 December 2026: a hardening pass comes between stages 5 and 6 (section 7a; D59 to D69), stage 6 waits for it and for the checks on real hardware (D70), and stages 6 to 10 gain what the pass leaves to them. Revised on 28 December 2026: the desktop apps come before the phone and tablet apps, and the two stages swap their numbers (D98). Revised again the same day: the TV app's build of mpv is named (D99), and stage 6 does not wait for the decoding test (D100).
 
 ## 1. Order
 
@@ -281,7 +281,7 @@ The pass is built when the twenty-one are merged with their tests. What it chang
 - a phone's portrait video and an interlaced recording, each transcoded on the GPU's first rung, upright and progressive (`05-playback.md`, section 12, item 11);
 - transcodes started one after another, with no number set, until the server refuses one: the reason it gave, whether every stream it let in kept up, what `GET /admin/sessions` said of their speed, and the server's log of what the processors had, on the GPU's rungs and on the software rung (D76);
 - one run with the collector set tighter (D68);
-- the time a request takes from a TV to the server, and the decoding test on that TV (`00-start-here.md`, section 6), both before stage 6's sync layer is written;
+- the time a request takes from a TV to the server, before stage 6's sync layer is written;
 - the upgrade of a database made by the stage 2 pre-release, with its copy in `backup/`: stage 4's criterion 13, on a real database;
 - an ffmpeg child killed for its memory, with a player attached;
 - a playback's start timed while a library's first fetch is under way, beside one with nothing in the background (D72).
@@ -293,11 +293,13 @@ State on 4 December 2026: the decisions are written (D59 to D71), and the milest
 
 The screens are those of `design/tv.md`. Kotlin, Compose for TV and libmpv (D42). Under its screens sits the core that the phone and tablet apps will share: the API client, the local copy, sync and the player's state (D43).
 
+The player is libmpv from `github.com/gureetk/plasma-libmpv`, a published release pinned by version (D99). The code around it is written for this app, taking from Plasma's where it fits. It follows `05-playback.md`, section 11, and `10-clients.md`: it does not wait for a buffer before it starts, it resumes where the person left off, and it reports progress.
+
 It does not start before the hardening pass is merged and the checks of stages 1 to 5 have run on real hardware (D70; section 7a).
 
 Do first:
 
-- The decoding test on the TV (`00-start-here.md`, section 6), which sets D37's default there, and the time a request takes from the TV to the server, which says how much the app's copy should hold. Both come before the sync layer is written. Criterion 5 needs a copy for Home while the server is away, so the question is how much is kept, not whether.
+- The time a request takes from the TV to the server, which says how much the app's copy should hold. It comes before the sync layer is written. Criterion 5 needs a copy for Home while the server is away, so the question is how much is kept, not whether. The decoding test (`00-start-here.md`, section 6) is not run first: the TV starts with D37's switch off (D100).
 - Write the discovery responder and test it against Android's and Apple's browsers and against Avahi (P6). Whether the TV needs Android's local-network permission, and a multicast lock to hear the server's answers, is tried on the real TV and not assumed.
 - Decide whether the apps live in this repository.
 - The words under which a contribution to the shared core is accepted, in the pull request that creates the core (D69). No pull request from outside is merged into it before.
