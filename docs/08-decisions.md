@@ -317,6 +317,19 @@ The roadmap put the decoding test of `00-start-here.md`, section 6, ahead of sta
 **D102. The TV app is written from scratch, not started from another app.** 28 December 2026.
 The app has its own code and screens, those of `design/tv.md`, and borrows pieces: from Plasma where they are needed, its player code first (D100). Two apps were looked at as a base, in copies of their repositories [checked: their licences, readmes and documents, 28 December 2026; their code was not reviewed]. Wholphin is an Android TV app for Jellyfin that plays with ExoPlayer or mpv. It is under GPL version 2, with no "or later" found, which does not combine with this project's GPL-3.0-or-later. Findroid is an Android app for Jellyfin under GPL version 3, whose TV app its documents call built and not yet released. Either one is made for Jellyfin's API, so its talk with the server would be replaced and its screens redone, and little would be left. The project's own code also keeps the shared core simple to publish (D69; O13). Wholphin may still be read for how it handles difficult TV devices, without copying its code. The cost: what a base would have brought, on screens and in handling devices, is written and tested here. Decided by the owner. `01-roadmap.md`, section 8.
 
+**D103. The TV app can start before the hardware checks. This amends D70.** 28 December 2026.
+The hardening pass and library access are merged. The app's foundation, sign-in and the server's discovery responder can be built now. None needs a measurement of how long a request takes or which transcodes keep up. The local copy, sync and the player still wait for the run of stages 1 to 5 and the hardening pass on real hardware, with its findings dealt with as in D70. Stage 6 cannot be done until that run and its own checks have run. D101 still holds. Decided by the owner.
+
+**D104. The apps live in this repository.** 28 December 2026.
+The Android projects live under `android/`. The TV app's application id is `ca.gureet.runnel`. A change to the shared core and its callers can then be reviewed and tested together. A new third-party dependency needs an entry here first, as for the server. The app starts with:
+
+- Gradle and the Android Gradle plugin to build and package it, Kotlin Multiplatform for the common code and the Compose compiler for the screens.
+- AndroidX Activity Compose to host the screen, Compose UI and Foundation for drawing, input and focus, and TV Material for TV type and controls (D42). Kotlin coroutines keep native loading off the UI thread. Figtree supplies the same lettering as the web interface.
+- Plasma's libmpv for the native engine (D100). Linking it now checks what the APK carries before the player is built.
+- Kotlin Test and JUnit for JVM tests, Robolectric for Android rendering without a device, and Compose UI Test and its test activity for remote input and screenshots.
+
+Decided by the owner. `19-tv-app.md` describes the build.
+
 ## Proposed, to confirm on real hardware or in use
 
 **P1. Encoder arguments.** HEVC 10-bit for 10-bit sources when the client decodes it, quality-based rate control, no B-frames, VAAPI first (D50). The HEVC forms and the second rung of the ladder ran by hand on real hardware. H.264 on the GPU, scaling, and the output on a TV are still to be checked. VP9 and AV1 (D77) in software, libvpx-vp9 at CRF 32 and SVT-AV1 at preset 12 and CRF 35 with its low-delay structure, and on the GPU, at quantizer index 128: the figures are guesses from the encoders' ranges and not judged by eye, and the GPU forms have not run on a GPU. `05-playback.md`, sections 4 and 12.
