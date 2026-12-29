@@ -38,6 +38,11 @@
     <string name="name">Name</string>
     <string name="password">Password</string>
     <string name="wrong_password">Wrong name or password.</string>
+    <string name="invalid_response">The server sent an invalid response.</string>
+    <string name="server_error">The server could not complete the request. Try again later.</string>
+    <string name="manage_people">Manage saved sign-ins</string>
+    <string name="local_only">%1$s is signed out on this TV. The server could not confirm sign-out. Remove this TV from their device list on the server.</string>
+    <string name="continue_action">Continue</string>
     <string name="too_many">Too many tries. Wait a minute and try again.</string>
     <string name="keyboard_help">OK on a field opens the TV’s own keyboard. A phone with the TV’s remote app can type here too.</string>
     <string name="who">Who’s watching?</string>

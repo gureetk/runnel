@@ -14,7 +14,10 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -30,13 +33,12 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.catch
 
 @Composable
-fun AppScreen() {
+internal fun AppScreen(flow: SignInFlow) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    val flow = remember { SignInFlow { TvAccounts.open(context.applicationContext, it) } }
     fun allowed() = Build.VERSION.SDK_INT < 37 ||
         context.checkSelfPermission(Manifest.permission.ACCESS_LOCAL_NETWORK) == PackageManager.PERMISSION_GRANTED
-    var access by remember { mutableStateOf<Boolean?>(if (allowed()) true else null) }
+    var access by rememberSaveable { mutableStateOf<Boolean?>(if (allowed()) true else null) }
     val request = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { access = it }
     LaunchedEffect(lifecycle) {
         if (Build.VERSION.SDK_INT >= 37 && access == null) request.launch(Manifest.permission.ACCESS_LOCAL_NETWORK)
@@ -107,26 +109,20 @@ private fun PairingRoute(flow: SignInFlow, page: Page.Pair, paused: Boolean, ano
     LaunchedEffect(page, lifecycle, paused) {
         if (paused) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            page.approved?.let {
-                flow.page = flow.home(it)
-                return@repeatOnLifecycle
-            }
-            if (page.display?.left == null && page.display != null) return@repeatOnLifecycle
+            if (page.display != null && page.display?.left == null) return@repeatOnLifecycle
             flow.perform(page, Page.Pair(page.server, page.addingFrom), page.server.address) {
                 val ticket = page.ticket ?: flow.accounts.startPairing().also {
                     page.ticket = it
                     page.deadline = SystemClock.elapsedRealtime() + it.expiresInMs
                 }
-                val person = awaitApproval(page.deadline, ticket.pollEveryMs, SystemClock::elapsedRealtime,
+                val approval = awaitApproval(page.deadline, ticket.pollEveryMs, SystemClock::elapsedRealtime,
                     { page.display = CodeDisplay(ticket.code, it) }, { flow.accounts.poll(ticket) })
-                if (person == null) {
+                if (approval == null) {
                     page.display = CodeDisplay(ticket.code, null)
                     page
                 } else {
-                    page.approved = person
-                    page.display = CodeDisplay(ticket.code, null, person.user.name)
-                    delay(1_000)
-                    flow.home(person)
+                    // No writes in the timed poll. Only a still-current route can commit it.
+                    flow.accept(page, approval)
                 }
             }
         }
@@ -182,9 +178,10 @@ private fun ServerRoute(flow: SignInFlow, page: Page.ServerDetails, change: () -
 @Composable
 internal fun Failure(
     message: String, storage: Boolean, retry: () -> Unit, other: () -> Unit, settings: (() -> Unit)? = null,
+    password: (() -> Unit)? = null, manage: (() -> Unit)? = null,
 ) {
     val first = remember { FocusRequester() }
-    Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Brand()
         Spacer(Modifier.height(40.dp))
         Banner(message, error = true)
@@ -194,6 +191,8 @@ internal fun Failure(
             TvButton(stringResource(if (storage) R.string.erase else R.string.other_server),
                 kind = if (storage) ButtonKind.Danger else ButtonKind.Tonal, onClick = other)
         }
+        if (password != null) TvButton(stringResource(R.string.use_password), kind = ButtonKind.Tonal, onClick = password)
+        if (manage != null) TvButton(stringResource(R.string.manage_people), kind = ButtonKind.Tonal, onClick = manage)
         if (settings != null) TvButton(stringResource(R.string.permission_settings), kind = ButtonKind.Text, onClick = settings)
     }
     LaunchedEffect(Unit) { first.requestFocus() }
@@ -237,7 +236,7 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
 @Composable
 internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit) {
     val page = flow.page
-    var prompt by remember(page) { mutableStateOf<Confirmation?>(null) }
+    var prompt by flow::prompt
     val change = {
         if (flow.hasAccounts) prompt = Confirmation.Change else flow.page = flow.leave()
     }
@@ -255,11 +254,27 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                 is Page.Update -> Update(page.minimum)
                 is Page.Loading -> {
                     Loading()
-                    LaunchedEffect(page) { flow.perform(page, page, page.address, page.run) }
+                    LaunchedEffect(page) { flow.load(page) }
                 }
                 is Page.Problem -> Failure(stringResource(page.message, page.detail), false,
                     { flow.page = page.retry }, change,
-                    if (!permission && page.message == R.string.no_answer) settings else null)
+                    if (!permission && page.message == R.string.no_answer) settings else null,
+                    password = (page.retry as? Page.Pair)?.let { pair ->
+                        { flow.page = Page.Password(pair, page) }
+                    },
+                    manage = if (flow.hasAccounts &&
+                        (page.message == R.string.no_answer || page.message == R.string.server_error)) {
+                        { flow.page = Page.Manage(flow.people, page) }
+                    } else null)
+                is Page.Manage -> ManagePeople(page.people) { prompt = Confirmation.Logout(it) }
+                is Page.Removed -> Removed(page.name) { flow.page = page.next }
+                is Page.Approved -> {
+                    PairScreen(page.server, page.adding, CodeDisplay("", null, page.person.user.name), {}, {}, {})
+                    LaunchedEffect(page) {
+                        delay(1_000)
+                        flow.page = flow.home(page.person)
+                    }
+                }
                 is Page.Pair -> PairingRoute(flow, page, prompt != null, change)
                 is Page.Password -> PasswordRoute(flow, page)
                 is Page.Watching -> WhoScreen(page.people, page.focused, { user ->
@@ -294,4 +309,29 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
             }
         }
     }
+}
+
+@Composable
+private fun ManagePeople(people: List<User>, signOut: (User) -> Unit) {
+    val first = remember { FocusRequester() }
+    Column(Modifier.width(480.dp).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        Brand()
+        Headline(stringResource(R.string.manage_people))
+        people.forEachIndexed { index, user ->
+            TvListItem(stringResource(R.string.sign_out_person, user.name), R.drawable.ic_signout,
+                if (index == 0) Modifier.focusRequester(first) else Modifier) { signOut(user) }
+        }
+    }
+    LaunchedEffect(Unit) { first.requestFocus() }
+}
+
+@Composable
+private fun Removed(name: String, done: () -> Unit) {
+    val first = remember { FocusRequester() }
+    Column(Modifier.width(560.dp), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Brand()
+        Note(stringResource(R.string.local_only, name))
+        TvButton(stringResource(R.string.continue_action), Modifier.focusRequester(first), onClick = done)
+    }
+    LaunchedEffect(Unit) { first.requestFocus() }
 }

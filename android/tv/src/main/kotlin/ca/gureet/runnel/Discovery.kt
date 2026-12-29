@@ -3,19 +3,27 @@ package ca.gureet.runnel
 
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.os.Build
+import android.os.ext.SdkExtensions
 import ca.gureet.runnel.core.ApiError
 import ca.gureet.runnel.core.DiscoveryResult
 import ca.gureet.runnel.core.RunnelClient
 import ca.gureet.runnel.core.ServerCandidate
 import ca.gureet.runnel.core.discoverCandidate
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.mapNotNull
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 /** Collect while looking for servers, after obtaining local network access. */
+@Suppress("DEPRECATION")
 internal fun RunnelClient.discover(nsd: NsdManager): Flow<DiscoveryResult> =
     callbackFlow {
         val listener = object : NsdManager.DiscoveryListener {
@@ -40,24 +48,58 @@ internal fun RunnelClient.discover(nsd: NsdManager): Flow<DiscoveryResult> =
                 // Android already removed the listener after a failed start.
             }
         }
-    }.mapNotNull { service ->
-        // Older Android releases resolve only one service at a time.
-        discoverCandidate {
-            val resolved = nsd.resolve(service) ?: return@discoverCandidate null
-            val id = resolved.attributes["id"]?.decodeToString() ?: return@discoverCandidate null
-            @Suppress("DEPRECATION")
-            val host = resolved.host?.hostAddress ?: return@discoverCandidate null
-            val address = if (':' in host) "[$host]" else host
-            ServerCandidate("http://$address:${resolved.port}", id)
+    }.scanCandidates(canStopResolution(), { service ->
+        resolve({ nsd.resolveService(service, it) }) { listener ->
+            if (canStopResolution()) nsd.stopServiceResolution(listener)
+        }
+    }) { candidate -> discoverCandidate { candidate } }
+
+private fun canStopResolution() = Build.VERSION.SDK_INT >= 34 ||
+    (Build.VERSION.SDK_INT >= 33 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.TIRAMISU) >= 7)
+
+internal fun Flow<NsdServiceInfo>.scanCandidates(
+    parallel: Boolean,
+    resolve: suspend (NsdServiceInfo) -> ServerCandidate?,
+    probe: suspend (ServerCandidate) -> DiscoveryResult?,
+): Flow<DiscoveryResult> = channelFlow {
+    // Older versions only support one resolution at a time. Never hold that slot over HTTP.
+    val slot = Mutex()
+    collect { service ->
+        launch {
+            suspend fun lookup() = withTimeoutOrNull(3_000) { resolve(service) }
+            val candidate = try {
+                if (parallel) lookup() else slot.withLock { lookup() }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            if (candidate != null) probe(candidate)?.let { send(it) }
         }
     }
+}
 
-// The one-shot API is available back to the app's minimum API level.
 @Suppress("DEPRECATION")
-private suspend fun NsdManager.resolve(service: NsdServiceInfo): NsdServiceInfo? =
-    suspendCancellableCoroutine { continuation ->
-        resolveService(service, object : NsdManager.ResolveListener {
+internal suspend fun resolve(
+    start: (NsdManager.ResolveListener) -> Unit,
+    stop: (NsdManager.ResolveListener) -> Unit,
+): ServerCandidate? {
+    val resolved = suspendCancellableCoroutine<NsdServiceInfo?> { continuation ->
+        val listener = object : NsdManager.ResolveListener {
             override fun onResolveFailed(info: NsdServiceInfo, error: Int) = continuation.resume(null)
             override fun onServiceResolved(info: NsdServiceInfo) = continuation.resume(info)
-        })
-    }
+        }
+        start(listener)
+        continuation.invokeOnCancellation {
+            try {
+                stop(listener)
+            } catch (_: IllegalArgumentException) {
+                // Resolution may already have finished before the stop reached Android.
+            }
+        }
+    } ?: return null
+    val id = resolved.attributes["id"]?.decodeToString() ?: return null
+    val host = resolved.host?.hostAddress ?: return null
+    val address = if (':' in host) "[$host]" else host
+    return ServerCandidate("http://$address:${resolved.port}", id)
+}

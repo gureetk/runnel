@@ -2,7 +2,6 @@
 package ca.gureet.runnel
 
 import ca.gureet.runnel.core.ApiError
-import ca.gureet.runnel.core.Person
 import kotlinx.coroutines.*
 
 internal fun countdown(ms: Long): String {
@@ -11,13 +10,13 @@ internal fun countdown(ms: Long): String {
 }
 
 /** The deadline belongs to the code, not a particular visit to the foreground. */
-internal suspend fun awaitApproval(
+internal suspend fun <T : Any> awaitApproval(
     deadline: Long,
     interval: Long,
     now: () -> Long,
     tick: (String) -> Unit,
-    poll: suspend () -> Person?,
-): Person? {
+    poll: suspend () -> T?,
+): T? {
     val remaining = deadline - now()
     if (remaining <= 0) return null
     return try {
@@ -31,13 +30,14 @@ internal suspend fun awaitApproval(
                 }
             }
             try {
-                var person: Person? = null
-                while (person == null) {
+                while (now() < deadline) {
                     delay(interval)
                     if (now() >= deadline) break
-                    person = poll()
+                    val approval = poll() ?: continue
+                    // Elapsed time includes sleep, even if the timeout has not run yet.
+                    return@withTimeoutOrNull approval.takeIf { now() < deadline }
                 }
-                person
+                null
             } finally {
                 timer.cancel()
             }

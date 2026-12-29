@@ -3,6 +3,7 @@ package ca.gureet.runnel.core
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
+import io.ktor.client.statement.HttpResponsePipeline
 import io.ktor.http.*
 import io.ktor.http.content.TextContent
 import kotlinx.coroutines.*
@@ -27,6 +28,60 @@ class RunnelClientTest {
         assertEquals("https://192.0.2.3/tv", serverAddress("https://192.0.2.3/tv/"))
         for (bad in listOf("", "bad address", "192.0.2.3:99999", "ftp://192.0.2.3", "192.0.2.3/path")) {
             assertFailsWith<ApiError.NotRunnel> { serverAddress(bad) }
+        }
+    }
+
+    @Test
+    fun addressesNeedAHostAndANonzeroPortBeforeUrlDefaultsApply() = runTest {
+        fake { error("invalid addresses must not be probed") }.use { client ->
+            for (bad in listOf("http:", "https://", "://host", "http:///", "https:///proxy", ":8610", "http://:8610",
+                "host:", "host:0", "https://host:000/path", "[::1]:0", "http://::1", "[::1", "[]",
+                "[name]", "[2001:::1]", "[::1]extra", "1:2:3", "[1:2:3:4:5:6:7:8:9]")) {
+                assertFailsWith<ApiError.NotRunnel>(bad) { client.check(bad) }
+            }
+        }
+        assertEquals("http://[::1]:8610", serverAddress("::1"))
+        assertEquals("http://[2001:db8::1]:8610", serverAddress("[2001:db8::1]"))
+        assertEquals("http://[::1]:80", serverAddress("[::1]:80"))
+        assertEquals("http://host", serverAddress("http://host/"))
+        assertEquals("https://host:443/media", serverAddress("https://host:443/media/"))
+        val proxy = "https://[2001:db8::1]:9443/reverse/@tv%20app"
+        fake {
+            assertEquals("$proxy/api/v1/server", it.url.toString())
+            respond(INFO)
+        }.use { assertEquals(proxy, it.check("$proxy/").address) }
+    }
+
+    @Test
+    fun unreadableRepliesNeverExposeHeaderOrBodyExceptions() = runTest {
+        fake {
+            if (it.url.encodedPath.endsWith("/server")) respond(INFO)
+            else respond("""{"user":{"id":1,"name":"Iris","is_admin":false},"device":{}}""",
+                headers = headersOf(HttpHeaders.ContentType, "malformed"))
+        }.use { client ->
+            val server = client.check(ADDRESS)
+            val error = assertFailsWith<ApiError.InvalidResponse> { client.me(server, "sample") }
+            assertNull(error.cause)
+            assertNull(error.message)
+        }
+        val http = HttpClient(MockEngine { respond(INFO) })
+        var cancel = false
+        http.responsePipeline.intercept(HttpResponsePipeline.Receive) {
+            if (cancel) throw CancellationException("cancelled")
+            error("private body")
+        }
+        RunnelClient(ClientIdentity("runnel-androidtv", "1.2.3", "android-tv"), http).use { client ->
+            val failure = assertFailsWith<ApiError.InvalidResponse> { client.check(ADDRESS) }
+            assertNull(failure.cause)
+            assertNull(failure.message)
+            cancel = true
+            assertFailsWith<CancellationException> { client.check(ADDRESS) }
+        }
+        fake { respond("proxy failure", HttpStatusCode.BadGateway) }.use { client ->
+            assertEquals(502, assertFailsWith<ApiError.Http> { client.check(ADDRESS) }.status)
+        }
+        fake { throw CancellationException("cancelled") }.use { client ->
+            assertFailsWith<CancellationException> { client.check(ADDRESS) }
         }
     }
 

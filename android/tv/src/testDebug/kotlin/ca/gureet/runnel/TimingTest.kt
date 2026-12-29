@@ -60,6 +60,17 @@ class TimingTest {
     }
 
     @Test
+    fun aReplyThatArrivesAtTheDeadlineCannotBeAccepted() = runTest {
+        var elapsed = 0L
+        val result = awaitApproval(2000, 500, { elapsed }, {}) {
+            elapsed = 2000
+            Person(User(1, "Iris", false), Scope.PLAYBACK)
+        }
+        assertNull(result)
+        assertEquals(500L, currentTime)
+    }
+
+    @Test
     fun tenSamplesUseTheMeanOfTheTwoMiddleTimes() = runTest {
         var now = 0L
         val times = listOf(80, 5, 101, 1, 4, 2, 3, 8, 15, 20).iterator()
