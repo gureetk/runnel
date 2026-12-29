@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package ca.gureet.runnel.core
+
+import io.ktor.client.HttpClient
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.*
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.*
+
+sealed class ApiError : Exception() {
+    class NoAnswer : ApiError()
+    class NotRunnel : ApiError()
+    class WrongPassword : ApiError()
+    class TooMany(val retryAfterSeconds: Long?) : ApiError()
+    class SignedOut : ApiError()
+    class AppTooOld(val minimum: String?) : ApiError()
+    class ServerTooOld(val revision: Int, val name: String) : ApiError()
+    class MissingCall : ApiError()
+    class Expired : ApiError()
+    class PlaybackOnly : ApiError()
+    class InvalidResponse : ApiError()
+    class Http(val status: Int, val detail: String?) : ApiError()
+}
+
+@Serializable
+private class Failure(val error: Reason, @SerialName("min_client") val minimum: Map<String, String> = emptyMap())
+
+@Serializable
+private class Reason(val code: String, val message: String? = null)
+
+@Serializable
+private class Libraries(val libraries: List<Library>)
+
+@OptIn(ExperimentalSerializationApi::class)
+internal val json = Json {
+    exceptionsWithDebugInfo = false
+    ignoreUnknownKeys = true
+    // Open enums have an explicit OTHER default, including scope (D61, D62).
+    coerceInputValues = true
+}
+
+/** One client per app. No credentials on probes, redirects or query strings. */
+class RunnelClient internal constructor(
+    private val identity: ClientIdentity,
+    private val http: HttpClient,
+) : AutoCloseable {
+    constructor(identity: ClientIdentity) : this(identity, HttpClient {
+        followRedirects = false
+        install(HttpTimeout) { requestTimeoutMillis = 15_000 }
+    })
+
+    companion object {
+        const val REVISION = 38 // internal/api/server.go through home_pick
+    }
+
+    private val stopped = MutableStateFlow<ApiError.AppTooOld?>(null)
+
+    override fun close() = http.close()
+
+    suspend fun check(address: String, advertisedId: String? = null): Server {
+        val base = serverAddress(address)
+        val info = call<ServerInfo>(base, "/server")
+        if (info.product != "runnel" || info.instanceId.isBlank() ||
+            (advertisedId != null && advertisedId != info.instanceId)
+        ) throw ApiError.NotRunnel()
+        if (info.api.version != 1 || info.api.revision < REVISION) {
+            throw ApiError.ServerTooOld(info.api.revision, info.name)
+        }
+        return Server(base, info)
+    }
+
+    internal suspend fun login(server: Server, device: Device, name: String, password: String): SignIn {
+        server.requireFeature("token_scope")
+        return call(server.address, "/auth/login", body = buildJsonObject {
+            put("name", name)
+            put("password", password)
+            put("device", json.encodeToJsonElement(device))
+        })
+    }
+
+    internal fun device(id: String, name: String) = Device(id, name, identity.client)
+
+    internal suspend fun start(server: Server, device: Device): Pairing {
+        server.requireFeature("pairing")
+        server.requireFeature("token_scope")
+        val ticket = call<Code>(server.address, "/auth/pair/start", body = buildJsonObject {
+            put("device", json.encodeToJsonElement(device))
+        })
+        return Pairing(server, ticket)
+    }
+
+    /** A waiting poll (202) has no token yet. Only the originating server gets the secret. */
+    internal suspend fun poll(pairing: Pairing): SignIn? {
+        val response = request(pairing.server.address, "/auth/pair/poll", body = buildJsonObject {
+            put("code", pairing.code)
+            put("secret", pairing.ticket.secret)
+        })
+        return if (response.status == 202) null else response.decode()
+    }
+
+    internal suspend fun me(server: Server, token: String): Account =
+        call(server.address, "/auth/me", token)
+
+    internal suspend fun libraries(server: Server, token: String): List<Library> =
+        call<Libraries>(server.address, "/libraries", token).libraries
+
+    internal suspend fun logout(server: Server, token: String) {
+        if (request(server.address, "/auth/logout", token, post = true).status != 204) {
+            throw ApiError.InvalidResponse()
+        }
+    }
+
+    private fun Server.requireFeature(feature: String) {
+        if (feature !in info.api.features) throw ApiError.MissingCall()
+    }
+
+    private class Reply(val status: Int, val text: String) {
+        inline fun <reified T> decode(): T = try {
+            json.decodeFromString<T>(text)
+        } catch (_: SerializationException) {
+            throw ApiError.InvalidResponse()
+        }
+    }
+
+    private suspend inline fun <reified T> call(
+        base: String, path: String, token: String? = null, body: JsonObject? = null,
+    ): T = try {
+        request(base, path, token, body).decode<T>()
+    } catch (e: ApiError.InvalidResponse) {
+        if (path == "/server") throw ApiError.NotRunnel()
+        throw e
+    }
+
+    private suspend fun request(
+        base: String, path: String, token: String? = null, body: JsonObject? = null,
+        post: Boolean = body != null,
+    ): Reply {
+        stopped.value?.let { throw it }
+        val response = try {
+            http.request("$base/api/v1$path") {
+                method = if (post) HttpMethod.Post else HttpMethod.Get
+                header("X-Runnel-Client", identity.header)
+                if (token != null) bearerAuth(token)
+                if (body != null) {
+                    contentType(ContentType.Application.Json)
+                    setBody(body.toString())
+                }
+            }
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            throw ApiError.NoAnswer()
+        }
+        val status = response.status.value
+        val text = response.bodyAsText()
+        if (response.status.isSuccess()) return Reply(status, text)
+        val failure = try {
+            json.decodeFromString<Failure>(text)
+        } catch (_: SerializationException) {
+            null // A proxy may have answered. The status still matters.
+        }
+        val code = failure?.error?.code
+        throw when {
+            status == 400 && code == "client_too_old" ->
+                ApiError.AppTooOld(failure.minimum[identity.app]).also { stopped.value = it }
+            status == 404 && code == "no_route" -> ApiError.MissingCall()
+            status == 401 && token != null -> ApiError.SignedOut()
+            status == 401 && path == "/auth/login" -> ApiError.WrongPassword()
+            status == 429 -> ApiError.TooMany(response.headers[HttpHeaders.RetryAfter]?.toLongOrNull())
+            status == 403 && code == "playback_only" -> ApiError.PlaybackOnly()
+            path == "/auth/pair/poll" && (status == 410 || (status == 404 && code == "not_found")) ->
+                ApiError.Expired()
+            path == "/server" && failure == null -> ApiError.NotRunnel()
+            else -> ApiError.Http(status, failure?.error?.message)
+        }
+    }
+}
+
+/** Bare hosts use Runnel's port. Explicit HTTP(S) URLs keep their proxy path and port. */
+internal fun serverAddress(input: String): String {
+    val address = input.trim().trimEnd('/')
+    val bare = "://" !in address
+    if (address.isEmpty() || address.any { it.isWhitespace() || it in "@?#\\" } ||
+        (bare && '/' in address)
+    ) throw ApiError.NotRunnel()
+    val url = try {
+        Url(if (bare) "http://$address" else address)
+    } catch (_: Exception) {
+        throw ApiError.NotRunnel()
+    }
+    if (url.host.isBlank() || url.protocol !in listOf(URLProtocol.HTTP, URLProtocol.HTTPS)) {
+        throw ApiError.NotRunnel()
+    }
+    return if (bare && url.specifiedPort == 0) "http://$address:8610" else url.toString().trimEnd('/')
+}

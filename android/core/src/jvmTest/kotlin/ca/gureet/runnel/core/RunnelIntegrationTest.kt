@@ -1,0 +1,119 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package ca.gureet.runnel.core
+
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.URI
+import java.nio.file.Files
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.Assume.assumeNotNull
+import kotlin.test.*
+
+class RunnelIntegrationTest {
+    @Test
+    fun signInAgainstRunnel() {
+        val binary = System.getenv("RUNNEL_TEST_BINARY")
+        assumeNotNull(binary)
+        val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        val address = "http://127.0.0.1:$port"
+        val data = Files.createTempDirectory("runnel-test").toFile()
+        fun command(action: String) = ProcessBuilder(binary, action).apply {
+            environment().apply {
+                put("RUNNEL_LISTEN", "127.0.0.1:$port")
+                put("RUNNEL_DATA", data.path)
+                put("RUNNEL_NAME", "Orchid")
+                put("RUNNEL_UPDATE_CHECK", "off")
+                put("RUNNEL_NIGHTLY_BACKUP", "off")
+            }
+            redirectError(ProcessBuilder.Redirect.DISCARD)
+        }
+
+        val process = command("serve").redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
+        val client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"))
+        try {
+            runBlocking {
+                withTimeout(30_000) {
+                    while (true) {
+                        check(process.isAlive)
+                        try {
+                            assertFalse(client.check(address).info.setupDone)
+                            break
+                        } catch (_: ApiError.NoAnswer) {
+                            delay(100)
+                        }
+                    }
+                }
+                val setup = command("setup-code").start()
+                check(setup.waitFor(10, TimeUnit.SECONDS) && setup.exitValue() == 0)
+                val code = setup.inputStream.bufferedReader().use { it.readText().trim() }
+                val first = request("POST", address, "setup", """{"code":"$code","name":"Iris",
+                    "password":"violet petals","device":{"id":"first"}}""")
+                val admin = json.decodeFromString<SignIn>(first)
+                val server = client.check(address)
+                assertTrue(server.info.setupDone)
+
+                val device = client.device("second", "Orchid TV")
+                assertFailsWith<ApiError.WrongPassword> {
+                    client.login(server, device, "Iris", "wrong password")
+                }
+                val login = client.login(server, device, "Iris", "violet petals")
+                assertEquals(admin.user, login.user)
+                assertTrue(login.person.canAdminister)
+                assertEquals(login.user, client.me(server, login.token).user)
+                assertTrue(client.libraries(server, login.token).isEmpty())
+
+                val pairing = client.start(server, client.device("third", "Poppy TV"))
+                assertNull(client.poll(pairing))
+                request("POST", address, "auth/pair/approve", """{"code":"${pairing.code}"}""", login.token)
+                val paired = assertNotNull(client.poll(pairing))
+                assertEquals(login.user, paired.user)
+                assertEquals(Scope.PLAYBACK, paired.scope)
+                assertFalse(paired.person.canAdminister)
+                assertEquals(Scope.PLAYBACK, client.me(server, paired.token).device.scope)
+                // A spent code takes exactly the same 410 path as a timed-out code.
+                assertFailsWith<ApiError.Expired> { client.poll(pairing) }
+
+                client.logout(server, paired.token)
+                assertFailsWith<ApiError.SignedOut> { client.me(server, paired.token) }
+
+                // Changing the password can withdraw an approved but unclaimed code (404).
+                val pending = client.start(server, client.device("fourth", "Lily TV"))
+                request("POST", address, "auth/pair/approve", """{"code":"${pending.code}"}""", login.token)
+                request("PUT", address, "auth/me/password",
+                    """{"current":"violet petals","new":"lilac petals","sign_out_others":true}""", login.token)
+                assertFailsWith<ApiError.Expired> { client.poll(pending) }
+
+                client.logout(server, login.token)
+                assertFailsWith<ApiError.SignedOut> { client.libraries(server, login.token) }
+            }
+        } finally {
+            client.close()
+            process.destroy()
+            if (!process.waitFor(10, TimeUnit.SECONDS)) process.destroyForcibly().waitFor()
+            data.deleteRecursively()
+        }
+    }
+
+    // The other device sets up the server, approves codes and changes the password.
+    private fun request(method: String, address: String, path: String, body: String, token: String? = null): String {
+        val connection = URI("$address/api/v1/$path").toURL().openConnection() as HttpURLConnection
+        try {
+            connection.requestMethod = method
+            connection.instanceFollowRedirects = false
+            connection.connectTimeout = 5000
+            connection.readTimeout = 10000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json")
+            if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
+            connection.outputStream.use { it.write(body.encodeToByteArray()) }
+            assertEquals(if (token == null) 200 else 204, connection.responseCode)
+            return connection.inputStream.bufferedReader().use { it.readText() }
+        } finally {
+            connection.disconnect()
+        }
+    }
+}

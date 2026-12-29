@@ -19,6 +19,13 @@ jobs:
         working-directory: android
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+          check-latest: true
+      - name: Build the server for the core sign-in tests
+        working-directory: .
+        run: go build -tags sqlite_fts5 ./cmd/runnel
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -34,6 +41,8 @@ jobs:
             printf '%s' "$KEYSTORE" | base64 --decode > "$HOME/.android/debug.keystore"
           fi
       - name: Lint, JVM tests, gallery screenshots and APK checks
+        env:
+          RUNNEL_TEST_BINARY: ${{ github.workspace }}/runnel
         run: ./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:compileReleaseKotlin
       - uses: actions/upload-artifact@v7
         if: failure()

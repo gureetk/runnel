@@ -1,0 +1,5 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<network-security-config>
+    <!-- D32: a server on a trusted network serves plain HTTP. -->
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>
