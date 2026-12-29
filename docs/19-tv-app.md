@@ -1,6 +1,6 @@
 # Android TV
 
-The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). The sign-in code has no screen yet. There is no player.
+The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). The launcher opens sign-in or the saved account. Home only lists library names. There is no local copy or player yet.
 
 ## Build and test
 
@@ -12,7 +12,7 @@ Use JDK 21, set `ANDROID_HOME` to an SDK with platform 37.2 and build tools 36.0
 
 `checkDebugApk` assembles the debug APK, then checks for the engine and JNI bridge under both `arm64-v8a` and `armeabi-v7a`. The build verifies the SHA-256 of the [release AAR](https://github.com/gureetk/plasma-libmpv/releases/tag/v0.42.0-plasma.1) before packaging. When updating it, check the new release digest and change the pin and digest together.
 
-The TV tests use Robolectric on the JVM. They drive focus with key presses and compare the gallery against 1920 × 1080 images at xhdpi. Review both images when changing the UI. These checks cannot establish how the remote, keyboard or native libraries behave on a TV.
+The TV tests use Robolectric on the JVM. They drive focus with key presses and compare the screens against 1920 × 1080 images at xhdpi. Review both palettes when changing the UI. These checks cannot establish how the remote, keyboard or native libraries behave on a TV.
 
 The debug APK is `tv/build/outputs/apk/debug/tv-debug.apk`. Android's build tools sign it with the local debug key. CI restores the debug keystore from `ANDROID_DEBUG_KEYSTORE_BASE64` when available and otherwise uses the generated key. Keep keys out of Git. Download and unzip the Android workflow's APK artifact and run `adb install -r tv-debug.apk` with the TV connected. Updating in place requires the same signing key. Uninstalling first removes the app's data. No release key is configured.
 
@@ -28,7 +28,9 @@ The Android workflow supplies the binary. Without it the JVM suite skips that te
 
 ## Connecting
 
-The TV accepts a host (port 8610 by default), a host and port, or an HTTP or HTTPS base URL. Use plain HTTP only on a trusted network (D32). The Android discovery flow listens for the proposed `_runnel._tcp` service and checks its advertised id against the server's. A failed lookup or probe skips just that candidate. A matching server that needs an update is listed by name with its revision, but cannot receive credentials. If the app needs updating, discovery reports the required app version and the client stops sending requests. The server has no responder yet. Discovery on a TV is untested. The app declares local network access. Asking for it belongs with the screens.
+The TV accepts a host (port 8610 by default), a host and port, or an HTTP or HTTPS base URL. Use plain HTTP only on a trusted network (D32). The Android discovery flow listens for the proposed `_runnel._tcp` service and checks its advertised id against the server's. A failed lookup or probe skips just that candidate. A matching server that needs an update is listed by name with an update notice, but cannot receive credentials. If the app needs updating, discovery reports the required app version and the client stops sending requests. The server has no responder yet. Discovery on a TV is untested.
+
+The app targets SDK 37. Under [Android 17 local network protections](https://developer.android.com/privacy-and-security/local-network-permission), both browsing with NsdManager and opening a connection to a local address require the runtime permission `ACCESS_LOCAL_NETWORK`. Typing the address does not bypass it. The system picker can grant access to an individual service, but the TV has its own list. It asks for access on Android 17 and later and checks again on return from system settings. After a refusal it explains how to grant access, skips discovery and still accepts an address outside the local network. Android’s network security configuration allows cleartext HTTP.
 
 The core probes `/api/v1/server` without credentials. It checks the product, instance id and API version before sign-in. Revision 38 is the list through `home_pick` in `internal/api/server.go`. A lower revision needs a server update. The probe also reads the minimum TV app version after checking the server identity, since the server exempts this call from its version check. A missing feature or `404 no_route` identifies an unavailable call. A `400 client_too_old` stops the client, including probes, and carries the minimum app version.
 
@@ -44,11 +46,21 @@ The file holds the address, instance id, device id and all sign-ins together. Ea
 
 When the file is missing, too short to contain its IV and tag, fails authentication with the current key or contains unreadable UTF-8 or JSON, the TV replaces it with a new device id and no sign-ins. This also covers a lost or replaced key. Other read or Keystore failures leave the file in place for a retry. Opening reports a storage failure without the original message or cause, which could contain a token. A confirmed reset removes both the file and any pending replacement and deletes the Keystore entry without opening the key. Reopening creates a new key and installation id. Resetting locally cannot revoke tokens on the server.
 
-## Gallery (debug only)
+## Signing in with the remote
 
-The launcher opens a sample of the sign-in controls. Use the arrows to move, OK to activate a control and Back to dismiss the dialog. Switch between Paper and Lagoon to check the same controls with each palette. The version line reads the loaded engine's own version. On a TV check that it succeeds, that focus stays visible and that text entry works with the system keyboard. Release builds have no gallery.
+On first launch the TV looks for servers and accepts a typed address even if none announces itself. The first usable result gets focus. After five seconds without one, focus goes to Type an address. A late result leaves focus there. After fifteen seconds with no results the TV says so. OK opens the system keyboard on an address, name or password field. The TV checks the address before offering sign-in. A failed check offers another try or another server. A new server needs setup in the web interface first.
 
-## Drawing and comparing the gallery
+The TV starts a pairing. Enter the six characters on the server’s `/pair` page or scan the QR code. It carries the address and the code only. The TV uses the lifetime and interval from the server. It stops polling when the screen closes or the activity pauses. Time away still counts. After expiry, OK requests a fresh code. Approval briefly shows the person’s name. The first button while waiting opens password sign-in instead. A refused login returns focus to the password field. A rate limit asks the person to wait.
+
+With one saved person the TV checks that sign-in and opens Home. With more it asks who is watching, starting on the last person. Home shows only the names returned for that person by `GET /libraries`. OK on the avatar opens the person panel. From there add a person or switch between them, open Server or sign out. The picker also offers Add person. Hold OK on a name there to sign that person out. Confirmation starts on Cancel. Back closes a dialog or panel and restores focus.
+
+Server shows the name, address, version and a QR code for the web interface. On opening it, the TV times ten consecutive unauthenticated `GET /server` calls with a monotonic clock. Response time in milliseconds is the mean of the fifth and sixth sorted durations. A failed check leaves it unavailable. This measures the round trip through the client, including reading the answer. Choosing another server asks for confirmation before signing everyone out. The TV tries to revoke each token on the verified server and clears the local records even if the server is offline.
+
+If the TV cannot open saved sign-ins, try again or confirm erasure to start over.
+
+## Debugging and comparing the screens
+
+Debug builds also show the loaded mpv version on Server. Check the library loads there on a TV. The component gallery stays in debug sources for the rendering and remote tests. Release builds include neither the gallery nor the version probe.
 
 At xhdpi one dp is two pixels. Content starts 48 dp from either side and 27 dp from the top and bottom. Focused buttons and list items use the focus fill and contrasting text and icons without moving. The field gets a 4 dp border, and OK starts editing. The dialog starts on Cancel.
 

@@ -329,6 +329,7 @@ The Android projects live under `android/`. The TV app's application id is `ca.g
 - Gradle and the Android Gradle plugin to build and package it, Kotlin Multiplatform for the common code and the Compose compiler for the screens.
 - AndroidX Activity Compose to host the screen, Compose UI and Foundation for drawing, input and focus, and TV Material for TV type and controls (D42). Kotlin coroutines keep native loading off the UI thread. Figtree supplies the same lettering as the web interface.
 - Ktor Client for cancellable requests, with its OkHttp engine on Android and the JVM and its mock engine in tests. Kotlinx Serialization and its Kotlin compiler plugin read and write the JSON. Kotlinx Coroutines Test runs the common tests.
+- AndroidX Lifecycle Runtime Compose ties discovery and polling to the visible screen. ZXing Core turns the server and pairing addresses into QR codes locally. No camera permission or network service is needed.
 - Plasma's libmpv for the native engine (D100). Linking it now checks what the APK carries before the player is built.
 - Kotlin Test and JUnit for JVM tests, Robolectric for Android rendering without a device, and Compose UI Test and its test activity for remote input and screenshots.
 

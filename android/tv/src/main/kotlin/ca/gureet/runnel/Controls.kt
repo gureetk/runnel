@@ -9,7 +9,10 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.progressSemantics
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.BasicSecureTextField
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -26,9 +29,10 @@ import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -84,33 +88,38 @@ fun TvButton(
 }
 
 @Composable
-fun TvListItem(title: String, icon: Int, detail: String? = null, onClick: () -> Unit) {
+fun TvListItem(
+    title: String, icon: Int, modifier: Modifier = Modifier, detail: String? = null,
+    enabled: Boolean = true, onClick: () -> Unit,
+) {
     val c = LocalColors.current
     var focused by remember { mutableStateOf(false) }
     val secondary = if (focused) c.onFocus else c.muted
     Row(
-        Modifier.fillMaxWidth().height(if (detail == null) 48.dp else 64.dp)
-            .action(focused, { focused = it }, onClick)
+        modifier.fillMaxWidth().height(if (detail == null) 48.dp else 64.dp)
+            .then(if (enabled) Modifier.action(focused, { focused = it }, onClick)
+                else Modifier.semantics(mergeDescendants = true) { disabled() })
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Icon(painterResource(icon), null, Modifier.size(24.dp), tint = secondary)
         Column(Modifier.weight(1f)) {
-            Text(title, color = if (focused) c.onFocus else c.ink, style = TvType.titleSmall)
-            if (detail != null) Text(detail, color = secondary, style = TvType.bodyMedium)
+            Text(title, color = if (focused) c.onFocus else c.ink, style = TvType.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (detail != null) Text(detail, color = secondary, style = TvType.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(24.dp), tint = secondary)
+        if (enabled) Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(24.dp), tint = secondary)
     }
 }
 
 @Composable
 fun TvField(
     label: String,
-    value: String,
-    onChange: (String) -> Unit,
+    state: TextFieldState,
     modifier: Modifier = Modifier,
     password: Boolean = false,
+    placeholder: String? = null,
+    onDone: (() -> Unit)? = null,
     error: String? = null,
     surface: Color = LocalColors.current.background,
 ) {
@@ -119,6 +128,7 @@ fun TvField(
     var editing by remember { mutableStateOf(false) }
     val keyboard = LocalSoftwareKeyboardController.current
     val manager = LocalFocusManager.current
+    LaunchedEffect(editing) { if (editing) keyboard?.show() }
     val line = when {
         focused -> c.focus
         error != null -> c.error
@@ -126,36 +136,59 @@ fun TvField(
     }
     Column {
         Box(Modifier.fillMaxWidth().padding(top = 8.dp)) {
-            BasicTextField(
-                value, onChange,
-                modifier.fillMaxWidth().height(56.dp)
-                    .onFocusChanged {
-                        focused = it.isFocused
-                        if (!focused) editing = false
-                    }
-                    .onPreviewKeyEvent {
-                        // A single line has no vertical cursor movement. Leave it with Up or Down.
-                        if (it.key == Key.DirectionUp || it.key == Key.DirectionDown) {
-                            if (it.type == KeyEventType.KeyDown) {
-                                val up = it.key == Key.DirectionUp
-                                manager.moveFocus(if (up) FocusDirection.Up else FocusDirection.Down)
-                            }
-                            return@onPreviewKeyEvent true
+            val field = modifier.fillMaxWidth().height(56.dp)
+                .semantics {
+                    contentDescription = label
+                    if (error != null) error(error)
+                }
+                .onFocusChanged {
+                    focused = it.isFocused
+                    if (!focused) editing = false
+                }
+                .onPreviewKeyEvent {
+                    // A single line has no vertical cursor movement. Leave it with Up or Down.
+                    if (it.key == Key.DirectionUp || it.key == Key.DirectionDown) {
+                        if (it.type == KeyEventType.KeyDown) {
+                            val up = it.key == Key.DirectionUp
+                            manager.moveFocus(if (up) FocusDirection.Up else FocusDirection.Down)
                         }
-                        if (it.key != Key.DirectionCenter && it.key != Key.Enter) return@onPreviewKeyEvent false
-                        if (it.type == KeyEventType.KeyUp) {
-                            if (editing) keyboard?.show() else editing = true
-                        }
-                        true
+                        return@onPreviewKeyEvent true
                     }
-                    .border(if (focused) 4.dp else 1.dp, line, ControlShape)
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                singleLine = true,
-                cursorBrush = SolidColor(c.primary),
-                textStyle = TvType.bodyLarge.copy(color = c.ink),
-                readOnly = !editing,
-                visualTransformation = if (password) PasswordVisualTransformation() else VisualTransformation.None,
-            )
+                    if (it.key != Key.DirectionCenter && it.key != Key.Enter) return@onPreviewKeyEvent false
+                    if (it.type == KeyEventType.KeyUp) {
+                        if (editing) keyboard?.show() else editing = true
+                    }
+                    true
+                }
+                .border(if (focused) 4.dp else 1.dp, line, ControlShape)
+                .padding(horizontal = 16.dp, vertical = 16.dp)
+            val style = TvType.bodyLarge.copy(color = c.ink)
+            val done = KeyboardActionHandler {
+                keyboard?.hide()
+                editing = false
+                onDone?.invoke() ?: manager.moveFocus(FocusDirection.Down)
+            }
+            if (password) {
+                BasicSecureTextField(
+                    state, field, readOnly = !editing, textStyle = style,
+                    cursorBrush = SolidColor(c.primary), textObfuscationMode = TextObfuscationMode.Hidden,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, imeAction = ImeAction.Done),
+                    onKeyboardAction = done,
+                )
+            } else {
+                if (placeholder != null && state.text.isEmpty()) {
+                    Text(placeholder, Modifier.padding(16.dp), color = c.muted, style = TvType.bodyLarge)
+                }
+                BasicTextField(
+                    state, field, readOnly = !editing, textStyle = style,
+                    cursorBrush = SolidColor(c.primary), lineLimits = TextFieldLineLimits.SingleLine,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (placeholder != null) KeyboardType.Uri else KeyboardType.Text,
+                        imeAction = if (onDone == null) ImeAction.Next else ImeAction.Done,
+                    ),
+                    onKeyboardAction = done,
+                )
+            }
             Text(
                 label,
                 Modifier.offset(x = 12.dp, y = (-8).dp).background(surface).padding(horizontal = 4.dp),
@@ -163,7 +196,12 @@ fun TvField(
                 style = TvType.labelMedium,
             )
         }
-        if (error != null) Text(error, color = c.error, style = TvType.bodyMedium)
+        if (error != null) Row(
+            horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(16.dp), tint = c.error)
+            Text(error, color = c.error, style = TvType.bodyMedium)
+        }
     }
 }
 
@@ -195,6 +233,13 @@ fun ProgressRing(progress: Float) {
     }
 }
 
+// A remote may deliver Back to the focused Compose tree inside the dialog window.
+internal fun Modifier.dismissOnBack(dismiss: () -> Unit) = onPreviewKeyEvent {
+    if (it.key != Key.Back) return@onPreviewKeyEvent false
+    if (it.type == KeyEventType.KeyUp) dismiss()
+    true
+}
+
 @Composable
 fun TvDialog(
     title: String,
@@ -207,7 +252,7 @@ fun TvDialog(
     val c = LocalColors.current
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val safe = remember { FocusRequester() }
-        Box(Modifier.fillMaxSize().background(c.scrim), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(onDismiss).semantics { paneTitle = title }, contentAlignment = Alignment.Center) {
             Column(
                 Modifier.width(480.dp).background(c.surface3, DialogShape).padding(32.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
