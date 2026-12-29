@@ -19,6 +19,15 @@ internal fun interface SignInKey {
 
 /** One atomic file containing the provider's fresh 96-bit IV, ciphertext and 128-bit GCM tag. */
 internal class EncryptedFile(private val file: File, private val key: SignInKey) : SignInStorage {
+    private val pending get() = File(file.parentFile, file.name + ".new")
+
+    /** Confirmation is required. Never try to open the key we are discarding. */
+    suspend fun erase(deleteKey: () -> Unit) = withContext(Dispatchers.IO) {
+        Files.deleteIfExists(pending.toPath())
+        Files.deleteIfExists(file.toPath())
+        deleteKey()
+    }
+
     override suspend fun read(): ByteArray? = withContext(Dispatchers.IO) {
         val bytes = try {
             Files.readAllBytes(file.toPath())
@@ -41,7 +50,6 @@ internal class EncryptedFile(private val file: File, private val key: SignInKey)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key.get())
             check(cipher.iv.size == IV_BYTES)
-            val pending = File(file.parentFile, file.name + ".new")
             pending.outputStream().use {
                 it.write(cipher.iv)
                 it.write(cipher.doFinal(bytes))

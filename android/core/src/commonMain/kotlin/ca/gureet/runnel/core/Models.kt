@@ -18,7 +18,12 @@ class ServerInfo(
 )
 
 @Serializable
-class Api(val version: Int, val revision: Int = 0, val features: Set<String> = emptySet())
+class Api(
+    val version: Int,
+    val revision: Int = 0,
+    val features: Set<String> = emptySet(),
+    @SerialName("min_client") val minimum: Map<String, String> = emptyMap(),
+)
 
 @Serializable
 internal class Device(val id: String, val name: String, val client: String)

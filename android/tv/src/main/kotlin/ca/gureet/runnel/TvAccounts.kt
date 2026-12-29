@@ -22,7 +22,11 @@ internal object TvAccounts {
     private val lock = Mutex()
     private var accounts: SignIns? = null
 
-    suspend fun open(context: Context): SignIns = lock.withLock {
+    suspend fun open(context: Context, erase: Boolean = false): SignIns = lock.withLock {
+        if (erase) {
+            accounts = null
+            EncryptedFile(context.noBackupFilesDir.resolve("sign-ins"), AndroidKey).erase(AndroidKey::delete)
+        }
         accounts ?: withContext(Dispatchers.IO) {
             val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             val file = context.noBackupFilesDir.resolve("sign-ins")
@@ -33,6 +37,10 @@ internal object TvAccounts {
 
 private object AndroidKey : SignInKey {
     private const val ALIAS = "runnel-sign-ins"
+
+    fun delete() {
+        KeyStore.getInstance("AndroidKeyStore").apply { load(null) }.deleteEntry(ALIAS)
+    }
 
     override fun get(): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }

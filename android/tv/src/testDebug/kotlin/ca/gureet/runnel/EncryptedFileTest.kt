@@ -14,6 +14,23 @@ import org.junit.Test
 
 class EncryptedFileTest {
     @Test
+    fun resetRemovesBothFilesAndTheKeyEvenWhenItCannotBeOpened() {
+        val dir = Files.createTempDirectory("accounts").toFile()
+        try {
+            val file = dir.resolve("sign-ins")
+            file.writeText("unreadable")
+            dir.resolve("sign-ins.new").writeText("incomplete")
+            var deleted = false
+            val store = EncryptedFile(file) { error("cannot open key") }
+            runBlocking { store.erase { deleted = true } }
+            assertTrue(deleted)
+            assertTrue(dir.list()!!.isEmpty())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun freshIvAndAuthenticatedContents() {
         val dir = Files.createTempDirectory("accounts").toFile()
         try {

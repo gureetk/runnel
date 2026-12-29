@@ -71,6 +71,9 @@ class RunnelClient internal constructor(
         if (info.product != "runnel" || info.instanceId.isBlank() ||
             (advertisedId != null && advertisedId != info.instanceId)
         ) throw ApiError.NotRunnel()
+        info.api.minimum[identity.app]?.let { minimum ->
+            if (identity.below(minimum)) throw ApiError.AppTooOld(minimum).also { stopped.value = it }
+        }
         if (info.api.version != 1 || info.api.revision < REVISION) {
             throw ApiError.ServerTooOld(info.api.revision, info.name)
         }
@@ -94,6 +97,9 @@ class RunnelClient internal constructor(
         val ticket = call<Code>(server.address, "/auth/pair/start", body = buildJsonObject {
             put("device", json.encodeToJsonElement(device))
         })
+        if (!ticket.code.matches(Regex("[A-Za-z0-9]{6}")) || ticket.expiresInMs <= 0 ||
+            ticket.pollEveryMs <= 0 || ticket.secret.isBlank()
+        ) throw ApiError.InvalidResponse()
         return Pairing(server, ticket)
     }
 
@@ -195,7 +201,7 @@ internal fun serverAddress(input: String): String {
     } catch (_: Exception) {
         throw ApiError.NotRunnel()
     }
-    if (url.host.isBlank() || url.protocol !in listOf(URLProtocol.HTTP, URLProtocol.HTTPS)) {
+    if (url.host.isBlank() || url.port !in 1..65535 || url.protocol !in listOf(URLProtocol.HTTP, URLProtocol.HTTPS)) {
         throw ApiError.NotRunnel()
     }
     return if (bare && url.specifiedPort == 0) "http://$address:8610" else url.toString().trimEnd('/')

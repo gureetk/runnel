@@ -27,6 +27,7 @@ private class Saved(
     val address: String? = null,
     val instanceId: String? = null,
     val accounts: List<SignIn> = emptyList(),
+    val lastUserId: Long? = null,
 )
 
 /** One per installation. A saved address must be checked again before its tokens can be used. */
@@ -75,6 +76,18 @@ class SignIns private constructor(
         val current = saved
         SavedServer(current.address ?: return null, current.instanceId ?: return null,
             current.accounts.map { it.person })
+    }
+
+    val deviceName get() = device.name
+
+    suspend fun lastUserId(): Long? = lock.withLock { saved.lastUserId }
+
+    /** Drop the destination too, so a restart cannot reconnect to a server we left. */
+    suspend fun disconnect() = connecting.withLock {
+        lock.withLock {
+            save(emptyList(), null, null)
+            connected = null
+        }
     }
 
     suspend fun connect(address: String, advertisedId: String? = null): Server = connecting.withLock {
@@ -146,9 +159,11 @@ class SignIns private constructor(
             }
             val index = saved.accounts.indexOfFirst { it.user.id == account.user.id }
             if (index < 0) {
-                save(saved.accounts + account)
-            } else if (saved.accounts[index].person != account.person || saved.accounts[index].token != account.token) {
-                save(saved.accounts.toMutableList().apply { this[index] = account })
+                save(saved.accounts + account, lastUserId = account.user.id)
+            } else if (saved.lastUserId != account.user.id || saved.accounts[index].person != account.person ||
+                saved.accounts[index].token != account.token
+            ) {
+                save(saved.accounts.toMutableList().apply { this[index] = account }, lastUserId = account.user.id)
             }
             account.person
         }
@@ -166,10 +181,17 @@ class SignIns private constructor(
         accounts: List<SignIn>,
         address: String? = saved.address,
         instanceId: String? = saved.instanceId,
+        lastUserId: Long? = saved.lastUserId?.takeIf { id -> accounts.any { it.user.id == id } },
     ) {
-        val next = Saved(saved.deviceId, address, instanceId, accounts)
+        val next = Saved(saved.deviceId, address, instanceId, accounts, lastUserId)
         withContext(NonCancellable) {
-            storage.replace(json.encodeToString(next).encodeToByteArray())
+            try {
+                storage.replace(json.encodeToString(next).encodeToByteArray())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw SignInStorageUnavailable()
+            }
             saved = next
         }
     }

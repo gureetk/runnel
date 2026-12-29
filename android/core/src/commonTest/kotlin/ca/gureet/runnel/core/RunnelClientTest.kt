@@ -21,6 +21,31 @@ internal fun fake(handler: MockRequestHandler) = RunnelClient(
 
 class RunnelClientTest {
     @Test
+    fun typedAddressesKeepExplicitPortsAndProxyPaths() {
+        assertEquals(ADDRESS, serverAddress(" 192.0.2.3 "))
+        assertEquals("http://192.0.2.3:9010", serverAddress("192.0.2.3:9010"))
+        assertEquals("https://192.0.2.3/tv", serverAddress("https://192.0.2.3/tv/"))
+        for (bad in listOf("", "bad address", "192.0.2.3:99999", "ftp://192.0.2.3", "192.0.2.3/path")) {
+            assertFailsWith<ApiError.NotRunnel> { serverAddress(bad) }
+        }
+    }
+
+    @Test
+    fun discoveryReadsTheMinimumAfterVerifyingIdentity() = runTest {
+        var calls = 0
+        fake {
+            calls++
+            respond(INFO.replace("revision", """min_client":{"runnel-androidtv":"v1.10.0-rc1"},"revision"""))
+        }.use { client ->
+            assertNull(client.discoverCandidate { ServerCandidate(ADDRESS, "different") })
+            val found = client.discoverCandidate { ServerCandidate(ADDRESS, "alpha") }
+            assertEquals("v1.10.0-rc1", assertIs<DiscoveryResult.AppUpdate>(found).minimum)
+            assertFailsWith<ApiError.AppTooOld> { client.check(ADDRESS) }
+            assertEquals(2, calls)
+        }
+    }
+
+    @Test
     fun openValuesAndUnknownFieldsDoNotLoseTheResponse() = runTest {
         fake { request ->
             assertEquals("runnel-androidtv/1.2.3 (android-tv)", request.headers["X-Runnel-Client"])

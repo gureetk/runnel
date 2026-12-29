@@ -23,6 +23,31 @@ class SignInsTest {
     private val sage = """{"user":{"id":2,"name":"Sage","is_admin":false},"token":"second","scope":"playback"}"""
 
     @Test
+    fun lastSelectionSurvivesRestartAndDisconnectClearsTheDestination() = runTest {
+        val storage = Memory()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(INFO)
+                "/api/v1/auth/login" -> respond(if ("Iris" in (request.body as TextContent).text) iris else sage)
+                "/api/v1/auth/me" ->
+                    respond("""{"user":{"id":1,"name":"Iris","is_admin":true},"device":{"scope":"full"}}""")
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val accounts = SignIns.open(client, storage, "TV")
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            accounts.login("Sage", "example")
+            assertEquals(2L, accounts.lastUserId())
+            accounts.select(1)
+            assertEquals(1L, SignIns.open(client, storage, "TV").lastUserId())
+            accounts.disconnect()
+            assertNull(accounts.lastUserId())
+            assertNull(SignIns.open(client, storage, "TV").read())
+        }
+    }
+
+    @Test
     fun damagedBodyIsReplacedOnceWithANewDeviceId() = runTest {
         val storage = Memory()
         val old = Uuid.random().toString()
