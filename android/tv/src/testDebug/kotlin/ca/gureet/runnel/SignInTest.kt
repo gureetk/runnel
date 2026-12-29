@@ -1,0 +1,267 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package ca.gureet.runnel
+
+import android.graphics.Bitmap
+import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.runtime.*
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.test.*
+import ca.gureet.runnel.core.SignInStorageUnavailable
+import ca.gureet.runnel.core.User
+import com.google.zxing.BinaryBitmap
+import com.google.zxing.RGBLuminanceSource
+import com.google.zxing.common.HybridBinarizer
+import com.google.zxing.qrcode.QRCodeReader
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalTestApi::class)
+class SignInTest : TvTest() {
+    private val server = Destination("Juniper", "http://192.0.2.10:8610", "0.4.0", "first")
+    private val found = listOf(Found(server.name, server), Found("Willow"))
+    private val people = listOf(User(1, "Iris", false), User(2, "Jules", true), User(3, "Kai", false))
+    private val home = Home(people[1], people, "Studio TV", server, listOf("Films", "Series", "Shorts"))
+    private val code = CodeDisplay("H7W2M9", "9:41")
+
+    @Test
+    fun chooserSkipsAnOldServerAndKeepsTypingAvailable() {
+        var typed = false
+        var choice: Destination? = null
+        ui.setContent {
+            RunnelTheme { Frame { ChooseServer(found, true, false, false, { choice = it }, { typed = true }, {}) } }
+        }
+        ui.onNodeWithText("Juniper").assertIsFocused()
+        ui.onNodeWithText("Willow").assertIsNotEnabled()
+        press(Key.DirectionDown)
+        ui.onNodeWithText("Type an address").assertIsFocused()
+        press(Key.DirectionCenter)
+        assertTrue(typed)
+        press(Key.DirectionUp)
+        press(Key.DirectionCenter)
+        assertEquals(server, choice)
+    }
+
+    @Test
+    fun aLateResultDoesNotStealFocus() {
+        var results by mutableStateOf(emptyList<Found>())
+        ui.setContent {
+            RunnelTheme { Frame { ChooseServer(results, true, false, true, {}, {}, {}) } }
+        }
+        ui.onNodeWithText("Type an address").assertIsFocused()
+        ui.runOnIdle { results = found }
+        ui.onNodeWithText("Type an address").assertIsFocused()
+        press(Key.DirectionUp)
+        ui.onNodeWithText("Juniper").assertIsFocused()
+    }
+
+    @Test
+    fun expiryMovesFocusAndOkAsksForANewCode() {
+        var ticket by mutableStateOf(code)
+        ui.setContent {
+            RunnelTheme { Frame { PairScreen(server, false, ticket, {}, {}, { ticket = code }) } }
+        }
+        ui.onNodeWithText("Sign in with a password instead").assertIsFocused()
+        press(Key.DirectionRight)
+        ui.onNodeWithText("Choose another server").assertIsFocused()
+        ui.runOnIdle { ticket = code.copy(left = null) }
+        ui.onNodeWithText("Get a new code").assertIsFocused()
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Sign in with a password instead").assertIsFocused()
+    }
+
+    @Test
+    fun pickerFocusStartsOnTheLastPersonAndReachesAdd() {
+        var picked: User? = null
+        ui.setContent { RunnelTheme { Frame(true) { WhoScreen(people, 2L, { picked = it }, {}) } } }
+        ui.onNodeWithText("Jules").assertIsFocused()
+        press(Key.DirectionRight)
+        press(Key.DirectionCenter)
+        assertEquals(people.last(), picked)
+        press(Key.DirectionRight)
+        ui.onNodeWithText("Add person").assertIsFocused()
+        press(Key.DirectionCenter)
+        assertNull(picked)
+    }
+
+    @Test
+    fun holdingOkSelectsSignOutInsteadOfWatching() {
+        var held: User? = null
+        ui.setContent {
+            RunnelTheme { Frame(true) { WhoScreen(people, 2L, { error("unexpected selection") }, { held = it }) } }
+        }
+        ui.onNodeWithText("Jules").performKeyInput { keyDown(Key.DirectionCenter) }
+        ui.mainClock.advanceTimeBy(1200)
+        ui.onNodeWithText("Jules").performKeyInput { keyUp(Key.DirectionCenter) }
+        assertEquals(people[1], held)
+    }
+
+    @Test
+    fun passwordFieldsHaveNamesAndAnErrorReturnsToPassword() {
+        var failure by mutableStateOf<Int?>(null)
+        ui.setContent {
+            RunnelTheme {
+                Frame {
+                    PasswordScreen(server.name, false, failure, if (failure == null) 0 else 1,
+                        { _, _ -> failure = R.string.wrong_password }, {})
+                }
+            }
+        }
+        ui.onNodeWithContentDescription("Name").assertIsFocused()
+        press(Key.DirectionDown)
+        ui.onNodeWithContentDescription("Password").assertIsFocused()
+        press(Key.DirectionDown)
+        ui.onNodeWithText("Sign in").assertIsFocused()
+        press(Key.DirectionCenter)
+        ui.onNodeWithContentDescription("Password").assertIsFocused()
+    }
+
+    @Test
+    fun panelAndConfirmationReturnToTheirOpeners() {
+        val flow = SignInFlow { error("unexpected storage access") }
+        flow.page = Page.Dashboard(home)
+        ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Switch person").assertIsFocused()
+        ui.onNodeWithText("Switch person").performKeyInput {
+            pressKey(Key.DirectionDown)
+            pressKey(Key.DirectionDown)
+        }
+        ui.onNodeWithText("Sign Jules out of this TV").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        ui.onNodeWithText("Cancel").assertIsFocused().performKeyInput { pressKey(Key.Back) }
+        ui.onNodeWithText("Cancel").assertDoesNotExist()
+        ui.onNodeWithText("Sign Jules out of this TV").assertIsFocused()
+        ui.onNodeWithText("Sign Jules out of this TV").performKeyInput { pressKey(Key.Back) }
+        ui.onNodeWithText("Switch person").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+    }
+
+    @Test
+    fun unreadableStorageOnlyErasesAfterConfirmation() {
+        val attempts = mutableListOf<Boolean>()
+        val flow = SignInFlow { erase ->
+            attempts.add(erase)
+            throw SignInStorageUnavailable()
+        }
+        ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
+        ui.onNodeWithText("Try again").assertIsFocused()
+        press(Key.DirectionCenter)
+        assertEquals(listOf(false, false), attempts)
+        press(Key.DirectionRight)
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Cancel").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        ui.onNodeWithText("Erase saved sign-ins").assertIsFocused()
+        assertEquals(listOf(false, false), attempts)
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Cancel").performKeyInput {
+            pressKey(Key.DirectionDown)
+            pressKey(Key.DirectionCenter)
+        }
+        ui.waitForIdle()
+        assertEquals(listOf(false, false, true), attempts)
+    }
+
+    @Test
+    fun signInStates() = render(
+        "choose", "looking", "none", "permission", "address", "connecting", "no-answer", "no-access", "wrong-server",
+        "old-server", "update", "setup", "storage", "erase", "pair-loading", "pair", "add", "expired",
+        "approved", "password", "signing-in", "wrong-password", "limited",
+    )
+
+    @Test
+    fun signedInStates() = render(
+        "who", "home", "empty", "panel", "one-person", "sign-out", "server", "measuring", "unavailable", "change",
+    )
+
+    @Test
+    fun lagoon() = render("choose", "pair", "password", "who", "home", "panel", "server", theme = Colorway.Lagoon)
+
+    private fun render(vararg names: String, theme: Colorway = Colorway.Paper) {
+        var screen by mutableStateOf(names.first())
+        ui.setContent {
+            RunnelTheme(theme) {
+                key(screen) {
+                    Frame(screen in setOf("who", "home", "empty", "panel", "one-person", "sign-out")) {
+                        Example(screen)
+                    }
+                }
+            }
+        }
+        for (name in names) {
+            ui.runOnIdle { screen = name }
+            val image = screenshot(if (theme == Colorway.Paper) name else "lagoon-$name")
+            if (name == "pair") assertEquals(server.address + "/pair?code=" + code.code, readQr(image))
+            if (name == "server") assertEquals(server.address, readQr(image))
+            image.recycle()
+        }
+    }
+
+    // Decode the rendered right half, including the quiet zone.
+    private fun readQr(image: Bitmap): String {
+        val width = image.width / 2
+        val pixels = IntArray(width * image.height)
+        image.getPixels(pixels, 0, width, width, 0, width, image.height)
+        val source = RGBLuminanceSource(width, image.height, pixels)
+        return QRCodeReader().decode(BinaryBitmap(HybridBinarizer(source))).text
+    }
+
+    @Composable
+    private fun BoxScope.Example(screen: String) {
+        when (screen) {
+            "choose", "looking", "none", "permission" -> ChooseServer(
+                if (screen == "choose") found else emptyList(), screen != "permission",
+                screen == "none", screen != "looking", {}, {}, {},
+            )
+            "address" -> Address("") {}
+            "connecting" -> Loading()
+            "no-answer", "no-access", "wrong-server", "old-server", "setup", "storage", "erase" -> {
+                val message = when (screen) {
+                    "no-answer", "no-access" -> stringResource(R.string.no_answer, server.address)
+                    "wrong-server" -> stringResource(R.string.wrong_server)
+                    "old-server" -> stringResource(R.string.update_server, server.name)
+                    "setup" -> stringResource(R.string.setup_needed, server.address)
+                    else -> stringResource(R.string.storage_failure)
+                }
+                Failure(message, screen == "storage" || screen == "erase", {}, {}, if (screen == "no-access") ({}) else null)
+                if (screen == "erase") Confirm(Confirmation.Erase, {}, {})
+            }
+            "update" -> Update("1.2.0")
+            "pair-loading", "pair", "add", "expired", "approved" -> {
+                val ticket = when (screen) {
+                    "pair-loading" -> null
+                    "expired" -> code.copy(left = null)
+                    "approved" -> code.copy(approved = "Iris")
+                    else -> code
+                }
+                PairScreen(server, screen == "add", ticket, {}, {}, {})
+            }
+            "password", "signing-in", "wrong-password", "limited" -> {
+                val error = when (screen) {
+                    "wrong-password" -> R.string.wrong_password
+                    "limited" -> R.string.too_many
+                    else -> null
+                }
+                PasswordScreen(server.name, screen == "signing-in", error, 1, { _, _ -> }, {})
+            }
+            "who" -> WhoScreen(people, 2L, {}, {})
+            "home" -> HomeScreen(home) {}
+            "empty" -> HomeScreen(home.copy(libraries = emptyList())) {}
+            "panel", "one-person", "sign-out" -> {
+                HomeScreen(home) {}
+                PersonPanel(if (screen == "one-person") home.copy(people = listOf(home.person)) else home,
+                    if (screen == "sign-out") PanelItem.SignOut else PanelItem.People, {}, {})
+                if (screen == "sign-out") Confirm(Confirmation.Logout(home.person), {}, {})
+            }
+            "server", "measuring", "unavailable", "change" -> {
+                val time = when (screen) {
+                    "measuring" -> null
+                    "unavailable" -> Double.NaN
+                    else -> 3.25
+                }
+                ServerScreen(server, time, "mpv 0.42.0") {}
+                if (screen == "change") Confirm(Confirmation.Change, {}, {})
+            }
+            else -> error(screen)
+        }
+    }
+}

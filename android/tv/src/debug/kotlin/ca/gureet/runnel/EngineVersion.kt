@@ -12,13 +12,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 @Composable
-fun AppScreen() {
+internal fun engineVersion(): String {
     val context = LocalContext.current.applicationContext
     val unavailable = stringResource(R.string.mpv_unavailable)
     val version by produceState(stringResource(R.string.mpv_loading), context) {
         value = withContext(Dispatchers.IO) { mpvVersion(context) } ?: unavailable
     }
-    Gallery(version)
+    return version
 }
 
 // Only probe the engine. Never attach a surface or load media.

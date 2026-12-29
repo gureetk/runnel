@@ -6,6 +6,7 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.*
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -71,6 +72,9 @@ class RunnelClient internal constructor(
         if (info.product != "runnel" || info.instanceId.isBlank() ||
             (advertisedId != null && advertisedId != info.instanceId)
         ) throw ApiError.NotRunnel()
+        info.api.minimum[identity.app]?.let { minimum ->
+            if (identity.below(minimum)) throw ApiError.AppTooOld(minimum).also { stopped.value = it }
+        }
         if (info.api.version != 1 || info.api.revision < REVISION) {
             throw ApiError.ServerTooOld(info.api.revision, info.name)
         }
@@ -94,6 +98,9 @@ class RunnelClient internal constructor(
         val ticket = call<Code>(server.address, "/auth/pair/start", body = buildJsonObject {
             put("device", json.encodeToJsonElement(device))
         })
+        if (!ticket.code.matches(Regex("[A-Za-z0-9]{6}")) || ticket.expiresInMs <= 0 ||
+            ticket.pollEveryMs <= 0 || ticket.secret.isBlank()
+        ) throw ApiError.InvalidResponse()
         return Pairing(server, ticket)
     }
 
@@ -132,11 +139,10 @@ class RunnelClient internal constructor(
 
     private suspend inline fun <reified T> call(
         base: String, path: String, token: String? = null, body: JsonObject? = null,
-    ): T = try {
-        request(base, path, token, body).decode<T>()
-    } catch (e: ApiError.InvalidResponse) {
-        if (path == "/server") throw ApiError.NotRunnel()
-        throw e
+    ): T {
+        val reply = request(base, path, token, body)
+        if (path == "/server" && reply.text.trimStart().startsWith("<")) throw ApiError.NotRunnel()
+        return reply.decode<T>()
     }
 
     private suspend fun request(
@@ -154,12 +160,24 @@ class RunnelClient internal constructor(
                     setBody(body.toString())
                 }
             }
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
             throw ApiError.NoAnswer()
         }
         val status = response.status.value
-        val text = response.bodyAsText()
+        // Reading the body also parses untrusted headers such as Content-Type and charset.
+        val text = try {
+            response.bodyAsText()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            currentCoroutineContext().ensureActive()
+            if (response.status.isSuccess()) throw ApiError.InvalidResponse()
+            // Error details are optional. The status still determines revocation and retry.
+            ""
+        }
         if (response.status.isSuccess()) return Reply(status, text)
         val failure = try {
             json.decodeFromString<Failure>(text)
@@ -177,7 +195,7 @@ class RunnelClient internal constructor(
             status == 403 && code == "playback_only" -> ApiError.PlaybackOnly()
             path == "/auth/pair/poll" && (status == 410 || (status == 404 && code == "not_found")) ->
                 ApiError.Expired()
-            path == "/server" && failure == null -> ApiError.NotRunnel()
+            path == "/server" && status < 500 && failure == null -> ApiError.NotRunnel()
             else -> ApiError.Http(status, failure?.error?.message)
         }
     }
@@ -185,18 +203,63 @@ class RunnelClient internal constructor(
 
 /** Bare hosts use Runnel's port. Explicit HTTP(S) URLs keep their proxy path and port. */
 internal fun serverAddress(input: String): String {
-    val address = input.trim().trimEnd('/')
+    val address = input.trim()
     val bare = "://" !in address
-    if (address.isEmpty() || address.any { it.isWhitespace() || it in "@?#\\" } ||
-        (bare && '/' in address)
+    val authority = address.substringAfter("://").substringBefore('/')
+    if (authority.isEmpty() || '@' in authority ||
+        address.any { it.isWhitespace() || it.isISOControl() || it in "?#\\" } ||
+        (bare && '/' in address.trimEnd('/')) ||
+        (!bare && address.substringBefore("://").lowercase() !in setOf("http", "https"))
     ) throw ApiError.NotRunnel()
+
+    // Ktor can supply localhost for a missing host and treats port zero as unspecified.
+    // Check the authority as typed, before either default can be applied.
+    val host = when {
+        authority.startsWith('[') -> {
+            val literal = authority.substringAfter('[').substringBefore(']')
+            if (']' !in authority || !isIpv6(literal)) throw ApiError.NotRunnel()
+            "[$literal]"
+        }
+        bare && authority.count { it == ':' } > 1 -> {
+            if (!isIpv6(authority)) throw ApiError.NotRunnel()
+            return "http://[$authority]:8610"
+        }
+        else -> authority.substringBefore(':').also {
+            if (it.isEmpty() || '[' in it || ']' in it) throw ApiError.NotRunnel()
+        }
+    }
+    val suffix = authority.removePrefix(host)
+    if (suffix.isNotEmpty()) {
+        val port = suffix.drop(1)
+        if (!suffix.startsWith(':') || port.any { it !in '0'..'9' } || port.toIntOrNull() !in 1..65535) {
+            throw ApiError.NotRunnel()
+        }
+    }
     val url = try {
-        Url(if (bare) "http://$address" else address)
+        Url(if (bare) "http://$authority" else address)
     } catch (_: Exception) {
         throw ApiError.NotRunnel()
     }
-    if (url.host.isBlank() || url.protocol !in listOf(URLProtocol.HTTP, URLProtocol.HTTPS)) {
-        throw ApiError.NotRunnel()
+    val port = if (bare && suffix.isEmpty()) ":8610" else suffix
+    return "${url.protocol.name}://$host$port" + url.encodedPath.trimEnd('/')
+}
+
+private fun isIpv6(literal: String): Boolean {
+    val halves = literal.split("::")
+    if (halves.size > 2) return false
+    val groups = halves.filter { it.isNotEmpty() }.flatMap { it.split(':') }
+    var count = 0
+    for ((index, group) in groups.withIndex()) {
+        if ('.' in group && index == groups.lastIndex && literal.endsWith(group)) {
+            val octets = group.split('.')
+            if (octets.size != 4 || octets.any { it.toIntOrNull() !in 0..255 || it.any { c -> c !in '0'..'9' } }) {
+                return false
+            }
+            count += 2
+        } else {
+            if (group.length !in 1..4 || group.any { it !in "0123456789abcdefABCDEF" }) return false
+            count++
+        }
     }
-    return if (bare && url.specifiedPort == 0) "http://$address:8610" else url.toString().trimEnd('/')
+    return if (halves.size == 2) count < 8 else count == 8
 }

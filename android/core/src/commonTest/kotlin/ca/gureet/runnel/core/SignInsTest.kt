@@ -23,6 +23,31 @@ class SignInsTest {
     private val sage = """{"user":{"id":2,"name":"Sage","is_admin":false},"token":"second","scope":"playback"}"""
 
     @Test
+    fun lastSelectionSurvivesRestartAndDisconnectClearsTheDestination() = runTest {
+        val storage = Memory()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(INFO)
+                "/api/v1/auth/login" -> respond(if ("Iris" in (request.body as TextContent).text) iris else sage)
+                "/api/v1/auth/me" ->
+                    respond("""{"user":{"id":1,"name":"Iris","is_admin":true},"device":{"scope":"full"}}""")
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val accounts = SignIns.open(client, storage, "TV")
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            accounts.login("Sage", "example")
+            assertEquals(2L, accounts.lastUserId())
+            accounts.select(1)
+            assertEquals(1L, SignIns.open(client, storage, "TV").lastUserId())
+            accounts.disconnect()
+            assertNull(accounts.lastUserId())
+            assertNull(SignIns.open(client, storage, "TV").read())
+        }
+    }
+
+    @Test
     fun damagedBodyIsReplacedOnceWithANewDeviceId() = runTest {
         val storage = Memory()
         val old = Uuid.random().toString()
@@ -114,7 +139,7 @@ class SignInsTest {
             val pairing = reopened.startPairing()
             assertEquals(2000L, pairing.pollEveryMs)
             assertEquals(600000L, pairing.expiresInMs)
-            val second = assertNotNull(reopened.poll(pairing))
+            val second = assertNotNull(reopened.poll(pairing)).accept()
             assertEquals(listOf(first, second), reopened.read()?.people)
             assertEquals(listOf("x".repeat(98), "é".repeat(50)), names)
             assertEquals(2, ids.size)
@@ -127,6 +152,42 @@ class SignInsTest {
             assertEquals(listOf(updated), SignIns.open(client, storage, "TV").read()?.people)
             reopened.logout(2)
             assertTrue(SignIns.open(client, storage, "TV").read()!!.people.isEmpty())
+        }
+    }
+
+    @Test
+    fun offlineAndAlreadyRevokedLogoutOnlyRemoveTheChosenPerson() = runTest {
+        for (mode in listOf("offline", "proxy", "unchecked", "revoked")) {
+            val storage = Memory()
+            var calls = 0
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(INFO)
+                    "/api/v1/auth/login" -> respond(if ("Iris" in (request.body as TextContent).text) iris else sage)
+                    "/api/v1/auth/logout" -> {
+                        calls++
+                        assertEquals("Bearer first", request.headers["Authorization"])
+                        when (mode) {
+                            "offline" -> error("offline")
+                            "proxy" -> respond("offline", HttpStatusCode.BadGateway)
+                            else -> respond("{}", HttpStatusCode.Unauthorized)
+                        }
+                    }
+                    else -> error("unexpected request")
+                }
+            }.use { client ->
+                suspend fun open() = SignIns.open(client, storage, "TV")
+                val accounts = open()
+                accounts.connect(ADDRESS)
+                accounts.login("Iris", "example")
+                val other = accounts.login("Sage", "example")
+                val active = if (mode == "unchecked") open() else accounts
+                assertEquals(if (mode == "revoked") SignOut.REVOKED else SignOut.LOCAL_ONLY, active.logout(1))
+                assertEquals(if (mode == "unchecked") 0 else 1, calls)
+                assertEquals(SavedServer(ADDRESS, "alpha", listOf(other)), open().read())
+                assertEquals(2L, open().lastUserId())
+                assertEquals(SignOut.REVOKED, active.logout(1))
+            }
         }
     }
 

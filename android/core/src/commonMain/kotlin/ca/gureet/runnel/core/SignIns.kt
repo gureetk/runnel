@@ -19,6 +19,13 @@ interface SignInStorage {
 
 class SignInStorageUnavailable : Exception("Could not open saved sign-ins")
 
+/** A spent code. Keep its token private until the caller accepts the result of the timed poll. */
+class Approval internal constructor(private val save: suspend () -> Person) {
+    suspend fun accept(): Person = save()
+}
+
+enum class SignOut { REVOKED, LOCAL_ONLY }
+
 data class SavedServer(val address: String, val instanceId: String, val people: List<Person>)
 
 @Serializable
@@ -27,6 +34,7 @@ private class Saved(
     val address: String? = null,
     val instanceId: String? = null,
     val accounts: List<SignIn> = emptyList(),
+    val lastUserId: Long? = null,
 )
 
 /** One per installation. A saved address must be checked again before its tokens can be used. */
@@ -77,6 +85,18 @@ class SignIns private constructor(
             current.accounts.map { it.person })
     }
 
+    val deviceName get() = device.name
+
+    suspend fun lastUserId(): Long? = lock.withLock { saved.lastUserId }
+
+    /** Drop the destination too, so a restart cannot reconnect to a server we left. */
+    suspend fun disconnect() = connecting.withLock {
+        lock.withLock {
+            save(emptyList(), null, null)
+            connected = null
+        }
+    }
+
     suspend fun connect(address: String, advertisedId: String? = null): Server = connecting.withLock {
         // A failed recheck must not leave the previous connection usable.
         lock.withLock { connected = null }
@@ -98,11 +118,11 @@ class SignIns private constructor(
 
     suspend fun startPairing(): Pairing = client.start(server(), device)
 
-    suspend fun poll(pairing: Pairing): Person? {
+    suspend fun poll(pairing: Pairing): Approval? {
         val server = server()
         if (pairing.server !== server) throw ApiError.Expired()
         val account = client.poll(pairing) ?: return null
-        return remember(server, account)
+        return Approval { remember(server, account) }
     }
 
     /** Check the chosen person's token and refresh their name, scope and admin flag. */
@@ -116,9 +136,26 @@ class SignIns private constructor(
         client.libraries(server, account.token)
     }
 
-    suspend fun logout(userId: Long) = authenticated(userId) { server, account ->
-        client.logout(server, account.token)
-        forget(server, account)
+    /** Only after confirmation. Never send a token to an unchecked address. */
+    suspend fun logout(userId: Long): SignOut {
+        val (server, instance, account) = lock.withLock {
+            val account = saved.accounts.firstOrNull { it.user.id == userId } ?: return SignOut.REVOKED
+            Triple(connected, saved.instanceId, account)
+        }
+        val result = if (server == null) SignOut.LOCAL_ONLY else try {
+            client.logout(server, account.token)
+            SignOut.REVOKED
+        } catch (_: ApiError.SignedOut) {
+            SignOut.REVOKED
+        } catch (_: ApiError.NoAnswer) {
+            SignOut.LOCAL_ONLY
+        } catch (e: ApiError.Http) {
+            // A reverse proxy can answer even when the server behind it is down.
+            if (e.status !in 500..599) throw e
+            SignOut.LOCAL_ONLY
+        }
+        forget(instance, account)
+        return result
     }
 
     private suspend fun server() = lock.withLock { checkNotNull(connected) { "Connect first" } }
@@ -132,7 +169,7 @@ class SignIns private constructor(
         try {
             return call(server, account)
         } catch (e: ApiError.SignedOut) {
-            forget(server, account)
+            forget(server.info.instanceId, account)
             throw e
         }
     }
@@ -146,17 +183,19 @@ class SignIns private constructor(
             }
             val index = saved.accounts.indexOfFirst { it.user.id == account.user.id }
             if (index < 0) {
-                save(saved.accounts + account)
-            } else if (saved.accounts[index].person != account.person || saved.accounts[index].token != account.token) {
-                save(saved.accounts.toMutableList().apply { this[index] = account })
+                save(saved.accounts + account, lastUserId = account.user.id)
+            } else if (saved.lastUserId != account.user.id || saved.accounts[index].person != account.person ||
+                saved.accounts[index].token != account.token
+            ) {
+                save(saved.accounts.toMutableList().apply { this[index] = account }, lastUserId = account.user.id)
             }
             account.person
         }
 
-    private suspend fun forget(server: Server, account: SignIn) = withContext(NonCancellable) {
+    private suspend fun forget(instance: String?, account: SignIn) = withContext(NonCancellable) {
         lock.withLock {
-            val current = saved.accounts.firstOrNull { it.token == account.token }
-            if (saved.instanceId == server.info.instanceId && current != null) {
+            val current = saved.accounts.firstOrNull { it.user.id == account.user.id && it.token == account.token }
+            if (saved.instanceId == instance && current != null) {
                 save(saved.accounts - current)
             }
         }
@@ -166,10 +205,17 @@ class SignIns private constructor(
         accounts: List<SignIn>,
         address: String? = saved.address,
         instanceId: String? = saved.instanceId,
+        lastUserId: Long? = saved.lastUserId?.takeIf { id -> accounts.any { it.user.id == id } },
     ) {
-        val next = Saved(saved.deviceId, address, instanceId, accounts)
+        val next = Saved(saved.deviceId, address, instanceId, accounts, lastUserId)
         withContext(NonCancellable) {
-            storage.replace(json.encodeToString(next).encodeToByteArray())
+            try {
+                storage.replace(json.encodeToString(next).encodeToByteArray())
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                throw SignInStorageUnavailable()
+            }
             saved = next
         }
     }

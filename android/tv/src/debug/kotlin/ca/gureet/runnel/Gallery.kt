@@ -2,6 +2,7 @@
 package ca.gureet.runnel
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.text.input.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -19,7 +20,7 @@ import ca.gureet.runnel.core.ClientIdentity
 fun Gallery(version: String = "") {
     var theme by rememberSaveable { mutableStateOf(Colorway.Paper) }
     val sample = stringResource(R.string.sample_address)
-    var address by rememberSaveable { mutableStateOf(sample) }
+    val address = rememberTextFieldState(sample)
     var preview by rememberSaveable { mutableStateOf(true) }
     var dialog by remember { mutableStateOf(false) }
     val first = remember { FocusRequester() }
@@ -39,16 +40,16 @@ fun Gallery(version: String = "") {
                     Modifier.focusRequester(first), ButtonKind.Tonal, R.drawable.ic_theme,
                 ) { theme = if (paper) Colorway.Lagoon else Colorway.Paper }
             }
-            val empty = address.isBlank()
+            val empty = address.text.isBlank()
             Banner(stringResource(if (empty) R.string.invalid else R.string.offline), error = empty)
             Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(stringResource(R.string.servers), color = c.ink, style = TvType.titleMedium)
-                    TvListItem(stringResource(R.string.sample_server), R.drawable.ic_server, sample) {
-                        address = sample
+                    TvListItem(stringResource(R.string.sample_server), R.drawable.ic_server, detail = sample) {
+                        address.setTextAndPlaceCursorAtEnd(sample)
                     }
                     TvField(
-                        stringResource(R.string.address), address, { address = it },
+                        stringResource(R.string.address), address,
                         Modifier.focusProperties { down = primary },
                     )
                 }
@@ -76,10 +77,10 @@ fun Gallery(version: String = "") {
                     preview = !preview
                 }
                 TvButton(stringResource(R.string.reset), kind = ButtonKind.Tonal, icon = R.drawable.ic_refresh) {
-                    address = sample
+                    address.setTextAndPlaceCursorAtEnd(sample)
                     preview = true
                 }
-                TvButton(stringResource(R.string.clear_field), kind = ButtonKind.Text) { address = "" }
+                TvButton(stringResource(R.string.clear_field), kind = ButtonKind.Text) { address.clearText() }
                 TvButton(stringResource(R.string.remove), Modifier.focusRequester(remove), ButtonKind.Danger) {
                     dialog = true
                 }
@@ -105,7 +106,7 @@ fun Gallery(version: String = "") {
                 stringResource(R.string.remove_title), stringResource(R.string.remove_body),
                 stringResource(R.string.cancel), stringResource(R.string.remove), ::close,
             ) {
-                address = ""
+                address.clearText()
                 close()
             }
         }
