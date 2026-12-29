@@ -35,6 +35,8 @@ class NavigationTest : TvTest() {
     private val address = "http://127.0.0.1:${server.address.port}"
     private lateinit var flow: SignInFlow
     private var theme = Colorway.Paper
+    private val logins = AtomicInteger()
+    @Volatile private var logoutStatus = 401
     private val starts = AtomicInteger()
     private val polls = AtomicInteger()
     private val writes = AtomicInteger()
@@ -63,6 +65,7 @@ class NavigationTest : TvTest() {
         server.createContext("/api/v1/") { exchange ->
             exchange.use {
                 val request = it.requestBody.bufferedReader().readText()
+                if (it.requestURI.path.endsWith("/login")) logins.incrementAndGet()
                 val (status, response) = when (it.requestURI.path.removePrefix("/api/v1/")) {
                     "server" -> 200 to """{"product":"runnel","name":"Juniper","version":"dev","instance_id":"alpha",
                         "setup_done":true,"api":{"version":1,"revision":38,"features":["token_scope","pairing"]}}"""
@@ -80,7 +83,10 @@ class NavigationTest : TvTest() {
                         else -> "invalid"
                     }
                     "auth/me" -> 200 to """{"user":${user(2)},"device":{"scope":"playback"}}"""
-                    "auth/logout" -> 401 to "{}"
+                    "auth/logout" -> {
+                        it.responseHeaders.set("Content-Type", "malformed")
+                        logoutStatus to "{}"
+                    }
                     "libraries" -> 200 to """{"libraries":[]}"""
                     else -> 404 to "{}"
                 }
@@ -292,6 +298,34 @@ class NavigationTest : TvTest() {
         ui.onNodeWithText("Cancel").assertIsFocused()
         assertEquals(listOf("Iris", "Sage"), savedNames())
         server.stop(0)
+        ui.onNodeWithText("Sign out").performClick()
+        awaitText("Remove this TV from their device list")
+        assertEquals(listOf("Sage"), savedNames())
+    }
+
+    @Test
+    fun passwordWriteFinishesOnceAcrossRecreation() {
+        start()
+        awaitText("Waiting for approval")
+        press(Key.DirectionCenter)
+        delayWrite = true
+        ui.onNodeWithText("Sign in").performClick()
+        ui.waitUntil(15_000) { ui.waitForIdle(); writes.get() == 1 }
+        recreate()
+        ui.onNodeWithText("Signing in…").performClick()
+        release.complete(Unit)
+        awaitText("Home")
+        assertEquals(1, logins.get())
+        assertEquals(1, writes.get())
+        assertEquals(listOf("Iris"), savedNames())
+    }
+
+    @Test
+    fun unreadableGatewayErrorStillExplainsLocalRemoval() {
+        logoutStatus = 502
+        start(2)
+        awaitText("Who’s watching?")
+        ui.onNodeWithText("Iris").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
         ui.onNodeWithText("Sign out").performClick()
         awaitText("Remove this TV from their device list")
         assertEquals(listOf("Sage"), savedNames())

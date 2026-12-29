@@ -174,7 +174,9 @@ class RunnelClient internal constructor(
             throw e
         } catch (_: Exception) {
             currentCoroutineContext().ensureActive()
-            throw ApiError.InvalidResponse()
+            if (response.status.isSuccess()) throw ApiError.InvalidResponse()
+            // Error details are optional. The status still determines revocation and retry.
+            ""
         }
         if (response.status.isSuccess()) return Reply(status, text)
         val failure = try {

@@ -15,6 +15,7 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -57,6 +58,8 @@ internal fun RunnelClient.discover(nsd: NsdManager): Flow<DiscoveryResult> =
 private fun canStopResolution() = Build.VERSION.SDK_INT >= 34 ||
     (Build.VERSION.SDK_INT >= 33 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.TIRAMISU) >= 7)
 
+private class ResolutionBusy : Exception()
+
 internal fun Flow<NsdServiceInfo>.scanCandidates(
     parallel: Boolean,
     resolve: suspend (NsdServiceInfo) -> ServerCandidate?,
@@ -67,8 +70,19 @@ internal fun Flow<NsdServiceInfo>.scanCandidates(
     collect { service ->
         launch {
             suspend fun lookup() = withTimeoutOrNull(3_000) { resolve(service) }
+            suspend fun legacyLookup(): ServerCandidate? {
+                while (true) {
+                    try {
+                        return slot.withLock { lookup() }
+                    } catch (_: ResolutionBusy) {
+                        // The timed-out native lookup still owns Android’s slot. Rejoin
+                        // the queue after a cancellable delay without holding the mutex.
+                        delay(200)
+                    }
+                }
+            }
             val candidate = try {
-                if (parallel) lookup() else slot.withLock { lookup() }
+                if (parallel) lookup() else legacyLookup()
             } catch (e: CancellationException) {
                 throw e
             } catch (_: Exception) {
@@ -86,7 +100,11 @@ internal suspend fun resolve(
 ): ServerCandidate? {
     val resolved = suspendCancellableCoroutine<NsdServiceInfo?> { continuation ->
         val listener = object : NsdManager.ResolveListener {
-            override fun onResolveFailed(info: NsdServiceInfo, error: Int) = continuation.resume(null)
+            override fun onResolveFailed(info: NsdServiceInfo, error: Int) {
+                if (error == NsdManager.FAILURE_ALREADY_ACTIVE) {
+                    continuation.resumeWith(Result.failure(ResolutionBusy()))
+                } else continuation.resume(null)
+            }
             override fun onServiceResolved(info: NsdServiceInfo) = continuation.resume(info)
         }
         start(listener)

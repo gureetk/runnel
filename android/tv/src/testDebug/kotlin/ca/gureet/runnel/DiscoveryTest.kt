@@ -19,6 +19,36 @@ import org.robolectric.annotation.Config
 @OptIn(ExperimentalCoroutinesApi::class)
 class DiscoveryTest {
     @Test
+    @Suppress("DEPRECATION")
+    fun legacyBusyAfterTimeoutRetriesTheSameCandidate() = runTest {
+        val silent = NsdServiceInfo()
+        val next = NsdServiceInfo().apply {
+            host = java.net.InetAddress.getByName("192.0.2.2")
+            port = 8610
+            setAttribute("id", "second")
+        }
+        lateinit var pending: NsdManager.ResolveListener
+        var attempts = 0
+        val results = flowOf(silent, next).scanCandidates(false, { service ->
+            resolve({ listener ->
+                when {
+                    service === silent -> pending = listener
+                    ++attempts <= 16 -> {
+                        listener.onResolveFailed(next, NsdManager.FAILURE_ALREADY_ACTIVE)
+                        if (attempts == 16) pending.onServiceResolved(silent)
+                    }
+                    else -> listener.onServiceResolved(next)
+                }
+            }, {})
+        }) {
+            assertEquals("second", it.advertisedId)
+            DiscoveryResult.ServerUpdate("Juniper", 37)
+        }.toList()
+        assertEquals(17, attempts)
+        assertEquals("Juniper", (results.single() as DiscoveryResult.ServerUpdate).name)
+    }
+
+    @Test
     fun resolutionTimesOutAndSlowProbesNeverHoldTheResolutionSlot() = runTest {
         val silent = NsdServiceInfo()
         val slow = NsdServiceInfo()

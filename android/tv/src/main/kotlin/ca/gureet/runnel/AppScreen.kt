@@ -133,29 +133,9 @@ private fun PairingRoute(flow: SignInFlow, page: Page.Pair, paused: Boolean, ano
 
 @Composable
 private fun PasswordRoute(flow: SignInFlow, page: Page.Password) {
-    val scope = rememberCoroutineScope()
-    var busy by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<Int?>(null) }
-    var attempt by remember { mutableIntStateOf(0) }
-    PasswordScreen(page.pair.server.name, busy, error, attempt, { name, password ->
-        if (!busy) {
-            busy = true
-            scope.launch {
-                flow.perform(page, page, page.pair.server.address) {
-                    try {
-                        return@perform flow.home(flow.accounts.login(name.trim(), password))
-                    } catch (_: ApiError.WrongPassword) {
-                        error = R.string.wrong_password
-                    } catch (_: ApiError.TooMany) {
-                        error = R.string.too_many
-                    }
-                    attempt++
-                    busy = false
-                    page
-                }
-            }
-        }
-    }, { flow.page = page.pair })
+    PasswordScreen(page.pair.server.name, page.busy, page.error, page.attempt,
+        { name, password -> flow.submit(page, name, password) },
+        { if (!page.busy) flow.page = page.pair })
 }
 
 @Composable
@@ -240,7 +220,9 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
     val change = {
         if (flow.hasAccounts) prompt = Confirmation.Change else flow.page = flow.leave()
     }
-    BackHandler(page.back != null) { page.back?.let { flow.page = it } }
+    BackHandler(page.back != null) {
+        if (page !is Page.Password || !page.busy) page.back?.let { flow.page = it }
+    }
     key(page) {
         Frame(page is Page.Watching || page is Page.Dashboard) {
             when (page) {

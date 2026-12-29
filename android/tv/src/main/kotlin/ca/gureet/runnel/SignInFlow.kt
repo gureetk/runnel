@@ -22,7 +22,11 @@ internal sealed class Page(val back: Page? = null) {
         var display by mutableStateOf<CodeDisplay?>(null)
     }
     class Approved(val server: Destination, val adding: Boolean, val person: Person) : Page()
-    class Password(val pair: Pair, back: Page = pair) : Page(back)
+    class Password(val pair: Pair, back: Page = pair) : Page(back) {
+        var busy by mutableStateOf(false)
+        var error by mutableStateOf<Int?>(null)
+        var attempt by mutableIntStateOf(0)
+    }
     class Manage(val people: List<User>, back: Problem) : Page(back)
     class Removed(val name: String, val next: Page) : Page(next)
     class Watching(val people: List<User>, val last: Long?, val from: Dashboard? = null) : Page(from) {
@@ -109,6 +113,29 @@ internal class SignInFlow(private val open: suspend (Boolean) -> SignIns) : View
         people = accounts.read()?.people.orEmpty().map { it.user }
         val libraries = accounts.libraries(person.user.id)
         Page.Dashboard(Home(person.user, people, accounts.deviceName, server, libraries.map { it.name }))
+    }
+
+    // Only the running request needs the password. No secret goes into navigation state.
+    fun submit(form: Page.Password, name: String, password: String) {
+        if (page !== form || form.busy) return
+        form.busy = true
+        viewModelScope.launch {
+            try {
+                perform(form, form, form.pair.server.address) {
+                    form.error = try {
+                        return@perform home(accounts.login(name.trim(), password))
+                    } catch (_: ApiError.WrongPassword) {
+                        R.string.wrong_password
+                    } catch (_: ApiError.TooMany) {
+                        R.string.too_many
+                    }
+                    form.attempt++
+                    form
+                }
+            } finally {
+                form.busy = false
+            }
+        }
     }
 
     fun accept(pair: Page.Pair, approval: Approval) = Page.Loading(pair.server.address, null) {
