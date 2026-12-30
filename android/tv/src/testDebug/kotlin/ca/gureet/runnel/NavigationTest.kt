@@ -48,7 +48,9 @@ class NavigationTest : TvTest() {
         val id = if (auth == "Bearer example1") 1 else 2
         200 to """{"user":${user(id)},"device":{"scope":"playback"}}"""
     }
+    @Volatile private var pairPollHandler: (() -> Pair<Int, String>)? = null
     @Volatile private var copyDriver: androidx.sqlite.SQLiteDriver = AndroidSQLiteDriver()
+    @Volatile private var blockCopyDelete: ((Long) -> Boolean)? = null
     private lateinit var flow: SignInFlow
     private var theme = Colorway.Paper
     private val logins = AtomicInteger()
@@ -99,7 +101,7 @@ class NavigationTest : TvTest() {
                     "auth/pair/poll" -> {
                         polls.incrementAndGet()
                         if (holdPoll) finishPoll.await(15, TimeUnit.SECONDS)
-                        if (approved) 200 to login(1) else 202 to """{"waiting":true}"""
+                        pairPollHandler?.invoke() ?: if (approved) 200 to login(1) else 202 to """{"waiting":true}"""
                     }
                     "auth/login" -> loginStatus to when (loginStatus) {
                         200 -> login(if ("Sage" in request) 2 else 1)
@@ -128,6 +130,7 @@ class NavigationTest : TvTest() {
 
     @After
     fun close() {
+        blockCopyDelete = null
         finishPoll.countDown()
         release.complete(Unit)
         server.stop(0)
@@ -140,7 +143,13 @@ class NavigationTest : TvTest() {
 
     private suspend fun open(): TvSession {
         val baseDriver = copyDriver
-        val store = FileCopyStore(directory.resolve("copies"), baseDriver)
+        val baseStore = FileCopyStore(directory.resolve("copies"), baseDriver)
+        val store = object : LocalCopyStore by baseStore {
+            override suspend fun remove(userId: Long): Boolean {
+                if (blockCopyDelete?.invoke(userId) == true) return false
+                return baseStore.remove(userId)
+            }
+        }
         val accounts = SignIns.open(client, storage, "TV", store)
         val sync = LibrarySync(client, accounts, store)
         sync.reconcile()
@@ -852,7 +861,7 @@ class NavigationTest : TvTest() {
                     else -> 503 to "{}"
                 }
                 "reset_then_fail" -> when (since) {
-                    4L -> 200 to """{"instance_id":"alpha","epoch":"epoch-two","since":4,"upto":0,"latest":10,"reset":true,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
+                    4L -> 200 to """{"instance_id":"alpha","epoch":"epoch-two","since":4,"upto":4,"latest":10,"reset":true,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
                     else -> 503 to "{}"
                 }
                 else -> 503 to "{}"
@@ -1034,10 +1043,23 @@ class NavigationTest : TvTest() {
 
     @Test
     fun cachedPickerRendersBeforeDelayedServerAndMeFailureRevocationAndRecreatedRefreshHandledCleanly() {
-        changesHandler = { query ->
-            when (queryLong(query, "since")) {
-                0L -> 200 to twoLibrariesPage
-                else -> 200 to unchangedTwoLibrariesPage
+        val sageChangesCalls = AtomicInteger(0)
+        val irisMeStatus = AtomicInteger(503)
+        changesWithAuth = { query, auth ->
+            val since = queryLong(query, "since")
+            when {
+                since == 0L -> 200 to twoLibrariesPage
+                auth == "Bearer example1" && irisMeStatus.get() == 401 -> 401 to """{"error":{"code":"unauthorized"}}"""
+                auth == "Bearer example2" && since == 2L -> {
+                    sageChangesCalls.incrementAndGet()
+                    200 to """{
+                        "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
+                        "libraries":[],"library_ids":[1,2],
+                        "items":[{"id":102,"type":"movie","library_id":1,"title":"Sage Verified","sort_title":"sage verified","available":true,"added_at":3,"seq":3}],
+                        "state":[],"prefs":[],"list":[],"deleted":[]
+                    }"""
+                }
+                else -> 200 to """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
             }
         }
         seedCompletedCopies("Iris", "Sage")
@@ -1045,8 +1067,8 @@ class NavigationTest : TvTest() {
         val serverStarted = CountDownLatch(1)
         val releaseServer = CountDownLatch(1)
         val serverReturned = AtomicBoolean(false)
-        var meStatus = 503
         val meCalls = AtomicInteger(0)
+        val sageMeCalls = AtomicInteger(0)
         serverHandler = {
             serverStarted.countDown()
             releaseServer.await(30, TimeUnit.SECONDS)
@@ -1056,13 +1078,17 @@ class NavigationTest : TvTest() {
         }
         meHandler = { auth ->
             meCalls.incrementAndGet()
-            when (meStatus) {
-                503 -> 503 to "{}"
-                401 -> 401 to "{}"
-                else -> {
-                    val id = if (auth == "Bearer example1") 1 else 2
-                    200 to """{"user":${user(id)},"device":{"scope":"playback"}}"""
+            when (auth) {
+                "Bearer example1" -> when (irisMeStatus.get()) {
+                    503 -> 503 to "{}"
+                    401 -> 401 to """{"error":{"code":"unauthorized"}}"""
+                    else -> 200 to """{"user":${user(1)},"device":{"scope":"playback"}}"""
                 }
+                "Bearer example2" -> {
+                    sageMeCalls.incrementAndGet()
+                    200 to """{"user":${user(2)},"device":{"scope":"playback"}}"""
+                }
+                else -> 401 to """{"error":{"code":"unauthorized"}}"""
             }
         }
         try {
@@ -1087,20 +1113,125 @@ class NavigationTest : TvTest() {
             ui.waitForIdle()
             assertEquals(meCountBeforeRecreate, meCalls.get())
 
-            // 3. Revoked token (401 from /auth/me) removes ONLY Iris and navigates cleanly to Sage!
-            meStatus = 401
+            // 3. Revoked token for Iris (401) removes ONLY Iris while keeping Sage valid;
+            // wait for Sage's own /auth/me verification and /changes refresh to finish.
+            irisMeStatus.set(401)
             ui.onNodeWithText("Try again").performClick()
             ui.waitUntil(15_000) {
-                ui.onAllNodesWithText("Sage").fetchSemanticsNodes().isNotEmpty() &&
-                    flow.page is Page.Dashboard &&
-                    (flow.page as Page.Dashboard).home.person.name == "Sage"
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                sageMeCalls.get() >= 1 && (
+                    (flow.page is Page.Dashboard &&
+                        (flow.page as Page.Dashboard).home.person.name == "Sage" &&
+                        sageChangesCalls.get() >= 1 &&
+                        ui.onAllNodesWithText("2 items · 2 unplayed").fetchSemanticsNodes().isNotEmpty()) ||
+                        flow.page is Page.Pair
+                )
             }
+            ui.waitForIdle()
+            assertTrue("Sage must remain on Dashboard after verification, got ${flow.page}", flow.page is Page.Dashboard)
+            val sageHome = (flow.page as Page.Dashboard).home
+            assertEquals("Sage", sageHome.person.name)
+            assertFalse("Sage's refresh must complete online", sageHome.serverAway)
+            assertTrue("Sage's /changes refresh must complete", sageChangesCalls.get() >= 1)
+            ui.onNodeWithText("2 items · 2 unplayed").assertExists()
+            assertEquals(listOf("Sage"), savedNames())
+            assertFalse(directory.resolve("copies/user_1.db").exists())
+            assertTrue(directory.resolve("copies/user_2.db").exists())
+
+            // 4. Persisted accounts and Sage's refreshed Home survive Activity recreation.
+            recreate()
+            ui.waitForIdle()
+            assertTrue(flow.page is Page.Dashboard)
+            assertEquals("Sage", (flow.page as Page.Dashboard).home.person.name)
+            ui.onNodeWithText("2 items · 2 unplayed").assertExists()
             assertEquals(listOf("Sage"), savedNames())
             assertFalse(directory.resolve("copies/user_1.db").exists())
             assertTrue(directory.resolve("copies/user_2.db").exists())
         } finally {
             releaseServer.countDown()
         }
+    }
+
+    @Test
+    fun revokingAllSavedAccountsClearsEveryCopyAndReturnsToPairing() {
+        val revokedTokens = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        val rejectedMeTokens = java.util.Collections.synchronizedSet(mutableSetOf<String>())
+        changesWithAuth = { query, auth ->
+            val since = queryLong(query, "since")
+            if (auth != null && auth in revokedTokens) {
+                401 to """{"error":{"code":"unauthorized"}}"""
+            } else if (since == 0L) {
+                200 to twoLibrariesPage
+            } else if (auth == "Bearer example1" && since == 2L) {
+                200 to """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
+                    "libraries":[],"library_ids":[1,2],
+                    "items":[{"id":102,"type":"movie","library_id":1,"title":"Iris Ready","sort_title":"iris ready","available":true,"added_at":3,"seq":3}],
+                    "state":[],"prefs":[],"list":[],"deleted":[]
+                }"""
+            } else {
+                200 to """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+            }
+        }
+        meHandler = { auth ->
+            when {
+                auth != null && auth in revokedTokens -> {
+                    rejectedMeTokens += auth
+                    401 to """{"error":{"code":"unauthorized"}}"""
+                }
+                auth == "Bearer example1" -> 200 to """{"user":${user(1)},"device":{"scope":"playback"}}"""
+                auth == "Bearer example2" -> 200 to """{"user":${user(2)},"device":{"scope":"playback"}}"""
+                else -> 401 to """{"error":{"code":"unauthorized"}}"""
+            }
+        }
+
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        ui.onNodeWithText("Iris").performClick()
+        awaitHome()
+        awaitText("2 items · 2 unplayed")
+        ui.waitForIdle()
+        ui.onNodeWithText("Films").assertExists()
+        assertTrue(directory.resolve("copies/user_1.db").exists())
+        assertTrue(directory.resolve("copies/user_2.db").exists())
+
+        // Revoke every saved account on the same server ("Juniper" / "alpha") and refresh.
+        revokedTokens += "Bearer example1"
+        revokedTokens += "Bearer example2"
+        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            flow.page is Page.Pair &&
+                "Bearer example1" in rejectedMeTokens &&
+                "Bearer example2" in rejectedMeTokens
+        }
+        awaitText("Sign in to Juniper")
+        val pair = flow.page as Page.Pair
+        assertEquals("Juniper", pair.server.name)
+        assertEquals("alpha", pair.server.id)
+        ui.onNodeWithText("Films").assertDoesNotExist()
+        assertTrue("all saved accounts must be removed", savedNames().isEmpty())
+        assertEquals("alpha", runBlocking { open().accounts.read()?.instanceId })
+        assertFalse(directory.resolve("copies/user_1.db").exists())
+        assertFalse(directory.resolve("copies/user_2.db").exists())
+
+        // Persisted removal survives Activity recreation and a cold process restart.
+        recreate()
+        ui.waitForIdle()
+        assertTrue(flow.page is Page.Pair)
+        awaitText("Sign in to Juniper")
+        assertTrue(savedNames().isEmpty())
+        assertFalse(directory.resolve("copies/user_1.db").exists())
+        assertFalse(directory.resolve("copies/user_2.db").exists())
+
+        val restarted = SignInFlow { open() }
+        val loaded = runBlocking { restarted.start().run() }
+        val afterConnect = if (loaded is Page.Loading) runBlocking { loaded.run() } else loaded
+        assertTrue("cold restart after all accounts revoked must land on Pair, got $afterConnect", afterConnect is Page.Pair)
+        assertEquals("alpha", (afterConnect as Page.Pair).server.id)
+        assertTrue(savedNames().isEmpty())
     }
 
     @Test
@@ -1126,5 +1257,267 @@ class NavigationTest : TvTest() {
         // Recreate Activity -> focus remains visible and reachable on Shows with its combined semantics.
         recreate()
         ui.onNode(isFocused()).assertTextContains("Shows").assertTextContains("1 item")
+    }
+
+    @Test
+    fun failedResetWithWorkingReadsNeverRedisplaysWithdrawnLibraryAcrossRecreationRestartAndRecovery() {
+        var failWrites = false
+        val baseDriver = AndroidSQLiteDriver()
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val conn = baseDriver.open(fileName)
+                if (!fileName.endsWith("user_1.db")) return conn
+                return object : androidx.sqlite.SQLiteConnection by conn {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        val trimmed = sql.trimStart().uppercase()
+                        if (failWrites && (
+                                trimmed.startsWith("BEGIN IMMEDIATE") ||
+                                    trimmed.startsWith("DELETE") ||
+                                    trimmed.startsWith("INSERT") ||
+                                    trimmed.startsWith("UPDATE") ||
+                                    trimmed.startsWith("DROP")
+                            )
+                        ) {
+                            throw androidx.sqlite.SQLiteException(
+                                "Error code: 8, message: attempt to write a readonly database"
+                            )
+                        }
+                        return conn.prepare(sql)
+                    }
+                }
+            }
+        }
+        var withdrawn = false
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            val epoch = query?.split('&')?.firstOrNull { it.startsWith("epoch=") }?.substringAfter('=')
+            when {
+                !withdrawn && since == 0L -> 200 to twoLibrariesPage
+                !withdrawn -> 200 to unchangedTwoLibrariesPage
+                since > 0L && epoch != "epoch-one.1" -> 200 to
+                    """{"instance_id":"alpha","epoch":"epoch-one.1","since":$since,"upto":$since,"latest":5,"reset":true,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
+                since == 0L -> 200 to """{
+                    "instance_id":"alpha","epoch":"epoch-one.1","since":0,"upto":5,"latest":5,"reset":false,
+                    "total":{"items":1},
+                    "libraries":[{"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[{"id":10,"available":true}],"seq":1}],
+                    "library_ids":[1],
+                    "items":[{"id":101,"type":"movie","library_id":1,"title":"Amber","sort_title":"amber","available":true,"added_at":1,"seq":5}],
+                    "state":[],"prefs":[],"list":[],"deleted":[]
+                }"""
+                else -> 200 to
+                    """{"instance_id":"alpha","epoch":"epoch-one.1","since":$since,"upto":5,"latest":5,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
+            }
+        }
+
+        // Seed a completed copy with two libraries (Films and Shows).
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.onNodeWithText("Films").assertExists()
+        ui.onNodeWithText("Shows").assertExists()
+
+        // Withdraw Shows, fail DB writes (while reads still work) and also block file deletion so
+        // the old DB file stays on disk and readable across recreation and process restart.
+        withdrawn = true
+        failWrites = true
+        blockCopyDelete = { it == 1L }
+        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+
+        // Must NOT fall back to displaying the old copy containing withdrawn Shows.
+        awaitText("Rebuild library copy")
+        assertTrue("expected CopyProblem after failed reset, got ${flow.page}", flow.page is Page.CopyProblem)
+        ui.onNodeWithText("Shows").assertDoesNotExist()
+        ui.onNodeWithText("Films").assertDoesNotExist()
+        ui.onNodeWithText("Erase saved sign-ins").assertDoesNotExist()
+        assertEquals(listOf("Iris"), savedNames())
+
+        // Activity recreation preserves CopyProblem without redisplaying withdrawn libraries.
+        recreate(newProcess = false)
+        assertTrue(flow.page is Page.CopyProblem)
+        ui.onNodeWithText("Shows").assertDoesNotExist()
+        ui.onNodeWithText("Films").assertDoesNotExist()
+        assertEquals(listOf("Iris"), savedNames())
+
+        // Process restart while writes and file deletion still fail must STILL refuse the old copy.
+        recreate(newProcess = true)
+        awaitText("Rebuild library copy")
+        assertTrue(flow.page is Page.CopyProblem)
+        ui.onNodeWithText("Shows").assertDoesNotExist()
+        ui.onNodeWithText("Films").assertDoesNotExist()
+        assertEquals(listOf("Iris"), savedNames())
+
+        // Eventual recovery: storage becomes writable/deletable again -> Try again rebuilds from 0
+        // and displays only the remaining library (Films), never withdrawn Shows.
+        failWrites = false
+        blockCopyDelete = null
+        ui.onNodeWithText("Try again").performClick()
+        awaitHome()
+        ui.onNodeWithText("Films").assertExists()
+        ui.onNodeWithText("Shows").assertDoesNotExist()
+        assertEquals(listOf("Iris"), savedNames())
+    }
+
+    @Test
+    fun warmResumeAfterServerReplacementRejectsOldSessionAndPairsWithReplacementServer() {
+        val replaced = AtomicBoolean(false)
+        val serverAuthSeen = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        val oldTokensSentToB = java.util.Collections.synchronizedList(mutableListOf<String?>())
+        serverHandler = { auth ->
+            serverAuthSeen += auth
+            if (!replaced.get()) {
+                200 to """{"product":"runnel","name":"Juniper","version":"0.4.0","instance_id":"alpha",
+                    "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,"features":["token_scope","pairing","changes","epoch"]}}"""
+            } else {
+                200 to """{"product":"runnel","name":"Cedar","version":"0.5.0","instance_id":"beta",
+                    "epoch":"epoch-beta","setup_done":true,"api":{"version":1,"revision":38,"features":["token_scope","pairing","changes","epoch"]}}"""
+            }
+        }
+        meHandler = { auth ->
+            if (!replaced.get()) {
+                val id = if (auth == "Bearer example1") 1 else 2
+                200 to """{"user":${user(id)},"device":{"scope":"playback"}}"""
+            } else {
+                when (auth) {
+                    "Bearer beta-token-1" -> 200 to """{"user":${user(1)},"device":{"scope":"playback"}}"""
+                    else -> {
+                        oldTokensSentToB += auth
+                        401 to """{"error":{"code":"unauthorized"}}"""
+                    }
+                }
+            }
+        }
+        changesWithAuth = { query, auth ->
+            val since = queryLong(query, "since")
+            if (!replaced.get()) {
+                when (since) {
+                    0L -> 200 to twoLibrariesPage
+                    2L -> 200 to """{
+                        "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
+                        "libraries":[],"library_ids":[1,2],
+                        "items":[{"id":102,"type":"movie","library_id":1,"title":"Paper","sort_title":"paper","available":true,"added_at":3,"seq":3}],
+                        "state":[],"prefs":[],"list":[],"deleted":[]
+                    }"""
+                    else -> 200 to """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+                }
+            } else if (auth == "Bearer beta-token-1") {
+                if (since == 0L) {
+                    200 to """{
+                        "instance_id":"beta","epoch":"epoch-beta","since":0,"upto":1,"latest":1,"reset":false,
+                        "total":{"items":1},
+                        "libraries":[{"id":10,"name":"Cedar Films","kind":"movies","new_on_home":true,"roots":[{"id":100,"available":true}],"seq":1}],
+                        "library_ids":[10],
+                        "items":[{"id":901,"type":"movie","library_id":10,"title":"Cedar Movie","sort_title":"cedar movie","available":true,"added_at":1,"seq":1}],
+                        "state":[],"prefs":[],"list":[],"deleted":[]
+                    }"""
+                } else {
+                    200 to """{"instance_id":"beta","epoch":"epoch-beta","since":1,"upto":1,"latest":1,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[10]}"""
+                }
+            } else {
+                oldTokensSentToB += auth
+                401 to """{"error":{"code":"unauthorized"}}"""
+            }
+        }
+        pairPollHandler = {
+            if (approved) 200 to """{"user":${user(1)},"token":"beta-token-1","scope":"playback"}"""
+            else 202 to """{"waiting":true}"""
+        }
+
+        // 1. Seed two accounts and copies on Server A ("Juniper" / "alpha"), open Iris's Home,
+        // and wait for initial refresh to finish cleanly so the in-memory connection is warm on A.
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        ui.onNodeWithText("Iris").performClick()
+        awaitHome()
+        awaitText("2 items · 2 unplayed")
+        ui.waitForIdle()
+        ui.onNodeWithText("Juniper").assertExists()
+        ui.onNodeWithText("Films").assertExists()
+        assertTrue(directory.resolve("copies/user_1.db").exists())
+        assertTrue(directory.resolve("copies/user_2.db").exists())
+
+        // 2. Background the app, replace Server A with Server B ("Cedar" / "beta") at the same
+        // address (B rejects A's tokens with 401), then warm-resume.
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        replaced.set(true)
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+
+        // 3. Wait for navigation off Iris's Home; must land on Pair for Cedar (not stale Juniper or Sage!).
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            flow.page is Page.Pair
+        }
+        val pair = flow.page as Page.Pair
+        assertEquals("expected replacement server Cedar, got ${pair.server}", "Cedar", pair.server.name)
+        assertEquals("beta", pair.server.id)
+        assertEquals("0.5.0", pair.server.version)
+        awaitText("Sign in to Cedar")
+        ui.onNodeWithText("Sign in to Juniper").assertDoesNotExist()
+        ui.onNodeWithText("Films").assertDoesNotExist()
+        assertTrue("server probes must never send credentials", serverAuthSeen.all { it == null })
+        assertTrue("old server A tokens must not be sent to server B: $oldTokensSentToB", oldTokensSentToB.isEmpty())
+
+        val savedAfterReplace = runBlocking { open().accounts.read() }
+        assertEquals("beta", savedAfterReplace?.instanceId)
+        assertEquals("Cedar", savedAfterReplace?.serverName)
+        assertEquals("0.5.0", savedAfterReplace?.serverVersion)
+        assertTrue("all saved accounts from A must be cleared", savedAfterReplace?.people.orEmpty().isEmpty())
+        assertFalse(directory.resolve("copies/user_1.db").exists())
+        assertFalse(directory.resolve("copies/user_2.db").exists())
+
+        // 4. Subsequent pairing with Server B succeeds and syncs Cedar's library from zero.
+        awaitText("Waiting for approval")
+        approved = true
+        awaitHome()
+        ui.onNodeWithText("Cedar").assertExists()
+        ui.onNodeWithText("Cedar Films").assertExists()
+        ui.onNodeWithText("Films").assertDoesNotExist()
+        assertEquals(listOf("Iris"), savedNames())
+        val savedAfterPair = runBlocking { open().accounts.read() }
+        assertEquals("beta", savedAfterPair?.instanceId)
+        assertEquals("beta", runBlocking { open().sync.state(1, "beta")?.instanceId })
+    }
+
+    @Test
+    fun warmResumeWhenServerIsOfflineKeepsCopyBrowsableAndRecoversWhenBackOnline() {
+        changesHandler = { query ->
+            when (val since = queryLong(query, "since")) {
+                0L -> 200 to twoLibrariesPage
+                2L -> 200 to """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
+                    "libraries":[],"library_ids":[1,2],
+                    "items":[{"id":102,"type":"movie","library_id":1,"title":"Paper","sort_title":"paper","available":true,"added_at":3,"seq":3}],
+                    "state":[],"prefs":[],"list":[],"deleted":[]
+                }"""
+                else -> 200 to """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        awaitText("2 items · 2 unplayed")
+        ui.waitForIdle()
+        ui.onNodeWithText("Films").assertExists()
+        ui.onNodeWithText("Shows").assertExists()
+
+        // Background, stop server (offline), then warm-resume -> Home remains browsable with banner.
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        server.stop(0)
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        awaitText("The server is away")
+        assertTrue(flow.page is Page.Dashboard)
+        ui.onNodeWithText("Films").assertExists()
+        ui.onNodeWithText("Shows").assertExists()
+        assertEquals(listOf("Iris"), savedNames())
+        assertTrue(directory.resolve("copies/user_1.db").exists())
+
+        // Bring server back online -> Try again clears server-away banner.
+        startServer(port)
+        ui.onNodeWithText("Try again").performClick()
+        ui.waitUntil(15_000) {
+            ui.onAllNodesWithText("The server is away", substring = true).fetchSemanticsNodes().isEmpty()
+        }
+        assertTrue(flow.page is Page.Dashboard)
+        ui.onNodeWithText("Films").assertExists()
     }
 }

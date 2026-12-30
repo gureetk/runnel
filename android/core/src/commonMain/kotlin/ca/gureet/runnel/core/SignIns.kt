@@ -45,16 +45,6 @@ internal interface CopyCleanup {
     suspend fun removeAll()
 }
 
-private class DirectCleanup(private val store: LocalCopyStore) : CopyCleanup {
-    override suspend fun remove(userId: Long, expectedGeneration: Long?) {
-        store.remove(userId)
-    }
-
-    override suspend fun removeAll() {
-        store.removeAll()
-    }
-}
-
 @Serializable
 private class Saved(
     val deviceId: String,
@@ -64,6 +54,7 @@ private class Saved(
     val lastUserId: Long? = null,
     val serverName: String? = null,
     val serverVersion: String? = null,
+    val pendingDeletes: Set<Long> = emptySet(),
 )
 
 /** One per installation. A saved address must be checked again before its tokens can be used. */
@@ -115,6 +106,42 @@ class SignIns private constructor(
     private val connecting = Mutex()
     private val userGenerations = HashMap<Long, Long>()
 
+    private inner class DirectCleanup(private val store: LocalCopyStore) : CopyCleanup {
+        override suspend fun remove(userId: Long, expectedGeneration: Long?) {
+            if (expectedGeneration != null && userGeneration(userId) != expectedGeneration) return
+            val removed = try {
+                store.remove(userId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (removed) {
+                try {
+                    clearPendingDelete(userId)
+                } catch (_: SignInStorageUnavailable) {
+                }
+            }
+        }
+
+        override suspend fun removeAll() {
+            val pending = pendingDeletes()
+            val removed = try {
+                store.removeAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (removed && pending.isNotEmpty()) {
+                try {
+                    clearPendingDeletes(pending)
+                } catch (_: SignInStorageUnavailable) {
+                }
+            }
+        }
+    }
+
     // Set once while the installation is built; read under the paths that drop copies.
     @Volatile
     private var cleanup: CopyCleanup? = copies?.let { DirectCleanup(it) }
@@ -141,6 +168,37 @@ class SignIns private constructor(
         userGenerations[userId] ?: 0L
     }
 
+    internal suspend fun pendingDeletes(): Set<Long> = lock.withLock { saved.pendingDeletes }
+
+    internal suspend fun isPendingDelete(userId: Long): Boolean = lock.withLock {
+        userId in saved.pendingDeletes
+    }
+
+    internal suspend fun markPendingDelete(userId: Long) {
+        lock.withLock {
+            if (userId !in saved.pendingDeletes) {
+                save(saved.accounts, pendingDeletes = saved.pendingDeletes + userId)
+            }
+        }
+    }
+
+    internal suspend fun clearPendingDelete(userId: Long) {
+        lock.withLock {
+            if (userId in saved.pendingDeletes) {
+                save(saved.accounts, pendingDeletes = saved.pendingDeletes - userId)
+            }
+        }
+    }
+
+    internal suspend fun clearPendingDeletes(userIds: Set<Long>) {
+        lock.withLock {
+            val remaining = saved.pendingDeletes - userIds
+            if (remaining.size != saved.pendingDeletes.size) {
+                save(saved.accounts, pendingDeletes = remaining)
+            }
+        }
+    }
+
     /** Clears the active connection if it still belongs to [instanceId], so stale credentials cannot be reused. */
     internal suspend fun invalidateConnection(instanceId: String) {
         lock.withLock {
@@ -156,7 +214,8 @@ class SignIns private constructor(
     suspend fun disconnect() = connecting.withLock {
         lock.withLock {
             val removed = saved.accounts
-            save(emptyList(), null, null, null, null)
+            val pending = saved.pendingDeletes + removed.map { it.user.id }
+            save(emptyList(), null, null, null, null, pendingDeletes = pending)
             bumpGenerations(removed)
             connected = null
         }
@@ -177,7 +236,19 @@ class SignIns private constructor(
                 val accounts = if (sameInstance) saved.accounts else emptyList()
                 // A copy belongs to one instance and its people: another instance leaves nothing.
                 dropCopies = !sameInstance && saved.instanceId != null
-                save(accounts, server.address, server.info.instanceId, server.info.name, server.info.version)
+                val pending = if (dropCopies) {
+                    saved.pendingDeletes + removed.map { it.user.id }
+                } else {
+                    saved.pendingDeletes
+                }
+                save(
+                    accounts,
+                    server.address,
+                    server.info.instanceId,
+                    server.info.name,
+                    server.info.version,
+                    pendingDeletes = pending,
+                )
                 if (!sameInstance) bumpGenerations(removed)
             }
             connected = if (dropCopies) null else server
@@ -294,7 +365,7 @@ class SignIns private constructor(
         lock.withLock {
             val current = saved.accounts.firstOrNull { it.user.id == account.user.id && it.token == account.token }
             if (saved.instanceId == instance && current != null) {
-                save(saved.accounts - current)
+                save(saved.accounts - current, pendingDeletes = saved.pendingDeletes + account.user.id)
                 removedGeneration = bumpGeneration(account.user.id)
             }
         }
@@ -318,8 +389,18 @@ class SignIns private constructor(
         serverName: String? = saved.serverName,
         serverVersion: String? = saved.serverVersion,
         lastUserId: Long? = saved.lastUserId?.takeIf { id -> accounts.any { it.user.id == id } },
+        pendingDeletes: Set<Long> = saved.pendingDeletes,
     ) {
-        val next = Saved(saved.deviceId, address, instanceId, accounts, lastUserId, serverName, serverVersion)
+        val next = Saved(
+            saved.deviceId,
+            address,
+            instanceId,
+            accounts,
+            lastUserId,
+            serverName,
+            serverVersion,
+            pendingDeletes,
+        )
         withContext(NonCancellable) {
             try {
                 storage.replace(json.encodeToString(next).encodeToByteArray())

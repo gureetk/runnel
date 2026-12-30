@@ -427,9 +427,11 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
 
     fun refreshOnResume(page: Page.Dashboard) {
         if (this.page !== page || !hasSession) return
-        if (refreshTarget === page && refreshJob?.isActive == true) return
+        val previous = refreshJob
+        previous?.cancel()
         refreshTarget = page
         refreshJob = viewModelScope.launch {
+            previous?.join()
             refreshDashboard(page)
         }
     }
@@ -445,37 +447,48 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 page.home.server.id == expectedServerId
 
         try {
-            if (!connected || accounts.connectedServer()?.info?.instanceId != expectedServerId) {
-                val checked = accounts.connect(targetAddress)
-                server = checked.destination()
-                connected = true
-                if (!checked.info.setupDone) {
-                    if (isStillActive()) {
-                        this.page = Page.Problem(
+            // Verify server identity before sending saved credentials during foreground refresh.
+            connected = false
+            val checked = accounts.connect(targetAddress)
+            server = checked.destination()
+            connected = true
+            if (checked.info.instanceId != expectedServerId) {
+                // Server at this address was replaced; old accounts and copies are gone.
+                page.home = page.home.copy(libraries = emptyList())
+                people = emptyList()
+                if (isStillActive()) {
+                    this.page = if (!checked.info.setupDone) {
+                        Page.Problem(
                             R.string.setup_needed,
                             server.address,
-                            connect(targetAddress, back = null, offlineCapable = true),
+                            connect(targetAddress, back = null),
                             null,
                         )
+                    } else {
+                        Page.Pair(server, addingFrom = null)
                     }
-                    return
                 }
-                if (checked.info.instanceId != expectedServerId) {
-                    // Server at this address was replaced; old accounts and copies are gone.
-                    page.home = page.home.copy(libraries = emptyList())
-                    people = emptyList()
-                    if (isStillActive()) this.page = Page.Pair(server, addingFrom = null)
-                    return
+                return
+            }
+            if (!checked.info.setupDone) {
+                if (isStillActive()) {
+                    this.page = Page.Problem(
+                        R.string.setup_needed,
+                        server.address,
+                        connect(targetAddress, back = null, offlineCapable = true),
+                        null,
+                    )
                 }
-                val updatedPeople = accounts.read()?.people.orEmpty().map { it.user }
-                people = updatedPeople
-                if (updatedPeople.none { it.id == userId }) {
-                    page.home = page.home.copy(libraries = emptyList())
-                    if (isStillActive()) {
-                        perform(page, connect(targetAddress, back = null), targetAddress) { resume() }
-                    }
-                    return
+                return
+            }
+            val savedPeople = accounts.read()?.people.orEmpty().map { it.user }
+            people = savedPeople
+            if (savedPeople.none { it.id == userId }) {
+                page.home = page.home.copy(libraries = emptyList())
+                if (isStillActive()) {
+                    perform(page, connect(targetAddress, back = null), targetAddress) { resume() }
                 }
+                return
             }
 
             // Verify this person's token and refresh their profile metadata (Finding 8).
@@ -592,6 +605,10 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         val readable = try {
             val state = sync.state(userId, expectedServerId)
             if (state != null && state.completed) sync.libraries(userId, expectedServerId) else null
+        } catch (_: SignInStorageUnavailable) {
+            page.home = page.home.copy(libraries = emptyList())
+            if (isStillActive()) this.page = Page.Storage
+            return
         } catch (_: CopyStorageException) {
             null
         }
@@ -618,6 +635,10 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         val back = if (people.size > 1) Page.Watching(people, userId) else null
         val state = try {
             sync.state(userId, expectedServerId)
+        } catch (_: SignInStorageUnavailable) {
+            page.home = page.home.copy(libraries = emptyList())
+            if (isStillActive()) this.page = Page.Storage
+            return
         } catch (e: CopyStorageException) {
             handleDashboardCopyFailure(page, userId, expectedServerId, e.kind, isStillActive)
             return
@@ -625,6 +646,10 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         if (state != null && state.completed) {
             val committed = try {
                 sync.libraries(userId, expectedServerId)
+            } catch (_: SignInStorageUnavailable) {
+                page.home = page.home.copy(libraries = emptyList())
+                if (isStillActive()) this.page = Page.Storage
+                return
             } catch (e: CopyStorageException) {
                 handleDashboardCopyFailure(page, userId, expectedServerId, e.kind, isStillActive)
                 return

@@ -142,11 +142,7 @@ class RunnelClient internal constructor(
             // The epoch goes with every sequence above zero, and only then (5).
             if (since > 0L && !epoch.isNullOrEmpty()) parameters.append("epoch", epoch)
         })
-        val page = decodeChangesPage(reply.text)
-        if (!page.reset && (page.since != since || page.upto < page.since || page.upto > page.latest)) {
-            throw ApiError.InvalidResponse()
-        }
-        return page
+        return decodeChangesPage(reply.text, expectedSince = since)
     }
 
     internal suspend fun logout(server: Server, token: String) {

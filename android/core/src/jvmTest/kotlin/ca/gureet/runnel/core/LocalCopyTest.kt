@@ -52,7 +52,8 @@ class LocalCopyTest {
         id: Long,
         kind: LibraryKind = LibraryKind.MOVIES,
         roots: List<LibraryRoot> = listOf(LibraryRoot(id)),
-    ): ChangedLibrary = ChangedLibrary(id = id, name = "Library $id", kind = kind, roots = roots, seq = id)
+        seq: Long = id,
+    ): ChangedLibrary = ChangedLibrary(id = id, name = "Library $id", kind = kind, roots = roots, seq = seq)
 
     private fun movie(
         id: Long,
@@ -320,7 +321,7 @@ class LocalCopyTest {
                     upto = 40,
                     latest = 40,
                     items = listOf(movie(1, seq = 40, genres = listOf("Drama"))),
-                    state = listOf(ChangedState(itemId = 1, positionMs = 0, played = true, seq = 41)),
+                    state = listOf(ChangedState(itemId = 1, positionMs = 0, played = true, seq = 40)),
                 )
             )
             val back = copy.snapshot()
@@ -405,7 +406,7 @@ class LocalCopyTest {
                     upto = 10,
                     latest = 20,
                     libraries = listOf(library(2, LibraryKind.SHOWS)),
-                    items = listOf(seriesItem(377, counts = CardCounts(episodes = 1, seasons = 1))),
+                    items = listOf(seriesItem(377, seq = 10, counts = CardCounts(episodes = 1, seasons = 1))),
                 )
             )
             // A new episode stamps the series again: its counts move, its row stays one.
@@ -558,7 +559,7 @@ class LocalCopyTest {
                         genres = listOf("Drama"),
                         images = mapOf("poster" to CardImage("key-one", listOf(300), 1.5, "#fff")),
                     ),
-                    seriesItem(377, counts = CardCounts(episodes = 1, seasons = 1)),
+                    seriesItem(377, seq = 10, counts = CardCounts(episodes = 1, seasons = 1)),
                 ),
                 state = listOf(ChangedState(itemId = 1, positionMs = 5, seq = 10)),
                 prefs = listOf(ChangedPrefs(seriesId = 377, subMode = SubMode.ON, seq = 10)),
@@ -604,7 +605,7 @@ class LocalCopyTest {
 
         // A null sub_mode still means reset, and known values keep their names.
         val known = decodeChangesPage(
-            """{"instance_id":"i","epoch":"e","since":0,"upto":1,"latest":1,"reset":false,
+            """{"instance_id":"i","epoch":"e","since":0,"upto":2,"latest":2,"reset":false,
                 "items":[],"state":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1],
                 "prefs":[{"series_id":5,"sub_mode":null,"seq":1},{"series_id":6,"sub_mode":"forced","seq":2}]}"""
         )
@@ -875,7 +876,7 @@ class LocalCopyTest {
             copy.applyPage(
                 page(
                     since = 100, upto = 200, latest = 400,
-                    libraries = listOf(library(2)),
+                    libraries = listOf(library(2, seq = 150)),
                     libraryIds = listOf(1, 2),
                     items = (101..200).map { i ->
                         movie(i.toLong(), libraryId = if (i <= 150) 1L else 2L, seq = i.toLong())
@@ -1173,6 +1174,178 @@ class LocalCopyTest {
         store.removeAll()
         for (name in listOf("user_7.db", "user_7.db-journal", "user_9.db-wal", "user_9.db-shm", "user_9.db-journal")) {
             assertFalse(File(dir, name).exists(), "$name should have been removed")
+        }
+    }
+
+    @Test
+    fun rejectedMalformedChangePagesLeaveCompleteCopySnapshotAndMetadataUntouched() = runBlocking {
+        newStore().open(7).use { copy ->
+            // Seed a rich committed copy at seq=10, including a contextual parent series (id=11) at seq=15.
+            copy.applyPage(
+                page(
+                    since = 0,
+                    upto = 10,
+                    latest = 20,
+                    libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                    libraryIds = listOf(1, 2),
+                    items = listOf(
+                        movie(
+                            1,
+                            libraryId = 1,
+                            seq = 9,
+                            title = "Committed Film",
+                            genres = listOf("Drama"),
+                            images = mapOf("poster" to CardImage("poster-1", listOf(500), 0.67, "#112233")),
+                        ),
+                        seriesItem(10, libraryId = 2, seq = 8),
+                        seriesItem(11, libraryId = 2, seq = 15, counts = CardCounts(episodes = 3, seasons = 1)),
+                        season(21, seriesId = 11, libraryId = 2, seq = 14),
+                        episode(31, seriesId = 11, season = 1, episode = 1, libraryId = 2, seq = 10).copy(seasonId = 21),
+                    ),
+                    state = listOf(ChangedState(itemId = 1, positionMs = 9_000, played = true, playCount = 3, lastPlayedAt = 900, fileId = 44, seq = 10)),
+                    list = listOf(ChangedListing(itemId = 1, listedAt = 5_000, seq = 10)),
+                    prefs = listOf(ChangedPrefs(seriesId = 10, audioLang = "jpn", subLang = "eng", subMode = SubMode.ON, seq = 10)),
+                )
+            )
+            val before = copy.snapshot()
+
+            val malformedPages = listOf(
+                // Stale state row (seq <= since) trying to overwrite committed played state while advancing cursor.
+                "stale state seq < since" to page(
+                    since = 10, upto = 12, latest = 20,
+                    state = listOf(ChangedState(itemId = 1, positionMs = 100, played = false, playCount = 0, seq = 9)),
+                ),
+                "stale state seq == since" to page(
+                    since = 10, upto = 12, latest = 20,
+                    state = listOf(ChangedState(itemId = 1, positionMs = 100, played = false, playCount = 0, seq = 10)),
+                ),
+                "future state seq > upto" to page(
+                    since = 10, upto = 12, latest = 20,
+                    state = listOf(ChangedState(itemId = 1, positionMs = 100, played = false, playCount = 0, seq = 13)),
+                ),
+                // Stale list upsert and stale list removal (listedAt = null), plus future list.
+                "stale list upsert" to page(
+                    since = 10, upto = 12, latest = 20,
+                    list = listOf(ChangedListing(itemId = 1, listedAt = 1, seq = 8)),
+                ),
+                "stale list removal" to page(
+                    since = 10, upto = 12, latest = 20,
+                    list = listOf(ChangedListing(itemId = 1, listedAt = null, seq = 8)),
+                ),
+                "future list seq > upto" to page(
+                    since = 10, upto = 12, latest = 20,
+                    list = listOf(ChangedListing(itemId = 1, listedAt = null, seq = 13)),
+                ),
+                // Stale prefs upsert and stale prefs reset (subMode = null), plus future prefs.
+                "stale prefs upsert" to page(
+                    since = 10, upto = 12, latest = 20,
+                    prefs = listOf(ChangedPrefs(seriesId = 10, audioLang = "fra", subMode = SubMode.OFF, seq = 8)),
+                ),
+                "stale prefs reset" to page(
+                    since = 10, upto = 12, latest = 20,
+                    prefs = listOf(ChangedPrefs(seriesId = 10, subMode = null, seq = 8)),
+                ),
+                "future prefs seq > upto" to page(
+                    since = 10, upto = 12, latest = 20,
+                    prefs = listOf(ChangedPrefs(seriesId = 10, subMode = null, seq = 13)),
+                ),
+                // Stale and future library rows.
+                "stale library" to page(
+                    since = 10, upto = 12, latest = 20,
+                    libraries = listOf(ChangedLibrary(id = 1, name = "Old Films", kind = LibraryKind.MOVIES, roots = emptyList(), seq = 5)),
+                ),
+                "future library" to page(
+                    since = 10, upto = 12, latest = 20,
+                    libraries = listOf(ChangedLibrary(id = 1, name = "Future Films", kind = LibraryKind.MOVIES, roots = emptyList(), seq = 13)),
+                ),
+                // Stale item, future movie, unreferenced future series/season, and contextual parent > latest.
+                "stale movie" to page(
+                    since = 10, upto = 12, latest = 20,
+                    items = listOf(movie(1, libraryId = 1, seq = 8, title = "Stale Film")),
+                ),
+                "future movie" to page(
+                    since = 10, upto = 12, latest = 20,
+                    items = listOf(movie(1, libraryId = 1, seq = 13, title = "Future Film")),
+                ),
+                "unreferenced future series" to page(
+                    since = 10, upto = 12, latest = 20,
+                    items = listOf(seriesItem(10, libraryId = 2, seq = 13)),
+                ),
+                "unreferenced future season" to page(
+                    since = 10, upto = 12, latest = 20,
+                    items = listOf(season(21, seriesId = 11, libraryId = 2, seq = 13)),
+                ),
+                "contextual parent above latest" to page(
+                    since = 10, upto = 12, latest = 20,
+                    items = listOf(
+                        seriesItem(11, libraryId = 2, seq = 21),
+                        episode(32, seriesId = 11, season = 1, episode = 2, libraryId = 2, seq = 12).copy(seasonId = 21),
+                    ),
+                ),
+                // Contextual parent already committed at seq=15 cannot be overwritten by an older seq=12 row.
+                "older seq overwriting contextual parent" to page(
+                    since = 10, upto = 12, latest = 20,
+                    items = listOf(seriesItem(11, libraryId = 2, seq = 12, counts = CardCounts(episodes = 1, seasons = 1))),
+                ),
+                // Non-empty deleted on an empty sequence window (since == upto).
+                "deleted on empty window" to page(
+                    since = 10, upto = 10, latest = 20,
+                    deleted = listOf(1),
+                ),
+                // Page whose since does not match copy_meta.seq (rewinding or skipping).
+                "rewound since" to page(
+                    since = 5, upto = 12, latest = 20,
+                    state = listOf(ChangedState(itemId = 1, positionMs = 100, played = false, playCount = 0, seq = 6)),
+                ),
+                "skipped since" to page(
+                    since = 12, upto = 15, latest = 20,
+                    items = listOf(movie(99, libraryId = 1, seq = 13)),
+                ),
+                // Duplicate primary ids in one page.
+                "duplicate state id" to page(
+                    since = 10, upto = 12, latest = 20,
+                    state = listOf(
+                        ChangedState(itemId = 1, positionMs = 9999, played = true, playCount = 4, seq = 12),
+                        ChangedState(itemId = 1, positionMs = 0, played = false, playCount = 0, seq = 11),
+                    ),
+                ),
+                // Contradictory reset page with data passed directly to applyPage.
+                "contradictory reset" to ChangesPage(
+                    instanceId = "instance-one",
+                    epoch = "epoch-two",
+                    since = 10,
+                    upto = 10,
+                    latest = 20,
+                    reset = true,
+                    state = listOf(ChangedState(itemId = 1, positionMs = 0, played = false, playCount = 0, seq = 11)),
+                    libraryIds = listOf(1, 2),
+                ),
+            )
+
+            for ((label, bad) in malformedPages) {
+                assertFailsWith<ApiError.InvalidResponse>("expected InvalidResponse for: $label") {
+                    copy.applyPage(bad)
+                }
+                assertEquals(before, copy.snapshot(), "complete copy snapshot and metadata must be unchanged after: $label")
+            }
+
+            // A valid next page still applies cleanly, including contextual parents arriving again at their own seq.
+            val applied = copy.applyPage(
+                page(
+                    since = 10,
+                    upto = 20,
+                    latest = 20,
+                    libraryIds = listOf(1, 2),
+                    items = listOf(
+                        seriesItem(11, libraryId = 2, seq = 15, counts = CardCounts(episodes = 3, seasons = 1)),
+                        season(21, seriesId = 11, libraryId = 2, seq = 14),
+                    ),
+                    state = listOf(ChangedState(itemId = 1, positionMs = 12_000, played = true, playCount = 4, lastPlayedAt = 950, fileId = 44, seq = 18)),
+                )
+            )
+            assertEquals(20L, applied.seq)
+            assertTrue(applied.completed)
+            assertEquals(12_000L, copy.snapshot().state.single { it.itemId == 1L }.positionMs)
         }
     }
 }

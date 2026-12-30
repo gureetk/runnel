@@ -169,13 +169,13 @@ class LibrarySyncTest {
                         "0" -> page(
                             since = 0, upto = 2, latest = 6, total = SyncTotal(2),
                             libraries = listOf(library(1)),
-                            items = listOf(seriesItem(377, libraryId = 1), movie(1)),
+                            items = listOf(seriesItem(377, libraryId = 1, seq = 1), movie(1, seq = 2)),
                         )
                         "2" -> page(
                             since = 2, upto = 4, latest = 6,
-                            items = listOf(seriesItem(377, libraryId = 1, seq = 4), movie(2)),
+                            items = listOf(seriesItem(377, libraryId = 1, seq = 4), movie(2, seq = 3)),
                         )
-                        else -> page(since = 4, upto = 6, latest = 6, items = listOf(movie(3)))
+                        else -> page(since = 4, upto = 6, latest = 6, items = listOf(movie(3, seq = 5)))
                     }))
                 }
                 else -> error("unexpected request")
@@ -235,16 +235,16 @@ class LibrarySyncTest {
                         "0" -> page(
                             since = 0, upto = 2, latest = 5,
                             libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
-                            items = listOf(movie(1), seriesItem(377)),
+                            items = listOf(movie(1, seq = 1), seriesItem(377, seq = 2)),
                             list = listOf(ChangedListing(itemId = 1, listedAt = 7, seq = 2)),
                             prefs = listOf(ChangedPrefs(seriesId = 377, subMode = SubMode.ON, seq = 2)),
                         )
                         "2" -> page(
                             since = 2, upto = 5,
                             items = listOf(
-                                episode(8, seriesId = 377, season = 1, episode = 1),
-                                movie(3),
-                                seriesItem(500, libraryId = 1),
+                                episode(8, seriesId = 377, season = 1, episode = 1, seq = 4),
+                                movie(3, seq = 3),
+                                seriesItem(500, libraryId = 1, seq = 5),
                             ),
                             state = listOf(ChangedState(itemId = 3, played = true, seq = 5)),
                             prefs = listOf(
@@ -253,7 +253,7 @@ class LibrarySyncTest {
                         )
                         "5" -> page(
                             since = 5, upto = 9, latest = 9,
-                            items = listOf(movie(4)),
+                            items = listOf(movie(4, seq = 6)),
                             state = listOf(ChangedState(itemId = 4, played = true, seq = 8)),
                             list = listOf(ChangedListing(itemId = 1, listedAt = null, seq = 6)),
                             prefs = listOf(ChangedPrefs(seriesId = 500, subMode = null, seq = 7)),
@@ -319,7 +319,11 @@ class LibrarySyncTest {
                     )
                     else -> page(
                         since = 2, upto = 4,
-                        items = listOf(movie(100), seriesItem(101), episode(102, seriesId = 101, season = 1, episode = 1)),
+                        items = listOf(
+                            movie(100, seq = 3),
+                            seriesItem(101, seq = 3),
+                            episode(102, seriesId = 101, season = 1, episode = 1, seq = 4),
+                        ),
                     )
                 }))
                 else -> error("unexpected request")
@@ -356,14 +360,14 @@ class LibrarySyncTest {
                         ))
                     } else {
                         respond(json.encodeToString(when (queries.size) {
-                            1 -> page(since = 0, upto = 2, latest = 4, items = listOf(movie(1)))
-                            2 -> page(since = 2, upto = 4, items = listOf(movie(2)))
+                            1 -> page(since = 0, upto = 2, latest = 4, items = listOf(movie(1, seq = 1)))
+                            2 -> page(since = 2, upto = 4, items = listOf(movie(2, seq = 3)))
                             3 -> page(since = 4, upto = 4, latest = 9, reset = true, epoch = "epoch-two")
                             4 -> page(
-                                since = 0, upto = 2, latest = 9, epoch = "epoch-two", items = listOf(movie(9))
+                                since = 0, upto = 2, latest = 9, epoch = "epoch-two", items = listOf(movie(9, seq = 2))
                             )
                             else -> page(
-                                since = 2, upto = 9, latest = 9, epoch = "epoch-two", items = listOf(movie(10))
+                                since = 2, upto = 9, latest = 9, epoch = "epoch-two", items = listOf(movie(10, seq = 9))
                             )
                         }))
                     }
@@ -412,9 +416,9 @@ class LibrarySyncTest {
                 "/api/v1/changes" -> {
                     queries += request.url.encodedQuery
                     respond(json.encodeToString(when (request.url.parameters["since"]) {
-                        "0" -> page(since = 0, upto = 2, latest = 4, items = listOf(movie(1)))
-                        "2" -> page(since = 2, upto = 4, items = listOf(movie(2)))
-                        "4" -> page(since = 4, upto = 5, latest = 5, epoch = "epoch-two", items = listOf(movie(3)))
+                        "0" -> page(since = 0, upto = 2, latest = 4, items = listOf(movie(1, seq = 1)))
+                        "2" -> page(since = 2, upto = 4, items = listOf(movie(2, seq = 3)))
+                        "4" -> page(since = 4, upto = 5, latest = 5, epoch = "epoch-two", items = listOf(movie(3, seq = 5)))
                         else -> page(since = 5, upto = 5, latest = 5, epoch = "epoch-two")
                     }))
                 }
@@ -495,7 +499,7 @@ class LibrarySyncTest {
                         queries.size == 1 -> page(since = 0, upto = 2, latest = 6, items = listOf(movie(1)))
                         else -> page(
                             since = 2, upto = 4, latest = 6,
-                            instanceId = "beta", epoch = "epoch-two", items = listOf(movie(2)),
+                            instanceId = "beta", epoch = "epoch-two", items = listOf(movie(2, seq = 3)),
                         )
                     }))
                 }
@@ -1189,11 +1193,11 @@ class LibrarySyncTest {
                 "/api/v1/auth/logout" -> respond("", HttpStatusCode.NoContent)
                 "/api/v1/changes" -> {
                     if (request.headers["Authorization"] == "Bearer sage-token") {
-                        respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(20)))))
+                        respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(20, seq = 1)))))
                     } else {
                         started.complete(Unit)
                         release.await()
-                        respond(json.encodeToString(page(since = 0, upto = 2, latest = 2, items = listOf(movie(1)))))
+                        respond(json.encodeToString(page(since = 0, upto = 2, latest = 2, items = listOf(movie(1, seq = 1)))))
                     }
                 }
                 else -> error("unexpected request")
@@ -1281,9 +1285,9 @@ class LibrarySyncTest {
                     if (request.headers["Authorization"] == "Bearer sage-token") {
                         sageInFlight.complete(Unit)
                         releaseSage.await()
-                        respond(json.encodeToString(page(since = 0, upto = 2, latest = 2, items = listOf(movie(20)))))
+                        respond(json.encodeToString(page(since = 0, upto = 2, latest = 2, items = listOf(movie(20, seq = 2)))))
                     } else {
-                        respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1)))))
+                        respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1, seq = 1)))))
                     }
                 }
                 else -> error("unexpected request")
@@ -1321,7 +1325,7 @@ class LibrarySyncTest {
                 "/api/v1/auth/login" -> respond(loginReply(request))
                 "/api/v1/changes" -> {
                     val isSage = request.headers["Authorization"] == "Bearer sage-token"
-                    respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(if (isSage) 2 else 1)))))
+                    respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(if (isSage) 2 else 1, seq = 1)))))
                 }
                 else -> error("unexpected request")
             }
@@ -1473,5 +1477,482 @@ class LibrarySyncTest {
             fakeMain.close()
             ioExecutor.close()
         }
+    }
+
+    @Test
+    fun failedResetInvalidatesCompletedCopyAcrossRestartWhilePreservingSignIns() = runTest {
+        for (blockFileDelete in listOf(false, true)) {
+            val directory = tempDir()
+            val storage = Memory()
+            var failWrites = false
+            var blockDelete = false
+            val baseDriver = androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+            val writeFailingDriver = object : androidx.sqlite.SQLiteDriver {
+                override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                    val delegate = baseDriver.open(fileName)
+                    if (!fileName.endsWith("user_1.db")) return delegate
+                    return object : androidx.sqlite.SQLiteConnection by delegate {
+                        override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                            val trimmed = sql.trimStart().uppercase()
+                            if (failWrites && (
+                                    trimmed.startsWith("BEGIN IMMEDIATE") ||
+                                        trimmed.startsWith("DELETE") ||
+                                        trimmed.startsWith("INSERT") ||
+                                        trimmed.startsWith("UPDATE") ||
+                                        trimmed.startsWith("DROP")
+                                )
+                            ) {
+                                throw androidx.sqlite.SQLiteException(
+                                    "Error code: 8, message: attempt to write a readonly database"
+                                )
+                            }
+                            return delegate.prepare(sql)
+                        }
+                    }
+                }
+            }
+            fun newStore(): LocalCopyStore {
+                val baseStore = FileCopyStore(directory, writeFailingDriver)
+                return object : LocalCopyStore by baseStore {
+                    override suspend fun remove(userId: Long): Boolean {
+                        if (blockDelete && userId == 1L) return false
+                        return baseStore.remove(userId)
+                    }
+                }
+            }
+
+            var withdrawn = false
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(serverInfo)
+                    "/api/v1/auth/login" -> respond(loginReply(request))
+                    "/api/v1/changes" -> {
+                        val isSage = request.headers["Authorization"] == "Bearer sage-token"
+                        val since = request.url.parameters["since"]?.toLong() ?: 0L
+                        val epoch = request.url.parameters["epoch"]
+                        when {
+                            isSage -> respond(
+                                json.encodeToString(
+                                    page(
+                                        since = 0, upto = 1, latest = 1,
+                                        libraries = listOf(library(1)),
+                                        libraryIds = listOf(1),
+                                        items = listOf(movie(20, libraryId = 1, seq = 1)),
+                                    )
+                                )
+                            )
+                            !withdrawn -> respond(
+                                json.encodeToString(
+                                    page(
+                                        since = 0, upto = 2, latest = 2,
+                                        libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                                        libraryIds = listOf(1, 2),
+                                        items = listOf(
+                                            movie(1, libraryId = 1, seq = 1),
+                                            seriesItem(2, libraryId = 2, seq = 2),
+                                        ),
+                                    )
+                                )
+                            )
+                            since > 0L && epoch != "epoch-one.1" -> respond(
+                                json.encodeToString(
+                                    page(
+                                        since = since, upto = since, latest = 5,
+                                        epoch = "epoch-one.1", reset = true,
+                                        libraryIds = listOf(1),
+                                    )
+                                )
+                            )
+                            since == 0L -> respond(
+                                json.encodeToString(
+                                    page(
+                                        since = 0, upto = 5, latest = 5,
+                                        epoch = "epoch-one.1",
+                                        libraries = listOf(library(1)),
+                                        libraryIds = listOf(1),
+                                        items = listOf(movie(1, libraryId = 1, seq = 5)),
+                                    )
+                                )
+                            )
+                            else -> respond(
+                                json.encodeToString(
+                                    page(
+                                        since = since, upto = 5, latest = 5,
+                                        epoch = "epoch-one.1",
+                                        libraryIds = listOf(1),
+                                    )
+                                )
+                            )
+                        }
+                    }
+                    else -> error("unexpected request: ${request.url.encodedPath}")
+                }
+            }.use { client ->
+                val store = newStore()
+                val accounts = SignIns.open(client, storage, "TV", store)
+                val sync = LibrarySync(client, accounts, store)
+                accounts.connect(ADDRESS)
+                accounts.login("Iris", "example")
+                accounts.login("Sage", "example")
+                assertTrue(sync.sync(1).state.completed)
+                assertTrue(sync.sync(2).state.completed)
+                assertEquals(listOf(1L, 2L), sync.libraries(1, "alpha").map { it.id })
+
+                // Withdraw library 2, fail DB writes (reads still work), trigger reset.
+                withdrawn = true
+                failWrites = true
+                blockDelete = blockFileDelete
+                assertFailsWith<CopyStorageException> { sync.sync(1) }
+
+                // Sign-ins and Sage's copy stay intact.
+                assertEquals(listOf(1L, 2L), accounts.read()?.people?.map { it.user.id })
+                assertEquals(listOf(1L), sync.libraries(2, "alpha").map { it.id })
+
+                // Old copy containing withdrawn library 2 must NOT remain readable as completed.
+                val stateAfterFailedReset = try {
+                    sync.state(1, "alpha")
+                } catch (_: CopyStorageException) {
+                    null
+                }
+                assertFalse(
+                    stateAfterFailedReset?.completed == true,
+                    "completed copy must not remain readable after failed reset (blockFileDelete=$blockFileDelete)",
+                )
+                val libsAfterFailedReset = try {
+                    sync.libraries(1, "alpha")
+                } catch (_: CopyStorageException) {
+                    emptyList()
+                }
+                assertTrue(
+                    libsAfterFailedReset.none { it.id == 2L },
+                    "withdrawn library must not be readable after failed reset (blockFileDelete=$blockFileDelete)",
+                )
+
+                // Simulate process restart while writes (and optionally file deletion) still fail.
+                val restartedStore = newStore()
+                val restartedAccounts = SignIns.open(client, storage, "TV", restartedStore)
+                val restartedSync = LibrarySync(client, restartedAccounts, restartedStore)
+                restartedSync.reconcile()
+                assertEquals(listOf(1L, 2L), restartedAccounts.read()?.people?.map { it.user.id })
+                assertEquals(listOf(1L), restartedSync.libraries(2, "alpha").map { it.id })
+                val stateAfterRestart = try {
+                    restartedSync.state(1, "alpha")
+                } catch (_: CopyStorageException) {
+                    null
+                }
+                assertFalse(
+                    stateAfterRestart?.completed == true,
+                    "completed copy must not become readable again after restart (blockFileDelete=$blockFileDelete)",
+                )
+                val libsAfterRestart = try {
+                    restartedSync.libraries(1, "alpha")
+                } catch (_: CopyStorageException) {
+                    emptyList()
+                }
+                assertTrue(
+                    libsAfterRestart.none { it.id == 2L },
+                    "withdrawn library must not reappear after restart (blockFileDelete=$blockFileDelete)",
+                )
+
+                // Restore writes and deletion -> recovery rebuilds cleanly with only library 1.
+                failWrites = false
+                blockDelete = false
+                restartedAccounts.connect(ADDRESS)
+                val recovered = restartedSync.sync(1)
+                assertTrue(recovered.state.completed)
+                assertEquals(listOf(1L), restartedSync.libraries(1, "alpha").map { it.id })
+                assertEquals(listOf(1L), restartedSync.libraries(2, "alpha").map { it.id })
+            }
+            directory.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun malformedChangePagesAndContradictoryResetsNeverCorruptCommittedCopy() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        var replyOverride: ((Long) -> String)? = null
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(loginReply(request))
+                "/api/v1/changes" -> {
+                    val since = request.url.parameters["since"]?.toLong() ?: 0L
+                    val override = replyOverride
+                    if (override != null) {
+                        respond(override(since))
+                    } else {
+                        respond(
+                            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":10,"latest":10,"reset":false,
+                                "total":{"items":2},
+                                "libraries":[
+                                    {"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[{"id":10,"available":true}],"seq":1},
+                                    {"id":2,"name":"Shows","kind":"shows","new_on_home":true,"roots":[{"id":20,"available":true}],"seq":2}
+                                ],
+                                "items":[
+                                    {"id":1,"type":"movie","library_id":1,"title":"Committed","sort_title":"committed","available":true,"added_at":1,"seq":5},
+                                    {"id":10,"type":"series","library_id":2,"title":"Harbor","sort_title":"harbor","available":true,"added_at":1,"seq":6}
+                                ],
+                                "state":[{"item_id":1,"position_ms":9000,"played":true,"play_count":2,"last_played_at":500,"file_id":7,"seq":8}],
+                                "list":[{"item_id":1,"listed_at":400,"seq":9}],
+                                "prefs":[{"series_id":10,"audio_lang":"jpn","sub_lang":"eng","sub_mode":"on","seq":10}],
+                                "deleted":[],"library_ids":[1,2]}"""
+                        )
+                    }
+                }
+                else -> error("unexpected request: ${request.url.encodedPath}")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            assertEquals(10L, sync.sync(1).state.seq)
+            val before = snapshotOf(directory, 1)
+
+            val badPayloads = listOf(
+                "stale state" to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":12,"latest":12,"reset":false,
+                    "items":[],"state":[{"item_id":1,"position_ms":0,"played":false,"play_count":0,"seq":7}],
+                    "prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}""",
+                "stale list removal" to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":12,"latest":12,"reset":false,
+                    "items":[],"state":[],"prefs":[],"list":[{"item_id":1,"listed_at":null,"seq":8}],
+                    "deleted":[],"libraries":[],"library_ids":[1,2]}""",
+                "stale prefs reset" to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":12,"latest":12,"reset":false,
+                    "items":[],"state":[],"prefs":[{"series_id":10,"sub_mode":null,"seq":9}],
+                    "list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}""",
+                "future movie" to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":12,"latest":15,"reset":false,
+                    "items":[{"id":1,"type":"movie","library_id":1,"title":"Corrupt","sort_title":"corrupt","available":true,"added_at":1,"seq":14}],
+                    "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}""",
+                "contradictory reset with state" to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":10,"latest":12,"reset":true,
+                    "items":[],"state":[{"item_id":1,"position_ms":0,"played":false,"play_count":0,"seq":11}],
+                    "prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}""",
+                "invalid reset cursor upto=0" to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":0,"latest":12,"reset":true,
+                    "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}""",
+            )
+            for ((label, payload) in badPayloads) {
+                replyOverride = { payload }
+                assertFailsWith<ApiError.InvalidResponse>("expected InvalidResponse for $label") {
+                    sync.sync(1)
+                }
+                assertEquals(before, snapshotOf(directory, 1), "snapshot must be unchanged after $label")
+            }
+
+            // A genuine restored-server reset (since == upto > latest) still resets and rebuilds cleanly.
+            replyOverride = { since ->
+                if (since > 0L) {
+                    """{"instance_id":"alpha","epoch":"epoch-restored","since":10,"upto":10,"latest":3,"reset":true,
+                        "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
+                } else {
+                    """{"instance_id":"alpha","epoch":"epoch-restored","since":0,"upto":3,"latest":3,"reset":false,
+                        "total":{"items":1},
+                        "libraries":[{"id":1,"name":"Restored Films","kind":"movies","new_on_home":true,"roots":[],"seq":1}],
+                        "items":[{"id":99,"type":"movie","library_id":1,"title":"Restored","sort_title":"restored","available":true,"added_at":1,"seq":3}],
+                        "state":[],"prefs":[],"list":[],"deleted":[],"library_ids":[1]}"""
+                }
+            }
+            val recovered = sync.sync(1)
+            assertEquals(1, recovered.resets)
+            assertEquals("epoch-restored", recovered.state.epoch)
+            assertEquals(3L, recovered.state.seq)
+            assertEquals(listOf(99L), snapshotOf(directory, 1).items.map { it.card.id })
+        }
+        directory.deleteRecursively()
+    }
+
+    @Test
+    fun failedSignOutCleanupSurvivesReauthenticationAndProcessDeathWhilePreservingOtherUsersAndGenerations() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        var blockDeleteForUser1 = false
+        var freshIrisFeed = false
+        var holdIrisIncremental = false
+        val irisIncrementalStarted = CompletableDeferred<Unit>()
+        val releaseIrisIncremental = CompletableDeferred<Unit>()
+        val irisQueriesAfterRestore = mutableListOf<String>()
+        var recordIrisQueries = false
+        var irisLoginToken = "iris-token-1"
+
+        fun newStore(): LocalCopyStore {
+            val inner = FileCopyStore(directory)
+            return object : LocalCopyStore by inner {
+                override suspend fun remove(userId: Long): Boolean {
+                    if (userId == 1L && blockDeleteForUser1) return false
+                    return inner.remove(userId)
+                }
+
+                override suspend fun removeAll(): Boolean {
+                    if (blockDeleteForUser1) {
+                        var allRemoved = true
+                        for (id in inner.storedUserIds()) {
+                            if (id == 1L) allRemoved = false else if (!inner.remove(id)) allRemoved = false
+                        }
+                        return allRemoved
+                    }
+                    return inner.removeAll()
+                }
+            }
+        }
+
+        fake { request ->
+            val auth = request.headers["Authorization"]
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> {
+                    val body = (request.body as TextContent).text
+                    if ("\"Iris\"" in body) {
+                        respond(
+                            """{"token":"$irisLoginToken","scope":"full",
+                                "user":{"id":1,"name":"Iris","is_admin":true,"has_password":true}}"""
+                        )
+                    } else {
+                        respond(sage)
+                    }
+                }
+                "/api/v1/auth/logout" -> respond("", HttpStatusCode.NoContent)
+                "/api/v1/changes" -> {
+                    val since = request.url.parameters["since"]?.toLong() ?: 0L
+                    if (auth == "Bearer sage-token") {
+                        respond(
+                            json.encodeToString(
+                                page(
+                                    since = since,
+                                    upto = if (since == 0L) 2L else since,
+                                    latest = 2L,
+                                    libraries = if (since == 0L) listOf(library(2, LibraryKind.SHOWS)) else emptyList(),
+                                    items = if (since == 0L) listOf(movie(201, libraryId = 2, seq = 2).copy(title = "Sage Movie")) else emptyList(),
+                                    libraryIds = listOf(2),
+                                )
+                            )
+                        )
+                    } else {
+                        if (recordIrisQueries) irisQueriesAfterRestore += request.url.encodedQuery
+                        if (holdIrisIncremental && since > 0L) {
+                            irisIncrementalStarted.complete(Unit)
+                            releaseIrisIncremental.await()
+                        }
+                        if (!freshIrisFeed) {
+                            respond(
+                                json.encodeToString(
+                                    page(
+                                        since = since,
+                                        upto = if (since == 0L) 2L else 3L,
+                                        latest = if (since == 0L) 2L else 3L,
+                                        libraries = if (since == 0L) listOf(library(1)) else emptyList(),
+                                        items = if (since == 0L) {
+                                            listOf(movie(101, libraryId = 1, seq = 2).copy(title = "Stale Iris Film"))
+                                        } else {
+                                            listOf(movie(102, libraryId = 1, seq = 3).copy(title = "Cancelled Iris Film"))
+                                        },
+                                        libraryIds = listOf(1),
+                                    )
+                                )
+                            )
+                        } else {
+                            respond(
+                                json.encodeToString(
+                                    page(
+                                        since = since,
+                                        upto = if (since == 0L) 2L else since,
+                                        latest = 2L,
+                                        libraries = if (since == 0L) listOf(library(1)) else emptyList(),
+                                        items = if (since == 0L) {
+                                            listOf(movie(301, libraryId = 1, seq = 2).copy(title = "Fresh Iris Film"))
+                                        } else {
+                                            emptyList()
+                                        },
+                                        libraryIds = listOf(1),
+                                    )
+                                )
+                            )
+                        }
+                    }
+                }
+                else -> error("unexpected request: ${request.url.encodedPath}")
+            }
+        }.use { client ->
+            // 1. Seed Iris (user 1) and Sage (user 2) with completed copies.
+            val store1 = newStore()
+            val accounts1 = SignIns.open(client, storage, "TV", store1)
+            val sync1 = LibrarySync(client, accounts1, store1)
+            accounts1.connect(ADDRESS)
+            accounts1.login("Iris", "example")
+            accounts1.login("Sage", "example")
+            assertEquals(2L, sync1.sync(1).state.seq)
+            assertEquals(2L, sync1.sync(2).state.seq)
+            val sageBefore = snapshotOf(directory, 2)
+            assertEquals(listOf(101L), snapshotOf(directory, 1).items.map { it.card.id })
+
+            // 2. Start an in-flight sync for Iris, block deletion of user_1.db, and sign Iris out.
+            // Cancellation must still stop the in-flight sync; failed deletion leaves user_1.db on disk.
+            holdIrisIncremental = true
+            blockDeleteForUser1 = true
+            val inFlightSync = launch {
+                try {
+                    sync1.sync(1)
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                } catch (_: CopyStorageException) {
+                }
+            }
+            irisIncrementalStarted.await()
+            assertEquals(SignOut.REVOKED, accounts1.logout(1))
+            releaseIrisIncremental.complete(Unit)
+            inFlightSync.join()
+            holdIrisIncremental = false
+            assertTrue(File(directory, "user_1.db").exists(), "test setup: failed delete leaves old user_1.db on disk")
+            assertEquals(listOf(2L), accounts1.read()?.people?.map { it.user.id })
+
+            // 3. Sign back into Iris (same account) BEFORE deletion succeeds.
+            irisLoginToken = "iris-token-2"
+            accounts1.login("Iris", "example")
+            assertEquals(setOf(1L, 2L), accounts1.read()?.people?.map { it.user.id }?.toSet())
+            // While deletion still fails, stale user_1.db must NEVER be read or synced.
+            assertFailsWith<CopyStorageException> { sync1.state(1, "alpha") }
+            assertFailsWith<CopyStorageException> { sync1.libraries(1, "alpha") }
+
+            // 4. Simulate process death (drop in-memory LibrarySync state) and restart while storage STILL fails.
+            val storeDead = newStore()
+            val accountsDead = SignIns.open(client, storage, "TV", storeDead)
+            val syncDead = LibrarySync(client, accountsDead, storeDead)
+            assertFalse(syncDead.reconcile(), "reconcile must report pending delete still unresolved")
+            assertFailsWith<CopyStorageException> { syncDead.state(1, "alpha") }
+            assertFailsWith<CopyStorageException> { syncDead.libraries(1, "alpha") }
+            assertEquals(sageBefore, snapshotOf(directory, 2), "Sage's copy must stay untouched")
+
+            // 5. Restore storage and simulate restart again: reconcile MUST delete stale user_1.db
+            // even though Iris is currently a saved account, while preserving Iris's sign-in and Sage's copy!
+            blockDeleteForUser1 = false
+            freshIrisFeed = true
+            val storeRestored = newStore()
+            val accountsRestored = SignIns.open(client, storage, "TV", storeRestored)
+            val syncRestored = LibrarySync(client, accountsRestored, storeRestored)
+            assertTrue(syncRestored.reconcile(), "reconcile must clear pending deletion once storage recovers")
+            assertFalse(File(directory, "user_1.db").exists(), "stale user_1.db must be deleted after restart + recovery")
+            assertNull(syncRestored.state(1, "alpha"), "stale copy must never be reused after reauthentication")
+            assertEquals(setOf(1L, 2L), accountsRestored.read()?.people?.map { it.user.id }?.toSet())
+            assertTrue(File(directory, "user_2.db").exists())
+            assertEquals(sageBefore, snapshotOf(directory, 2), "Sage's copy must remain completely unchanged")
+
+            // 6. Fresh sync for Iris starts from since=0 and loads only fresh data; a later reconcile keeps it.
+            accountsRestored.connect(ADDRESS)
+            recordIrisQueries = true
+            val synced = syncRestored.sync(1)
+            assertTrue(synced.state.completed)
+            assertEquals(listOf("since=0&limit=500"), irisQueriesAfterRestore)
+            assertEquals(listOf(301L), snapshotOf(directory, 1).items.map { it.card.id })
+            assertTrue(syncRestored.reconcile())
+            assertTrue(File(directory, "user_1.db").exists())
+            assertEquals(listOf(301L), snapshotOf(directory, 1).items.map { it.card.id })
+
+            // 7. Generation protection continues working: a stale removal for an older generation
+            // must NOT delete the active replacement copy.
+            val staleGen = accountsRestored.userGeneration(1)
+            irisLoginToken = "iris-token-3"
+            accountsRestored.login("Iris", "example")
+            assertTrue(accountsRestored.userGeneration(1) > staleGen)
+            syncRestored.remove(1, expectedGeneration = staleGen)
+            assertTrue(File(directory, "user_1.db").exists(), "stale generation cleanup must not delete newer login's copy")
+            assertEquals(listOf(301L), snapshotOf(directory, 1).items.map { it.card.id })
+            assertEquals(sageBefore, snapshotOf(directory, 2))
+        }
+        directory.deleteRecursively()
     }
 }

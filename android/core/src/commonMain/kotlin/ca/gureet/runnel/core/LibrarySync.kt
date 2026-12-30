@@ -138,7 +138,12 @@ class LibrarySync(
         var state = copy.state()
         if (state.instanceId.isNotEmpty() && state.instanceId != expectedInstance) {
             // Leftover copy belongs to another server: reset it for this verified session (5).
-            copy.reset(expectedInstance)
+            try {
+                copy.reset(expectedInstance)
+            } catch (e: CopyStorageException) {
+                invalidateAfterFailedResetUnderLock(userId)
+                throw e
+            }
             state = copy.state()
         }
         phase.value = SyncPhase.Syncing(SyncProgress(state.itemCount, state.totalItems, false))
@@ -172,7 +177,7 @@ class LibrarySync(
                     try {
                         copy.reset("")
                     } catch (_: CopyStorageException) {
-                        evictHandleUnderLock(userId)
+                        invalidateAfterFailedResetUnderLock(userId)
                     }
                     signIns.invalidateConnection(sessionInstance)
                 }
@@ -181,7 +186,12 @@ class LibrarySync(
             if (page.reset) {
                 // `reset` is the one thing in the feed that says the copy cannot carry on (5).
                 if (since == 0L || resets >= 2) throw ApiError.InvalidResponse()
-                copy.reset(page.instanceId)
+                try {
+                    copy.reset(page.instanceId)
+                } catch (e: CopyStorageException) {
+                    invalidateAfterFailedResetUnderLock(userId)
+                    throw e
+                }
                 state = copy.state()
                 resets++
                 report(SyncProgress(0, null, reset = true))
@@ -276,13 +286,13 @@ class LibrarySync(
         } catch (_: Exception) {
             emptySet()
         }
-        val pending = guard.withLock { pendingDeletes.toSet() }
+        val pending = guard.withLock { pendingDeletes.toSet() } + signIns.pendingDeletes()
         val candidates = (stored + pending).sorted()
         var allClean = true
         for (userId in candidates) {
             if (userId !in pending && signIns.hasAccount(userId)) continue
             val clean = personMutex(userId).withLock {
-                val isPending = guard.withLock { userId in pendingDeletes }
+                val isPending = guard.withLock { userId in pendingDeletes } || signIns.isPendingDelete(userId)
                 if (!isPending && signIns.hasAccount(userId)) {
                     true
                 } else {
@@ -329,7 +339,8 @@ class LibrarySync(
                 for (job in jobs) job.cancel()
                 for (job in jobs) job.join()
             }
-            val knownUsers = guard.withLock { (locks.keys + copies.keys + pendingDeletes).toSet() }
+            val knownUsers = guard.withLock { (locks.keys + copies.keys + pendingDeletes).toSet() } +
+                signIns.pendingDeletes()
             val diskUsers = try {
                 store.storedUserIds()
             } catch (_: Exception) {
@@ -366,6 +377,20 @@ class LibrarySync(
         }
     }
 
+    // Caller must hold personMutex(userId). After a server-mandated reset fails to write, ensure
+    // the stale completed copy cannot be displayed again, even across recreation and process restart.
+    private suspend fun invalidateAfterFailedResetUnderLock(userId: Long) {
+        withContext(NonCancellable) {
+            guard.withLock { pendingDeletes.add(userId) }
+            try {
+                signIns.markPendingDelete(userId)
+            } catch (_: SignInStorageUnavailable) {
+                // Keep the in-memory block and still try removing the copy file without risking sign-ins.
+            }
+            closeAndDeleteUnderLock(userId)
+        }
+    }
+
     // Caller must hold personMutex(userId). Synchronizes handle close and file deletion so no
     // reader or sync can reopen the copy halfway through removal.
     private suspend fun closeAndDeleteUnderLock(userId: Long): Boolean {
@@ -376,19 +401,36 @@ class LibrarySync(
         copy?.closeCopy()
         val removed = try {
             store.remove(userId)
+        } catch (e: CancellationException) {
+            throw e
         } catch (_: Exception) {
             false
         }
-        guard.withLock {
-            if (removed) pendingDeletes.remove(userId) else pendingDeletes.add(userId)
+        val persisted = if (removed) {
+            try {
+                signIns.clearPendingDelete(userId)
+                true
+            } catch (_: SignInStorageUnavailable) {
+                false
+            }
+        } else {
+            try {
+                signIns.markPendingDelete(userId)
+            } catch (_: SignInStorageUnavailable) {
+            }
+            false
         }
-        return removed
+        guard.withLock {
+            if (removed && persisted) pendingDeletes.remove(userId) else pendingDeletes.add(userId)
+        }
+        return removed && persisted
     }
 
     // Caller must hold personMutex(userId).
     private suspend fun ensureNotPendingDelete(userId: Long) {
-        val isPending = guard.withLock { userId in pendingDeletes }
+        val isPending = guard.withLock { userId in pendingDeletes } || signIns.isPendingDelete(userId)
         if (!isPending) return
+        evictHandleUnderLock(userId)
         val removed = try {
             store.remove(userId)
         } catch (e: CancellationException) {
@@ -397,8 +439,14 @@ class LibrarySync(
             false
         }
         if (removed) {
+            signIns.clearPendingDelete(userId)
             guard.withLock { pendingDeletes.remove(userId) }
         } else {
+            try {
+                signIns.markPendingDelete(userId)
+            } catch (_: SignInStorageUnavailable) {
+            }
+            guard.withLock { pendingDeletes.add(userId) }
             throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
         }
     }

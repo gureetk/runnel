@@ -243,7 +243,7 @@ internal val changesJson = Json {
  * Decodes and validates a complete `/changes` page against the wire contract before any copy
  * transaction opens. Distinguishes missing keys from explicit `null` and explicit `[]` (D61, 5).
  */
-internal fun decodeChangesPage(text: String): ChangesPage {
+internal fun decodeChangesPage(text: String, expectedSince: Long? = null): ChangesPage {
     val root = try {
         changesJson.parseToJsonElement(text) as? JsonObject
     } catch (_: SerializationException) {
@@ -258,13 +258,6 @@ internal fun decodeChangesPage(text: String): ChangesPage {
 
     fun requireLong(key: String): Long {
         val primitive = root[key] as? JsonPrimitive ?: throw ApiError.InvalidResponse()
-        if (primitive.isString) throw ApiError.InvalidResponse()
-        return primitive.longOrNull ?: throw ApiError.InvalidResponse()
-    }
-
-    fun optionalLong(key: String, default: Long): Long {
-        val element = root[key] ?: return default
-        val primitive = element as? JsonPrimitive ?: throw ApiError.InvalidResponse()
         if (primitive.isString) throw ApiError.InvalidResponse()
         return primitive.longOrNull ?: throw ApiError.InvalidResponse()
     }
@@ -301,12 +294,34 @@ internal fun decodeChangesPage(text: String): ChangesPage {
     }
 
     val page = if (reset) {
-        // 04-api.md section 5 allows a reset page to carry only instance_id, epoch, latest, reset
-        // and library_ids, while the server may also include since/upto and empty arrays.
-        val since = optionalLong("since", 0L)
-        val upto = optionalLong("upto", since)
+        // 04-api.md section 5: since=0 is never reset; a reset page carries no changes or total,
+        // may omit since/upto and the empty arrays (minimal reset), and may carry since == upto > latest
+        // when answering a restored server.
+        if (expectedSince != null && expectedSince <= 0L) throw ApiError.InvalidResponse()
+        if (total != null) throw ApiError.InvalidResponse()
+        val hasSince = "since" in root
+        val hasUpto = "upto" in root
+        if (hasUpto && !hasSince) throw ApiError.InvalidResponse()
+        val since = if (hasSince) {
+            val supplied = requireLong("since")
+            if (supplied <= 0L) throw ApiError.InvalidResponse()
+            if (expectedSince != null && supplied != expectedSince) throw ApiError.InvalidResponse()
+            supplied
+        } else {
+            expectedSince ?: 0L
+        }
+        val upto = if (hasUpto) {
+            val supplied = requireLong("upto")
+            if (supplied <= 0L || supplied != since) throw ApiError.InvalidResponse()
+            supplied
+        } else {
+            since
+        }
         for (arrayKey in listOf("items", "state", "prefs", "list", "deleted", "libraries")) {
-            if (arrayKey in root && root[arrayKey] !is JsonArray) throw ApiError.InvalidResponse()
+            if (arrayKey in root) {
+                val array = root[arrayKey] as? JsonArray ?: throw ApiError.InvalidResponse()
+                if (array.isNotEmpty()) throw ApiError.InvalidResponse()
+            }
         }
         ChangesPage(
             instanceId = instanceId,
@@ -315,7 +330,7 @@ internal fun decodeChangesPage(text: String): ChangesPage {
             upto = upto,
             latest = latest,
             reset = true,
-            total = total,
+            total = null,
             libraryIds = libraryIds,
         )
     } else {
@@ -329,33 +344,86 @@ internal fun decodeChangesPage(text: String): ChangesPage {
             throw ApiError.InvalidResponse()
         }
     }
-    validateChangesPage(page)
+    validateChangesPage(page, expectedSince)
     return page
 }
 
-internal fun validateChangesPage(page: ChangesPage) {
+internal fun validateChangesPage(page: ChangesPage, expectedSince: Long? = null) {
     if (page.instanceId.isBlank() || page.epoch.isBlank()) throw ApiError.InvalidResponse()
     if (page.since < 0L || page.upto < 0L || page.latest < 0L) throw ApiError.InvalidResponse()
     if (page.total != null && page.total.items < 0) throw ApiError.InvalidResponse()
-    if (!page.reset && (page.upto < page.since || page.upto > page.latest)) throw ApiError.InvalidResponse()
+    if (page.reset) {
+        if (expectedSince != null && (expectedSince <= 0L || page.since != expectedSince)) {
+            throw ApiError.InvalidResponse()
+        }
+        if (page.upto != page.since || page.total != null) throw ApiError.InvalidResponse()
+        if (page.items.isNotEmpty() || page.state.isNotEmpty() || page.prefs.isNotEmpty() ||
+            page.list.isNotEmpty() || page.deleted.isNotEmpty() || page.libraries.isNotEmpty()
+        ) {
+            throw ApiError.InvalidResponse()
+        }
+        return
+    }
+    if (expectedSince != null && page.since != expectedSince) throw ApiError.InvalidResponse()
+    if (page.upto < page.since || page.upto > page.latest) throw ApiError.InvalidResponse()
+    if (page.upto == page.since && page.deleted.isNotEmpty()) throw ApiError.InvalidResponse()
+
+    val itemIds = HashSet<Long>(page.items.size)
+    val referencedSeries = HashSet<Long>()
+    val referencedSeasons = HashSet<Long>()
+    var hasFutureParent = false
     for (item in page.items) {
-        if (item.seq < 0L) throw ApiError.InvalidResponse()
+        if (!itemIds.add(item.id)) throw ApiError.InvalidResponse()
+        if (item.seq <= page.since || item.seq > page.latest) throw ApiError.InvalidResponse()
         if (item.play != null && item.play.versions < 0) throw ApiError.InvalidResponse()
         for ((kind, image) in item.images) {
             if (kind.isBlank() || image.key.isBlank()) throw ApiError.InvalidResponse()
         }
+        if (item.seq <= page.upto) {
+            item.seriesId?.let { referencedSeries.add(it) }
+            item.seasonId?.let { referencedSeasons.add(it) }
+        } else {
+            hasFutureParent = true
+        }
     }
+    if (hasFutureParent) {
+        if (page.upto == page.since) throw ApiError.InvalidResponse()
+        for (item in page.items) {
+            if (item.seq <= page.upto) continue
+            val allowedContextualParent = when (item.type) {
+                ItemType.SERIES -> item.id in referencedSeries
+                ItemType.SEASON -> item.id in referencedSeasons
+                // D61 forward-compat: unfamiliar item types may be contextual parents for unknown child fields.
+                ItemType.OTHER -> true
+                ItemType.MOVIE, ItemType.EPISODE, ItemType.VIDEO, ItemType.COLLECTION -> false
+            }
+            if (!allowedContextualParent) throw ApiError.InvalidResponse()
+        }
+    }
+
+    val stateIds = HashSet<Long>(page.state.size)
     for (state in page.state) {
-        if (state.positionMs < 0L || state.playCount < 0 || state.seq < 0L) throw ApiError.InvalidResponse()
+        if (!stateIds.add(state.itemId)) throw ApiError.InvalidResponse()
+        if (state.positionMs < 0L || state.playCount < 0) throw ApiError.InvalidResponse()
+        if (state.seq <= page.since || state.seq > page.upto) throw ApiError.InvalidResponse()
     }
+
+    val prefIds = HashSet<Long>(page.prefs.size)
     for (pref in page.prefs) {
-        if (pref.seq < 0L) throw ApiError.InvalidResponse()
+        if (!prefIds.add(pref.seriesId)) throw ApiError.InvalidResponse()
+        if (pref.seq <= page.since || pref.seq > page.upto) throw ApiError.InvalidResponse()
     }
+
+    val listIds = HashSet<Long>(page.list.size)
     for (listing in page.list) {
-        if (listing.seq < 0L) throw ApiError.InvalidResponse()
+        if (!listIds.add(listing.itemId)) throw ApiError.InvalidResponse()
+        if (listing.seq <= page.since || listing.seq > page.upto) throw ApiError.InvalidResponse()
     }
+
+    val libraryIds = HashSet<Long>(page.libraries.size)
     for (library in page.libraries) {
-        if (library.seq < 0L) throw ApiError.InvalidResponse()
+        if (!libraryIds.add(library.id)) throw ApiError.InvalidResponse()
+        if (library.seq <= page.since || library.seq > page.upto) throw ApiError.InvalidResponse()
     }
 }
 

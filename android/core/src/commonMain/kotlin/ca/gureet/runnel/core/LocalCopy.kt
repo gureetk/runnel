@@ -195,9 +195,12 @@ class LocalCopy(
         return onIo {
             inTransaction {
                 val existing = meta("instance_id")
+                val existingSeq = meta("seq")?.toLongOrNull() ?: 0L
                 if (!existing.isNullOrEmpty() && existing != page.instanceId) {
                     if (page.since != 0L) throw ApiError.InvalidResponse()
                     wipeForNewInstance()
+                } else if (page.since != existingSeq) {
+                    throw ApiError.InvalidResponse()
                 }
                 applyLibraries(page.libraries)
                 applyItems(page.items)
@@ -532,13 +535,23 @@ class LocalCopy(
         exec("DELETE FROM copy_meta WHERE key = 'sync_total'")
     }
 
+    private fun ensureRowSeqNotNewer(selectSeq: SQLiteStatement, id: Long, incomingSeq: Long) {
+        selectSeq.reset()
+        selectSeq.bindLong(1, id)
+        if (selectSeq.step() && selectSeq.getLong(0) > incomingSeq) {
+            throw ApiError.InvalidResponse()
+        }
+    }
+
     private fun applyLibraries(libraries: List<ChangedLibrary>) {
         if (libraries.isEmpty()) return
+        val selectSeq = connection.prepare("SELECT seq FROM libraries WHERE id = ?")
         val upsert = connection.prepare(LIBRARY_UPSERT)
         val removeRoots = connection.prepare("DELETE FROM library_roots WHERE library_id = ?")
         val addRoot = connection.prepare("INSERT INTO library_roots(id, library_id, available) VALUES(?, ?, ?)")
         try {
             for (library in libraries) {
+                ensureRowSeqNotNewer(selectSeq, library.id, library.seq)
                 upsert.reset()
                 upsert.bindLong(1, library.id)
                 upsert.bindText(2, library.name)
@@ -558,6 +571,7 @@ class LocalCopy(
                 }
             }
         } finally {
+            selectSeq.close()
             upsert.close()
             removeRoots.close()
             addRoot.close()
@@ -566,6 +580,7 @@ class LocalCopy(
 
     private fun applyItems(items: List<ItemCard>) {
         if (items.isEmpty()) return
+        val selectSeq = connection.prepare("SELECT seq FROM items WHERE id = ?")
         val upsert = connection.prepare(ITEM_UPSERT)
         val removeGenres = connection.prepare("DELETE FROM item_genres WHERE item_id = ?")
         val removeImages = connection.prepare("DELETE FROM item_images WHERE item_id = ?")
@@ -574,6 +589,7 @@ class LocalCopy(
             .prepare("INSERT INTO item_images(item_id, kind, image_key, widths, aspect, color) VALUES(?, ?, ?, ?, ?, ?)")
         try {
             for (item in items) {
+                ensureRowSeqNotNewer(selectSeq, item.id, item.seq)
                 upsert.reset()
                 bindItem(upsert, item)
                 upsert.step()
@@ -601,6 +617,7 @@ class LocalCopy(
                 }
             }
         } finally {
+            selectSeq.close()
             upsert.close()
             removeGenres.close()
             removeImages.close()
@@ -611,9 +628,11 @@ class LocalCopy(
 
     private fun applyState(states: List<ChangedState>) {
         if (states.isEmpty()) return
+        val selectSeq = connection.prepare("SELECT seq FROM item_state WHERE item_id = ?")
         val upsert = connection.prepare(STATE_UPSERT)
         try {
             for (state in states) {
+                ensureRowSeqNotNewer(selectSeq, state.itemId, state.seq)
                 upsert.reset()
                 upsert.bindLong(1, state.itemId)
                 upsert.bindLong(2, state.positionMs)
@@ -625,16 +644,19 @@ class LocalCopy(
                 upsert.step()
             }
         } finally {
+            selectSeq.close()
             upsert.close()
         }
     }
 
     private fun applyPrefs(prefs: List<ChangedPrefs>) {
         if (prefs.isEmpty()) return
+        val selectSeq = connection.prepare("SELECT seq FROM series_prefs WHERE series_id = ?")
         val upsert = connection.prepare(PREFS_UPSERT)
         val remove = connection.prepare("DELETE FROM series_prefs WHERE series_id = ?")
         try {
             for (pref in prefs) {
+                ensureRowSeqNotNewer(selectSeq, pref.seriesId, pref.seq)
                 if (pref.subMode == null) {
                     // A reset (7.8): the row goes, whatever its other choices say.
                     remove.reset()
@@ -659,6 +681,7 @@ class LocalCopy(
                 }
             }
         } finally {
+            selectSeq.close()
             upsert.close()
             remove.close()
         }
@@ -666,10 +689,12 @@ class LocalCopy(
 
     private fun applyList(listings: List<ChangedListing>) {
         if (listings.isEmpty()) return
+        val selectSeq = connection.prepare("SELECT seq FROM item_list WHERE item_id = ?")
         val upsert = connection.prepare(LIST_UPSERT)
         val remove = connection.prepare("DELETE FROM item_list WHERE item_id = ?")
         try {
             for (listing in listings) {
+                ensureRowSeqNotNewer(selectSeq, listing.itemId, listing.seq)
                 if (listing.listedAt == null) {
                     remove.reset()
                     remove.bindLong(1, listing.itemId)
@@ -683,6 +708,7 @@ class LocalCopy(
                 }
             }
         } finally {
+            selectSeq.close()
             upsert.close()
             remove.close()
         }
