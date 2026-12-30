@@ -14,6 +14,8 @@ class ServerInfo(
     val version: String,
     @SerialName("instance_id") val instanceId: String,
     @SerialName("setup_done") val setupDone: Boolean,
+    /** The change feed's epoch (5, 3.1). Another epoch here never drops a copy; only another instance does. */
+    val epoch: String = "",
     val api: Api,
 )
 

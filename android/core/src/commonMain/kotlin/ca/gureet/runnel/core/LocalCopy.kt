@@ -17,6 +17,9 @@ interface LocalCopyStore {
     /** Opens the copy of one person, creating its file when it is not there yet. */
     fun open(userId: Long): LocalCopy
 
+    /** Whether the person's copy file is there, without opening or creating one (5). */
+    fun exists(userId: Long): Boolean
+
     /** Deletes the copy of one person, its file and any write-ahead or shared-memory file with it. */
     fun remove(userId: Long)
 
@@ -108,7 +111,7 @@ class LocalCopy(
      * Applies one page of `/changes` in one transaction. If anything in the page fails, the
      * transaction is rolled back, so `seq` and `epoch` are never ahead of the rows (5).
      */
-    suspend fun applyPage(page: ChangesPage, userId: Long): CopyState = mutex.withLock {
+    suspend fun applyPage(page: ChangesPage): CopyState = mutex.withLock {
         inTransaction {
             val existing = meta("instance_id")
             if (!existing.isNullOrEmpty() && existing != page.instanceId) wipeData()
@@ -540,13 +543,16 @@ class LocalCopy(
 
     private fun applyDeleted(ids: List<Long>) {
         if (ids.isEmpty()) return
-        val marks = ids.joinToString(",")
-        exec("DELETE FROM items WHERE id IN ($marks)")
-        exec("DELETE FROM item_genres WHERE item_id IN ($marks)")
-        exec("DELETE FROM item_images WHERE item_id IN ($marks)")
-        exec("DELETE FROM item_state WHERE item_id IN ($marks)")
-        exec("DELETE FROM item_list WHERE item_id IN ($marks)")
-        exec("DELETE FROM series_prefs WHERE series_id IN ($marks)")
+        // One id per binding: however long the list, it never meets SQLite's expression limit.
+        for ((table, column) in DELETED_TABLES) {
+            connection.prepare("DELETE FROM $table WHERE $column = ?").use { statement ->
+                for (id in ids) {
+                    statement.reset()
+                    statement.bindLong(1, id)
+                    statement.step()
+                }
+            }
+        }
     }
 
     /**
@@ -704,6 +710,16 @@ class LocalCopy(
             "PRAGMA synchronous = NORMAL",
             "PRAGMA busy_timeout = 5000",
             "PRAGMA cache_size = -1000",
+        )
+
+        // What an id in `deleted` takes with it: the item and every row that hangs off it (5).
+        val DELETED_TABLES = listOf(
+            "items" to "id",
+            "item_genres" to "item_id",
+            "item_images" to "item_id",
+            "item_state" to "item_id",
+            "item_list" to "item_id",
+            "series_prefs" to "series_id",
         )
 
         val LIBRARY_UPSERT = """

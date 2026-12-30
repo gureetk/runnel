@@ -212,6 +212,72 @@ class RunnelClientTest {
     }
 
     @Test
+    fun changesSendsTheCopyPositionAndNeverPutsTheTokenInTheQuery() = runTest {
+        val info = """{"product":"runnel","version":"dev","name":"Orchid","instance_id":"alpha",
+            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,
+            "features":["changes","epoch"]}}"""
+        val queries = mutableListOf<String>()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(info)
+                "/api/v1/changes" -> {
+                    assertEquals("Bearer sample", request.headers["Authorization"])
+                    queries += request.url.encodedQuery
+                    val since = request.url.parameters["since"]!!
+                    respond(
+                        """{"instance_id":"alpha","epoch":"epoch-one","since":$since,
+                            "upto":${since.toInt() + 2},"latest":4,"library_ids":[1]}""",
+                    )
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val server = client.check(ADDRESS)
+            assertEquals(2, client.changes(server, "sample", 0).upto)
+            assertEquals("since=0&limit=500", queries.single())
+            assertEquals(4, client.changes(server, "sample", 2, "epoch one").upto)
+            // The epoch travels encoded, and only with a sequence above zero.
+            assertEquals("since=2&limit=500&epoch=epoch+one", queries.last())
+            assertFailsWith<IllegalArgumentException> { client.changes(server, "sample", 0, limit = 0) }
+            assertFailsWith<IllegalArgumentException> { client.changes(server, "sample", 0, limit = 2001) }
+        }
+    }
+
+    @Test
+    fun changesValidatesWhatACopyRestsOn() = runTest {
+        fun reply(instance: String, epoch: String, since: Long, upto: Long, latest: Long) =
+            """{"instance_id":"$instance","epoch":"$epoch","since":$since,"upto":$upto,"latest":$latest}"""
+        val info = """{"product":"runnel","version":"dev","name":"Orchid","instance_id":"alpha",
+            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,
+            "features":["changes","epoch"]}}"""
+        val replies = listOf(
+            reply("", "epoch-one", 0, 2, 2),
+            reply("alpha", "", 0, 2, 2),
+            reply("alpha", "epoch-one", 1, 2, 2),
+            reply("alpha", "epoch-one", 0, 5, 2),
+        ).iterator()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(info)
+                "/api/v1/changes" -> respond(replies.next())
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val server = client.check(ADDRESS)
+            repeat(4) { assertFailsWith<ApiError.InvalidResponse> { client.changes(server, "sample", 0) } }
+        }
+        // A server without the calls answers MissingCall before anything is sent.
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(INFO)
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            assertFailsWith<ApiError.MissingCall> { client.changes(client.check(ADDRESS), "sample", 0) }
+        }
+    }
+
+    @Test
     fun lossOfConnectionIsDifferentFromCancellation() = runTest {
         fake { error("offline") }.use { client ->
             assertFailsWith<ApiError.NoAnswer> { client.check(ADDRESS) }

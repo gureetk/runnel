@@ -119,6 +119,28 @@ class LocalCopyTest {
         seq = seq,
     )
 
+    private fun collection(id: Long, libraryId: Long = 1, seq: Long = id): ItemCard = ItemCard(
+        id = id,
+        type = ItemType.COLLECTION,
+        libraryId = libraryId,
+        title = "Collection $id",
+        sortTitle = "collection $id",
+        counts = CardCounts(films = 2),
+        seq = seq,
+    )
+
+    private fun season(id: Long, seriesId: Long, libraryId: Long = 2, seq: Long = id): ItemCard = ItemCard(
+        id = id,
+        type = ItemType.SEASON,
+        libraryId = libraryId,
+        seriesId = seriesId,
+        seriesTitle = "Show $seriesId",
+        season = 1,
+        title = "Season $id",
+        sortTitle = "season $id",
+        seq = seq,
+    )
+
     // ---- applying a page ----------------------------------------------------
 
     @Test
@@ -145,8 +167,7 @@ class LocalCopyTest {
                     ),
                     list = listOf(ChangedListing(itemId = 2, listedAt = 77, seq = 8)),
                     prefs = listOf(ChangedPrefs(seriesId = 20, audioLang = "jpn", subLang = "eng", subMode = SubMode.ON, seq = 9)),
-                ),
-                7,
+                )
             )
             assertEquals("instance-one", state.instanceId)
             assertEquals(7, state.userId)
@@ -172,7 +193,7 @@ class LocalCopyTest {
     @Test
     fun aPageThatFailsLeavesTheCopyBehind() = runBlocking {
         newStore().open(7).use { copy ->
-            copy.applyPage(page(since = 0, upto = 10, latest = 20, items = listOf(movie(1, seq = 10))), 7)
+            copy.applyPage(page(since = 0, upto = 10, latest = 20, items = listOf(movie(1, seq = 10))))
             val before = copy.state()
             assertFalse(before.completed)
 
@@ -183,7 +204,7 @@ class LocalCopyTest {
                 latest = 20,
                 items = listOf(movie(2, seq = 20, genres = listOf("Drama", "Drama"))),
             )
-            assertFailsWith<RuntimeException> { copy.applyPage(broken, 7) }
+            assertFailsWith<RuntimeException> { copy.applyPage(broken) }
             val after = copy.state()
             assertEquals(before.seq, after.seq)
             assertEquals(before.epoch, after.epoch)
@@ -191,7 +212,7 @@ class LocalCopyTest {
             assertEquals(before.completed, after.completed)
 
             // The copy still works: the next good page applies.
-            copy.applyPage(page(since = 10, upto = 30, latest = 30, items = listOf(movie(3, seq = 30))), 7)
+            copy.applyPage(page(since = 10, upto = 30, latest = 30, items = listOf(movie(3, seq = 30))))
             assertEquals(2, copy.state().itemCount)
             assertTrue(copy.state().completed)
         }
@@ -201,8 +222,7 @@ class LocalCopyTest {
     fun rowsMayArriveBeforeTheirItem() = runBlocking {
         newStore().open(7).use { copy ->
             copy.applyPage(
-                page(since = 0, upto = 5, latest = 30, libraries = listOf(library(1), library(2, LibraryKind.SHOWS))),
-                7,
+                page(since = 0, upto = 5, latest = 30, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)))
             )
             copy.applyPage(
                 page(
@@ -212,8 +232,7 @@ class LocalCopyTest {
                     state = listOf(ChangedState(itemId = 4812, positionMs = 512, seq = 8)),
                     list = listOf(ChangedListing(itemId = 5031, listedAt = 66, seq = 9)),
                     prefs = listOf(ChangedPrefs(seriesId = 377, subLang = "eng", subMode = SubMode.AUTO, seq = 10)),
-                ),
-                7,
+                )
             )
             val waiting = copy.snapshot()
             assertEquals(512, waiting.state.single().positionMs)
@@ -230,8 +249,7 @@ class LocalCopyTest {
                         movie(5031, seq = 25),
                         episode(4812, seriesId = 377, season = 1, episode = 6, seq = 26),
                     ),
-                ),
-                7,
+                )
             )
             val joined = copy.snapshot()
             assertEquals(512, joined.state.single { it.itemId == 4812L }.positionMs)
@@ -252,8 +270,7 @@ class LocalCopyTest {
                     items = listOf(movie(1, seq = 1), seriesItem(377, libraryId = 2, seq = 2)),
                     list = listOf(ChangedListing(itemId = 1, listedAt = 5, seq = 5)),
                     prefs = listOf(ChangedPrefs(seriesId = 377, subLang = "eng", subMode = SubMode.ON, seq = 6)),
-                ),
-                7,
+                )
             )
             assertEquals(1, copy.snapshot().list.size)
             assertEquals(1, copy.snapshot().prefs.size)
@@ -265,8 +282,7 @@ class LocalCopyTest {
                     latest = 30,
                     list = listOf(ChangedListing(itemId = 1, listedAt = null, seq = 15)),
                     prefs = listOf(ChangedPrefs(seriesId = 377, subMode = null, seq = 16)),
-                ),
-                7,
+                )
             )
             val after = copy.snapshot()
             assertTrue(after.list.isEmpty())
@@ -286,10 +302,9 @@ class LocalCopyTest {
                     state = listOf(ChangedState(itemId = 1, positionMs = 10, seq = 2)),
                     list = listOf(ChangedListing(itemId = 1, listedAt = 3, seq = 3)),
                     prefs = listOf(ChangedPrefs(seriesId = 1, subMode = SubMode.OFF, seq = 4)),
-                ),
-                7,
+                )
             )
-            copy.applyPage(page(since = 10, upto = 20, latest = 40, deleted = listOf(1)), 7)
+            copy.applyPage(page(since = 10, upto = 20, latest = 40, deleted = listOf(1)))
             val gone = copy.snapshot()
             assertTrue(gone.items.isEmpty())
             assertTrue(gone.state.isEmpty())
@@ -304,8 +319,7 @@ class LocalCopyTest {
                     latest = 40,
                     items = listOf(movie(1, seq = 40, genres = listOf("Drama"))),
                     state = listOf(ChangedState(itemId = 1, positionMs = 0, played = true, seq = 41)),
-                ),
-                7,
+                )
             )
             val back = copy.snapshot()
             assertEquals(1, back.items.size)
@@ -331,8 +345,7 @@ class LocalCopyTest {
                     state = listOf(ChangedState(itemId = 2, positionMs = 4, seq = 5)),
                     list = listOf(ChangedListing(itemId = 1, listedAt = 6, seq = 7)),
                     prefs = listOf(ChangedPrefs(seriesId = 2, subMode = SubMode.ON, seq = 8)),
-                ),
-                7,
+                )
             )
             // Library 2 is no longer visible. It and everything under it goes; the rest stays.
             // A state row for an item the copy has not seen yet waits: its item may arrive.
@@ -343,8 +356,7 @@ class LocalCopyTest {
                     latest = 20,
                     state = listOf(ChangedState(itemId = 99, positionMs = 1, seq = 15)),
                     libraryIds = listOf(1),
-                ),
-                7,
+                )
             )
             val after = copy.snapshot()
             assertEquals(listOf(1L), after.libraries.map { it.id })
@@ -366,10 +378,9 @@ class LocalCopyTest {
                     items = listOf(movie(1, seq = 10)),
                     libraries = listOf(library(1)),
                     state = listOf(ChangedState(itemId = 50, played = true, seq = 9)),
-                ),
-                7,
+                )
             )
-            copy.applyPage(page(since = 10, upto = 20, latest = 20, libraryIds = emptyList()), 7)
+            copy.applyPage(page(since = 10, upto = 20, latest = 20, libraryIds = emptyList()))
             val after = copy.snapshot()
             assertTrue(after.libraries.isEmpty())
             assertTrue(after.items.isEmpty())
@@ -387,8 +398,7 @@ class LocalCopyTest {
                     latest = 20,
                     libraries = listOf(library(2, LibraryKind.SHOWS)),
                     items = listOf(seriesItem(377, counts = CardCounts(episodes = 1, seasons = 1))),
-                ),
-                7,
+                )
             )
             // A new episode stamps the series again: its counts move, its row stays one.
             copy.applyPage(
@@ -400,8 +410,7 @@ class LocalCopyTest {
                         seriesItem(377, seq = 20, counts = CardCounts(episodes = 2, seasons = 1)),
                         episode(4812, seriesId = 377, season = 1, episode = 1, seq = 19),
                     ),
-                ),
-                7,
+                )
             )
             val snap = copy.snapshot()
             assertEquals(2, snap.items.size)
@@ -415,8 +424,7 @@ class LocalCopyTest {
     fun aPageFromAnotherServerWipesTheCopy() = runBlocking {
         newStore().open(7).use { copy ->
             copy.applyPage(
-                page(since = 0, upto = 10, latest = 10, items = listOf(movie(1, seq = 10)), libraries = listOf(library(1))),
-                7,
+                page(since = 0, upto = 10, latest = 10, items = listOf(movie(1, seq = 10)), libraries = listOf(library(1)))
             )
             copy.applyPage(
                 page(
@@ -426,8 +434,7 @@ class LocalCopyTest {
                     upto = 5,
                     latest = 5,
                     items = listOf(movie(9, seq = 5)),
-                ),
-                7,
+                )
             )
             val state = copy.state()
             assertEquals("instance-two", state.instanceId)
@@ -442,8 +449,7 @@ class LocalCopyTest {
     fun resetEmptiesTheCopy() = runBlocking {
         newStore().open(7).use { copy ->
             copy.applyPage(
-                page(since = 0, upto = 10, latest = 10, total = SyncTotal(2), items = listOf(movie(1, seq = 10)), libraries = listOf(library(1))),
-                7,
+                page(since = 0, upto = 10, latest = 10, total = SyncTotal(2), items = listOf(movie(1, seq = 10)), libraries = listOf(library(1)))
             )
             copy.reset("fresh")
             val state = copy.state()
@@ -485,8 +491,7 @@ class LocalCopyTest {
                         ChangedState(itemId = 2, played = true, seq = 20),
                         ChangedState(itemId = 11, played = true, seq = 21),
                     ),
-                ),
-                7,
+                )
             )
             val libraries = copy.libraries()
             assertEquals(listOf(1L, 2L, 3L), libraries.map { it.id })
@@ -500,6 +505,33 @@ class LocalCopyTest {
             val videos = libraries.first { it.id == 3L }
             assertEquals(0, videos.items)
             assertEquals(0, videos.unplayed)
+        }
+    }
+
+    @Test
+    fun specialsAndUnnumberedEpisodesKeepAseriesPlayedAndOthersOffTheCounts() = runBlocking {
+        newStore().open(7).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 0,
+                    upto = 10,
+                    latest = 10,
+                    libraries = listOf(library(2, LibraryKind.SHOWS)),
+                    libraryIds = listOf(2),
+                    items = listOf(
+                        seriesItem(10, libraryId = 2, seq = 1),
+                        episode(11, seriesId = 10, season = 0, episode = 1, seq = 2),
+                        episode(12, seriesId = 10, season = 0, episode = null, seq = 3),
+                        season(13, seriesId = 10, seq = 4),
+                        collection(14, seq = 5),
+                    ),
+                ),
+            )
+            val shows = copy.libraries().single()
+            // Only films, series and home videos count as items; only a numbered episode
+            // outside the specials keeps the series unplayed (4.1).
+            assertEquals(1, shows.items)
+            assertEquals(0, shows.unplayed)
         }
     }
 
@@ -537,8 +569,8 @@ class LocalCopyTest {
         val two = LocalCopy(File(Files.createTempDirectory("runnel-copies").toFile(), "user_7.db").path, 7)
         try {
             for (entry in pages) {
-                one.applyPage(entry, 7)
-                two.applyPage(entry, 7)
+                one.applyPage(entry)
+                two.applyPage(entry)
             }
             assertEquals(one.snapshot(), two.snapshot())
         } finally {
@@ -577,11 +609,10 @@ class LocalCopyTest {
         val dir = Files.createTempDirectory("runnel-copies").toFile()
         val store = FileCopyStore(dir)
         val first = store.open(7)
-        first.applyPage(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1, seq = 1))), 7)
+        first.applyPage(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1, seq = 1))))
         val second = store.open(8)
         second.applyPage(
-            page(since = 0, upto = 2, latest = 2, items = listOf(movie(2, seq = 2)), libraries = listOf(library(1))),
-            8,
+            page(since = 0, upto = 2, latest = 2, items = listOf(movie(2, seq = 2)), libraries = listOf(library(1)))
         )
         assertTrue(File(dir, "user_7.db").exists())
         assertTrue(File(dir, "user_8.db").exists())
@@ -610,7 +641,7 @@ class LocalCopyTest {
         val dir = Files.createTempDirectory("runnel-copies").toFile()
         val store = FileCopyStore(dir)
         store.open(7).use {
-            it.applyPage(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1, seq = 1))), 7)
+            it.applyPage(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1, seq = 1))))
         }
         // Left over by a crash, or by a second connection that never closed.
         File(dir, "user_7.db-wal").writeText("")
@@ -634,8 +665,7 @@ class LocalCopyTest {
                 total = SyncTotal(5),
                 items = listOf(movie(1, seq = 9), movie(2, seq = 10)),
                 libraries = listOf(library(1)),
-            ),
-            7,
+            )
         )
         first.close()
 
@@ -666,8 +696,7 @@ class LocalCopyTest {
                     latest = 5,
                     items = listOf(movie(1, seq = 5)),
                     state = listOf(ChangedState(itemId = 1, played = true, seq = 5)),
-                ),
-                7,
+                )
             )
         }
         // The copy belongs to one person: another who opens the file starts from nothing.

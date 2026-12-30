@@ -8,6 +8,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlin.concurrent.Volatile
 import kotlin.uuid.Uuid
 
 /** Implementations encrypt at rest and do file and key operations off the UI thread. */
@@ -26,7 +27,31 @@ class Approval internal constructor(private val save: suspend () -> Person) {
 
 enum class SignOut { REVOKED, LOCAL_ONLY }
 
-data class SavedServer(val address: String, val instanceId: String, val people: List<Person>)
+data class SavedServer(
+    val address: String,
+    val instanceId: String,
+    val people: List<Person>,
+    /** What the server called itself at the last check, for a cold launch with no connection. */
+    val serverName: String? = null,
+    val serverVersion: String? = null,
+)
+
+/** Who takes a person's copy away when sign-ins drop them (5). [LibrarySync] is that, so an
+ * open copy closes before its files go; without one, the store deletes the files directly. */
+internal interface CopyCleanup {
+    suspend fun remove(userId: Long)
+    suspend fun removeAll()
+}
+
+private class DirectCleanup(private val store: LocalCopyStore) : CopyCleanup {
+    override suspend fun remove(userId: Long) {
+        store.remove(userId)
+    }
+
+    override suspend fun removeAll() {
+        store.removeAll()
+    }
+}
 
 @Serializable
 private class Saved(
@@ -35,6 +60,8 @@ private class Saved(
     val instanceId: String? = null,
     val accounts: List<SignIn> = emptyList(),
     val lastUserId: Long? = null,
+    val serverName: String? = null,
+    val serverVersion: String? = null,
 )
 
 /** One per installation. A saved address must be checked again before its tokens can be used. */
@@ -43,13 +70,19 @@ class SignIns private constructor(
     private val storage: SignInStorage,
     private val device: Device,
     private var saved: Saved,
+    copies: LocalCopyStore?,
 ) {
     companion object {
-        suspend fun open(client: RunnelClient, storage: SignInStorage, deviceName: String): SignIns = try {
+        suspend fun open(
+            client: RunnelClient,
+            storage: SignInStorage,
+            deviceName: String,
+            copies: LocalCopyStore? = null,
+        ): SignIns = try {
             val saved = storage.read()?.let { decode(it) } ?: Saved(Uuid.random().toString()).also {
                 storage.replace(json.encodeToString(it).encodeToByteArray())
             }
-            SignIns(client, storage, client.device(saved.deviceId, shortName(deviceName)), saved)
+            SignIns(client, storage, client.device(saved.deviceId, shortName(deviceName)), saved, copies)
         } catch (_: CancellationException) {
             throw CancellationException("Opening sign-ins was cancelled")
         } catch (_: Exception) {
@@ -79,10 +112,19 @@ class SignIns private constructor(
     private var connected: Server? = null
     private val connecting = Mutex()
 
+    // Set once while the installation is built; read under the paths that drop copies.
+    @Volatile
+    private var cleanup: CopyCleanup? = copies?.let { DirectCleanup(it) }
+
+    /** The sync engine takes the copies over: it closes what it holds before the files go (5). */
+    internal fun coordinate(cleanup: CopyCleanup) {
+        this.cleanup = cleanup
+    }
+
     suspend fun read(): SavedServer? = lock.withLock {
         val current = saved
         SavedServer(current.address ?: return null, current.instanceId ?: return null,
-            current.accounts.map { it.person })
+            current.accounts.map { it.person }, current.serverName, current.serverVersion)
     }
 
     val deviceName get() = device.name
@@ -92,22 +134,30 @@ class SignIns private constructor(
     /** Drop the destination too, so a restart cannot reconnect to a server we left. */
     suspend fun disconnect() = connecting.withLock {
         lock.withLock {
-            save(emptyList(), null, null)
+            save(emptyList(), null, null, null, null)
             connected = null
         }
+        cleanup?.removeAll()
     }
 
     suspend fun connect(address: String, advertisedId: String? = null): Server = connecting.withLock {
         // A failed recheck must not leave the previous connection usable.
         lock.withLock { connected = null }
         val server = client.check(address, advertisedId)
+        var dropCopies = false
         lock.withLock {
-            if (server.address != saved.address || server.info.instanceId != saved.instanceId) {
-                val accounts = if (server.info.instanceId == saved.instanceId) saved.accounts else emptyList()
-                save(accounts, server.address, server.info.instanceId)
+            if (server.address != saved.address || server.info.instanceId != saved.instanceId ||
+                server.info.name != saved.serverName || server.info.version != saved.serverVersion
+            ) {
+                val sameInstance = server.info.instanceId == saved.instanceId
+                val accounts = if (sameInstance) saved.accounts else emptyList()
+                // A copy belongs to one instance and its people: another instance leaves nothing.
+                dropCopies = !sameInstance && saved.instanceId != null
+                save(accounts, server.address, server.info.instanceId, server.info.name, server.info.version)
             }
             connected = server
         }
+        if (dropCopies) cleanup?.removeAll()
         server
     }
 
@@ -154,11 +204,15 @@ class SignIns private constructor(
             if (e.status !in 500..599) throw e
             SignOut.LOCAL_ONLY
         }
-        forget(instance, account)
+        if (forget(instance, account)) cleanup?.remove(userId)
         return result
     }
 
     private suspend fun server() = lock.withLock { checkNotNull(connected) { "Connect first" } }
+
+    /** One authenticated call for a person; the token stays inside sign-ins (5). */
+    internal suspend fun <T> withToken(userId: Long, call: suspend (Server, String) -> T): T =
+        authenticated(userId) { server, account -> call(server, account.token) }
 
     // Do not hold the storage lock over HTTP. A late 401 must not remove a newer token.
     private suspend fun <T> authenticated(userId: Long, call: suspend (Server, SignIn) -> T): T {
@@ -169,7 +223,7 @@ class SignIns private constructor(
         try {
             return call(server, account)
         } catch (e: ApiError.SignedOut) {
-            forget(server.info.instanceId, account)
+            if (forget(server.info.instanceId, account)) cleanup?.remove(userId)
             throw e
         }
     }
@@ -192,22 +246,27 @@ class SignIns private constructor(
             account.person
         }
 
-    private suspend fun forget(instance: String?, account: SignIn) = withContext(NonCancellable) {
+    private suspend fun forget(instance: String?, account: SignIn): Boolean = withContext(NonCancellable) {
+        var removed = false
         lock.withLock {
             val current = saved.accounts.firstOrNull { it.user.id == account.user.id && it.token == account.token }
             if (saved.instanceId == instance && current != null) {
                 save(saved.accounts - current)
+                removed = true
             }
         }
+        removed
     }
 
     private suspend fun save(
         accounts: List<SignIn>,
         address: String? = saved.address,
         instanceId: String? = saved.instanceId,
+        serverName: String? = saved.serverName,
+        serverVersion: String? = saved.serverVersion,
         lastUserId: Long? = saved.lastUserId?.takeIf { id -> accounts.any { it.user.id == id } },
     ) {
-        val next = Saved(saved.deviceId, address, instanceId, accounts, lastUserId)
+        val next = Saved(saved.deviceId, address, instanceId, accounts, lastUserId, serverName, serverVersion)
         withContext(NonCancellable) {
             try {
                 storage.replace(json.encodeToString(next).encodeToByteArray())
