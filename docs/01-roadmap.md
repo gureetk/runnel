@@ -21,7 +21,7 @@ Later     10 polish
 What depends on what:
 
 - Stage 5 needs stage 2 and the web design.
-- Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right. It also waits for the hardening pass, per-person library access (D99; section 7b), and, for the local copy, sync and player, the checks of stages 1 to 5 on real hardware (D70, D104, sections 7a and 8).
+- Stage 6 needs stage 3, the TV design, and artwork from stage 4 to look right. It also waits for the hardening pass, per-person library access (D99; section 7b), and, for the player, the checks of stages 1 to 5 on real hardware; the local copy and sync go ahead before those checks (D70, D104, D106, sections 7a and 8).
 - Stage 7 needs stage 3. How a browser is fed is designed (D39, D40). It was built before stage 6 (D96), and keeps its number.
 - Stage 8 starts with the choice of a shell (O12). Stage 9 starts with a spike (D43) and, for iOS, with O13.
 - The designs for every client exist and were reviewed (D29). They are kept outside the repository (D55). No stage waits for design any more, except the iOS drawings before the iOS half of stage 9. What the web design does not draw yet, such as the two kinds of library of D49, stage 5 builds from the design system's components and writes into `18-web-interface.md`.
@@ -274,14 +274,14 @@ How it is built:
 20. The test of the endpoints and the web interface's tests pass on the new names. An Undo after another device's report skips that item.
 21. With no number set, several transcodes of generated films play at once, each let in once the one before it has streamed for 10 seconds. While a stream falls behind, or the memory has no room for another child, the next request is `503 busy` with that reason, and a paused stream gives way to it only where it holds what is lacking. With a number set, the machine is not judged and line 9's proof holds as it is. A rung that gives no output in its time while another transcode runs is not remembered, nor is one on the GPU that stops while another is on the GPU; one that stops beside software streams is.
 
-The pass is built when the twenty-one are merged with their tests. What it changes is then checked on real hardware, in one run with what stages 1 to 5 still owe (D48), and stage 6’s local copy, sync and player wait for that run (D70, D104). The run needs the first five merged, and is best made once all twenty-one are, so that it checks the server stage 6 is written against. It gains:
+The pass is built when the twenty-one are merged with their tests. What it changes is then checked on real hardware, in one run with what stages 1 to 5 still owe (D48), and stage 6’s player waits for that run (D70, D104, D106); its local copy and sync are built first, with the risks recorded in D106. The run needs the first five merged, and is best made once all twenty-one are, so that it checks the server stage 6 is written against. It gains:
 
 - a folder that fits no rule, added to a copy of a real library;
 - a transcode on the GPU through the server, which stage 3's criteria have not had yet;
 - a phone's portrait video and an interlaced recording, each transcoded on the GPU's first rung, upright and progressive (`05-playback.md`, section 12, item 11);
 - transcodes started one after another, with no number set, until the server refuses one: the reason it gave, whether every stream it let in kept up, what `GET /admin/sessions` said of their speed, and the server's log of what the processors had, on the GPU's rungs and on the software rung (D76);
 - one run with the collector set tighter (D68);
-- the time a request takes from a TV to the server, before stage 6's sync layer is written;
+- the time a request takes from a TV to the server, measured after stage 6's local copy and sync are built (D106);
 - the upgrade of a database made by the stage 2 pre-release, with its copy in `backup/`: stage 4's criterion 13, on a real database;
 - an ffmpeg child killed for its memory, with a player attached;
 - a playback's start timed while a library's first fetch is under way, beside one with nothing in the background (D72).
@@ -338,13 +338,13 @@ The app is written from scratch, borrowing pieces, not started from another app 
 
 The player is libmpv from `github.com/gureetk/plasma-libmpv`, a published release pinned by version (D100). The code around it is written for this app, taking from Plasma's where it fits. It follows `05-playback.md`, section 11, and `10-clients.md`: it does not wait for a buffer before it starts, it resumes where the person left off, and it reports progress.
 
-With sections 7a and 7b merged, the foundation, sign-in and the server's discovery responder may go ahead. The local copy, sync and player wait for the hardware checks of section 7a, including stages 1 to 5. Stage 6 is not done until those checks and its own have run (D70, D104).
+With sections 7a and 7b merged, the foundation, sign-in and the server's discovery responder may go ahead, and so do the local copy and sync, before the hardware checks and before the response time is measured on a real TV; the risks are recorded in D106. The player still waits for the hardware checks of section 7a, including stages 1 to 5. Stage 6 is not done until those checks and its own have run (D70, D104, D106).
 
 The apps live here (D105). `19-tv-app.md` describes the TV app as built. `CONTRIBUTING.md` gives the grant needed before accepting outside work on the shared core (D69).
 
 Do first:
 
-- The time a request takes from the TV to the server, which says how much the app's copy should hold. It comes before the sync layer is written. Criterion 5 needs a copy for Home while the server is away, so the question is how much is kept, not whether. The decoding test (`00-start-here.md`, section 6) is not run first: the TV starts with D37's switch off (D101).
+- The time a request takes from the TV to the server, which says how much the app's copy should hold. It is measured on the real TV after the local copy and sync are built (D106); if it shows the copy should hold less, or more, the copy changes with it. Criterion 5 needs a copy for Home while the server is away, so the question is how much is kept, not whether. The decoding test (`00-start-here.md`, section 6) is not run first: the TV starts with D37's switch off (D101).
 - Write the discovery responder and test it against Android's and Apple's browsers and against Avahi (P6). Whether the TV needs Android's local-network permission, and a multicast lock to hear the server's answers, is tried on the real TV and not assumed.
 
 Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged. What was listed here and is built already is left out: images' keys made with a secret of the server's and a person's photo while the provider cannot be reached (D83), a poll for a pairing that reads first, the folder browser's limits, and an encoder check that keeps the last good result when it is cancelled.
@@ -440,7 +440,7 @@ Keeping these out is what keeps the project small: live TV, DLNA, plugins, devic
 - Every change reaches `main` by pull request, merged with Squash and merge. The repository's rules are in `00-start-here.md`, section 7.
 - A change in behaviour updates the document that describes it, in the same pull request.
 - A decision that changes a document's premise is written into `08-decisions.md` first.
-- A stage is *built* when its list is merged and its exit criteria pass in a development sandbox. It is *done* when they are met on real hardware (D48). The next stage may start once a stage is built. Stage 6 is the exception: it waits for the hardening pass, and its local copy, sync and player also wait for the hardware checks of section 7a (D70, D104).
+- A stage is *built* when its list is merged and its exit criteria pass in a development sandbox. It is *done* when they are met on real hardware (D48). The next stage may start once a stage is built. Stage 6 is the exception: it waits for the hardening pass, its player waits for the hardware checks of section 7a, and its local copy and sync go ahead before them (D70, D104, D106).
 - The checks a built stage still owes on real hardware are an open issue of its milestone, and the milestone stays open until they are met. What they find is fixed first, in whatever stage is then in progress.
 - A release cut while a stage is built and not done is a pre-release.
 - The results from real hardware are kept outside the repository (D28).
