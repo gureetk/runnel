@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel.core
 
+import kotlin.coroutines.AbstractCoroutineContextElement
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.job
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -37,6 +43,7 @@ class LibrarySync(
     private val client: RunnelClient,
     private val signIns: SignIns,
     private val store: LocalCopyStore,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : CopyCleanup {
 
     init {
@@ -44,12 +51,18 @@ class LibrarySync(
         signIns.coordinate(this)
     }
 
-    // One short lock for the maps; a person's work holds their own mutex, never this one.
+    // Marks that the current coroutine already holds personMutex(userId), surviving nested withContext.
+    private class OwningPersonLock(val userId: Long) : AbstractCoroutineContextElement(Key) {
+        companion object Key : CoroutineContext.Key<OwningPersonLock>
+    }
+
+    // One short lock for in-memory maps only; never held across SQLite/file I/O or personMutex.
     private val guard = Mutex()
     private val locks = HashMap<Long, Mutex>()
     private val copies = HashMap<Long, LocalCopy>()
     private val running = HashMap<Long, Job>()
     private val phases = HashMap<Long, MutableStateFlow<SyncPhase>>()
+    private val pendingDeletes = HashSet<Long>()
 
     /** What a person's sync is doing. */
     suspend fun phase(userId: Long): StateFlow<SyncPhase> = guard.withLock {
@@ -65,31 +78,48 @@ class LibrarySync(
         userId: Long,
         limit: Int = 500,
         onProgress: suspend (SyncProgress) -> Unit = {},
-    ): SyncResult {
+    ): SyncResult = withContext(ioDispatcher) {
         val mutex = personMutex(userId)
-        return mutex.withLock {
-            val job = currentCoroutineContext().job
-            guard.withLock { running[userId] = job }
-            val phase = guard.withLock { phases.getOrPut(userId) { MutableStateFlow(SyncPhase.Idle) } }
-            try {
-                val result = run(userId, limit, onProgress, phase)
-                phase.value = SyncPhase.Done(result.state)
-                result
-            } catch (e: ApiError.SignedOut) {
-                // Sign-ins decide whose copy goes: a late 401 for a token that a newer login
-                // has replaced must not take the replacement's copy with it.
-                phase.value = SyncPhase.Idle
-                throw e
-            } catch (e: CancellationException) {
-                phase.value = SyncPhase.Idle
-                throw e
-            } catch (e: Exception) {
-                phase.value = SyncPhase.Idle
-                throw e
-            } finally {
-                // A cancelled sync still leaves its post taken down.
-                withContext(NonCancellable) {
-                    guard.withLock { if (running[userId] === job) running.remove(userId) }
+        mutex.withLock {
+            withContext(OwningPersonLock(userId)) {
+                coroutineScope {
+                    val phase = guard.withLock {
+                        phases.getOrPut(userId) { MutableStateFlow(SyncPhase.Idle) }
+                    }
+                    // Track a dedicated child Job running strictly on ioDispatcher so remove/removeAll/
+                    // rebuild can cancel and join it without waiting for the caller's outer dispatcher.
+                    val job = async(ioDispatcher, start = CoroutineStart.LAZY) {
+                        try {
+                            val result = run(userId, limit, onProgress, phase)
+                            phase.value = SyncPhase.Done(result.state)
+                            result
+                        } catch (e: ApiError.SignedOut) {
+                            // Sign-ins decide whose copy goes: a late 401 for a token that a newer login
+                            // has replaced must not take the replacement's copy with it.
+                            phase.value = SyncPhase.Idle
+                            throw e
+                        } catch (e: CancellationException) {
+                            phase.value = SyncPhase.Idle
+                            throw e
+                        } catch (e: CopyStorageException) {
+                            evictHandleUnderLock(userId)
+                            phase.value = SyncPhase.Idle
+                            throw e
+                        } catch (e: Exception) {
+                            phase.value = SyncPhase.Idle
+                            throw e
+                        }
+                    }
+                    guard.withLock { running[userId] = job }
+                    try {
+                        job.start()
+                        job.await()
+                    } finally {
+                        withContext(NonCancellable) {
+                            guard.withLock { if (running[userId] === job) running.remove(userId) }
+                            job.cancel()
+                        }
+                    }
                 }
             }
         }
@@ -103,12 +133,12 @@ class LibrarySync(
         phase: MutableStateFlow<SyncPhase>,
     ): SyncResult {
         // Fail before any file is touched when the person cannot sync at all.
-        var instance = signIns.withToken(userId) { server, _ -> server.info.instanceId }
-        val copy = open(userId)
+        val expectedInstance = signIns.withToken(userId) { server, _ -> server.info.instanceId }
+        val copy = openUnderLock(userId)
         var state = copy.state()
-        if (state.instanceId.isNotEmpty() && state.instanceId != instance) {
-            // The copy belongs to another server: its rows are not ours to keep (5).
-            copy.reset(instance)
+        if (state.instanceId.isNotEmpty() && state.instanceId != expectedInstance) {
+            // Leftover copy belongs to another server: reset it for this verified session (5).
+            copy.reset(expectedInstance)
             state = copy.state()
         }
         phase.value = SyncPhase.Syncing(SyncProgress(state.itemCount, state.totalItems, false))
@@ -121,18 +151,32 @@ class LibrarySync(
         while (true) {
             currentCoroutineContext().ensureActive()
             val since = state.seq
-            val page = signIns.withToken(userId) { server, token ->
-                client.changes(server, token, since, if (since > 0L) state.epoch else null, limit)
+            val (sessionInstance, page) = signIns.withToken(userId) { server, token ->
+                server.info.instanceId to client.changes(
+                    server,
+                    token,
+                    since,
+                    if (since > 0L) state.epoch else null,
+                    limit,
+                )
             }
             pages++
-            if (page.instanceId != state.instanceId && state.instanceId.isNotEmpty()) {
-                // Another instance answered. At `since` 0 the copy has just been pointed at
-                // one and cannot be started again; bounded, or it never ends (5).
-                if (since == 0L || resets >= 2) throw ApiError.InvalidResponse()
-                copy.reset(page.instanceId)
-                state = copy.state()
-                resets++
-                continue
+            if (sessionInstance != expectedInstance ||
+                page.instanceId != sessionInstance ||
+                (state.instanceId.isNotEmpty() && state.instanceId != sessionInstance)
+            ) {
+                // Feed instance disagrees with the verified authenticated session (Finding 7).
+                // Stop immediately, invalidate this copy and drop the stale connection so the
+                // caller rechecks /server without credentials instead of reusing old tokens.
+                withContext(NonCancellable) {
+                    try {
+                        copy.reset("")
+                    } catch (_: CopyStorageException) {
+                        evictHandleUnderLock(userId)
+                    }
+                    signIns.invalidateConnection(sessionInstance)
+                }
+                throw ApiError.InstanceChanged()
             }
             if (page.reset) {
                 // `reset` is the one thing in the feed that says the copy cannot carry on (5).
@@ -155,10 +199,16 @@ class LibrarySync(
      * The person's copy state, or null when they have no copy or one of another instance.
      * Never makes a file just to look: a person who never synced leaves nothing behind (5).
      */
-    suspend fun state(userId: Long, expectedInstanceId: String? = null): CopyState? = personMutex(userId).withLock {
-        if (!store.exists(userId)) return@withLock null
-        val found = open(userId).state()
-        if (expectedInstanceId != null && found.instanceId != expectedInstanceId) null else found
+    suspend fun state(userId: Long, expectedInstanceId: String? = null): CopyState? = withPersonLock(userId) {
+        ensureNotPendingDelete(userId)
+        if (!store.exists(userId)) return@withPersonLock null
+        try {
+            val found = openUnderLock(userId).state()
+            if (expectedInstanceId != null && found.instanceId != expectedInstanceId) null else found
+        } catch (e: CopyStorageException) {
+            evictHandleUnderLock(userId)
+            throw e
+        }
     }
 
     /**
@@ -166,53 +216,139 @@ class LibrarySync(
      * or one of another instance.
      */
     suspend fun libraries(userId: Long, expectedInstanceId: String): List<LocalLibrary> =
-        personMutex(userId).withLock {
-            if (!store.exists(userId)) return@withLock emptyList()
-            val copy = open(userId)
-            if (copy.state().instanceId != expectedInstanceId) emptyList() else copy.libraries()
+        withPersonLock(userId) {
+            ensureNotPendingDelete(userId)
+            if (!store.exists(userId)) return@withPersonLock emptyList()
+            try {
+                val copy = openUnderLock(userId)
+                if (copy.state().instanceId != expectedInstanceId) emptyList() else copy.libraries()
+            } catch (e: CopyStorageException) {
+                evictHandleUnderLock(userId)
+                throw e
+            }
         }
 
+    private suspend fun <T> withPersonLock(userId: Long, block: suspend () -> T): T {
+        if (currentCoroutineContext()[OwningPersonLock]?.userId == userId) return block()
+        return withContext(ioDispatcher) {
+            personMutex(userId).withLock { block() }
+        }
+    }
+
     /** Closes the person's open copy, keeping its file for the next sync. */
-    suspend fun close(userId: Long): Unit = personMutex(userId).withLock {
-        guard.withLock { copies.remove(userId) }?.close()
+    suspend fun close(userId: Long): Unit = withPersonLock(userId) {
+        evictHandleUnderLock(userId)
+    }
+
+    /**
+     * Explicitly stops any running sync for [userId], closes their copy handle and deletes only
+     * their local copy files so the next sync starts cleanly from zero. Preserves encrypted
+     * credentials and every other person's copy.
+     */
+    suspend fun rebuild(userId: Long) {
+        withContext(NonCancellable + ioDispatcher) {
+            val ownsLock = currentCoroutineContext()[OwningPersonLock]?.userId == userId
+            val removed = if (ownsLock) {
+                closeAndDeleteUnderLock(userId)
+            } else {
+                while (true) {
+                    val job = guard.withLock { running[userId] } ?: break
+                    stop(job)
+                }
+                personMutex(userId).withLock {
+                    closeAndDeleteUnderLock(userId)
+                }
+            }
+            if (!removed) throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
+        }
+    }
+
+    /**
+     * Removes abandoned copy files whose person is no longer saved in [signIns] (for example,
+     * after a crash between encrypted sign-in removal and copy file deletion), and retries any
+     * previously failed deletions. Active and concurrently re-added accounts are preserved.
+     */
+    suspend fun reconcile(): Boolean = withContext(ioDispatcher) {
+        val stored = try {
+            store.storedUserIds()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            emptySet()
+        }
+        val pending = guard.withLock { pendingDeletes.toSet() }
+        val candidates = (stored + pending).sorted()
+        var allClean = true
+        for (userId in candidates) {
+            if (userId !in pending && signIns.hasAccount(userId)) continue
+            val clean = personMutex(userId).withLock {
+                val isPending = guard.withLock { userId in pendingDeletes }
+                if (!isPending && signIns.hasAccount(userId)) {
+                    true
+                } else {
+                    closeAndDeleteUnderLock(userId)
+                }
+            }
+            if (!clean) allClean = false
+        }
+        allClean
     }
 
     /** Ends a person's sync, closes their copy and takes its files away (5). */
-    override suspend fun remove(userId: Long) {
-        val job = guard.withLock { running[userId] }
-        if (job != null && job === currentCoroutineContext()[Job]) {
-            // This very sync is between pages: its handle is free, and it will not touch the
-            // copy again — a removal from the sync itself only happens as it gives up.
-            takeOwn(userId)
-        } else {
-            if (job != null) stop(job)
-            personMutex(userId).withLock {
-                guard.withLock { copies.remove(userId) }?.close()
+    override suspend fun remove(userId: Long, expectedGeneration: Long?) {
+        withContext(NonCancellable + ioDispatcher) {
+            val ownsLock = currentCoroutineContext()[OwningPersonLock]?.userId == userId
+            if (ownsLock) {
+                if (expectedGeneration == null || signIns.userGeneration(userId) == expectedGeneration) {
+                    closeAndDeleteUnderLock(userId)
+                }
+            } else {
+                while (true) {
+                    if (expectedGeneration != null && signIns.userGeneration(userId) != expectedGeneration) {
+                        return@withContext
+                    }
+                    val job = guard.withLock { running[userId] } ?: break
+                    stop(job)
+                }
+                personMutex(userId).withLock {
+                    if (expectedGeneration == null || signIns.userGeneration(userId) == expectedGeneration) {
+                        closeAndDeleteUnderLock(userId)
+                    }
+                }
             }
         }
-        store.remove(userId)
     }
 
     /** Ends every sync, closes every copy and takes every file away (5). */
     override suspend fun removeAll() {
-        val self = currentCoroutineContext()[Job]
-        val jobs = guard.withLock { running.toMap() }
-        for ((_, job) in jobs) if (job !== self) stop(job)
-        // A reader holds a person's mutex: take each one before closing that person's copy.
-        val users = guard.withLock { (locks.keys + copies.keys).toList() }
-        for (userId in users) {
-            if (jobs[userId] !== self) {
-                personMutex(userId).withLock {
-                    guard.withLock { copies.remove(userId) }?.close()
+        withContext(NonCancellable + ioDispatcher) {
+            val ownUser = currentCoroutineContext()[OwningPersonLock]?.userId
+            while (true) {
+                val jobs = guard.withLock { running.filterKeys { it != ownUser }.values.toList() }
+                if (jobs.isEmpty()) break
+                for (job in jobs) job.cancel()
+                for (job in jobs) job.join()
+            }
+            val knownUsers = guard.withLock { (locks.keys + copies.keys + pendingDeletes).toSet() }
+            val diskUsers = try {
+                store.storedUserIds()
+            } catch (_: Exception) {
+                emptySet()
+            }
+            for (userId in (knownUsers + diskUsers).sorted()) {
+                if (userId == ownUser) {
+                    closeAndDeleteUnderLock(userId)
+                } else {
+                    personMutex(userId).withLock {
+                        closeAndDeleteUnderLock(userId)
+                    }
                 }
             }
+            try {
+                store.removeAll()
+            } catch (_: Exception) {
+            }
         }
-        // Whatever is still open belongs to this coroutine's own sync, which is giving up.
-        guard.withLock {
-            for (copy in copies.values) copy.close()
-            copies.clear()
-        }
-        store.removeAll()
     }
 
     // Cancellation is checked between pages and inside every request, so a stopped sync leaves
@@ -222,16 +358,61 @@ class LibrarySync(
         job.join()
     }
 
-    // Called from the sync itself, which holds the person's mutex and sits between pages.
-    private suspend fun takeOwn(userId: Long) {
-        guard.withLock { copies.remove(userId) }?.close()
+    // Caller must hold personMutex(userId). Closes the cached handle on IO without deleting files.
+    private suspend fun evictHandleUnderLock(userId: Long) {
+        withContext(NonCancellable) {
+            val copy = guard.withLock { copies.remove(userId) }
+            copy?.closeCopy()
+        }
+    }
+
+    // Caller must hold personMutex(userId). Synchronizes handle close and file deletion so no
+    // reader or sync can reopen the copy halfway through removal.
+    private suspend fun closeAndDeleteUnderLock(userId: Long): Boolean {
+        val copy = guard.withLock {
+            phases[userId]?.value = SyncPhase.Idle
+            copies.remove(userId)
+        }
+        copy?.closeCopy()
+        val removed = try {
+            store.remove(userId)
+        } catch (_: Exception) {
+            false
+        }
+        guard.withLock {
+            if (removed) pendingDeletes.remove(userId) else pendingDeletes.add(userId)
+        }
+        return removed
+    }
+
+    // Caller must hold personMutex(userId).
+    private suspend fun ensureNotPendingDelete(userId: Long) {
+        val isPending = guard.withLock { userId in pendingDeletes }
+        if (!isPending) return
+        val removed = try {
+            store.remove(userId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+        if (removed) {
+            guard.withLock { pendingDeletes.remove(userId) }
+        } else {
+            throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
+        }
     }
 
     private suspend fun personMutex(userId: Long): Mutex = guard.withLock {
         locks.getOrPut(userId) { Mutex() }
     }
 
-    private suspend fun open(userId: Long): LocalCopy = guard.withLock {
-        copies.getOrPut(userId) { store.open(userId) }
+    // Caller must hold personMutex(userId). Never holds guard across SQLite or file I/O.
+    private suspend fun openUnderLock(userId: Long): LocalCopy {
+        ensureNotPendingDelete(userId)
+        guard.withLock { copies[userId] }?.let { return it }
+        val created = store.open(userId)
+        guard.withLock { copies[userId] = created }
+        return created
     }
 }

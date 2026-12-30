@@ -467,26 +467,35 @@ class LibrarySyncTest {
     }
 
     @Test
-    fun anotherInstanceMidSyncStartsFromZero() = runTest {
+    fun anotherInstanceMidSyncStopsAndRequiresVerifiedReauthBeforeStartingFromZero() = runTest {
         val directory = tempDir()
         val storage = Memory()
+        var currentServerInfo = serverInfo
+        var loginReply = iris
         val queries = mutableListOf<String>()
+        val authByCall = mutableListOf<String?>()
+        val serverAuth = mutableListOf<String?>()
         fake { request ->
             when (request.url.encodedPath) {
-                "/api/v1/server" -> respond(serverInfo)
-                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/server" -> {
+                    serverAuth += request.headers["Authorization"]
+                    respond(currentServerInfo)
+                }
+                "/api/v1/auth/login" -> respond(loginReply)
                 "/api/v1/changes" -> {
                     queries += request.url.encodedQuery
-                    respond(json.encodeToString(when (queries.size) {
-                        1 -> page(since = 0, upto = 2, latest = 6, items = listOf(movie(1)))
-                        2 -> page(
-                            since = 2, upto = 4, latest = 6,
-                            instanceId = "beta", epoch = "epoch-two", items = listOf(movie(2)),
-                        )
-                        else -> page(
+                    val auth = request.headers["Authorization"]
+                    authByCall += auth
+                    respond(json.encodeToString(when {
+                        auth == "Bearer beta-fresh-token" -> page(
                             since = 0, upto = 6, latest = 6,
                             instanceId = "beta", epoch = "epoch-two",
                             items = listOf(movie(2), movie(3)),
+                        )
+                        queries.size == 1 -> page(since = 0, upto = 2, latest = 6, items = listOf(movie(1)))
+                        else -> page(
+                            since = 2, upto = 4, latest = 6,
+                            instanceId = "beta", epoch = "epoch-two", items = listOf(movie(2)),
                         )
                     }))
                 }
@@ -496,15 +505,32 @@ class LibrarySyncTest {
             val (accounts, sync) = installation(client, storage, directory)
             accounts.connect(ADDRESS)
             accounts.login("Iris", "example")
+            assertFailsWith<ApiError.InstanceChanged> { sync.sync(1) }
+            // Must stop immediately after the mismatching page and never reuse alpha's token.
+            assertEquals(2, queries.size)
+            assertNull(accounts.connectedServer())
+            assertNull(sync.state(1, "alpha"))
+            assertNull(sync.state(1, "beta"))
+
+            // Recheck /server without credentials, wipe alpha accounts & copies, and re-authenticate on beta.
+            currentServerInfo = serverInfo.replace("alpha", "beta")
+            val verified = accounts.connect(ADDRESS)
+            assertEquals("beta", verified.info.instanceId)
+            assertTrue(serverAuth.all { it == null })
+            assertEquals("beta", accounts.read()?.instanceId)
+            assertTrue(accounts.read()?.people.orEmpty().isEmpty())
+            assertFalse(File(directory, "user_1.db").exists())
+
+            loginReply = iris.replace("rn_secret_token_do_not_store", "beta-fresh-token")
+            accounts.login("Iris", "example")
             val result = sync.sync(1)
-            assertEquals(1, result.resets)
-            assertEquals(3, result.pages)
-            // The copy is of the instance that answered, from its beginning.
+            assertEquals(0, result.resets)
+            assertEquals(1, result.pages)
             assertEquals("beta", result.state.instanceId)
             assertEquals("epoch-two", result.state.epoch)
             assertEquals(listOf(2L, 3L), snapshotOf(directory, 1).items.map { it.card.id }.sorted())
-            // The restart asked from `since` 0 with no epoch.
             assertEquals("since=0&limit=500", queries.last())
+            assertEquals("Bearer beta-fresh-token", authByCall.last())
         }
     }
 
@@ -574,10 +600,10 @@ class LibrarySyncTest {
                 "/api/v1/server" -> respond(serverInfo)
                 "/api/v1/auth/login" -> respond(iris)
                 "/api/v1/changes" -> respond(
-                    """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,
+                    """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
                         "tomorrow":true,"total":{"items":1,"soon":true},
                         "items":[{"id":1,"type":"reel","library_id":1,"title":"Reel","sort_title":"reel",
-                            "seq":1,"hue":9,"play":{"file_id":5,"codec":"zzz","profile":"Odd",
+                            "available":true,"added_at":1,"seq":1,"hue":9,"play":{"file_id":5,"codec":"zzz","profile":"Odd",
                             "bit_depth":99,"hdr":"weird","versions":2},
                             "images":{"front":{"key":"k","w":[10],"ar":1.5,"color":"#fff","round":true}}}],
                         "state":[{"item_id":1,"position_ms":0,"played":false,"play_count":0,"seq":1,"note":"x"}],
@@ -787,6 +813,665 @@ class LibrarySyncTest {
             val bytes = File(directory, "user_1.db").readBytes() +
                 (if (wal.exists()) wal.readBytes() else byteArrayOf())
             assertFalse(bytes.decodeToString().contains("rn_secret_token_do_not_store"))
+        }
+    }
+
+    @Test
+    fun malformedPageDoesNotWipePopulatedCopyOrAdvanceCursor() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        val queries = mutableListOf<String>()
+        var mode = "seed"
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> {
+                    queries += request.url.encodedQuery
+                    when (mode) {
+                        "seed" -> respond(
+                            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":4,"latest":4,"reset":false,
+                                "total":{"items":2},
+                                "items":[
+                                    {"id":1,"type":"movie","library_id":1,"root_id":1,"title":"Film 1","sort_title":"film 1","available":true,"added_at":1,"seq":1},
+                                    {"id":2,"type":"series","library_id":2,"root_id":2,"title":"Show 2","sort_title":"show 2","available":true,"added_at":2,"seq":2}
+                                ],
+                                "state":[{"item_id":1,"position_ms":500,"played":false,"play_count":0,"last_played_at":10,"file_id":null,"seq":3}],
+                                "prefs":[{"series_id":2,"audio_lang":"jpn","audio_title":null,"audio_channels":null,"sub_lang":"eng","sub_title":null,"sub_forced":null,"sub_mode":"on","seq":3}],
+                                "list":[{"item_id":1,"listed_at":99,"seq":4}],
+                                "deleted":[],
+                                "libraries":[
+                                    {"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[{"id":1,"available":true}],"seq":1},
+                                    {"id":2,"name":"Shows","kind":"shows","new_on_home":true,"roots":[{"id":2,"available":true}],"seq":2}
+                                ],
+                                "library_ids":[1,2]}"""
+                        )
+                        "missing_library_ids" -> respond(
+                            """{"instance_id":"alpha","epoch":"epoch-one","since":4,"upto":6,"latest":6,"reset":false,
+                                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[]}"""
+                        )
+                        "missing_listed_at" -> respond(
+                            """{"instance_id":"alpha","epoch":"epoch-one","since":4,"upto":6,"latest":6,"reset":false,
+                                "items":[],"state":[],"prefs":[],"list":[{"item_id":1,"seq":6}],
+                                "deleted":[],"libraries":[],"library_ids":[1,2]}"""
+                        )
+                        "missing_sub_mode" -> respond(
+                            """{"instance_id":"alpha","epoch":"epoch-one","since":4,"upto":6,"latest":6,"reset":false,
+                                "items":[],"state":[],"prefs":[{"series_id":2,"seq":6}],"list":[],
+                                "deleted":[],"libraries":[],"library_ids":[1,2]}"""
+                        )
+                        else -> respond(
+                            """{"instance_id":"alpha","epoch":"epoch-one","since":4,"upto":6,"latest":6,"reset":false,
+                                "items":[{"id":3,"type":"movie","library_id":1,"root_id":1,"title":"Film 3","sort_title":"film 3","available":true,"added_at":6,"seq":6}],
+                                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+                        )
+                    }
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            sync.sync(1)
+            val before = snapshotOf(directory, 1)
+
+            for (bad in listOf("missing_library_ids", "missing_listed_at", "missing_sub_mode")) {
+                mode = bad
+                assertFailsWith<ApiError.InvalidResponse>("$bad must be rejected") { sync.sync(1) }
+                assertEquals(before, snapshotOf(directory, 1), "$bad must not modify any row or metadata")
+            }
+
+            // Next valid sync resumes from previous valid checkpoint seq=4.
+            mode = "valid"
+            val result = sync.sync(1)
+            assertEquals(6L, result.state.seq)
+            assertEquals(3, result.state.itemCount)
+            assertEquals("since=4&limit=500&epoch=epoch-one", queries.last())
+        }
+    }
+
+    @Test
+    fun interruptedIncrementalSyncRemainsUsableOfflineAndResumesFromCursor() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        val queries = mutableListOf<String>()
+        val pageTwoStarted = CompletableDeferred<Unit>()
+        val hold = CompletableDeferred<Unit>()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> {
+                    queries += request.url.encodedQuery
+                    respond(json.encodeToString(when (request.url.parameters["since"]) {
+                        "0" -> page(
+                            since = 0, upto = 2, latest = 2,
+                            libraries = listOf(library(1)), libraryIds = listOf(1),
+                            items = listOf(movie(1, seq = 1), movie(2, seq = 2)),
+                        )
+                        "2" -> page(
+                            since = 2, upto = 4, latest = 6,
+                            libraryIds = listOf(1),
+                            items = listOf(movie(3, seq = 4)),
+                        )
+                        "4" -> {
+                            pageTwoStarted.complete(Unit)
+                            hold.await()
+                            page(
+                                since = 4, upto = 6, latest = 6,
+                                libraryIds = listOf(1),
+                                items = listOf(movie(4, seq = 6)),
+                            )
+                        }
+                        else -> page(since = 6, upto = 6, latest = 6, libraryIds = listOf(1))
+                    }))
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            assertTrue(sync.sync(1, limit = 1).state.completed)
+
+            val job = launch { sync.sync(1, limit = 1) }
+            pageTwoStarted.await()
+            job.cancel()
+            job.join()
+            hold.complete(Unit)
+
+            // Copy remains completed/usable after intermediate incremental commit!
+            val afterCancel = assertNotNull(sync.state(1, "alpha"))
+            assertTrue(afterCancel.completed, "completed copy must stay usable after interrupted incremental sync")
+            assertEquals(4L, afterCancel.seq)
+            assertEquals(3, afterCancel.itemCount)
+
+            // Resuming picks up from committed cursor seq=4.
+            val resumed = sync.sync(1, limit = 1)
+            assertTrue(resumed.state.completed)
+            assertEquals(6L, resumed.state.seq)
+            assertEquals(4, resumed.state.itemCount)
+            assertEquals("since=4&limit=1&epoch=epoch-one", queries.last())
+        }
+    }
+
+    @Test
+    fun firstPageInstanceMismatchStopsImmediatelyWithoutApplyingOrReusingCredentials() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        val changesCalls = mutableListOf<String>()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> {
+                    changesCalls += request.url.encodedQuery
+                    respond(
+                        json.encodeToString(
+                            page(
+                                since = 0, upto = 2, latest = 2,
+                                instanceId = "beta", epoch = "epoch-two",
+                                items = listOf(movie(1)),
+                                libraries = listOf(library(1)),
+                            )
+                        )
+                    )
+                }
+                else -> error("unexpected request: ${request.url.encodedPath}")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            assertFailsWith<ApiError.InstanceChanged>("mismatched first-page instance must be rejected") {
+                sync.sync(1)
+            }
+            assertEquals(1, changesCalls.size, "must not retry /changes with stale credentials")
+            assertNull(sync.state(1, "beta"), "mismatched instance must never be stored")
+            assertNull(sync.state(1, "alpha"), "affected copy must be invalidated")
+            assertNull(accounts.connectedServer(), "stale connection must be invalidated")
+            assertFailsWith<IllegalStateException>("stale connection must be invalidated") {
+                accounts.libraries(1)
+            }
+        }
+    }
+
+    @Test
+    fun laterPageInstanceMismatchInvalidatesCopyAndRequiresUnauthenticatedServerRecheck() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        var currentServerInfo = serverInfo
+        val changesAuthHeaders = mutableListOf<String?>()
+        val serverAuthHeaders = mutableListOf<String?>()
+        var loginReply = iris
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> {
+                    serverAuthHeaders += request.headers["Authorization"]
+                    respond(currentServerInfo)
+                }
+                "/api/v1/auth/login" -> respond(loginReply)
+                "/api/v1/changes" -> {
+                    val auth = request.headers["Authorization"]
+                    changesAuthHeaders += auth
+                    if (auth == "Bearer beta-token") {
+                        respond(
+                            json.encodeToString(
+                                page(
+                                    since = 0, upto = 3, latest = 3,
+                                    instanceId = "beta", epoch = "epoch-beta",
+                                    items = listOf(movie(9, seq = 3)),
+                                    libraries = listOf(library(1)),
+                                )
+                            )
+                        )
+                    } else {
+                        respond(
+                            json.encodeToString(
+                                when (changesAuthHeaders.size) {
+                                    1 -> page(
+                                        since = 0, upto = 2, latest = 6,
+                                        items = listOf(movie(1, seq = 2)),
+                                        libraries = listOf(library(1)),
+                                    )
+                                    else -> page(
+                                        since = 2, upto = 4, latest = 6,
+                                        instanceId = "beta", epoch = "epoch-beta",
+                                        items = listOf(movie(2, seq = 4)),
+                                    )
+                                }
+                            )
+                        )
+                    }
+                }
+                else -> error("unexpected request: ${request.url.encodedPath}")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            assertFailsWith<ApiError.InstanceChanged>("mid-sync instance mismatch must stop sync") {
+                sync.sync(1)
+            }
+            // Never sent a 3rd /changes with alpha's stale token!
+            assertEquals(2, changesAuthHeaders.size)
+            // Affected copy is invalidated; stale connection cleared.
+            assertNull(sync.state(1, "alpha"))
+            assertTrue(sync.libraries(1, "alpha").isEmpty())
+            assertFailsWith<IllegalStateException> { accounts.libraries(1) }
+
+            // Recheck /server without credentials -> verifies beta, wipes old accounts/copies.
+            currentServerInfo = serverInfo.replace("alpha", "beta")
+            val verified = accounts.connect(ADDRESS)
+            assertEquals("beta", verified.info.instanceId)
+            assertTrue(serverAuthHeaders.all { it == null }, "/server recheck must carry no credentials")
+            assertTrue(accounts.read()!!.people.isEmpty())
+            assertFalse(File(directory, "user_1.db").exists())
+
+            // Sign in fresh under beta and start from zero.
+            loginReply = iris.replace("rn_secret_token_do_not_store", "beta-token")
+            accounts.login("Iris", "example")
+            val fresh = sync.sync(1)
+            assertEquals("beta", fresh.state.instanceId)
+            assertEquals(listOf(9L), snapshotOf(directory, 1).items.map { it.card.id })
+        }
+    }
+
+    @Test
+    fun damagedAndFullCopyPreserveCredentialsAndOtherUsersAndSupportExplicitRebuild() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        var capFull = false
+        var opened = 0
+        var closed = 0
+        val baseDriver = androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+        val controlledDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                opened++
+                val delegate = baseDriver.open(fileName)
+                if (capFull && fileName.endsWith("user_1.db")) {
+                    delegate.prepare("PRAGMA page_count").use { stmt ->
+                        if (stmt.step()) {
+                            val currentPages = stmt.getLong(0)
+                            delegate.prepare("PRAGMA max_page_count = ${currentPages + 1}").use { it.step() }
+                        }
+                    }
+                }
+                return object : androidx.sqlite.SQLiteConnection by delegate {
+                    override fun close() {
+                        closed++
+                        delegate.close()
+                    }
+                }
+            }
+        }
+        val store = FileCopyStore(directory, controlledDriver)
+        val bigOverview = "y".repeat(4096)
+        var sendBigUpdate = false
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(loginReply(request))
+                "/api/v1/changes" -> {
+                    val isSage = request.headers["Authorization"] == "Bearer sage-token"
+                    val since = request.url.parameters["since"]?.toLong() ?: 0L
+                    if (isSage) {
+                        respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(20, seq = 1)))))
+                    } else if (since == 0L) {
+                        respond(json.encodeToString(page(since = 0, upto = 5, latest = 5, items = listOf(movie(1, seq = 5)))))
+                    } else if (sendBigUpdate) {
+                        val items = (2L..40L).map { id -> movie(id, seq = 5 + id).copy(overview = bigOverview) }
+                        respond(json.encodeToString(page(since = 5, upto = 45, latest = 45, items = items)))
+                    } else {
+                        respond(json.encodeToString(page(since = 5, upto = 5, latest = 5)))
+                    }
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val accounts = SignIns.open(client, storage, "TV", store)
+            val sync = LibrarySync(client, accounts, store)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            accounts.login("Sage", "example")
+            sync.sync(2)
+            assertEquals(1, sync.state(2, "alpha")?.itemCount)
+
+            // 1. Genuinely damaged SQLite file for Iris: classified CORRUPT, handle closed, credentials & Sage preserved.
+            File(directory, "user_1.db").writeBytes("corrupted-bytes-not-sqlite".repeat(128).encodeToByteArray())
+            val corruptErr = assertFailsWith<CopyStorageException> { sync.state(1, "alpha") }
+            assertEquals(CopyStorageFailure.CORRUPT, corruptErr.kind)
+            assertEquals(CopyStorageFailure.CORRUPT, assertFailsWith<CopyStorageException> { sync.sync(1) }.kind)
+            // Sage's copy and both encrypted accounts survive completely untouched.
+            assertEquals(listOf(1L, 2L), accounts.read()?.people?.map { it.user.id })
+            assertEquals(1, sync.state(2, "alpha")?.itemCount)
+            // Explicit rebuild removes only Iris's copy, then Iris syncs cleanly from zero.
+            sync.rebuild(1)
+            assertFalse(File(directory, "user_1.db").exists())
+            assertTrue(File(directory, "user_2.db").exists())
+            assertEquals(listOf(1L, 2L), accounts.read()?.people?.map { it.user.id })
+            assertEquals(5L, sync.sync(1).state.seq)
+
+            // 2. Controlled SQLITE_FULL during incremental refresh: evicts handle without erasing last committed checkpoint.
+            sync.close(1)
+            capFull = true
+            sendBigUpdate = true
+            val closedBefore = closed
+            val fullErr = assertFailsWith<CopyStorageException> { sync.sync(1) }
+            assertEquals(CopyStorageFailure.FULL, fullErr.kind)
+            assertTrue(closed > closedBefore, "failed handle must be closed on SQLITE_FULL")
+            // File was NOT erased; lifting cap recovers from committed checkpoint seq=5 and finishes.
+            assertTrue(File(directory, "user_1.db").exists())
+            capFull = false
+            assertEquals(5L, sync.state(1, "alpha")?.seq)
+            assertTrue(sync.state(1, "alpha")!!.completed)
+            val recovered = sync.sync(1)
+            assertEquals(45L, recovered.state.seq)
+            assertEquals(40, recovered.state.itemCount)
+            assertEquals(1, sync.state(2, "alpha")?.itemCount)
+            sync.close(1)
+            sync.close(2)
+            assertEquals(opened, closed, "every opened SQLite handle must be closed")
+        }
+    }
+
+    @Test
+    fun signOutWhileRequestDelayedCannotResurrectCopy() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(loginReply(request))
+                "/api/v1/auth/logout" -> respond("", HttpStatusCode.NoContent)
+                "/api/v1/changes" -> {
+                    if (request.headers["Authorization"] == "Bearer sage-token") {
+                        respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(20)))))
+                    } else {
+                        started.complete(Unit)
+                        release.await()
+                        respond(json.encodeToString(page(since = 0, upto = 2, latest = 2, items = listOf(movie(1)))))
+                    }
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            accounts.login("Sage", "example")
+            sync.sync(2)
+
+            val pending = launch {
+                try {
+                    sync.sync(1)
+                } catch (_: kotlinx.coroutines.CancellationException) {
+                }
+            }
+            started.await()
+            val logoutResult = accounts.logout(1)
+            assertEquals(SignOut.REVOKED, logoutResult)
+            release.complete(Unit)
+            pending.join()
+
+            assertFalse(File(directory, "user_1.db").exists(), "signed-out person's copy must not be resurrected")
+            assertNull(sync.state(1, "alpha"))
+            assertTrue(File(directory, "user_2.db").exists())
+            assertEquals(1, sync.state(2, "alpha")?.itemCount)
+        }
+    }
+
+    @Test
+    fun late401AfterReplacementLoginPreservesReplacementCopy() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        val oldInFlight = CompletableDeferred<Unit>()
+        val release401 = CompletableDeferred<Unit>()
+        var loginReply = iris
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(loginReply)
+                "/api/v1/libraries" -> {
+                    oldInFlight.complete(Unit)
+                    release401.await()
+                    respond("{}", HttpStatusCode.Unauthorized)
+                }
+                "/api/v1/changes" -> {
+                    assertEquals("Bearer newer-token", request.headers["Authorization"])
+                    respond(json.encodeToString(page(since = 0, upto = 3, latest = 3, items = listOf(movie(7, seq = 3)))))
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            val staleCall = async { assertFailsWith<ApiError.SignedOut> { accounts.libraries(1) } }
+            oldInFlight.await()
+
+            // Replacement login + sync under newer token.
+            loginReply = iris.replace("rn_secret_token_do_not_store", "newer-token")
+            accounts.login("Iris", "example")
+            assertEquals(3L, sync.sync(1).state.seq)
+
+            // Release the old token's 401 -> must NOT remove replacement token or copy!
+            release401.complete(Unit)
+            staleCall.await()
+            assertEquals(listOf(1L), accounts.read()?.people?.map { it.user.id })
+            assertTrue(File(directory, "user_1.db").exists())
+            assertEquals(3L, sync.state(1, "alpha")?.seq)
+        }
+    }
+
+    @Test
+    fun offlineSignOutAndConcurrentOtherUserAccess() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        val sageInFlight = CompletableDeferred<Unit>()
+        val releaseSage = CompletableDeferred<Unit>()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(loginReply(request))
+                "/api/v1/changes" -> {
+                    if (request.headers["Authorization"] == "Bearer sage-token") {
+                        sageInFlight.complete(Unit)
+                        releaseSage.await()
+                        respond(json.encodeToString(page(since = 0, upto = 2, latest = 2, items = listOf(movie(20)))))
+                    } else {
+                        respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1)))))
+                    }
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            accounts.login("Sage", "example")
+            sync.sync(1)
+
+            // Start Sage's sync, then concurrently remove Iris while offline (no server connection needed for Iris).
+            val sageSync = async { sync.sync(2) }
+            sageInFlight.await()
+            val offlineAccounts = SignIns.open(client, storage, "TV", FileCopyStore(directory))
+            val offlineSync = LibrarySync(client, offlineAccounts, FileCopyStore(directory))
+            assertEquals(SignOut.LOCAL_ONLY, offlineAccounts.logout(1))
+            assertFalse(File(directory, "user_1.db").exists())
+            assertTrue(offlineSync.reconcile())
+
+            releaseSage.complete(Unit)
+            assertEquals(2L, sageSync.await().state.seq)
+            assertTrue(File(directory, "user_2.db").exists())
+            assertEquals(listOf(2L), offlineAccounts.read()?.people?.map { it.user.id })
+        }
+    }
+
+    @Test
+    fun interruptedDeletionIsReconciledOnStartupWithoutTouchingActiveOrReplacementAccounts() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(loginReply(request))
+                "/api/v1/changes" -> {
+                    val isSage = request.headers["Authorization"] == "Bearer sage-token"
+                    respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(if (isSage) 2 else 1)))))
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, storage, directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            accounts.login("Sage", "example")
+            sync.sync(1)
+            sync.sync(2)
+            sync.close(1)
+            sync.close(2)
+
+            // Simulate process dying after encrypted account 1 was removed but before user_1.db was deleted,
+            // plus an orphaned side file user_99.db-wal.
+            val separateAccounts = SignIns.open(client, storage, "TV", copies = null)
+            separateAccounts.logout(1)
+            assertTrue(File(directory, "user_1.db").exists())
+            File(directory, "user_99.db-wal").writeText("leftover")
+
+            // Next cold launch reconciles abandoned copies without touching Sage (user 2).
+            val (restartedAccounts, restartedSync) = installation(client, storage, directory)
+            assertTrue(restartedSync.reconcile())
+            assertFalse(File(directory, "user_1.db").exists())
+            assertFalse(File(directory, "user_99.db-wal").exists())
+            assertTrue(File(directory, "user_2.db").exists())
+            assertEquals(1, restartedSync.state(2, "alpha")?.itemCount)
+
+            // A replacement login for Iris (user 1) is preserved across reconcile().
+            restartedAccounts.connect(ADDRESS)
+            restartedAccounts.login("Iris", "example")
+            restartedSync.sync(1)
+            assertTrue(restartedSync.reconcile())
+            assertTrue(File(directory, "user_1.db").exists())
+            assertEquals(1, restartedSync.state(1, "alpha")?.itemCount)
+        }
+    }
+
+    @Test
+    fun failedDeletionBlocksStaleCopyUntilDeletionSucceeds() = runTest {
+        val directory = tempDir()
+        val storage = Memory()
+        val baseStore = FileCopyStore(directory)
+        var blockDelete = true
+        val flakyStore = object : LocalCopyStore by baseStore {
+            override suspend fun remove(userId: Long): Boolean {
+                if (blockDelete && userId == 1L) return false
+                return baseStore.remove(userId)
+            }
+        }
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/auth/logout" -> respond("", HttpStatusCode.NoContent)
+                "/api/v1/changes" -> respond(json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1)))))
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val accounts = SignIns.open(client, storage, "TV", flakyStore)
+            val sync = LibrarySync(client, accounts, flakyStore)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            sync.sync(1)
+            assertTrue(File(directory, "user_1.db").exists())
+
+            // Logout deletes credentials, but file deletion fails -> file stays on disk, marked pending.
+            assertEquals(SignOut.REVOKED, accounts.logout(1))
+            assertTrue(File(directory, "user_1.db").exists())
+            assertFalse(sync.reconcile())
+            // Stale file must NOT be served as valid state while delete is still pending!
+            assertEquals(CopyStorageFailure.UNAVAILABLE, assertFailsWith<CopyStorageException> { sync.state(1, "alpha") }.kind)
+
+            // Once filesystem allows deletion again, reconcile cleans it up cleanly.
+            blockDelete = false
+            assertTrue(sync.reconcile())
+            assertFalse(File(directory, "user_1.db").exists())
+            assertNull(sync.state(1, "alpha"))
+        }
+    }
+
+    @OptIn(kotlinx.coroutines.DelicateCoroutinesApi::class, kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun copyCleanupAndClosingRunOffCallerThread() = kotlinx.coroutines.runBlocking {
+        val directory = tempDir()
+        val storage = Memory()
+        val ioExecutor = kotlinx.coroutines.newSingleThreadContext("copy-io-thread")
+        val fakeMain = kotlinx.coroutines.newSingleThreadContext("fake-main-thread")
+        val closeThreads = mutableListOf<String>()
+        val ioDispatchThreads = mutableListOf<String>()
+        val baseDriver = androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+        val trackingDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val delegate = baseDriver.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by delegate {
+                    override fun close() {
+                        closeThreads += Thread.currentThread().name
+                        delegate.close()
+                    }
+                }
+            }
+        }
+        val recordingIo = object : kotlinx.coroutines.CoroutineDispatcher() {
+            override fun dispatch(context: kotlin.coroutines.CoroutineContext, block: Runnable) {
+                ioExecutor.dispatch(context) {
+                    ioDispatchThreads += Thread.currentThread().name
+                    block.run()
+                }
+            }
+        }
+        val store = FileCopyStore(directory, trackingDriver, recordingIo)
+        try {
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(serverInfo)
+                    "/api/v1/auth/login" -> respond(iris)
+                    "/api/v1/auth/logout" -> respond("", HttpStatusCode.NoContent)
+                    "/api/v1/changes" -> respond(
+                        json.encodeToString(page(since = 0, upto = 1, latest = 1, items = listOf(movie(1))))
+                    )
+                    else -> error("unexpected request")
+                }
+            }.use { client ->
+                val accounts = SignIns.open(client, storage, "TV", store)
+                val sync = LibrarySync(client, accounts, store)
+                accounts.connect(ADDRESS)
+                accounts.login("Iris", "example")
+                sync.sync(1)
+                ioDispatchThreads.clear()
+                closeThreads.clear()
+
+                kotlinx.coroutines.withContext(fakeMain) {
+                    accounts.logout(1)
+                    sync.reconcile()
+                }
+
+                assertTrue(closeThreads.isNotEmpty(), "expected SQLite close during logout")
+                assertTrue(
+                    closeThreads.all { it.startsWith("copy-io-thread") },
+                    "SQLite close must run on IO dispatcher, ran on: $closeThreads",
+                )
+                assertTrue(ioDispatchThreads.isNotEmpty(), "expected IO dispatches for file cleanup and reconcile")
+                assertTrue(
+                    ioDispatchThreads.all { it.startsWith("copy-io-thread") },
+                    "file cleanup must run on IO dispatcher, ran on: $ioDispatchThreads",
+                )
+            }
+        } finally {
+            fakeMain.close()
+            ioExecutor.close()
         }
     }
 }

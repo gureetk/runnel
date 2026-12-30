@@ -151,8 +151,8 @@ class LocalCopyTest {
                     since = 0,
                     upto = 10,
                     latest = 10,
-                    total = SyncTotal(2),
-                    libraries = listOf(library(1)),
+                    total = SyncTotal(3),
+                    libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
                     items = listOf(
                         movie(
                             1,
@@ -161,6 +161,7 @@ class LocalCopyTest {
                             images = mapOf("poster" to CardImage("key-one", listOf(342, 500), 0.667, "#22313f")),
                         ),
                         movie(2, seq = 10, title = "Zeta"),
+                        seriesItem(20, libraryId = 2, seq = 8),
                     ),
                     state = listOf(
                         ChangedState(itemId = 1, positionMs = 512, playCount = 2, lastPlayedAt = 99, fileId = 33, seq = 10)
@@ -174,8 +175,8 @@ class LocalCopyTest {
             assertEquals("epoch-one", state.epoch)
             assertEquals(10, state.seq)
             assertTrue(state.completed)
-            assertEquals(2, state.totalItems)
-            assertEquals(2, state.itemCount)
+            assertEquals(3, state.totalItems)
+            assertEquals(3, state.itemCount)
 
             val snap = copy.snapshot()
             val first = snap.items.first { it.card.id == 1L }
@@ -247,6 +248,7 @@ class LocalCopyTest {
                     latest = 30,
                     items = listOf(
                         movie(5031, seq = 25),
+                        seriesItem(377, libraryId = 2, seq = 25),
                         episode(4812, seriesId = 377, season = 1, episode = 6, seq = 26),
                     ),
                 )
@@ -255,7 +257,7 @@ class LocalCopyTest {
             assertEquals(512, joined.state.single { it.itemId == 4812L }.positionMs)
             assertEquals(66, joined.list.single { it.itemId == 5031L }.listedAt)
             assertEquals(SubMode.AUTO, joined.prefs.single { it.seriesId == 377L }.subMode)
-            assertEquals(2, joined.items.size)
+            assertEquals(3, joined.items.size)
         }
     }
 
@@ -348,22 +350,28 @@ class LocalCopyTest {
                 )
             )
             // Library 2 is no longer visible. It and everything under it goes; the rest stays.
-            // A state row for an item the copy has not seen yet waits: its item may arrive.
+            // Mid-sync, a state row for an item not seen yet waits until the final page.
             copy.applyPage(
                 page(
                     since = 10,
-                    upto = 20,
+                    upto = 15,
                     latest = 20,
                     state = listOf(ChangedState(itemId = 99, positionMs = 1, seq = 15)),
                     libraryIds = listOf(1),
                 )
             )
+            val mid = copy.snapshot()
+            assertEquals(listOf(1L), mid.libraries.map { it.id })
+            assertEquals(listOf(1L), mid.items.map { it.card.id })
+            assertEquals(listOf(99L), mid.state.map { it.itemId })
+            assertEquals(listOf(1L), mid.list.map { it.itemId })
+            assertTrue(mid.prefs.isEmpty())
+
+            // On the final page, item 99 never arrived, so its unmatched state row is reconciled.
+            copy.applyPage(page(since = 15, upto = 20, latest = 20, libraryIds = listOf(1)))
             val after = copy.snapshot()
-            assertEquals(listOf(1L), after.libraries.map { it.id })
-            assertEquals(listOf(1L), after.items.map { it.card.id })
-            assertEquals(listOf(99L), after.state.map { it.itemId })
+            assertTrue(after.state.isEmpty())
             assertEquals(listOf(1L), after.list.map { it.itemId })
-            assertTrue(after.prefs.isEmpty())
         }
     }
 
@@ -583,10 +591,11 @@ class LocalCopyTest {
 
     @Test
     fun unknownValuesAndFieldsAreTakenAsOther() {
-        val decoded = json.decodeFromString<ChangesPage>(
-            """{"instance_id":"i","epoch":"e","since":0,"upto":1,"latest":1,"tomorrow":true,
-                "items":[{"id":1,"type":"reel","library_id":1,"title":"X","sort_title":"x","seq":1,"hue":9}],
-                "libraries":[{"id":1,"name":"L","kind":"strange","new_on_home":true,"seq":1}],
+        val decoded = decodeChangesPage(
+            """{"instance_id":"i","epoch":"e","since":0,"upto":1,"latest":1,"reset":false,"tomorrow":true,
+                "items":[{"id":1,"type":"reel","library_id":1,"title":"X","sort_title":"x","available":true,"added_at":1,"seq":1,"hue":9}],
+                "state":[],"list":[],"deleted":[],
+                "libraries":[{"id":1,"name":"L","kind":"strange","new_on_home":true,"roots":[],"seq":1}],
                 "prefs":[{"series_id":5,"sub_mode":"chatter","seq":1}],"library_ids":[1]}"""
         )
         assertEquals(ItemType.OTHER, decoded.items.single().type)
@@ -594,8 +603,9 @@ class LocalCopyTest {
         assertEquals(SubMode.OTHER, decoded.prefs.single().subMode)
 
         // A null sub_mode still means reset, and known values keep their names.
-        val known = json.decodeFromString<ChangesPage>(
-            """{"instance_id":"i","epoch":"e","since":0,"upto":1,"latest":1,
+        val known = decodeChangesPage(
+            """{"instance_id":"i","epoch":"e","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1],
                 "prefs":[{"series_id":5,"sub_mode":null,"seq":1},{"series_id":6,"sub_mode":"forced","seq":2}]}"""
         )
         assertNull(known.prefs[0].subMode)
@@ -705,6 +715,464 @@ class LocalCopyTest {
             assertEquals(9, state.userId)
             assertEquals(0, state.itemCount)
             assertTrue(copy.snapshot().state.isEmpty())
+        }
+    }
+
+    @Test
+    fun interruptedIncrementalSyncPreservesCopyReadinessUntilGenuineReset() = runBlocking {
+        val dir = Files.createTempDirectory("runnel-copies").toFile()
+        val path = File(dir, "user_7.db").path
+        LocalCopy(path, 7).use { copy ->
+            // Interrupted initial sync remains incomplete.
+            copy.applyPage(
+                page(
+                    since = 0, upto = 2, latest = 6,
+                    libraries = listOf(library(1)), libraryIds = listOf(1),
+                    items = listOf(movie(1, seq = 2)),
+                )
+            )
+            assertFalse(copy.state().completed)
+
+            // Finishing initial sync marks the copy ready.
+            copy.applyPage(
+                page(
+                    since = 2, upto = 6, latest = 6,
+                    libraryIds = listOf(1),
+                    items = listOf(movie(2, seq = 6)),
+                )
+            )
+            assertTrue(copy.state().completed)
+
+            // Intermediate incremental page must keep the copy ready while advancing cursor.
+            val mid = copy.applyPage(
+                page(
+                    since = 6, upto = 8, latest = 12,
+                    libraryIds = listOf(1),
+                    items = listOf(movie(3, seq = 8)),
+                )
+            )
+            assertTrue(mid.completed, "an already-completed copy must stay usable mid-incremental-sync")
+            assertEquals(8L, mid.seq)
+        }
+
+        // Reopen (cold launch offline): copy is still usable and cursor preserved.
+        LocalCopy(path, 7).use { reopened ->
+            val state = reopened.state()
+            assertTrue(state.completed, "offline cold launch must still see the copy as ready")
+            assertEquals(8L, state.seq)
+            assertEquals(3, reopened.libraries().single().items)
+
+            // A genuine reset clears readiness.
+            reopened.reset("instance-one")
+            assertFalse(reopened.state().completed)
+            assertEquals(0L, reopened.state().seq)
+        }
+    }
+
+    @Test
+    fun unmatchedPersonalRowsSurvivePagingButAreReconciledOnFinalPageAfterLibraryDeletion() = runBlocking {
+        val dir = Files.createTempDirectory("runnel-copies").toFile()
+        val maintainedPath = File(dir, "maintained.db").path
+        val freshPath = File(dir, "fresh.db").path
+
+        // 1. Out-of-order delivery, cancellation/reopen before item arrives, then item arrives -> survives.
+        LocalCopy(maintainedPath, 7).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 0, upto = 2, latest = 4,
+                    libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                    libraryIds = listOf(1, 2),
+                    items = listOf(movie(1, libraryId = 1, seq = 1), seriesItem(10, libraryId = 1, seq = 1)),
+                    state = listOf(
+                        ChangedState(itemId = 1, played = true, seq = 1),
+                        ChangedState(itemId = 201, positionMs = 500, seq = 2), // library 2 item not arrived yet
+                    ),
+                    list = listOf(
+                        ChangedListing(itemId = 1, listedAt = 100, seq = 1),
+                        ChangedListing(itemId = 202, listedAt = 200, seq = 2), // library 2 item not arrived yet
+                    ),
+                    prefs = listOf(
+                        ChangedPrefs(seriesId = 10, subMode = SubMode.ON, seq = 1),
+                        ChangedPrefs(seriesId = 203, subMode = SubMode.AUTO, seq = 2), // library 2 series not arrived yet
+                    ),
+                )
+            )
+            // Mid-sync: all early personal rows survive.
+            val mid = copy.snapshot()
+            assertEquals(listOf(1L, 201L), mid.state.map { it.itemId })
+            assertEquals(listOf(1L, 202L), mid.list.map { it.itemId })
+            assertEquals(listOf(10L, 203L), mid.prefs.map { it.seriesId })
+        }
+
+        // Reopen (cancelled mid-sync), then library 2 is deleted before items 201/202/203 ever arrive!
+        val maintained = LocalCopy(maintainedPath, 7).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 2, upto = 4, latest = 4,
+                    libraryIds = listOf(1),
+                )
+            )
+            copy.snapshot()
+        }
+
+        val fresh = LocalCopy(freshPath, 7).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 0, upto = 4, latest = 4,
+                    libraries = listOf(library(1)),
+                    libraryIds = listOf(1),
+                    items = listOf(movie(1, libraryId = 1, seq = 1), seriesItem(10, libraryId = 1, seq = 1)),
+                    state = listOf(ChangedState(itemId = 1, played = true, seq = 1)),
+                    list = listOf(ChangedListing(itemId = 1, listedAt = 100, seq = 1)),
+                    prefs = listOf(ChangedPrefs(seriesId = 10, subMode = SubMode.ON, seq = 1)),
+                )
+            )
+            copy.snapshot()
+        }
+
+        assertEquals(listOf(1L), maintained.state.map { it.itemId })
+        assertEquals(listOf(1L), maintained.list.map { it.itemId })
+        assertEquals(listOf(10L), maintained.prefs.map { it.seriesId })
+        assertEquals(fresh.libraries, maintained.libraries)
+        assertEquals(fresh.items, maintained.items)
+        assertEquals(fresh.state, maintained.state)
+        assertEquals(fresh.list, maintained.list)
+        assertEquals(fresh.prefs, maintained.prefs)
+    }
+
+    @Test
+    fun unchangedLibraryMembershipAvoidsRepeatedCleanupScansAndRemovalUsesIndexes() = runBlocking {
+        val dir = Files.createTempDirectory("runnel-copies").toFile()
+        val path = File(dir, "perf.db").path
+        val recordedSql = mutableListOf<String>()
+        val baseDriver = androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+        val spyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val delegate = baseDriver.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by delegate {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        recordedSql += sql
+                        return delegate.prepare(sql)
+                    }
+                }
+            }
+        }
+
+        LocalCopy(path, 7, spyDriver).use { copy ->
+            // Page 1: items for library 2 arrive BEFORE library 2's metadata.
+            copy.applyPage(
+                page(
+                    since = 0, upto = 100, latest = 400,
+                    libraries = listOf(library(1)),
+                    libraryIds = listOf(1, 2),
+                    items = (1..100).map { i ->
+                        movie(i.toLong(), libraryId = if (i <= 50) 1L else 2L, seq = i.toLong())
+                    },
+                )
+            )
+            // Page 2: unchanged membership [1, 2], library 2 metadata arrives late.
+            recordedSql.clear()
+            copy.applyPage(
+                page(
+                    since = 100, upto = 200, latest = 400,
+                    libraries = listOf(library(2)),
+                    libraryIds = listOf(1, 2),
+                    items = (101..200).map { i ->
+                        movie(i.toLong(), libraryId = if (i <= 150) 1L else 2L, seq = i.toLong())
+                    },
+                )
+            )
+            // Only applyLibraries updated library 2's roots; zero cleanup scans of items/libraries/NOT IN.
+            val cleanupDeletes = recordedSql.filter {
+                it.startsWith("DELETE FROM items") || it.startsWith("DELETE FROM libraries") ||
+                    it.contains("NOT IN") || it.contains("SELECT id FROM items")
+            }
+            assertTrue(
+                cleanupDeletes.isEmpty(),
+                "unchanged membership must not run library cleanup deletes, ran: $cleanupDeletes",
+            )
+            assertEquals(listOf(1L, 2L), copy.libraries().map { it.id })
+            assertEquals(200, copy.state().itemCount)
+
+            // Page 3: unchanged membership with no library updates -> zero library-cleanup DELETEs at all.
+            recordedSql.clear()
+            copy.applyPage(
+                page(
+                    since = 200, upto = 300, latest = 400,
+                    libraryIds = listOf(1, 2),
+                    items = (201..300).map { i ->
+                        movie(i.toLong(), libraryId = if (i <= 250) 1L else 2L, seq = i.toLong())
+                    },
+                )
+            )
+            assertTrue(
+                recordedSql.none {
+                    it.startsWith("DELETE FROM items") || it.startsWith("DELETE FROM libraries") ||
+                        it.startsWith("DELETE FROM library_roots") || it.contains("NOT IN")
+                },
+                "unchanged page must perform zero cleanup scans: $recordedSql",
+            )
+
+            // Rollback test: failed page attempting to drop library 2 must roll back both rows and tracked library_ids.
+            assertFailsWith<RuntimeException> {
+                copy.applyPage(
+                    page(
+                        since = 300, upto = 350, latest = 400,
+                        libraryIds = listOf(1),
+                        items = listOf(movie(999, libraryId = 1, seq = 350, genres = listOf("Dup", "Dup"))),
+                    )
+                )
+            }
+            assertEquals(listOf(1L, 2L), copy.libraries().map { it.id })
+            assertEquals(300, copy.state().itemCount)
+        }
+
+        // Restart test: reopened copy remembers library_ids [1, 2] without rescanning, and targeted removal uses indexes.
+        LocalCopy(path, 7, spyDriver).use { reopened ->
+            recordedSql.clear()
+            reopened.applyPage(
+                page(
+                    since = 300, upto = 320, latest = 400,
+                    libraryIds = listOf(1, 2),
+                )
+            )
+            assertTrue(
+                recordedSql.none { it.startsWith("DELETE FROM") },
+                "restarted copy with unchanged membership should execute zero deletes: $recordedSql",
+            )
+
+            // Now remove library 2 -> targeted indexed delete (no NOT IN).
+            recordedSql.clear()
+            reopened.applyPage(
+                page(
+                    since = 320, upto = 360, latest = 400,
+                    libraryIds = listOf(1),
+                )
+            )
+            assertTrue(recordedSql.none { it.contains("NOT IN") }, "removal must target removed library ids: $recordedSql")
+            assertEquals(listOf(1L), reopened.libraries().map { it.id })
+            assertEquals(150, reopened.state().itemCount)
+
+            // Empty membership wipes remaining data cleanly.
+            reopened.applyPage(
+                page(
+                    since = 360, upto = 400, latest = 400,
+                    libraryIds = emptyList(),
+                )
+            )
+            assertTrue(reopened.libraries().isEmpty())
+            assertEquals(0, reopened.state().itemCount)
+            assertTrue(reopened.state().completed)
+        }
+
+        // Deterministic EXPLAIN QUERY PLAN verification on a populated database: no full table SCAN on items.
+        val planPath = File(dir, "plan.db").path
+        LocalCopy(planPath, 7, baseDriver).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 0, upto = 500, latest = 500,
+                    libraries = listOf(library(1), library(2)),
+                    libraryIds = listOf(1, 2),
+                    items = (1..500).map { i ->
+                        movie(i.toLong(), libraryId = if (i <= 250) 1L else 2L, seq = i.toLong(), genres = listOf("Drama"))
+                    },
+                )
+            )
+        }
+        baseDriver.open(planPath).use { conn ->
+            val queries = listOf(
+                "DELETE FROM item_genres WHERE item_id IN (SELECT id FROM items WHERE library_id = 2)",
+                "DELETE FROM item_images WHERE item_id IN (SELECT id FROM items WHERE library_id = 2)",
+                "DELETE FROM item_state WHERE item_id IN (SELECT id FROM items WHERE library_id = 2)",
+                "DELETE FROM item_list WHERE item_id IN (SELECT id FROM items WHERE library_id = 2)",
+                "DELETE FROM series_prefs WHERE series_id IN (SELECT id FROM items WHERE library_id = 2)",
+                "DELETE FROM items WHERE library_id = 2",
+                "DELETE FROM library_roots WHERE library_id = 2",
+                "DELETE FROM libraries WHERE id = 2",
+            )
+            for (sql in queries) {
+                val plans = mutableListOf<String>()
+                conn.prepare("EXPLAIN QUERY PLAN $sql").use { stmt ->
+                    while (stmt.step()) plans += stmt.getText(3)
+                }
+                assertTrue(
+                    plans.none { it.startsWith("SCAN items") && !it.contains("COVERING INDEX") },
+                    "expected indexed search for [$sql], got plans: $plans",
+                )
+                assertTrue(
+                    plans.any { it.contains("SEARCH") },
+                    "expected SEARCH in query plan for [$sql], got plans: $plans",
+                )
+            }
+        }
+    }
+
+    @Test
+    fun outOfOrderPersonalRowsSurviveCancellationAndResumeWhenItemsArrive() = runBlocking {
+        val dir = Files.createTempDirectory("runnel-copies").toFile()
+        val resumedPath = File(dir, "resumed.db").path
+        val freshPath = File(dir, "fresh.db").path
+
+        // Page 1 delivers all three dependent row types before their items arrive, then closes (cancel).
+        LocalCopy(resumedPath, 7).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 0, upto = 2, latest = 4,
+                    libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                    libraryIds = listOf(1, 2),
+                    state = listOf(ChangedState(itemId = 101, positionMs = 4200, seq = 1)),
+                    list = listOf(ChangedListing(itemId = 102, listedAt = 777, seq = 1)),
+                    prefs = listOf(ChangedPrefs(seriesId = 103, subLang = "eng", subMode = SubMode.AUTO, seq = 2)),
+                )
+            )
+            val mid = copy.snapshot()
+            assertEquals(listOf(101L), mid.state.map { it.itemId })
+            assertEquals(listOf(102L), mid.list.map { it.itemId })
+            assertEquals(listOf(103L), mid.prefs.map { it.seriesId })
+        }
+
+        // Reopen and resume: items arrive on final page -> all three dependent rows survive.
+        val resumed = LocalCopy(resumedPath, 7).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 2, upto = 4, latest = 4,
+                    libraryIds = listOf(1, 2),
+                    items = listOf(
+                        movie(101, libraryId = 1, seq = 3),
+                        movie(102, libraryId = 1, seq = 3),
+                        seriesItem(103, libraryId = 2, seq = 4),
+                    ),
+                )
+            )
+            copy.snapshot()
+        }
+
+        val fresh = LocalCopy(freshPath, 7).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 0, upto = 4, latest = 4,
+                    libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                    libraryIds = listOf(1, 2),
+                    items = listOf(
+                        movie(101, libraryId = 1, seq = 3),
+                        movie(102, libraryId = 1, seq = 3),
+                        seriesItem(103, libraryId = 2, seq = 4),
+                    ),
+                    state = listOf(ChangedState(itemId = 101, positionMs = 4200, seq = 1)),
+                    list = listOf(ChangedListing(itemId = 102, listedAt = 777, seq = 1)),
+                    prefs = listOf(ChangedPrefs(seriesId = 103, subLang = "eng", subMode = SubMode.AUTO, seq = 2)),
+                )
+            )
+            copy.snapshot()
+        }
+
+        assertEquals(fresh.libraries, resumed.libraries)
+        assertEquals(fresh.items, resumed.items)
+        assertEquals(fresh.state, resumed.state)
+        assertEquals(fresh.list, resumed.list)
+        assertEquals(fresh.prefs, resumed.prefs)
+    }
+
+    @Test
+    fun corruptDatabaseFileClosesConnectionAndDoesNotLeakRawSqliteException() = runBlocking {
+        val dir = Files.createTempDirectory("runnel-copies").toFile()
+        val damaged = File(dir, "user_7.db")
+        damaged.writeBytes("this is definitely not a valid sqlite database file!".repeat(128).encodeToByteArray())
+
+        val base = androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+        var opened = 0
+        var closed = 0
+        val trackingDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                opened++
+                val delegate = base.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by delegate {
+                    override fun close() {
+                        closed++
+                        delegate.close()
+                    }
+                }
+            }
+        }
+
+        val thrown = assertFailsWith<CopyStorageException> { LocalCopy(damaged.path, 7, trackingDriver) }
+        assertEquals(CopyStorageFailure.CORRUPT, thrown.kind)
+        assertEquals(opened, closed, "failed LocalCopy init must close its SQLite connection handle")
+        assertNull(thrown.cause)
+    }
+
+    @Test
+    fun fullDatabaseFailurePreservesCommittedCheckpointWithoutRawSqliteException() = runBlocking {
+        val dir = Files.createTempDirectory("runnel-copies").toFile()
+        val path = File(dir, "user_7.db").path
+        val base = androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+
+        // Seed a completed checkpoint first.
+        LocalCopy(path, 7, base).use { copy ->
+            copy.applyPage(
+                page(
+                    since = 0, upto = 10, latest = 10,
+                    libraries = listOf(library(1)), libraryIds = listOf(1),
+                    items = listOf(movie(1, libraryId = 1, seq = 10)),
+                )
+            )
+            assertTrue(copy.state().completed)
+        }
+
+        // Open with a driver that caps max_page_count so a large write triggers real SQLITE_FULL (13).
+        val cappedDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val conn = base.open(fileName)
+                conn.prepare("PRAGMA page_count").use { stmt ->
+                    check(stmt.step())
+                    val currentPages = stmt.getLong(0)
+                    conn.prepare("PRAGMA max_page_count = ${currentPages + 1}").use { it.step() }
+                }
+                return conn
+            }
+        }
+
+        val bigOverview = "x".repeat(4096)
+        val bigItems = (2L..40L).map { id ->
+            movie(id, libraryId = 1, seq = 10 + id).copy(overview = bigOverview)
+        }
+        LocalCopy(path, 7, cappedDriver).use { copy ->
+            val thrown = assertFailsWith<CopyStorageException> {
+                copy.applyPage(
+                    page(
+                        since = 10, upto = 50, latest = 50,
+                        libraryIds = listOf(1),
+                        items = bigItems,
+                    )
+                )
+            }
+            assertEquals(CopyStorageFailure.FULL, thrown.kind)
+            assertNull(thrown.cause)
+        }
+
+        // Without the cap (disk space freed), the previous committed checkpoint is intact.
+        LocalCopy(path, 7, base).use { reopened ->
+            val state = reopened.state()
+            assertTrue(state.completed)
+            assertEquals(10L, state.seq)
+            assertEquals(1, state.itemCount)
+        }
+    }
+
+    @Test
+    fun removeAllCleansJournalAndOrphanedSideFiles() = runBlocking {
+        val dir = Files.createTempDirectory("runnel-copies").toFile()
+        val store = FileCopyStore(dir)
+        File(dir, "user_7.db").writeText("x")
+        File(dir, "user_7.db-journal").writeText("j")
+        // Orphaned WAL/SHM left behind if the main .db file was already removed before a crash.
+        File(dir, "user_9.db-wal").writeText("w")
+        File(dir, "user_9.db-shm").writeText("s")
+        File(dir, "user_9.db-journal").writeText("j")
+
+        store.removeAll()
+        for (name in listOf("user_7.db", "user_7.db-journal", "user_9.db-wal", "user_9.db-shm", "user_9.db-journal")) {
+            assertFalse(File(dir, name).exists(), "$name should have been removed")
         }
     }
 }

@@ -5,26 +5,82 @@ import androidx.sqlite.SQLiteConnection
 import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Classifies local copy database or filesystem failures without leaking raw paths,
+ * SQLite diagnostics or credentials (Finding 3).
+ */
+enum class CopyStorageFailure {
+    /** The copy database is damaged or not a valid SQLite file; an explicit rebuild can recover. */
+    CORRUPT,
+    /** Device storage is full; freeing space and retrying keeps the last committed checkpoint. */
+    FULL,
+    /** Another database or filesystem failure; retry without erasing the existing copy. */
+    UNAVAILABLE,
+}
+
+/**
+ * Raised when a person's local copy database cannot be opened, read, written, committed or cleared.
+ * Distinct from [SignInStorageUnavailable] so a broken copy never causes credentials to be erased.
+ */
+class CopyStorageException(val kind: CopyStorageFailure) : RuntimeException(
+    when (kind) {
+        CopyStorageFailure.CORRUPT -> "Local copy database is damaged"
+        CopyStorageFailure.FULL -> "Local copy storage is full"
+        CopyStorageFailure.UNAVAILABLE -> "Local copy storage is unavailable"
+    }
+)
+
+internal fun classifyCopyStorageFailure(error: Exception): CopyStorageException {
+    if (error is CopyStorageException) return error
+    val text = generateSequence<Throwable>(error) { it.cause }
+        .mapNotNull { "${it::class.simpleName.orEmpty()} ${it.message.orEmpty()}" }
+        .joinToString(" ")
+        .lowercase()
+    val kind = when {
+        "error code: 13," in text || "error code: 13 " in text ||
+            "database or disk is full" in text || "disk full" in text ||
+            "no space left" in text || "sqlitefullexception" in text -> CopyStorageFailure.FULL
+        "error code: 11," in text || "error code: 11 " in text ||
+            "error code: 26," in text || "error code: 26 " in text ||
+            "error code: 24," in text || "error code: 24 " in text ||
+            "malformed" in text || "not a database" in text ||
+            "corrupt" in text || "file is encrypted" in text -> CopyStorageFailure.CORRUPT
+        else -> CopyStorageFailure.UNAVAILABLE
+    }
+    return CopyStorageException(kind)
+}
 
 /**
  * Where a person's local copies live: one database file per person (04-api.md, section 5).
  * A store sees user ids and file names only — never a token or a password, which have no
- * place in a copy.
+ * place in a copy. Blocking filesystem and SQLite work runs off the UI thread.
  */
 interface LocalCopyStore {
     /** Opens the copy of one person, creating its file when it is not there yet. */
-    fun open(userId: Long): LocalCopy
+    suspend fun open(userId: Long): LocalCopy
 
     /** Whether the person's copy file is there, without opening or creating one (5). */
-    fun exists(userId: Long): Boolean
+    suspend fun exists(userId: Long): Boolean
 
-    /** Deletes the copy of one person, its file and any write-ahead or shared-memory file with it. */
-    fun remove(userId: Long)
+    /** User ids that currently have copy files (including stray side files) on disk. */
+    suspend fun storedUserIds(): Set<Long> = emptySet()
 
-    /** Deletes every copy this store keeps. */
-    fun removeAll()
+    /**
+     * Deletes the copy of one person, its file and any write-ahead, shared-memory or journal
+     * file with it. Returns true when no files for that person remain on disk.
+     */
+    suspend fun remove(userId: Long): Boolean
+
+    /** Deletes every copy this store keeps. Returns true when no copy files remain on disk. */
+    suspend fun removeAll(): Boolean
 }
 
 /** What a copy holds for its tests: everything, so two copies can be compared whole. */
@@ -75,34 +131,56 @@ class LocalCopy(
     path: String,
     val userId: Long,
     driver: SQLiteDriver = BundledSQLiteDriver(),
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : AutoCloseable {
 
     private val mutex = Mutex()
-    private val connection: SQLiteConnection = driver.open(path)
+    private var closed = false
+    private val connection: SQLiteConnection = try {
+        driver.open(path)
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        throw classifyCopyStorageFailure(e)
+    }
 
     init {
-        // A small cache suits a TV stick; WAL keeps a page's writes in one quick commit.
-        for (pragma in PRAGMAS) exec(pragma)
-        // copy_meta has to exist before the version in it can be read.
-        exec("CREATE TABLE IF NOT EXISTS copy_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
-        val version = meta("schema_version")
-        val storedUser = meta("user_id")?.toLongOrNull()
-        if (version != SCHEMA_VERSION || (storedUser != null && storedUser != userId)) {
-            recreate()
+        try {
+            // A small cache suits a TV stick; WAL keeps a page's writes in one quick commit.
+            for (pragma in PRAGMAS) exec(pragma)
+            // copy_meta has to exist before the version in it can be read.
+            exec("CREATE TABLE IF NOT EXISTS copy_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+            val version = meta("schema_version")
+            val storedUser = meta("user_id")?.toLongOrNull()
+            if (version != SCHEMA_VERSION || (storedUser != null && storedUser != userId)) {
+                recreate()
+            }
+        } catch (e: Throwable) {
+            closeConnection()
+            when (e) {
+                is CancellationException -> throw e
+                is CopyStorageException -> throw e
+                is ApiError -> throw e
+                is Exception -> throw classifyCopyStorageFailure(e)
+                else -> throw e
+            }
         }
     }
 
     /** The copy's meta and item count, as they stand now. */
-    suspend fun state(): CopyState = mutex.withLock { readState() }
+    suspend fun state(): CopyState = onIo { readState() }
 
     /** Empties the copy, leaving it ready for a first page from `since` 0. */
-    suspend fun reset(instanceId: String = ""): Unit = mutex.withLock {
+    suspend fun reset(instanceId: String = ""): Unit = onIo {
         inTransaction {
-            for (table in DATA_TABLES) exec("DELETE FROM $table")
+            clearDataTables()
             setMeta("instance_id", instanceId)
             setMeta("epoch", "")
             setMeta("seq", "0")
             setMeta("completed", "0")
+            setMeta("caught_up", "0")
+            setMeta("library_ids", "")
+            setMeta("needs_reconcile", "0")
             exec("DELETE FROM copy_meta WHERE key = 'sync_total'")
         }
     }
@@ -111,26 +189,46 @@ class LocalCopy(
      * Applies one page of `/changes` in one transaction. If anything in the page fails, the
      * transaction is rolled back, so `seq` and `epoch` are never ahead of the rows (5).
      */
-    suspend fun applyPage(page: ChangesPage): CopyState = mutex.withLock {
-        inTransaction {
-            val existing = meta("instance_id")
-            if (!existing.isNullOrEmpty() && existing != page.instanceId) wipeData()
-            applyLibraries(page.libraries)
-            applyItems(page.items)
-            applyState(page.state)
-            applyPrefs(page.prefs)
-            applyList(page.list)
-            applyDeleted(page.deleted)
-            dropMissingLibraries(page.libraryIds)
-            setMeta("instance_id", page.instanceId)
-            setMeta("user_id", userId.toString())
-            setMeta("epoch", page.epoch)
-            setMeta("seq", page.upto.toString())
-            setMeta("completed", if (page.upto == page.latest) "1" else "0")
-            if (page.since == 0L && page.total != null) {
-                setMeta("sync_total", page.total.items.toString())
+    suspend fun applyPage(page: ChangesPage): CopyState {
+        if (page.reset) throw ApiError.InvalidResponse()
+        validateChangesPage(page)
+        return onIo {
+            inTransaction {
+                val existing = meta("instance_id")
+                if (!existing.isNullOrEmpty() && existing != page.instanceId) {
+                    if (page.since != 0L) throw ApiError.InvalidResponse()
+                    wipeForNewInstance()
+                }
+                applyLibraries(page.libraries)
+                applyItems(page.items)
+                applyState(page.state)
+                applyPrefs(page.prefs)
+                applyList(page.list)
+                applyDeleted(page.deleted)
+                val librariesRemoved = dropMissingLibraries(page)
+                val caughtUp = page.upto == page.latest
+                val hadPersonalOrRemoval =
+                    page.state.isNotEmpty() || page.list.isNotEmpty() || page.prefs.isNotEmpty() || librariesRemoved
+                if (caughtUp) {
+                    if (hadPersonalOrRemoval || meta("needs_reconcile") != "0") {
+                        reconcileUnmatchedPersonalRows()
+                    }
+                    setMeta("needs_reconcile", "0")
+                } else if (hadPersonalOrRemoval) {
+                    setMeta("needs_reconcile", "1")
+                }
+                val wasCompleted = meta("completed") == "1"
+                setMeta("instance_id", page.instanceId)
+                setMeta("user_id", userId.toString())
+                setMeta("epoch", page.epoch)
+                setMeta("seq", page.upto.toString())
+                setMeta("completed", if (wasCompleted || caughtUp) "1" else "0")
+                setMeta("caught_up", if (caughtUp) "1" else "0")
+                if (page.since == 0L && page.total != null) {
+                    setMeta("sync_total", page.total.items.toString())
+                }
+                readState()
             }
-            readState()
         }
     }
 
@@ -140,14 +238,21 @@ class LocalCopy(
      * home videos not played, and series with a numbered episode outside the specials
      * not played.
      */
-    suspend fun libraries(): List<LocalLibrary> = mutex.withLock { readLibraries() }
+    suspend fun libraries(): List<LocalLibrary> = onIo { readLibraries() }
+
+    /** Closes the underlying SQLite connection off the caller's thread. */
+    suspend fun closeCopy() = mutex.withLock {
+        withContext(NonCancellable + ioDispatcher) {
+            closeConnection()
+        }
+    }
 
     override fun close() {
-        connection.close()
+        closeConnection()
     }
 
     /** Everything the copy holds. Tests only: a screen reads what it shows. */
-    internal suspend fun snapshot(): CopySnapshot = mutex.withLock {
+    internal suspend fun snapshot(): CopySnapshot = onIo {
         CopySnapshot(
             meta = readMeta(),
             libraries = readLibraries(),
@@ -158,6 +263,31 @@ class LocalCopy(
         )
     }
 
+    private suspend fun <T> onIo(block: () -> T): T = mutex.withLock {
+        withContext(ioDispatcher) {
+            try {
+                block()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: ApiError) {
+                throw e
+            } catch (e: CopyStorageException) {
+                throw e
+            } catch (e: Exception) {
+                throw classifyCopyStorageFailure(e)
+            }
+        }
+    }
+
+    private fun closeConnection() {
+        if (closed) return
+        closed = true
+        try {
+            connection.close()
+        } catch (_: Throwable) {
+        }
+    }
+
     // ---- schema ----
 
     private fun recreate() {
@@ -166,6 +296,8 @@ class LocalCopy(
             for (statement in SCHEMA) exec(statement)
             setMeta("schema_version", SCHEMA_VERSION)
             setMeta("user_id", userId.toString())
+            setMeta("library_ids", "")
+            setMeta("needs_reconcile", "0")
         }
     }
 
@@ -174,14 +306,17 @@ class LocalCopy(
     private fun readState(): CopyState {
         val total = meta("sync_total")?.toIntOrNull()
         val count = queryLong("SELECT COUNT(*) FROM items") ?: 0L
+        val completed = meta("completed") == "1"
+        val caughtUp = meta("caught_up")?.let { it == "1" } ?: completed
         return CopyState(
             instanceId = meta("instance_id") ?: "",
             userId = meta("user_id")?.toLongOrNull() ?: userId,
             epoch = meta("epoch") ?: "",
             seq = meta("seq")?.toLongOrNull() ?: 0L,
-            completed = meta("completed") == "1",
+            completed = completed,
             totalItems = total,
             itemCount = count.toInt(),
+            caughtUp = caughtUp,
         )
     }
 
@@ -384,13 +519,21 @@ class LocalCopy(
 
     // ---- writing ----
 
-    private fun wipeData() {
+    private fun clearDataTables() {
         for (table in DATA_TABLES) exec("DELETE FROM $table")
+    }
+
+    private fun wipeForNewInstance() {
+        clearDataTables()
         setMeta("completed", "0")
+        setMeta("caught_up", "0")
+        setMeta("library_ids", "")
+        setMeta("needs_reconcile", "0")
         exec("DELETE FROM copy_meta WHERE key = 'sync_total'")
     }
 
     private fun applyLibraries(libraries: List<ChangedLibrary>) {
+        if (libraries.isEmpty()) return
         val upsert = connection.prepare(LIBRARY_UPSERT)
         val removeRoots = connection.prepare("DELETE FROM library_roots WHERE library_id = ?")
         val addRoot = connection.prepare("INSERT INTO library_roots(id, library_id, available) VALUES(?, ?, ?)")
@@ -399,7 +542,7 @@ class LocalCopy(
                 upsert.reset()
                 upsert.bindLong(1, library.id)
                 upsert.bindText(2, library.name)
-                upsert.bindText(3, library.kind.name.lowercase())
+                upsert.bindText(3, library.kind.wire)
                 upsert.bindLong(4, if (library.newOnHome) 1L else 0L)
                 upsert.bindLong(5, library.seq)
                 upsert.step()
@@ -422,6 +565,7 @@ class LocalCopy(
     }
 
     private fun applyItems(items: List<ItemCard>) {
+        if (items.isEmpty()) return
         val upsert = connection.prepare(ITEM_UPSERT)
         val removeGenres = connection.prepare("DELETE FROM item_genres WHERE item_id = ?")
         val removeImages = connection.prepare("DELETE FROM item_images WHERE item_id = ?")
@@ -466,6 +610,7 @@ class LocalCopy(
     }
 
     private fun applyState(states: List<ChangedState>) {
+        if (states.isEmpty()) return
         val upsert = connection.prepare(STATE_UPSERT)
         try {
             for (state in states) {
@@ -485,6 +630,7 @@ class LocalCopy(
     }
 
     private fun applyPrefs(prefs: List<ChangedPrefs>) {
+        if (prefs.isEmpty()) return
         val upsert = connection.prepare(PREFS_UPSERT)
         val remove = connection.prepare("DELETE FROM series_prefs WHERE series_id = ?")
         try {
@@ -519,6 +665,7 @@ class LocalCopy(
     }
 
     private fun applyList(listings: List<ChangedListing>) {
+        if (listings.isEmpty()) return
         val upsert = connection.prepare(LIST_UPSERT)
         val remove = connection.prepare("DELETE FROM item_list WHERE item_id = ?")
         try {
@@ -556,26 +703,79 @@ class LocalCopy(
     }
 
     /**
-     * Drops every library the person no longer may see (D99, 5), with its roots and items,
-     * and with those items' genres, images, state, list and the prefs of their series.
-     * Rows that name an item not in the copy yet stay: their item may arrive on a later
-     * page. An empty `libraryIds` leaves nothing.
+     * Drops every library the person no longer may see (D99, 5), tracking the authoritative
+     * `library_ids` set transactionally so unchanged pages perform no whole-copy scans, and
+     * targeting actual removals by indexed `library_id = ?` lookups.
      */
-    private fun dropMissingLibraries(kept: List<Long>) {
-        if (kept.isEmpty()) {
-            wipeData()
-            return
+    private fun dropMissingLibraries(page: ChangesPage): Boolean {
+        val kept = page.libraryIds.distinct().sorted()
+        val keptSet = kept.toHashSet()
+        val keptEncoded = kept.joinToString(",")
+        val previousEncoded = meta("library_ids")
+        if (keptSet.isEmpty()) {
+            val hadData = previousEncoded != "" ||
+                page.items.isNotEmpty() || page.libraries.isNotEmpty() ||
+                page.state.isNotEmpty() || page.list.isNotEmpty() || page.prefs.isNotEmpty()
+            if (hadData) clearDataTables()
+            setMeta("library_ids", "")
+            return hadData
         }
-        val marks = kept.joinToString(",")
-        val missing = "(SELECT id FROM items WHERE library_id NOT IN ($marks))"
-        exec("DELETE FROM item_genres WHERE item_id IN $missing")
-        exec("DELETE FROM item_images WHERE item_id IN $missing")
-        exec("DELETE FROM item_state WHERE item_id IN $missing")
-        exec("DELETE FROM item_list WHERE item_id IN $missing")
-        exec("DELETE FROM series_prefs WHERE series_id IN $missing")
-        exec("DELETE FROM items WHERE library_id NOT IN ($marks)")
-        exec("DELETE FROM library_roots WHERE library_id NOT IN ($marks)")
-        exec("DELETE FROM libraries WHERE id NOT IN ($marks)")
+        val strayOnPage = page.items.any { it.libraryId !in keptSet } || page.libraries.any { it.id !in keptSet }
+        if (previousEncoded != null && previousEncoded == keptEncoded && !strayOnPage) {
+            return false
+        }
+        val removed = LinkedHashSet<Long>()
+        if (previousEncoded != null) {
+            for (part in previousEncoded.split(',')) {
+                val id = part.toLongOrNull() ?: continue
+                if (id !in keptSet) removed.add(id)
+            }
+        } else {
+            collectStoredLibraryIdsOutside(keptSet, removed)
+        }
+        if (strayOnPage) {
+            for (item in page.items) if (item.libraryId !in keptSet) removed.add(item.libraryId)
+            for (library in page.libraries) if (library.id !in keptSet) removed.add(library.id)
+        }
+        for (libraryId in removed) {
+            dropLibrary(libraryId)
+        }
+        setMeta("library_ids", keptEncoded)
+        return removed.isNotEmpty()
+    }
+
+    private fun collectStoredLibraryIdsOutside(kept: Set<Long>, out: MutableSet<Long>) {
+        for (sql in listOf(
+            "SELECT id FROM libraries",
+            "SELECT DISTINCT library_id FROM library_roots",
+            "SELECT DISTINCT library_id FROM items",
+        )) {
+            connection.prepare(sql).use { rows ->
+                while (rows.step()) {
+                    val id = rows.getLong(0)
+                    if (id !in kept) out.add(id)
+                }
+            }
+        }
+    }
+
+    private fun dropLibrary(libraryId: Long) {
+        for (sql in DROP_LIBRARY_SQL) {
+            connection.prepare(sql).use { statement ->
+                statement.bindLong(1, libraryId)
+                statement.step()
+            }
+        }
+    }
+
+    /**
+     * Removes personal rows whose item or series never arrived by the end of a caught-up sync
+     * (e.g. a library deleted while paging, which writes no individual tombstones).
+     */
+    private fun reconcileUnmatchedPersonalRows() {
+        exec("DELETE FROM item_state WHERE NOT EXISTS (SELECT 1 FROM items WHERE items.id = item_state.item_id)")
+        exec("DELETE FROM item_list WHERE NOT EXISTS (SELECT 1 FROM items WHERE items.id = item_list.item_id)")
+        exec("DELETE FROM series_prefs WHERE NOT EXISTS (SELECT 1 FROM items WHERE items.id = series_prefs.series_id)")
     }
 
     // Bind parameters are one-based; the columns read back are zero-based.
@@ -720,6 +920,18 @@ class LocalCopy(
             "item_state" to "item_id",
             "item_list" to "item_id",
             "series_prefs" to "series_id",
+        )
+
+        // Indexed removal for one dropped library id (items_library_type_sort and PK lookups).
+        val DROP_LIBRARY_SQL = listOf(
+            "DELETE FROM item_genres WHERE item_id IN (SELECT id FROM items WHERE library_id = ?)",
+            "DELETE FROM item_images WHERE item_id IN (SELECT id FROM items WHERE library_id = ?)",
+            "DELETE FROM item_state WHERE item_id IN (SELECT id FROM items WHERE library_id = ?)",
+            "DELETE FROM item_list WHERE item_id IN (SELECT id FROM items WHERE library_id = ?)",
+            "DELETE FROM series_prefs WHERE series_id IN (SELECT id FROM items WHERE library_id = ?)",
+            "DELETE FROM items WHERE library_id = ?",
+            "DELETE FROM library_roots WHERE library_id = ?",
+            "DELETE FROM libraries WHERE id = ?",
         )
 
         val LIBRARY_UPSERT = """

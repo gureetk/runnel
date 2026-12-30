@@ -226,7 +226,8 @@ class RunnelClientTest {
                     val since = request.url.parameters["since"]!!
                     respond(
                         """{"instance_id":"alpha","epoch":"epoch-one","since":$since,
-                            "upto":${since.toInt() + 2},"latest":4,"library_ids":[1]}""",
+                            "upto":${since.toInt() + 2},"latest":4,"reset":false,
+                            "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
                     )
                 }
                 else -> error("unexpected request")
@@ -274,6 +275,102 @@ class RunnelClientTest {
             }
         }.use { client ->
             assertFailsWith<ApiError.MissingCall> { client.changes(client.check(ADDRESS), "sample", 0) }
+        }
+    }
+
+    @Test
+    fun changesRejectsMalformedPagesAndKeepsValidEdgeCases() = runTest {
+        val info = """{"product":"runnel","version":"dev","name":"Orchid","instance_id":"alpha",
+            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,
+            "features":["changes","epoch"]}}"""
+        val malformed = listOf(
+            // Missing library_ids must NOT default to emptyList() and wipe copies.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[]}""",
+            // Explicit null library_ids must NOT coerce to emptyList().
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":null}""",
+            // Missing reset flag.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Null items array.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":null,"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing items array on non-reset page.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing listed_at removal indicator must NOT default to null (unlist).
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[{"item_id":1,"seq":1}],
+                "deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing sub_mode removal indicator must NOT default to null (prefs reset).
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[{"series_id":1,"seq":1}],"list":[],
+                "deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing or null item type must NOT default to OTHER.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[{"id":1,"library_id":1,"title":"X","sort_title":"x","available":true,"added_at":1,"seq":1}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[{"id":1,"type":null,"library_id":1,"title":"X","sort_title":"x","available":true,"added_at":1,"seq":1}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing library roots or null kind.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],
+                "libraries":[{"id":1,"name":"L","kind":"movies","new_on_home":true,"seq":1}],"library_ids":[1]}""",
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],
+                "libraries":[{"id":1,"name":"L","kind":null,"new_on_home":true,"roots":[],"seq":1}],"library_ids":[1]}""",
+        )
+        for ((index, payload) in malformed.withIndex()) {
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(info)
+                    "/api/v1/changes" -> respond(payload)
+                    else -> error("unexpected request")
+                }
+            }.use { client ->
+                val server = client.check(ADDRESS)
+                assertFailsWith<ApiError.InvalidResponse>("case $index should fail: $payload") {
+                    client.changes(server, "sample", 0)
+                }
+            }
+        }
+
+        // Valid edge cases: empty library_ids, explicit null removals, unfamiliar open enums,
+        // unknown fields, opaque epoch, parent seq > upto, and reset response.
+        val valid = listOf(
+            // Legitimate empty library_ids.
+            0L to """{"instance_id":"alpha","epoch":"opaque/epoch.2","since":0,"upto":0,"latest":0,"reset":false,
+                "total":{"items":0},"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],
+                "library_ids":[],"future_flag":true}""",
+            // Explicit null removal indicators + unfamiliar enum values + parent ahead of upto.
+            0L to """{"instance_id":"alpha","epoch":"opaque/epoch.2","since":0,"upto":2,"latest":5,"reset":false,
+                "items":[{"id":10,"type":"reel","library_id":1,"title":"Parent","sort_title":"parent",
+                    "available":true,"added_at":1,"seq":5,"extra":1}],
+                "state":[{"item_id":10,"position_ms":0,"played":false,"play_count":0,"last_played_at":null,"file_id":null,"seq":2}],
+                "prefs":[{"series_id":10,"audio_lang":null,"audio_title":null,"audio_channels":null,
+                    "sub_lang":null,"sub_title":null,"sub_forced":null,"sub_mode":null,"seq":2},
+                    {"series_id":11,"audio_lang":null,"audio_title":null,"audio_channels":null,
+                    "sub_lang":null,"sub_title":null,"sub_forced":null,"sub_mode":"future_mode","seq":2}],
+                "list":[{"item_id":10,"listed_at":null,"seq":2}],
+                "deleted":[],"libraries":[{"id":1,"name":"Lib","kind":"future_kind","new_on_home":true,
+                    "roots":[{"id":1,"available":true}],"seq":1}],"library_ids":[1]}""",
+            // Valid reset response (minimal 04-api.md shape without non-reset arrays).
+            2L to """{"instance_id":"alpha","epoch":"opaque/epoch.3","latest":9,"reset":true,"library_ids":[1]}""",
+        )
+        for ((since, payload) in valid) {
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(info)
+                    "/api/v1/changes" -> respond(payload)
+                    else -> error("unexpected request")
+                }
+            }.use { client ->
+                val server = client.check(ADDRESS)
+                val decoded = client.changes(server, "sample", since, if (since > 0) "opaque/epoch.2" else null)
+                assertEquals("alpha", decoded.instanceId)
+            }
         }
     }
 

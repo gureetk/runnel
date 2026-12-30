@@ -1,30 +1,60 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel.core
 
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.Required
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.PrimitiveKind
 import kotlinx.serialization.descriptors.PrimitiveSerialDescriptor
 import kotlinx.serialization.encoding.Decoder
 import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.decodeFromJsonElement
+import kotlinx.serialization.json.longOrNull
 
 /**
  * What `GET /changes` (04-api.md, section 5) sends, and what a local copy keeps of it.
- * The `json` configuration ignores unknown fields and takes an unknown value of an open
- * enum as its OTHER entry (D61).
+ * Decoding ignores unknown fields and takes unfamiliar non-blank open-enum values as OTHER (D61),
+ * while rejecting missing or null mandatory wire fields so malformed pages can never wipe a copy.
  */
 
 /** The type of an item card (04-api.md, section 2.1). */
-@Serializable
+@Serializable(with = ItemTypeWire::class)
 enum class ItemType(val wire: String) {
-    @SerialName("movie") MOVIE("movie"),
-    @SerialName("series") SERIES("series"),
-    @SerialName("season") SEASON("season"),
-    @SerialName("episode") EPISODE("episode"),
-    @SerialName("collection") COLLECTION("collection"),
-    @SerialName("video") VIDEO("video"),
-    @SerialName("other") OTHER("other"),
+    MOVIE("movie"),
+    SERIES("series"),
+    SEASON("season"),
+    EPISODE("episode"),
+    COLLECTION("collection"),
+    VIDEO("video"),
+    OTHER("other");
+
+    companion object {
+        fun of(wire: String): ItemType {
+            if (wire.isBlank()) throw SerializationException("Blank item type")
+            return entries.firstOrNull { it.wire == wire } ?: OTHER
+        }
+    }
+}
+
+/** Reads the wire text itself so unfamiliar non-blank values map to OTHER while missing/null fail (D61). */
+object ItemTypeWire : KSerializer<ItemType> {
+    override val descriptor =
+        PrimitiveSerialDescriptor("ca.gureet.runnel.core.ItemType", PrimitiveKind.STRING)
+
+    override fun deserialize(decoder: Decoder): ItemType = ItemType.of(decoder.decodeString())
+
+    override fun serialize(encoder: Encoder, value: ItemType) {
+        encoder.encodeString(value.wire)
+    }
 }
 
 /**
@@ -41,7 +71,10 @@ enum class SubMode(val wire: String) {
     OTHER("other");
 
     companion object {
-        fun of(wire: String): SubMode = entries.firstOrNull { it.wire == wire } ?: OTHER
+        fun of(wire: String): SubMode {
+            if (wire.isBlank()) throw SerializationException("Blank sub_mode")
+            return entries.firstOrNull { it.wire == wire } ?: OTHER
+        }
     }
 }
 
@@ -60,8 +93,8 @@ object SubModeWire : KSerializer<SubMode> {
 /** One kind of picture on a card, by the image key the server keeps (2.1). */
 @Serializable
 data class CardImage(
-    val key: String,
-    @SerialName("w") val widths: List<Int> = emptyList(),
+    @Required val key: String,
+    @Required @SerialName("w") val widths: List<Int> = emptyList(),
     @SerialName("ar") val aspect: Double? = null,
     val color: String? = null,
 )
@@ -69,12 +102,12 @@ data class CardImage(
 /** The file that Play starts from, with what a client plays it by (2.1, 7.1). */
 @Serializable
 data class CardPlay(
-    @SerialName("file_id") val fileId: Long,
+    @Required @SerialName("file_id") val fileId: Long,
     val codec: String? = null,
     val profile: String? = null,
     @SerialName("bit_depth") val bitDepth: Int? = null,
     val hdr: String? = null,
-    val versions: Int = 1,
+    @Required val versions: Int = 1,
 )
 
 /** What a series, a season or a collection counts on its card (2.1). */
@@ -91,13 +124,13 @@ data class CardCounts(
  */
 @Serializable
 data class ItemCard(
-    val id: Long,
-    val type: ItemType = ItemType.OTHER,
-    @SerialName("library_id") val libraryId: Long,
+    @Required val id: Long,
+    @Required val type: ItemType = ItemType.OTHER,
+    @Required @SerialName("library_id") val libraryId: Long,
     @SerialName("root_id") val rootId: Long? = null,
     val folder: String? = null,
-    val title: String,
-    @SerialName("sort_title") val sortTitle: String = "",
+    @Required val title: String,
+    @Required @SerialName("sort_title") val sortTitle: String = "",
     val overview: String? = null,
     val year: Int? = null,
     val date: String? = null,
@@ -114,88 +147,217 @@ data class ItemCard(
     @SerialName("episode_order") val episodeOrder: Double? = null,
     @SerialName("episode_end") val episodeEnd: Int? = null,
     val absolute: Int? = null,
-    val available: Boolean = true,
+    @Required val available: Boolean = true,
     val images: Map<String, CardImage> = emptyMap(),
     val play: CardPlay? = null,
     val counts: CardCounts? = null,
-    @SerialName("added_at") val addedAt: Long = 0,
-    val seq: Long,
+    @Required @SerialName("added_at") val addedAt: Long = 0,
+    @Required val seq: Long,
 )
 
 /** The signed-in user's watch state of one item (2.1, 7.6). */
 @Serializable
 data class ChangedState(
-    @SerialName("item_id") val itemId: Long,
-    @SerialName("position_ms") val positionMs: Long = 0,
-    val played: Boolean = false,
-    @SerialName("play_count") val playCount: Int = 0,
+    @Required @SerialName("item_id") val itemId: Long,
+    @Required @SerialName("position_ms") val positionMs: Long = 0,
+    @Required val played: Boolean = false,
+    @Required @SerialName("play_count") val playCount: Int = 0,
     @SerialName("last_played_at") val lastPlayedAt: Long? = null,
     @SerialName("file_id") val fileId: Long? = null,
-    val seq: Long,
+    @Required val seq: Long,
 )
 
 /** A series' track choices (7.8). A null `subMode` was reset and removes the row. */
 @Serializable
 data class ChangedPrefs(
-    @SerialName("series_id") val seriesId: Long,
+    @Required @SerialName("series_id") val seriesId: Long,
     @SerialName("audio_lang") val audioLang: String? = null,
     @SerialName("audio_title") val audioTitle: String? = null,
     @SerialName("audio_channels") val audioChannels: Int? = null,
     @SerialName("sub_lang") val subLang: String? = null,
     @SerialName("sub_title") val subTitle: String? = null,
     @SerialName("sub_forced") val subForced: Boolean? = null,
-    @SerialName("sub_mode") val subMode: SubMode? = null,
-    val seq: Long,
+    @Required @SerialName("sub_mode") val subMode: SubMode? = null,
+    @Required val seq: Long,
 )
 
 /** My list (4.7). A null `listedAt` was taken off and removes the row. */
 @Serializable
 data class ChangedListing(
-    @SerialName("item_id") val itemId: Long,
-    @SerialName("listed_at") val listedAt: Long? = null,
-    val seq: Long,
+    @Required @SerialName("item_id") val itemId: Long,
+    @Required @SerialName("listed_at") val listedAt: Long? = null,
+    @Required val seq: Long,
 )
 
 /** A library folder, with whether its disk is there (4.1). */
 @Serializable
 data class LibraryRoot(
-    val id: Long,
-    val available: Boolean = true,
+    @Required val id: Long,
+    @Required val available: Boolean = true,
 )
 
 /** A library in a page of /changes: what a card does not say about its library (4.1, 5). */
 @Serializable
 data class ChangedLibrary(
-    val id: Long,
-    val name: String,
-    val kind: LibraryKind = LibraryKind.OTHER,
-    @SerialName("new_on_home") val newOnHome: Boolean = true,
-    val roots: List<LibraryRoot> = emptyList(),
-    val seq: Long,
+    @Required val id: Long,
+    @Required val name: String,
+    @Required val kind: LibraryKind = LibraryKind.OTHER,
+    @Required @SerialName("new_on_home") val newOnHome: Boolean = true,
+    @Required val roots: List<LibraryRoot> = emptyList(),
+    @Required val seq: Long,
 )
 
 /** How many items a first sync will bring (5). */
 @Serializable
-data class SyncTotal(val items: Int)
+data class SyncTotal(@Required val items: Int)
 
 /** One page of `GET /changes` (5). */
 @Serializable
 data class ChangesPage(
-    @SerialName("instance_id") val instanceId: String,
-    val epoch: String,
-    val since: Long,
-    val upto: Long,
-    val latest: Long,
-    val reset: Boolean = false,
+    @Required @SerialName("instance_id") val instanceId: String,
+    @Required val epoch: String,
+    @Required val since: Long,
+    @Required val upto: Long,
+    @Required val latest: Long,
+    @Required val reset: Boolean = false,
     val total: SyncTotal? = null,
-    val items: List<ItemCard> = emptyList(),
-    val state: List<ChangedState> = emptyList(),
-    val prefs: List<ChangedPrefs> = emptyList(),
-    val list: List<ChangedListing> = emptyList(),
-    val deleted: List<Long> = emptyList(),
-    val libraries: List<ChangedLibrary> = emptyList(),
-    @SerialName("library_ids") val libraryIds: List<Long> = emptyList(),
+    @Required val items: List<ItemCard> = emptyList(),
+    @Required val state: List<ChangedState> = emptyList(),
+    @Required val prefs: List<ChangedPrefs> = emptyList(),
+    @Required val list: List<ChangedListing> = emptyList(),
+    @Required val deleted: List<Long> = emptyList(),
+    @Required val libraries: List<ChangedLibrary> = emptyList(),
+    @Required @SerialName("library_ids") val libraryIds: List<Long> = emptyList(),
 )
+
+/** Strict JSON decoder for `/changes`: ignores unknown keys, never coerces null to defaults. */
+@OptIn(ExperimentalSerializationApi::class)
+internal val changesJson = Json {
+    exceptionsWithDebugInfo = false
+    ignoreUnknownKeys = true
+    coerceInputValues = false
+    explicitNulls = true
+}
+
+/**
+ * Decodes and validates a complete `/changes` page against the wire contract before any copy
+ * transaction opens. Distinguishes missing keys from explicit `null` and explicit `[]` (D61, 5).
+ */
+internal fun decodeChangesPage(text: String): ChangesPage {
+    val root = try {
+        changesJson.parseToJsonElement(text) as? JsonObject
+    } catch (_: SerializationException) {
+        null
+    } ?: throw ApiError.InvalidResponse()
+
+    fun requireBoolean(key: String): Boolean {
+        val primitive = root[key] as? JsonPrimitive ?: throw ApiError.InvalidResponse()
+        if (primitive.isString) throw ApiError.InvalidResponse()
+        return primitive.booleanOrNull ?: throw ApiError.InvalidResponse()
+    }
+
+    fun requireLong(key: String): Long {
+        val primitive = root[key] as? JsonPrimitive ?: throw ApiError.InvalidResponse()
+        if (primitive.isString) throw ApiError.InvalidResponse()
+        return primitive.longOrNull ?: throw ApiError.InvalidResponse()
+    }
+
+    fun optionalLong(key: String, default: Long): Long {
+        val element = root[key] ?: return default
+        val primitive = element as? JsonPrimitive ?: throw ApiError.InvalidResponse()
+        if (primitive.isString) throw ApiError.InvalidResponse()
+        return primitive.longOrNull ?: throw ApiError.InvalidResponse()
+    }
+
+    fun requireString(key: String): String {
+        val primitive = root[key] as? JsonPrimitive ?: throw ApiError.InvalidResponse()
+        if (!primitive.isString) throw ApiError.InvalidResponse()
+        return primitive.content
+    }
+
+    val reset = requireBoolean("reset")
+    val instanceId = requireString("instance_id")
+    val epoch = requireString("epoch")
+    val latest = requireLong("latest")
+    val libraryIdsElement = root["library_ids"] as? JsonArray ?: throw ApiError.InvalidResponse()
+    val libraryIds = try {
+        changesJson.decodeFromJsonElement<List<Long>>(libraryIdsElement)
+    } catch (_: SerializationException) {
+        throw ApiError.InvalidResponse()
+    }
+
+    val total = if ("total" in root) {
+        val totalElement = root["total"]
+        if (totalElement == null || totalElement is JsonNull || totalElement !is JsonObject) {
+            throw ApiError.InvalidResponse()
+        }
+        try {
+            changesJson.decodeFromJsonElement<SyncTotal>(totalElement)
+        } catch (_: SerializationException) {
+            throw ApiError.InvalidResponse()
+        }
+    } else {
+        null
+    }
+
+    val page = if (reset) {
+        // 04-api.md section 5 allows a reset page to carry only instance_id, epoch, latest, reset
+        // and library_ids, while the server may also include since/upto and empty arrays.
+        val since = optionalLong("since", 0L)
+        val upto = optionalLong("upto", since)
+        for (arrayKey in listOf("items", "state", "prefs", "list", "deleted", "libraries")) {
+            if (arrayKey in root && root[arrayKey] !is JsonArray) throw ApiError.InvalidResponse()
+        }
+        ChangesPage(
+            instanceId = instanceId,
+            epoch = epoch,
+            since = since,
+            upto = upto,
+            latest = latest,
+            reset = true,
+            total = total,
+            libraryIds = libraryIds,
+        )
+    } else {
+        for (requiredKey in listOf("since", "upto", "items", "state", "prefs", "list", "deleted", "libraries")) {
+            val value = root[requiredKey]
+            if (value == null || value is JsonNull) throw ApiError.InvalidResponse()
+        }
+        try {
+            changesJson.decodeFromJsonElement<ChangesPage>(root)
+        } catch (_: SerializationException) {
+            throw ApiError.InvalidResponse()
+        }
+    }
+    validateChangesPage(page)
+    return page
+}
+
+internal fun validateChangesPage(page: ChangesPage) {
+    if (page.instanceId.isBlank() || page.epoch.isBlank()) throw ApiError.InvalidResponse()
+    if (page.since < 0L || page.upto < 0L || page.latest < 0L) throw ApiError.InvalidResponse()
+    if (page.total != null && page.total.items < 0) throw ApiError.InvalidResponse()
+    if (!page.reset && (page.upto < page.since || page.upto > page.latest)) throw ApiError.InvalidResponse()
+    for (item in page.items) {
+        if (item.seq < 0L) throw ApiError.InvalidResponse()
+        if (item.play != null && item.play.versions < 0) throw ApiError.InvalidResponse()
+        for ((kind, image) in item.images) {
+            if (kind.isBlank() || image.key.isBlank()) throw ApiError.InvalidResponse()
+        }
+    }
+    for (state in page.state) {
+        if (state.positionMs < 0L || state.playCount < 0 || state.seq < 0L) throw ApiError.InvalidResponse()
+    }
+    for (pref in page.prefs) {
+        if (pref.seq < 0L) throw ApiError.InvalidResponse()
+    }
+    for (listing in page.list) {
+        if (listing.seq < 0L) throw ApiError.InvalidResponse()
+    }
+    for (library in page.libraries) {
+        if (library.seq < 0L) throw ApiError.InvalidResponse()
+    }
+}
 
 /** Where a person's copy stands (5): its meta and how many items it holds. */
 @Serializable
@@ -207,6 +369,7 @@ data class CopyState(
     val completed: Boolean,
     val totalItems: Int?,
     val itemCount: Int,
+    val caughtUp: Boolean = completed,
 )
 
 /** A library as a copy counts it: its items and unplayed from its own rows (4.1). */

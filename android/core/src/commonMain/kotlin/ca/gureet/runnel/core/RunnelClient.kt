@@ -28,6 +28,7 @@ sealed class ApiError : Exception() {
     class Expired : ApiError()
     class PlaybackOnly : ApiError()
     class InvalidResponse : ApiError()
+    class InstanceChanged : ApiError()
     class Http(val status: Int, val detail: String?) : ApiError()
 }
 
@@ -135,15 +136,16 @@ class RunnelClient internal constructor(
         server.requireFeature("changes")
         server.requireFeature("epoch")
         require(limit in 1..2000) { "limit must be 1 to 2000" }
-        val page = call<ChangesPage>(server.address, "/changes", token, query = {
+        val reply = request(server.address, "/changes", token, query = {
             parameters.append("since", since.toString())
             parameters.append("limit", limit.toString())
             // The epoch goes with every sequence above zero, and only then (5).
             if (since > 0L && !epoch.isNullOrEmpty()) parameters.append("epoch", epoch)
         })
-        if (page.instanceId.isBlank() || page.epoch.isBlank() ||
-            (!page.reset && (page.since != since || page.upto < page.since || page.upto > page.latest))
-        ) throw ApiError.InvalidResponse()
+        val page = decodeChangesPage(reply.text)
+        if (!page.reset && (page.since != since || page.upto < page.since || page.upto > page.latest)) {
+            throw ApiError.InvalidResponse()
+        }
         return page
     }
 

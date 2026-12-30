@@ -3,6 +3,8 @@ package ca.gureet.runnel.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -39,12 +41,12 @@ data class SavedServer(
 /** Who takes a person's copy away when sign-ins drop them (5). [LibrarySync] is that, so an
  * open copy closes before its files go; without one, the store deletes the files directly. */
 internal interface CopyCleanup {
-    suspend fun remove(userId: Long)
+    suspend fun remove(userId: Long, expectedGeneration: Long? = null)
     suspend fun removeAll()
 }
 
 private class DirectCleanup(private val store: LocalCopyStore) : CopyCleanup {
-    override suspend fun remove(userId: Long) {
+    override suspend fun remove(userId: Long, expectedGeneration: Long?) {
         store.remove(userId)
     }
 
@@ -111,6 +113,7 @@ class SignIns private constructor(
     private val lock = Mutex()
     private var connected: Server? = null
     private val connecting = Mutex()
+    private val userGenerations = HashMap<Long, Long>()
 
     // Set once while the installation is built; read under the paths that drop copies.
     @Volatile
@@ -127,6 +130,24 @@ class SignIns private constructor(
             current.accounts.map { it.person }, current.serverName, current.serverVersion)
     }
 
+    /** Currently verified server connection, or null when offline or invalidated. */
+    suspend fun connectedServer(): Server? = lock.withLock { connected }
+
+    internal suspend fun hasAccount(userId: Long): Boolean = lock.withLock {
+        saved.accounts.any { it.user.id == userId }
+    }
+
+    internal suspend fun userGeneration(userId: Long): Long = lock.withLock {
+        userGenerations[userId] ?: 0L
+    }
+
+    /** Clears the active connection if it still belongs to [instanceId], so stale credentials cannot be reused. */
+    internal suspend fun invalidateConnection(instanceId: String) {
+        lock.withLock {
+            if (connected?.info?.instanceId == instanceId) connected = null
+        }
+    }
+
     val deviceName get() = device.name
 
     suspend fun lastUserId(): Long? = lock.withLock { saved.lastUserId }
@@ -134,10 +155,12 @@ class SignIns private constructor(
     /** Drop the destination too, so a restart cannot reconnect to a server we left. */
     suspend fun disconnect() = connecting.withLock {
         lock.withLock {
+            val removed = saved.accounts
             save(emptyList(), null, null, null, null)
+            bumpGenerations(removed)
             connected = null
         }
-        cleanup?.removeAll()
+        withContext(NonCancellable) { cleanup?.removeAll() }
     }
 
     suspend fun connect(address: String, advertisedId: String? = null): Server = connecting.withLock {
@@ -150,14 +173,20 @@ class SignIns private constructor(
                 server.info.name != saved.serverName || server.info.version != saved.serverVersion
             ) {
                 val sameInstance = server.info.instanceId == saved.instanceId
+                val removed = if (sameInstance) emptyList() else saved.accounts
                 val accounts = if (sameInstance) saved.accounts else emptyList()
                 // A copy belongs to one instance and its people: another instance leaves nothing.
                 dropCopies = !sameInstance && saved.instanceId != null
                 save(accounts, server.address, server.info.instanceId, server.info.name, server.info.version)
+                if (!sameInstance) bumpGenerations(removed)
             }
-            connected = server
+            connected = if (dropCopies) null else server
         }
-        if (dropCopies) cleanup?.removeAll()
+        if (dropCopies) {
+            withContext(NonCancellable) { cleanup?.removeAll() }
+            currentCoroutineContext().ensureActive()
+            lock.withLock { connected = server }
+        }
         server
     }
 
@@ -204,7 +233,8 @@ class SignIns private constructor(
             if (e.status !in 500..599) throw e
             SignOut.LOCAL_ONLY
         }
-        if (forget(instance, account)) cleanup?.remove(userId)
+        val removedGen = forget(instance, account)
+        if (removedGen != null) withContext(NonCancellable) { cleanup?.remove(userId, removedGen) }
         return result
     }
 
@@ -214,16 +244,26 @@ class SignIns private constructor(
     internal suspend fun <T> withToken(userId: Long, call: suspend (Server, String) -> T): T =
         authenticated(userId) { server, account -> call(server, account.token) }
 
-    // Do not hold the storage lock over HTTP. A late 401 must not remove a newer token.
+    // Do not hold the storage lock over HTTP. A late 401 must not remove a newer token,
+    // and a late 200 after sign-out, disconnect or replacement login must not proceed.
     private suspend fun <T> authenticated(userId: Long, call: suspend (Server, SignIn) -> T): T {
         val (server, account) = lock.withLock {
             val account = saved.accounts.firstOrNull { it.user.id == userId } ?: throw ApiError.SignedOut()
             checkNotNull(connected) { "Connect first" } to account
         }
         try {
-            return call(server, account)
+            val result = call(server, account)
+            lock.withLock {
+                if (connected !== server ||
+                    saved.accounts.none { it.user.id == account.user.id && it.token == account.token }
+                ) {
+                    throw CancellationException("Sign-in changed while the request was in flight")
+                }
+            }
+            return result
         } catch (e: ApiError.SignedOut) {
-            if (forget(server.info.instanceId, account)) cleanup?.remove(userId)
+            val removedGen = forget(server.info.instanceId, account)
+            if (removedGen != null) withContext(NonCancellable) { cleanup?.remove(userId, removedGen) }
             throw e
         }
     }
@@ -238,24 +278,37 @@ class SignIns private constructor(
             val index = saved.accounts.indexOfFirst { it.user.id == account.user.id }
             if (index < 0) {
                 save(saved.accounts + account, lastUserId = account.user.id)
+                bumpGeneration(account.user.id)
             } else if (saved.lastUserId != account.user.id || saved.accounts[index].person != account.person ||
                 saved.accounts[index].token != account.token
             ) {
+                val tokenChanged = saved.accounts[index].token != account.token
                 save(saved.accounts.toMutableList().apply { this[index] = account }, lastUserId = account.user.id)
+                if (tokenChanged) bumpGeneration(account.user.id)
             }
             account.person
         }
 
-    private suspend fun forget(instance: String?, account: SignIn): Boolean = withContext(NonCancellable) {
-        var removed = false
+    private suspend fun forget(instance: String?, account: SignIn): Long? = withContext(NonCancellable) {
+        var removedGeneration: Long? = null
         lock.withLock {
             val current = saved.accounts.firstOrNull { it.user.id == account.user.id && it.token == account.token }
             if (saved.instanceId == instance && current != null) {
                 save(saved.accounts - current)
-                removed = true
+                removedGeneration = bumpGeneration(account.user.id)
             }
         }
-        removed
+        removedGeneration
+    }
+
+    private fun bumpGeneration(userId: Long): Long {
+        val next = (userGenerations[userId] ?: 0L) + 1L
+        userGenerations[userId] = next
+        return next
+    }
+
+    private fun bumpGenerations(accounts: Iterable<SignIn>) {
+        for (account in accounts) bumpGeneration(account.user.id)
     }
 
     private suspend fun save(

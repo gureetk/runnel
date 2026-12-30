@@ -27,17 +27,18 @@ internal object TvAccounts {
     private var session: TvSession? = null
 
     suspend fun open(context: Context, erase: Boolean = false): TvSession = lock.withLock {
-        val copiesDir = context.noBackupFilesDir.resolve("copies")
         if (erase) {
             session?.sync?.removeAll()
             withContext(Dispatchers.IO) {
+                val copiesDir = context.noBackupFilesDir.resolve("copies")
                 FileCopyStore(copiesDir.path).removeAll()
                 copiesDir.deleteRecursively()
+                EncryptedFile(context.noBackupFilesDir.resolve("sign-ins"), AndroidKey).erase(AndroidKey::delete)
             }
             session = null
-            EncryptedFile(context.noBackupFilesDir.resolve("sign-ins"), AndroidKey).erase(AndroidKey::delete)
         }
         session ?: withContext(Dispatchers.IO) {
+            val copiesDir = context.noBackupFilesDir.resolve("copies")
             val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             val file = context.noBackupFilesDir.resolve("sign-ins")
             val store = FileCopyStore(copiesDir.path)
@@ -47,7 +48,9 @@ internal object TvAccounts {
                 name.orEmpty().ifBlank { "Android TV" },
                 store,
             )
-            TvSession(accounts, LibrarySync(client, accounts, store))
+            val sync = LibrarySync(client, accounts, store)
+            sync.reconcile()
+            TvSession(accounts, sync)
         }.also { session = it }
     }
 }

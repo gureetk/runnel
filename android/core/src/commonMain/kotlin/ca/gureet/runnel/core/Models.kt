@@ -71,13 +71,34 @@ class Pairing internal constructor(internal val server: Server, internal val tic
     val pollEveryMs get() = ticket.pollEveryMs
 }
 
-@Serializable
-enum class LibraryKind {
-    @SerialName("movies") MOVIES,
-    @SerialName("shows") SHOWS,
-    @SerialName("mixed") MIXED,
-    @SerialName("videos") VIDEOS,
-    @SerialName("other") OTHER,
+@Serializable(with = LibraryKindWire::class)
+enum class LibraryKind(val wire: String) {
+    MOVIES("movies"),
+    SHOWS("shows"),
+    MIXED("mixed"),
+    VIDEOS("videos"),
+    OTHER("other");
+
+    companion object {
+        fun of(wire: String): LibraryKind {
+            if (wire.isBlank()) throw kotlinx.serialization.SerializationException("Blank library kind")
+            return entries.firstOrNull { it.wire == wire } ?: OTHER
+        }
+    }
+}
+
+object LibraryKindWire : kotlinx.serialization.KSerializer<LibraryKind> {
+    override val descriptor = kotlinx.serialization.descriptors.PrimitiveSerialDescriptor(
+        "ca.gureet.runnel.core.LibraryKind",
+        kotlinx.serialization.descriptors.PrimitiveKind.STRING,
+    )
+
+    override fun deserialize(decoder: kotlinx.serialization.encoding.Decoder): LibraryKind =
+        LibraryKind.of(decoder.decodeString())
+
+    override fun serialize(encoder: kotlinx.serialization.encoding.Encoder, value: LibraryKind) {
+        encoder.encodeString(value.wire)
+    }
 }
 
 @Serializable
