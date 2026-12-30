@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel.core
 
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import java.io.File
 import java.io.IOException
 import java.net.InetAddress
@@ -332,6 +333,80 @@ class SyncIntegrationTest {
                 assertMatchesFresh(client, server.address, adminToken, iris.user.id, copies)
                 assertMatchesFresh(client, server.address, sageSignIn.token, sage.id, copies)
 
+                // Independent raw-SQLite check of Iris and Sage's stored rows and library seq values.
+                val irisRaw = inspectRawCopy(copies, iris.user.id)
+                assertEquals(listOf("Films", "Shows"), irisRaw.libraries.map { it.name })
+                assertTrue(irisRaw.libraries.all { it.seq > 0L }, "every stored library has a positive seq")
+                assertEquals(setOf("movies", "shows"), irisRaw.libraries.map { it.kind }.toSet())
+                assertEquals(9, irisRaw.items.size)
+                assertEquals(mapOf(amber to true), irisRaw.playedByItem)
+                assertEquals(setOf(amber), irisRaw.listedItems)
+
+                val sageRawInitial = inspectRawCopy(copies, sage.id)
+                assertEquals(listOf("Films"), sageRawInitial.libraries.map { it.name })
+                assertTrue(sageRawInitial.libraries.single().seq > 0L)
+                assertEquals(setOf("Amber Clockwork", "Paper Comets", "Silver Lantern"), sageRawInitial.items.map { it.title }.toSet())
+                assertEquals(mapOf(paper to true), sageRawInitial.playedByItem)
+                assertEquals(setOf(silver), sageRawInitial.listedItems)
+
+                // 8. Changing an existing person's library access on the real server (D99, 5):
+                // 8a. Grant Shows to Sage and add personal data inside Shows.
+                call("PATCH", server.address, "admin/users/${sage.id}", 200, token = adminToken,
+                    body = """{"libraries":[${films.id},${showsLibrary.id}]}""")
+                val sageGranted = sync.sync(sage.id, limit = 2)
+                assertTrue(sageGranted.resets >= 1, "granting library access bumps access generation and resets feed")
+                call("PUT", server.address, "items/$series/list", 204, token = sageSignIn.token)
+                call("PUT", server.address, "items/$series/prefs", 204, token = sageSignIn.token,
+                    body = """{"sub_mode":"off"}""")
+                sync.sync(sage.id, limit = 2)
+                val sageRawBoth = inspectRawCopy(copies, sage.id)
+                assertEquals(listOf("Films", "Shows"), sageRawBoth.libraries.map { it.name })
+                assertTrue(sageRawBoth.libraries.all { it.seq > 0L })
+                assertEquals(9, sageRawBoth.items.size)
+                assertEquals(setOf(silver, series), sageRawBoth.listedItems)
+                assertEquals(mapOf(series to "off"), sageRawBoth.subModeBySeries)
+                assertMatchesFresh(client, server.address, sageSignIn.token, sage.id, copies)
+
+                // 8b. Revoke Shows from Sage -> Shows items, roots, and dependent personal rows vanish with zero orphans.
+                call("PATCH", server.address, "admin/users/${sage.id}", 200, token = adminToken,
+                    body = """{"libraries":[${films.id}]}""")
+                val sageRevokedShows = sync.sync(sage.id, limit = 2)
+                assertTrue(sageRevokedShows.resets >= 1, "revoking library access resets Sage's feed")
+                val sageRawFilmsOnly = inspectRawCopy(copies, sage.id)
+                assertEquals(listOf("Films"), sageRawFilmsOnly.libraries.map { it.name })
+                assertTrue(sageRawFilmsOnly.items.all { it.libraryId == films.id })
+                assertEquals(3, sageRawFilmsOnly.items.size)
+                assertEquals(setOf(silver), sageRawFilmsOnly.listedItems)
+                assertTrue(sageRawFilmsOnly.subModeBySeries.isEmpty(), "revoked series prefs must not survive")
+                assertEquals(mapOf(paper to true), sageRawFilmsOnly.playedByItem)
+                assertMatchesFresh(client, server.address, sageSignIn.token, sage.id, copies)
+
+                // 8c. Revoke ALL libraries from Sage -> explicit empty library_ids clears every table cleanly.
+                call("PATCH", server.address, "admin/users/${sage.id}", 200, token = adminToken,
+                    body = """{"libraries":[]}""")
+                sync.sync(sage.id, limit = 2)
+                val sageRawEmpty = inspectRawCopy(copies, sage.id)
+                assertTrue(sageRawEmpty.libraries.isEmpty())
+                assertTrue(sageRawEmpty.items.isEmpty())
+                assertTrue(sageRawEmpty.playedByItem.isEmpty())
+                assertTrue(sageRawEmpty.listedItems.isEmpty())
+                assertTrue(sageRawEmpty.subModeBySeries.isEmpty())
+                assertEquals("", sageRawEmpty.meta["library_ids"])
+                assertEquals("1", sageRawEmpty.meta["completed"])
+                assertEquals("1", sageRawEmpty.meta["caught_up"])
+                assertMatchesFresh(client, server.address, sageSignIn.token, sage.id, copies)
+
+                // 8d. Restore Films access -> Films and Sage's Films personal data return cleanly.
+                call("PATCH", server.address, "admin/users/${sage.id}", 200, token = adminToken,
+                    body = """{"libraries":[${films.id}]}""")
+                sync.sync(sage.id, limit = 2)
+                val sageRawRestored = inspectRawCopy(copies, sage.id)
+                assertEquals(listOf("Films"), sageRawRestored.libraries.map { it.name })
+                assertEquals(3, sageRawRestored.items.size)
+                assertEquals(mapOf(paper to true), sageRawRestored.playedByItem)
+                assertEquals(setOf(silver), sageRawRestored.listedItems)
+                assertMatchesFresh(client, server.address, sageSignIn.token, sage.id, copies)
+
                 // Leaving takes the person's copy, and only theirs (5).
                 assertTrue(File(copies, "user_${iris.user.id}.db").exists())
                 assertEquals(SignOut.REVOKED, accounts.logout(iris.user.id))
@@ -467,6 +542,100 @@ class SyncIntegrationTest {
 
     // ---- what a copy holds, against a copy built from nothing ------------------
 
+    private data class RawLibraryRow(
+        val id: Long,
+        val name: String,
+        val kind: String,
+        val newOnHome: Boolean,
+        val seq: Long,
+    )
+
+    private data class RawItemRow(
+        val id: Long,
+        val type: String,
+        val libraryId: Long,
+        val title: String,
+        val year: Int?,
+        val seq: Long,
+    )
+
+    private data class RawCopyView(
+        val meta: Map<String, String>,
+        val libraries: List<RawLibraryRow>,
+        val items: List<RawItemRow>,
+        val playedByItem: Map<Long, Boolean>,
+        val listedItems: Set<Long>,
+        val subModeBySeries: Map<Long, String>,
+    )
+
+    /**
+     * Reads stored SQLite rows directly through BundledSQLiteDriver, independent of
+     * [LocalCopy.snapshot] and [LocalCopy.libraries], and checks that no dependent table holds
+     * orphaned rows.
+     */
+    private fun inspectRawCopy(directory: File, userId: Long): RawCopyView {
+        val dbPath = File(directory, "user_$userId.db").path
+        BundledSQLiteDriver().open(dbPath).use { conn ->
+            val meta = LinkedHashMap<String, String>()
+            conn.prepare("SELECT key, value FROM copy_meta ORDER BY key").use { stmt ->
+                while (stmt.step()) meta[stmt.getText(0)] = stmt.getText(1)
+            }
+            val libraries = ArrayList<RawLibraryRow>()
+            conn.prepare("SELECT id, name, kind, new_on_home, seq FROM libraries ORDER BY id").use { stmt ->
+                while (stmt.step()) {
+                    libraries += RawLibraryRow(
+                        id = stmt.getLong(0),
+                        name = stmt.getText(1),
+                        kind = stmt.getText(2),
+                        newOnHome = stmt.getLong(3) != 0L,
+                        seq = stmt.getLong(4),
+                    )
+                }
+            }
+            val items = ArrayList<RawItemRow>()
+            conn.prepare("SELECT id, type, library_id, title, year, seq FROM items ORDER BY id").use { stmt ->
+                while (stmt.step()) {
+                    items += RawItemRow(
+                        id = stmt.getLong(0),
+                        type = stmt.getText(1),
+                        libraryId = stmt.getLong(2),
+                        title = stmt.getText(3),
+                        year = if (stmt.isNull(4)) null else stmt.getLong(4).toInt(),
+                        seq = stmt.getLong(5),
+                    )
+                }
+            }
+            val playedByItem = LinkedHashMap<Long, Boolean>()
+            conn.prepare("SELECT item_id, played FROM item_state ORDER BY item_id").use { stmt ->
+                while (stmt.step()) playedByItem[stmt.getLong(0)] = stmt.getLong(1) != 0L
+            }
+            val listedItems = LinkedHashSet<Long>()
+            conn.prepare("SELECT item_id FROM item_list ORDER BY item_id").use { stmt ->
+                while (stmt.step()) listedItems += stmt.getLong(0)
+            }
+            val subModeBySeries = LinkedHashMap<Long, String>()
+            conn.prepare("SELECT series_id, sub_mode FROM series_prefs ORDER BY series_id").use { stmt ->
+                while (stmt.step()) subModeBySeries[stmt.getLong(0)] = stmt.getText(1)
+            }
+            val orphanQueries = listOf(
+                "library_roots" to "SELECT COUNT(*) FROM library_roots WHERE library_id NOT IN (SELECT id FROM libraries)",
+                "items" to "SELECT COUNT(*) FROM items WHERE library_id NOT IN (SELECT id FROM libraries)",
+                "item_genres" to "SELECT COUNT(*) FROM item_genres WHERE item_id NOT IN (SELECT id FROM items)",
+                "item_images" to "SELECT COUNT(*) FROM item_images WHERE item_id NOT IN (SELECT id FROM items)",
+                "item_state" to "SELECT COUNT(*) FROM item_state WHERE item_id NOT IN (SELECT id FROM items)",
+                "item_list" to "SELECT COUNT(*) FROM item_list WHERE item_id NOT IN (SELECT id FROM items)",
+                "series_prefs" to "SELECT COUNT(*) FROM series_prefs WHERE series_id NOT IN (SELECT id FROM items)",
+            )
+            for ((table, sql) in orphanQueries) {
+                conn.prepare(sql).use { stmt ->
+                    assertTrue(stmt.step())
+                    assertEquals(0L, stmt.getLong(0), "unexpected orphaned rows in $table for user $userId")
+                }
+            }
+            return RawCopyView(meta, libraries, items, playedByItem, listedItems, subModeBySeries)
+        }
+    }
+
     private suspend fun snapshotOf(directory: File, userId: Long): CopySnapshot =
         FileCopyStore(directory).open(userId).use { it.snapshot() }
 
@@ -477,9 +646,9 @@ class SyncIntegrationTest {
      * A copy built from nothing at `since` 0, the way a person's first sync makes one, in a
      * temporary folder that goes away when it has been read (5).
      */
-    private suspend fun freshSnapshot(
+    private suspend fun freshCopy(
         client: RunnelClient, address: String, token: String, userId: Long,
-    ): CopySnapshot {
+    ): Pair<CopySnapshot, RawCopyView> {
         val directory = Files.createTempDirectory("runnel-fresh").toFile()
         val copy = FileCopyStore(directory).open(userId)
         try {
@@ -493,7 +662,9 @@ class SyncIntegrationTest {
                 since = page.upto
                 epoch = page.epoch
             }
-            return copy.snapshot()
+            val snapshot = copy.snapshot()
+            copy.close()
+            return snapshot to inspectRawCopy(directory, userId)
         } finally {
             copy.close()
             directory.deleteRecursively()
@@ -502,21 +673,31 @@ class SyncIntegrationTest {
 
     /**
      * What the engine keeps must be what a first sync from nothing makes: the same rows,
-     * the same position in the feed, the same counts the server tells the person (4.1, 5).
-     * `sync_total` is left out: it is only sent on a first page, so a copy carried on
-     * names the total its first sync named (5).
+     * stored library sequence values, feed position, and server-reported counts (4.1, 5), with
+     * zero orphaned rows in any dependent table. `sync_total` is left out: it is only sent on
+     * a first page, so a copy carried on names the total its first sync named (5).
      */
     private suspend fun assertMatchesFresh(
         client: RunnelClient, address: String, token: String, userId: Long, directory: File,
     ) {
         val maintained = snapshotOf(directory, userId)
-        val fresh = freshSnapshot(client, address, token, userId)
+        val maintainedRaw = inspectRawCopy(directory, userId)
+        val (fresh, freshRaw) = freshCopy(client, address, token, userId)
         assertEquals(fresh.meta - "sync_total", maintained.meta - "sync_total", "the copy's meta")
         assertEquals(fresh.libraries, maintained.libraries, "the copy's libraries")
+        assertEquals(freshRaw.libraries, maintainedRaw.libraries, "the copy's stored library rows including seq")
         assertEquals(fresh.items, maintained.items, "the copy's items")
         assertEquals(fresh.state, maintained.state, "the copy's watch state")
         assertEquals(fresh.list, maintained.list, "the copy's My list")
         assertEquals(fresh.prefs, maintained.prefs, "the copy's series prefs")
+        assertEquals("1", maintainedRaw.meta["completed"])
+        assertEquals("1", maintainedRaw.meta["caught_up"])
+        assertEquals("0", maintainedRaw.meta["needs_reconcile"])
+        assertEquals(
+            maintainedRaw.libraries.map { it.id }.sorted().joinToString(","),
+            maintainedRaw.meta["library_ids"],
+            "authoritative library_ids metadata",
+        )
         val counted = client.libraries(client.check(address), token).sortedBy { it.id }
         assertEquals(
             counted.map { listOf(it.id, it.name, it.kind, it.items, it.unplayed) },

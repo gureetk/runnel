@@ -86,7 +86,7 @@ tasks.register("checkDebugApk") {
     doLast {
         ZipFile(apk.get().asFile).use { zip ->
             for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
-                for (lib in listOf("libmpv.so", "libplayer.so")) {
+                for (lib in listOf("libmpv.so", "libplayer.so", "libsqliteJni.so")) {
                     val path = "lib/$abi/$lib"
                     check((zip.getEntry(path)?.size ?: 0) > 0) { "Missing or empty $path" }
                 }
