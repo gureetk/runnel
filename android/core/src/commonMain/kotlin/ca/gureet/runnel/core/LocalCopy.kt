@@ -1,0 +1,775 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package ca.gureet.runnel.core
+
+import androidx.sqlite.SQLiteConnection
+import androidx.sqlite.SQLiteDriver
+import androidx.sqlite.SQLiteStatement
+import androidx.sqlite.driver.bundled.BundledSQLiteDriver
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+
+/**
+ * Where a person's local copies live: one database file per person (04-api.md, section 5).
+ * A store sees user ids and file names only — never a token or a password, which have no
+ * place in a copy.
+ */
+interface LocalCopyStore {
+    /** Opens the copy of one person, creating its file when it is not there yet. */
+    fun open(userId: Long): LocalCopy
+
+    /** Deletes the copy of one person, its file and any write-ahead or shared-memory file with it. */
+    fun remove(userId: Long)
+
+    /** Deletes every copy this store keeps. */
+    fun removeAll()
+}
+
+/** What a copy holds for its tests: everything, so two copies can be compared whole. */
+internal data class CopySnapshot(
+    val meta: Map<String, String>,
+    val libraries: List<LocalLibrary>,
+    val items: List<StoredItem>,
+    val state: List<ChangedState>,
+    val list: List<ChangedListing>,
+    val prefs: List<ChangedPrefs>,
+)
+
+/** An item as the copy keeps it, with the rows that hang off it. */
+internal data class StoredItem(
+    val card: ItemCard,
+    val genres: List<String>,
+    val images: Map<String, CardImage>,
+)
+
+private fun itemTypeOf(text: String): ItemType =
+    ItemType.entries.firstOrNull { it.wire == text } ?: ItemType.OTHER
+
+private fun libraryKindOf(text: String): LibraryKind =
+    LibraryKind.entries.firstOrNull { it.name.lowercase() == text } ?: LibraryKind.OTHER
+
+private fun nullableLong(row: SQLiteStatement, column: Int): Long? =
+    if (row.isNull(column)) null else row.getLong(column)
+
+private fun nullableInt(row: SQLiteStatement, column: Int): Int? =
+    nullableLong(row, column)?.toInt()
+
+private fun nullableText(row: SQLiteStatement, column: Int): String? =
+    if (row.isNull(column)) null else row.getText(column)
+
+private fun nullableDouble(row: SQLiteStatement, column: Int): Double? =
+    if (row.isNull(column)) null else row.getDouble(column)
+
+/**
+ * One person's local copy of the library, in SQLite through `androidx.sqlite` (D107).
+ * Entirely common code: a path and a driver are all it needs, so every target runs the
+ * same SQL through the same engine (04-api.md, section 5).
+ *
+ * Foreign keys are not enforced: a `state`, `list` or `prefs` row may arrive before the
+ * item it names, and a parent's deletion must not fail mid-sync. Rows that hang off an
+ * item are removed with it, by explicit SQL.
+ */
+class LocalCopy(
+    path: String,
+    val userId: Long,
+    driver: SQLiteDriver = BundledSQLiteDriver(),
+) : AutoCloseable {
+
+    private val mutex = Mutex()
+    private val connection: SQLiteConnection = driver.open(path)
+
+    init {
+        // A small cache suits a TV stick; WAL keeps a page's writes in one quick commit.
+        for (pragma in PRAGMAS) exec(pragma)
+        // copy_meta has to exist before the version in it can be read.
+        exec("CREATE TABLE IF NOT EXISTS copy_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID")
+        val version = meta("schema_version")
+        val storedUser = meta("user_id")?.toLongOrNull()
+        if (version != SCHEMA_VERSION || (storedUser != null && storedUser != userId)) {
+            recreate()
+        }
+    }
+
+    /** The copy's meta and item count, as they stand now. */
+    suspend fun state(): CopyState = mutex.withLock { readState() }
+
+    /** Empties the copy, leaving it ready for a first page from `since` 0. */
+    suspend fun reset(instanceId: String = ""): Unit = mutex.withLock {
+        inTransaction {
+            for (table in DATA_TABLES) exec("DELETE FROM $table")
+            setMeta("instance_id", instanceId)
+            setMeta("epoch", "")
+            setMeta("seq", "0")
+            setMeta("completed", "0")
+            exec("DELETE FROM copy_meta WHERE key = 'sync_total'")
+        }
+    }
+
+    /**
+     * Applies one page of `/changes` in one transaction. If anything in the page fails, the
+     * transaction is rolled back, so `seq` and `epoch` are never ahead of the rows (5).
+     */
+    suspend fun applyPage(page: ChangesPage, userId: Long): CopyState = mutex.withLock {
+        inTransaction {
+            val existing = meta("instance_id")
+            if (!existing.isNullOrEmpty() && existing != page.instanceId) wipeData()
+            applyLibraries(page.libraries)
+            applyItems(page.items)
+            applyState(page.state)
+            applyPrefs(page.prefs)
+            applyList(page.list)
+            applyDeleted(page.deleted)
+            dropMissingLibraries(page.libraryIds)
+            setMeta("instance_id", page.instanceId)
+            setMeta("user_id", userId.toString())
+            setMeta("epoch", page.epoch)
+            setMeta("seq", page.upto.toString())
+            setMeta("completed", if (page.upto == page.latest) "1" else "0")
+            if (page.since == 0L && page.total != null) {
+                setMeta("sync_total", page.total.items.toString())
+            }
+            readState()
+        }
+    }
+
+    /**
+     * The libraries of the copy, with their roots and the counts a client draws from its
+     * own rows (4.1): items are films, series and home videos; unplayed counts films and
+     * home videos not played, and series with a numbered episode outside the specials
+     * not played.
+     */
+    suspend fun libraries(): List<LocalLibrary> = mutex.withLock { readLibraries() }
+
+    override fun close() {
+        connection.close()
+    }
+
+    /** Everything the copy holds. Tests only: a screen reads what it shows. */
+    internal suspend fun snapshot(): CopySnapshot = mutex.withLock {
+        CopySnapshot(
+            meta = readMeta(),
+            libraries = readLibraries(),
+            items = readItems(),
+            state = readStates(),
+            list = readListings(),
+            prefs = readPrefs(),
+        )
+    }
+
+    // ---- schema ----
+
+    private fun recreate() {
+        inTransaction {
+            for (table in ALL_TABLES) exec("DROP TABLE IF EXISTS $table")
+            for (statement in SCHEMA) exec(statement)
+            setMeta("schema_version", SCHEMA_VERSION)
+            setMeta("user_id", userId.toString())
+        }
+    }
+
+    // ---- reading ----
+
+    private fun readState(): CopyState {
+        val total = meta("sync_total")?.toIntOrNull()
+        val count = queryLong("SELECT COUNT(*) FROM items") ?: 0L
+        return CopyState(
+            instanceId = meta("instance_id") ?: "",
+            userId = meta("user_id")?.toLongOrNull() ?: userId,
+            epoch = meta("epoch") ?: "",
+            seq = meta("seq")?.toLongOrNull() ?: 0L,
+            completed = meta("completed") == "1",
+            totalItems = total,
+            itemCount = count.toInt(),
+        )
+    }
+
+    private fun readMeta(): Map<String, String> {
+        val values = LinkedHashMap<String, String>()
+        connection.prepare("SELECT key, value FROM copy_meta").use { rows ->
+            while (rows.step()) values[rows.getText(0)] = rows.getText(1)
+        }
+        return values
+    }
+
+    private fun readLibraries(): List<LocalLibrary> {
+        val items = HashMap<Long, Int>()
+        connection
+            .prepare("SELECT library_id, COUNT(*) FROM items WHERE type IN ('movie', 'series', 'video') GROUP BY library_id")
+            .use { rows -> while (rows.step()) items[rows.getLong(0)] = rows.getLong(1).toInt() }
+        val unplayed = HashMap<Long, Int>()
+        connection.prepare(UNPLAYED_SQL).use { rows ->
+            while (rows.step()) unplayed[rows.getLong(0)] = rows.getLong(1).toInt()
+        }
+        val libraries = ArrayList<LocalLibrary>()
+        connection.prepare("SELECT id, name, kind, new_on_home FROM libraries ORDER BY id").use { rows ->
+            while (rows.step()) {
+                val id = rows.getLong(0)
+                val roots = ArrayList<LibraryRoot>()
+                connection.prepare("SELECT id, available FROM library_roots WHERE library_id = ? ORDER BY id").use {
+                    rootsQuery ->
+                    rootsQuery.bindLong(1, id)
+                    while (rootsQuery.step()) {
+                        roots.add(LibraryRoot(rootsQuery.getLong(0), rootsQuery.getLong(1) == 1L))
+                    }
+                }
+                libraries.add(
+                    LocalLibrary(
+                        id = id,
+                        name = rows.getText(1),
+                        kind = libraryKindOf(rows.getText(2)),
+                        newOnHome = rows.getLong(3) == 1L,
+                        items = items[id] ?: 0,
+                        unplayed = unplayed[id] ?: 0,
+                        roots = roots,
+                    )
+                )
+            }
+        }
+        return libraries
+    }
+
+    private fun readItems(): List<StoredItem> {
+        val items = ArrayList<StoredItem>()
+        connection.prepare("SELECT * FROM items ORDER BY id").use { rows ->
+            while (rows.step()) {
+                val id = rows.getLong(0)
+                val genres = ArrayList<String>()
+                connection.prepare("SELECT genre FROM item_genres WHERE item_id = ? ORDER BY genre").use {
+                    genreRows ->
+                    genreRows.bindLong(1, id)
+                    while (genreRows.step()) genres.add(genreRows.getText(0))
+                }
+                val images = LinkedHashMap<String, CardImage>()
+                connection
+                    .prepare("SELECT kind, image_key, widths, aspect, color FROM item_images WHERE item_id = ? ORDER BY kind")
+                    .use { imageRows ->
+                        imageRows.bindLong(1, id)
+                        while (imageRows.step()) {
+                            val widths = imageRows.getText(2).split(',').filter { it.isNotEmpty() }.map { it.toInt() }
+                            images[imageRows.getText(0)] = CardImage(
+                                key = imageRows.getText(1),
+                                widths = widths,
+                                aspect = nullableDouble(imageRows, 3),
+                                color = nullableText(imageRows, 4),
+                            )
+                        }
+                    }
+                items.add(
+                    StoredItem(
+                        card = ItemCard(
+                            id = id,
+                            type = itemTypeOf(rows.getText(1)),
+                            libraryId = rows.getLong(2),
+                            rootId = nullableLong(rows, 3),
+                            folder = nullableText(rows, 4),
+                            title = rows.getText(5),
+                            sortTitle = rows.getText(6),
+                            overview = nullableText(rows, 7),
+                            year = nullableInt(rows, 8),
+                            date = nullableText(rows, 9),
+                            runtimeMs = nullableLong(rows, 10),
+                            rating = nullableDouble(rows, 11),
+                            contentRating = nullableText(rows, 12),
+                            genres = genres,
+                            collectionId = nullableLong(rows, 13),
+                            seriesId = nullableLong(rows, 14),
+                            seasonId = nullableLong(rows, 15),
+                            seriesTitle = nullableText(rows, 16),
+                            season = nullableInt(rows, 17),
+                            episode = nullableInt(rows, 18),
+                            episodeOrder = nullableDouble(rows, 19),
+                            episodeEnd = nullableInt(rows, 20),
+                            absolute = nullableInt(rows, 21),
+                            available = rows.getLong(22) == 1L,
+                            images = images,
+                            play = if (rows.isNull(23)) {
+                                null
+                            } else {
+                                CardPlay(
+                                    fileId = rows.getLong(23),
+                                    codec = nullableText(rows, 24),
+                                    profile = nullableText(rows, 25),
+                                    bitDepth = nullableInt(rows, 26),
+                                    hdr = nullableText(rows, 27),
+                                    versions = nullableInt(rows, 28) ?: 1,
+                                )
+                            },
+                            counts = if (rows.isNull(29) && rows.isNull(30) && rows.isNull(31)) {
+                                null
+                            } else {
+                                CardCounts(
+                                    episodes = nullableInt(rows, 29),
+                                    seasons = nullableInt(rows, 30),
+                                    films = nullableInt(rows, 31),
+                                )
+                            },
+                            addedAt = rows.getLong(32),
+                            seq = rows.getLong(33),
+                        ),
+                        genres = genres,
+                        images = images,
+                    )
+                )
+            }
+        }
+        return items
+    }
+
+    private fun readStates(): List<ChangedState> {
+        val states = ArrayList<ChangedState>()
+        connection
+            .prepare("SELECT item_id, position_ms, played, play_count, last_played_at, file_id, seq FROM item_state ORDER BY item_id")
+            .use { rows ->
+                while (rows.step()) {
+                    states.add(
+                        ChangedState(
+                            itemId = rows.getLong(0),
+                            positionMs = rows.getLong(1),
+                            played = rows.getLong(2) == 1L,
+                            playCount = rows.getLong(3).toInt(),
+                            lastPlayedAt = nullableLong(rows, 4),
+                            fileId = nullableLong(rows, 5),
+                            seq = rows.getLong(6),
+                        )
+                    )
+                }
+            }
+        return states
+    }
+
+    private fun readListings(): List<ChangedListing> {
+        val listings = ArrayList<ChangedListing>()
+        connection.prepare("SELECT item_id, listed_at, seq FROM item_list ORDER BY item_id").use { rows ->
+            while (rows.step()) {
+                listings.add(
+                    ChangedListing(
+                        itemId = rows.getLong(0),
+                        listedAt = nullableLong(rows, 1),
+                        seq = rows.getLong(2),
+                    )
+                )
+            }
+        }
+        return listings
+    }
+
+    private fun readPrefs(): List<ChangedPrefs> {
+        val prefs = ArrayList<ChangedPrefs>()
+        connection
+            .prepare(
+                "SELECT series_id, audio_lang, audio_title, audio_channels, sub_lang, sub_title, " +
+                    "sub_forced, sub_mode, seq FROM series_prefs ORDER BY series_id"
+            )
+            .use { rows ->
+                while (rows.step()) {
+                    prefs.add(
+                        ChangedPrefs(
+                            seriesId = rows.getLong(0),
+                            audioLang = nullableText(rows, 1),
+                            audioTitle = nullableText(rows, 2),
+                            audioChannels = nullableInt(rows, 3),
+                            subLang = nullableText(rows, 4),
+                            subTitle = nullableText(rows, 5),
+                            subForced = nullableLong(rows, 6)?.let { it == 1L },
+                            subMode = SubMode.of(rows.getText(7)),
+                            seq = rows.getLong(8),
+                        )
+                    )
+                }
+            }
+        return prefs
+    }
+
+    // ---- writing ----
+
+    private fun wipeData() {
+        for (table in DATA_TABLES) exec("DELETE FROM $table")
+        setMeta("completed", "0")
+        exec("DELETE FROM copy_meta WHERE key = 'sync_total'")
+    }
+
+    private fun applyLibraries(libraries: List<ChangedLibrary>) {
+        val upsert = connection.prepare(LIBRARY_UPSERT)
+        val removeRoots = connection.prepare("DELETE FROM library_roots WHERE library_id = ?")
+        val addRoot = connection.prepare("INSERT INTO library_roots(id, library_id, available) VALUES(?, ?, ?)")
+        try {
+            for (library in libraries) {
+                upsert.reset()
+                upsert.bindLong(1, library.id)
+                upsert.bindText(2, library.name)
+                upsert.bindText(3, library.kind.name.lowercase())
+                upsert.bindLong(4, if (library.newOnHome) 1L else 0L)
+                upsert.bindLong(5, library.seq)
+                upsert.step()
+                removeRoots.reset()
+                removeRoots.bindLong(1, library.id)
+                removeRoots.step()
+                for (root in library.roots) {
+                    addRoot.reset()
+                    addRoot.bindLong(1, root.id)
+                    addRoot.bindLong(2, library.id)
+                    addRoot.bindLong(3, if (root.available) 1L else 0L)
+                    addRoot.step()
+                }
+            }
+        } finally {
+            upsert.close()
+            removeRoots.close()
+            addRoot.close()
+        }
+    }
+
+    private fun applyItems(items: List<ItemCard>) {
+        val upsert = connection.prepare(ITEM_UPSERT)
+        val removeGenres = connection.prepare("DELETE FROM item_genres WHERE item_id = ?")
+        val removeImages = connection.prepare("DELETE FROM item_images WHERE item_id = ?")
+        val addGenre = connection.prepare("INSERT INTO item_genres(item_id, genre) VALUES(?, ?)")
+        val addImage = connection
+            .prepare("INSERT INTO item_images(item_id, kind, image_key, widths, aspect, color) VALUES(?, ?, ?, ?, ?, ?)")
+        try {
+            for (item in items) {
+                upsert.reset()
+                bindItem(upsert, item)
+                upsert.step()
+                removeGenres.reset()
+                removeGenres.bindLong(1, item.id)
+                removeGenres.step()
+                removeImages.reset()
+                removeImages.bindLong(1, item.id)
+                removeImages.step()
+                for (genre in item.genres) {
+                    addGenre.reset()
+                    addGenre.bindLong(1, item.id)
+                    addGenre.bindText(2, genre)
+                    addGenre.step()
+                }
+                for ((kind, image) in item.images) {
+                    addImage.reset()
+                    addImage.bindLong(1, item.id)
+                    addImage.bindText(2, kind)
+                    addImage.bindText(3, image.key)
+                    addImage.bindText(4, image.widths.joinToString(","))
+                    if (image.aspect == null) addImage.bindNull(5) else addImage.bindDouble(5, image.aspect)
+                    if (image.color == null) addImage.bindNull(6) else addImage.bindText(6, image.color)
+                    addImage.step()
+                }
+            }
+        } finally {
+            upsert.close()
+            removeGenres.close()
+            removeImages.close()
+            addGenre.close()
+            addImage.close()
+        }
+    }
+
+    private fun applyState(states: List<ChangedState>) {
+        val upsert = connection.prepare(STATE_UPSERT)
+        try {
+            for (state in states) {
+                upsert.reset()
+                upsert.bindLong(1, state.itemId)
+                upsert.bindLong(2, state.positionMs)
+                upsert.bindLong(3, if (state.played) 1L else 0L)
+                upsert.bindLong(4, state.playCount.toLong())
+                if (state.lastPlayedAt == null) upsert.bindNull(5) else upsert.bindLong(5, state.lastPlayedAt)
+                if (state.fileId == null) upsert.bindNull(6) else upsert.bindLong(6, state.fileId)
+                upsert.bindLong(7, state.seq)
+                upsert.step()
+            }
+        } finally {
+            upsert.close()
+        }
+    }
+
+    private fun applyPrefs(prefs: List<ChangedPrefs>) {
+        val upsert = connection.prepare(PREFS_UPSERT)
+        val remove = connection.prepare("DELETE FROM series_prefs WHERE series_id = ?")
+        try {
+            for (pref in prefs) {
+                if (pref.subMode == null) {
+                    // A reset (7.8): the row goes, whatever its other choices say.
+                    remove.reset()
+                    remove.bindLong(1, pref.seriesId)
+                    remove.step()
+                } else {
+                    upsert.reset()
+                    upsert.bindLong(1, pref.seriesId)
+                    if (pref.audioLang == null) upsert.bindNull(2) else upsert.bindText(2, pref.audioLang)
+                    if (pref.audioTitle == null) upsert.bindNull(3) else upsert.bindText(3, pref.audioTitle)
+                    if (pref.audioChannels == null) upsert.bindNull(4) else upsert.bindLong(4, pref.audioChannels.toLong())
+                    if (pref.subLang == null) upsert.bindNull(5) else upsert.bindText(5, pref.subLang)
+                    if (pref.subTitle == null) upsert.bindNull(6) else upsert.bindText(6, pref.subTitle)
+                    if (pref.subForced == null) {
+                        upsert.bindNull(7)
+                    } else {
+                        upsert.bindLong(7, if (pref.subForced) 1L else 0L)
+                    }
+                    upsert.bindText(8, pref.subMode.wire)
+                    upsert.bindLong(9, pref.seq)
+                    upsert.step()
+                }
+            }
+        } finally {
+            upsert.close()
+            remove.close()
+        }
+    }
+
+    private fun applyList(listings: List<ChangedListing>) {
+        val upsert = connection.prepare(LIST_UPSERT)
+        val remove = connection.prepare("DELETE FROM item_list WHERE item_id = ?")
+        try {
+            for (listing in listings) {
+                if (listing.listedAt == null) {
+                    remove.reset()
+                    remove.bindLong(1, listing.itemId)
+                    remove.step()
+                } else {
+                    upsert.reset()
+                    upsert.bindLong(1, listing.itemId)
+                    upsert.bindLong(2, listing.listedAt)
+                    upsert.bindLong(3, listing.seq)
+                    upsert.step()
+                }
+            }
+        } finally {
+            upsert.close()
+            remove.close()
+        }
+    }
+
+    private fun applyDeleted(ids: List<Long>) {
+        if (ids.isEmpty()) return
+        val marks = ids.joinToString(",")
+        exec("DELETE FROM items WHERE id IN ($marks)")
+        exec("DELETE FROM item_genres WHERE item_id IN ($marks)")
+        exec("DELETE FROM item_images WHERE item_id IN ($marks)")
+        exec("DELETE FROM item_state WHERE item_id IN ($marks)")
+        exec("DELETE FROM item_list WHERE item_id IN ($marks)")
+        exec("DELETE FROM series_prefs WHERE series_id IN ($marks)")
+    }
+
+    /**
+     * Drops every library the person no longer may see (D99, 5), with its roots and items,
+     * and with those items' genres, images, state, list and the prefs of their series.
+     * Rows that name an item not in the copy yet stay: their item may arrive on a later
+     * page. An empty `libraryIds` leaves nothing.
+     */
+    private fun dropMissingLibraries(kept: List<Long>) {
+        if (kept.isEmpty()) {
+            wipeData()
+            return
+        }
+        val marks = kept.joinToString(",")
+        val missing = "(SELECT id FROM items WHERE library_id NOT IN ($marks))"
+        exec("DELETE FROM item_genres WHERE item_id IN $missing")
+        exec("DELETE FROM item_images WHERE item_id IN $missing")
+        exec("DELETE FROM item_state WHERE item_id IN $missing")
+        exec("DELETE FROM item_list WHERE item_id IN $missing")
+        exec("DELETE FROM series_prefs WHERE series_id IN $missing")
+        exec("DELETE FROM items WHERE library_id NOT IN ($marks)")
+        exec("DELETE FROM library_roots WHERE library_id NOT IN ($marks)")
+        exec("DELETE FROM libraries WHERE id NOT IN ($marks)")
+    }
+
+    // Bind parameters are one-based; the columns read back are zero-based.
+    private fun bindItem(statement: SQLiteStatement, item: ItemCard) {
+        statement.bindLong(1, item.id)
+        statement.bindText(2, item.type.wire)
+        statement.bindLong(3, item.libraryId)
+        if (item.rootId == null) statement.bindNull(4) else statement.bindLong(4, item.rootId)
+        if (item.folder == null) statement.bindNull(5) else statement.bindText(5, item.folder)
+        statement.bindText(6, item.title)
+        statement.bindText(7, item.sortTitle)
+        if (item.overview == null) statement.bindNull(8) else statement.bindText(8, item.overview)
+        if (item.year == null) statement.bindNull(9) else statement.bindLong(9, item.year.toLong())
+        if (item.date == null) statement.bindNull(10) else statement.bindText(10, item.date)
+        if (item.runtimeMs == null) statement.bindNull(11) else statement.bindLong(11, item.runtimeMs)
+        if (item.rating == null) statement.bindNull(12) else statement.bindDouble(12, item.rating)
+        if (item.contentRating == null) statement.bindNull(13) else statement.bindText(13, item.contentRating)
+        if (item.collectionId == null) statement.bindNull(14) else statement.bindLong(14, item.collectionId)
+        if (item.seriesId == null) statement.bindNull(15) else statement.bindLong(15, item.seriesId)
+        if (item.seasonId == null) statement.bindNull(16) else statement.bindLong(16, item.seasonId)
+        if (item.seriesTitle == null) statement.bindNull(17) else statement.bindText(17, item.seriesTitle)
+        if (item.season == null) statement.bindNull(18) else statement.bindLong(18, item.season.toLong())
+        if (item.episode == null) statement.bindNull(19) else statement.bindLong(19, item.episode.toLong())
+        if (item.episodeOrder == null) statement.bindNull(20) else statement.bindDouble(20, item.episodeOrder)
+        if (item.episodeEnd == null) statement.bindNull(21) else statement.bindLong(21, item.episodeEnd.toLong())
+        if (item.absolute == null) statement.bindNull(22) else statement.bindLong(22, item.absolute.toLong())
+        statement.bindLong(23, if (item.available) 1L else 0L)
+        if (item.play == null) {
+            for (column in 24..29) statement.bindNull(column)
+        } else {
+            statement.bindLong(24, item.play.fileId)
+            if (item.play.codec == null) statement.bindNull(25) else statement.bindText(25, item.play.codec)
+            if (item.play.profile == null) statement.bindNull(26) else statement.bindText(26, item.play.profile)
+            if (item.play.bitDepth == null) statement.bindNull(27) else statement.bindLong(27, item.play.bitDepth.toLong())
+            if (item.play.hdr == null) statement.bindNull(28) else statement.bindText(28, item.play.hdr)
+            statement.bindLong(29, item.play.versions.toLong())
+        }
+        if (item.counts == null) {
+            for (column in 30..32) statement.bindNull(column)
+        } else {
+            if (item.counts.episodes == null) statement.bindNull(30) else statement.bindLong(30, item.counts.episodes.toLong())
+            if (item.counts.seasons == null) statement.bindNull(31) else statement.bindLong(31, item.counts.seasons.toLong())
+            if (item.counts.films == null) statement.bindNull(32) else statement.bindLong(32, item.counts.films.toLong())
+        }
+        statement.bindLong(33, item.addedAt)
+        statement.bindLong(34, item.seq)
+    }
+
+    // ---- helpers ----
+
+    private fun <T> inTransaction(block: () -> T): T {
+        exec("BEGIN IMMEDIATE")
+        try {
+            val result = block()
+            exec("COMMIT")
+            return result
+        } catch (failure: Throwable) {
+            // The page is not applied in part: back out, whatever went wrong.
+            try {
+                exec("ROLLBACK")
+            } catch (_: Throwable) {
+                // The transaction may already be gone; the next one opens cleanly.
+            }
+            throw failure
+        }
+    }
+
+    private fun exec(sql: String) {
+        connection.prepare(sql).use { it.step() }
+    }
+
+    private fun queryLong(sql: String): Long? =
+        connection.prepare(sql).use { if (it.step()) it.getLong(0) else null }
+
+    private fun meta(key: String): String? =
+        connection.prepare("SELECT value FROM copy_meta WHERE key = ?").use { statement ->
+            statement.bindText(1, key)
+            if (statement.step() && !statement.isNull(0)) statement.getText(0) else null
+        }
+
+    private fun setMeta(key: String, value: String) {
+        connection
+            .prepare("INSERT INTO copy_meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+            .use { statement ->
+                statement.bindText(1, key)
+                statement.bindText(2, value)
+                statement.step()
+            }
+    }
+
+    private companion object {
+        const val SCHEMA_VERSION = "1"
+
+        val ALL_TABLES = listOf(
+            "copy_meta", "libraries", "library_roots", "items", "item_genres", "item_images",
+            "item_state", "item_list", "series_prefs",
+        )
+        val DATA_TABLES = listOf(
+            "items", "item_genres", "item_images", "item_state", "item_list", "series_prefs",
+            "libraries", "library_roots",
+        )
+
+        val SCHEMA = listOf(
+            "CREATE TABLE IF NOT EXISTS copy_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID",
+            """CREATE TABLE IF NOT EXISTS libraries(
+                id INTEGER PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL,
+                new_on_home INTEGER NOT NULL, seq INTEGER NOT NULL)""",
+            "CREATE TABLE IF NOT EXISTS library_roots(id INTEGER PRIMARY KEY, library_id INTEGER NOT NULL, available INTEGER NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS library_roots_library ON library_roots(library_id, id)",
+            """CREATE TABLE IF NOT EXISTS items(
+                id INTEGER PRIMARY KEY, type TEXT NOT NULL, library_id INTEGER NOT NULL, root_id INTEGER,
+                folder TEXT, title TEXT NOT NULL, sort_title TEXT NOT NULL, overview TEXT, year INTEGER, date TEXT,
+                runtime_ms INTEGER, rating REAL, content_rating TEXT, collection_id INTEGER, series_id INTEGER,
+                season_id INTEGER, series_title TEXT, season INTEGER, episode INTEGER, episode_order REAL,
+                episode_end INTEGER, absolute_number INTEGER, available INTEGER NOT NULL, play_file_id INTEGER,
+                play_codec TEXT, play_profile TEXT, play_bit_depth INTEGER, play_hdr TEXT, play_versions INTEGER,
+                counts_episodes INTEGER, counts_seasons INTEGER, counts_films INTEGER, added_at INTEGER NOT NULL,
+                seq INTEGER NOT NULL)""",
+            "CREATE INDEX IF NOT EXISTS items_library_type_sort ON items(library_id, type, sort_title, id)",
+            "CREATE INDEX IF NOT EXISTS items_series ON items(series_id, type, season, episode)",
+            "CREATE INDEX IF NOT EXISTS items_season ON items(season_id)",
+            "CREATE TABLE IF NOT EXISTS item_genres(item_id INTEGER NOT NULL, genre TEXT NOT NULL, PRIMARY KEY (item_id, genre)) WITHOUT ROWID",
+            "CREATE TABLE IF NOT EXISTS item_images(item_id INTEGER NOT NULL, kind TEXT NOT NULL, image_key TEXT NOT NULL, widths TEXT NOT NULL, aspect REAL, color TEXT, PRIMARY KEY (item_id, kind)) WITHOUT ROWID",
+            "CREATE TABLE IF NOT EXISTS item_state(item_id INTEGER PRIMARY KEY, position_ms INTEGER NOT NULL, played INTEGER NOT NULL, play_count INTEGER NOT NULL, last_played_at INTEGER, file_id INTEGER, seq INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS item_list(item_id INTEGER PRIMARY KEY, listed_at INTEGER NOT NULL, seq INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS series_prefs(series_id INTEGER PRIMARY KEY, audio_lang TEXT, audio_title TEXT, audio_channels INTEGER, sub_lang TEXT, sub_title TEXT, sub_forced INTEGER, sub_mode TEXT NOT NULL, seq INTEGER NOT NULL)",
+        )
+
+        // One MB of page cache keeps a TV stick comfortable; WAL keeps a sync's writes quick.
+        val PRAGMAS = listOf(
+            "PRAGMA journal_mode = WAL",
+            "PRAGMA synchronous = NORMAL",
+            "PRAGMA busy_timeout = 5000",
+            "PRAGMA cache_size = -1000",
+        )
+
+        val LIBRARY_UPSERT = """
+            INSERT INTO libraries(id, name, kind, new_on_home, seq) VALUES(?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind,
+              new_on_home = excluded.new_on_home, seq = excluded.seq
+        """.trimIndent()
+
+        val ITEM_UPSERT = """
+            INSERT INTO items(id, type, library_id, root_id, folder, title, sort_title, overview, year, date,
+              runtime_ms, rating, content_rating, collection_id, series_id, season_id, series_title, season,
+              episode, episode_order, episode_end, absolute_number, available, play_file_id, play_codec,
+              play_profile, play_bit_depth, play_hdr, play_versions, counts_episodes, counts_seasons,
+              counts_films, added_at, seq)
+            VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+              type = excluded.type, library_id = excluded.library_id, root_id = excluded.root_id,
+              folder = excluded.folder, title = excluded.title, sort_title = excluded.sort_title,
+              overview = excluded.overview, year = excluded.year, date = excluded.date,
+              runtime_ms = excluded.runtime_ms, rating = excluded.rating,
+              content_rating = excluded.content_rating, collection_id = excluded.collection_id,
+              series_id = excluded.series_id, season_id = excluded.season_id,
+              series_title = excluded.series_title, season = excluded.season, episode = excluded.episode,
+              episode_order = excluded.episode_order, episode_end = excluded.episode_end,
+              absolute_number = excluded.absolute_number, available = excluded.available,
+              play_file_id = excluded.play_file_id, play_codec = excluded.play_codec,
+              play_profile = excluded.play_profile, play_bit_depth = excluded.play_bit_depth,
+              play_hdr = excluded.play_hdr, play_versions = excluded.play_versions,
+              counts_episodes = excluded.counts_episodes, counts_seasons = excluded.counts_seasons,
+              counts_films = excluded.counts_films, added_at = excluded.added_at, seq = excluded.seq
+        """.trimIndent()
+
+        val STATE_UPSERT = """
+            INSERT INTO item_state(item_id, position_ms, played, play_count, last_played_at, file_id, seq)
+            VALUES(?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(item_id) DO UPDATE SET position_ms = excluded.position_ms, played = excluded.played,
+              play_count = excluded.play_count, last_played_at = excluded.last_played_at,
+              file_id = excluded.file_id, seq = excluded.seq
+        """.trimIndent()
+
+        val LIST_UPSERT = """
+            INSERT INTO item_list(item_id, listed_at, seq) VALUES(?, ?, ?)
+            ON CONFLICT(item_id) DO UPDATE SET listed_at = excluded.listed_at, seq = excluded.seq
+        """.trimIndent()
+
+        val PREFS_UPSERT = """
+            INSERT INTO series_prefs(series_id, audio_lang, audio_title, audio_channels, sub_lang, sub_title,
+              sub_forced, sub_mode, seq) VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(series_id) DO UPDATE SET audio_lang = excluded.audio_lang,
+              audio_title = excluded.audio_title, audio_channels = excluded.audio_channels,
+              sub_lang = excluded.sub_lang, sub_title = excluded.sub_title,
+              sub_forced = excluded.sub_forced, sub_mode = excluded.sub_mode, seq = excluded.seq
+        """.trimIndent()
+
+        // A series counts as unplayed while it holds a numbered episode outside the specials
+        // that is not played (4.1, D51).
+        val UNPLAYED_SQL = """
+            SELECT i.library_id, COUNT(*) FROM items i
+            WHERE (i.type IN ('movie', 'video') AND NOT EXISTS (
+                      SELECT 1 FROM item_state s WHERE s.item_id = i.id AND s.played = 1))
+               OR (i.type = 'series' AND EXISTS (
+                      SELECT 1 FROM items e
+                      WHERE e.series_id = i.id AND e.type = 'episode' AND e.season > 0
+                        AND e.episode IS NOT NULL
+                        AND NOT EXISTS (SELECT 1 FROM item_state s WHERE s.item_id = e.id AND s.played = 1)))
+            GROUP BY i.library_id
+        """.trimIndent()
+    }
+}
