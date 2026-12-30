@@ -195,6 +195,7 @@ internal fun Update(minimum: String?) {
 internal sealed interface Confirmation {
     data object Change : Confirmation
     data object Erase : Confirmation
+    data object StopSync : Confirmation
     class Logout(val user: User) : Confirmation
 }
 
@@ -203,14 +204,48 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
     val title = when (action) {
         Confirmation.Change -> stringResource(R.string.change_title)
         Confirmation.Erase -> stringResource(R.string.erase_title)
+        Confirmation.StopSync -> stringResource(R.string.stop_sync_title)
         is Confirmation.Logout -> stringResource(R.string.confirm_sign_out, action.user.name)
     }
     val (body, button) = when (action) {
         Confirmation.Change -> R.string.change_body to R.string.other_server
         Confirmation.Erase -> R.string.erase_body to R.string.erase
+        Confirmation.StopSync -> R.string.stop_sync_body to R.string.stop_sync_confirm
         is Confirmation.Logout -> R.string.confirm_body to R.string.sign_out
     }
     TvDialog(title, stringResource(body), stringResource(R.string.safe_cancel), stringResource(button), cancel, accept)
+}
+
+@Composable
+private fun FirstSyncRoute(flow: SignInFlow, page: Page.FirstSync, stop: () -> Unit) {
+    BackHandler(onBack = stop)
+    LaunchedEffect(page) {
+        flow.syncFirst(page)
+    }
+    FirstSyncScreen(page.progress)
+}
+
+@Composable
+private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Confirmation) -> Unit) {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(page, page.syncAttempt, lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            flow.refreshDashboard(page)
+        }
+    }
+    HomeScreen(page.home, { page.panel = PanelItem.People }) { page.syncAttempt++ }
+    page.panel?.let { initial ->
+        PersonPanel(page.home, initial, { page.panel = null }) { item ->
+            page.panel = item
+            when (item) {
+                PanelItem.People -> flow.page = if (page.home.people.size == 1)
+                    Page.Pair(flow.server, page)
+                else Page.Watching(page.home.people, page.home.person.id, page)
+                PanelItem.Server -> flow.page = Page.ServerDetails(page)
+                PanelItem.SignOut -> prompt(Confirmation.Logout(page.home.person))
+            }
+        }
+    }
 }
 
 @Composable
@@ -224,7 +259,7 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
         if (page !is Page.Password || !page.busy) page.back?.let { flow.page = it }
     }
     key(page) {
-        Frame(page is Page.Watching || page is Page.Dashboard) {
+        Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync) {
             when (page) {
                 Page.Choose -> Discovery(flow, permission, settings)
                 Page.Type -> Address(flow.address) {
@@ -263,21 +298,8 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                     page.focused = user?.id
                     flow.page = if (user == null) Page.Pair(flow.server, page) else flow.select(user, page)
                 }, { prompt = Confirmation.Logout(it) })
-                is Page.Dashboard -> {
-                    HomeScreen(page.home) { page.panel = PanelItem.People }
-                    page.panel?.let { initial ->
-                        PersonPanel(page.home, initial, { page.panel = null }) { item ->
-                            page.panel = item
-                            when (item) {
-                                PanelItem.People -> flow.page = if (page.home.people.size == 1)
-                                    Page.Pair(flow.server, page)
-                                else Page.Watching(page.home.people, page.home.person.id, page)
-                                PanelItem.Server -> flow.page = Page.ServerDetails(page)
-                                PanelItem.SignOut -> prompt = Confirmation.Logout(page.home.person)
-                            }
-                        }
-                    }
-                }
+                is Page.FirstSync -> FirstSyncRoute(flow, page) { prompt = Confirmation.StopSync }
+                is Page.Dashboard -> DashboardRoute(flow, page) { prompt = it }
                 is Page.ServerDetails -> ServerRoute(flow, page, change)
             }
         }
@@ -285,7 +307,7 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
     prompt?.let { action ->
         Confirm(action, { prompt = null }) {
             flow.page = when (action) {
-                Confirmation.Change -> flow.leave()
+                Confirmation.Change, Confirmation.StopSync -> flow.leave()
                 Confirmation.Erase -> flow.start(erase = true)
                 is Confirmation.Logout -> flow.logout(action.user)
             }

@@ -8,6 +8,7 @@ import androidx.activity.compose.setContent
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.lifecycle.Lifecycle
+import androidx.sqlite.driver.AndroidSQLiteDriver
 import androidx.test.platform.app.InstrumentationRegistry
 import ca.gureet.runnel.core.*
 import com.sun.net.httpserver.HttpServer
@@ -68,7 +69,7 @@ class NavigationTest : TvTest() {
                 if (it.requestURI.path.endsWith("/login")) logins.incrementAndGet()
                 val (status, response) = when (it.requestURI.path.removePrefix("/api/v1/")) {
                     "server" -> 200 to """{"product":"runnel","name":"Juniper","version":"dev","instance_id":"alpha",
-                        "setup_done":true,"api":{"version":1,"revision":38,"features":["token_scope","pairing"]}}"""
+                        "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,"features":["token_scope","pairing","changes","epoch"]}}"""
                     "auth/pair/start" -> {
                         starts.incrementAndGet()
                         startStatus to """{"code":"CDE234","secret":"private-ticket","expires_in_ms":60000,"poll_every_ms":500}"""
@@ -88,6 +89,7 @@ class NavigationTest : TvTest() {
                         logoutStatus to "{}"
                     }
                     "libraries" -> 200 to """{"libraries":[]}"""
+                    "changes" -> 200 to """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":0,"latest":0,"total":{"items":0}}"""
                     else -> 404 to "{}"
                 }
                 val bytes = response.encodeToByteArray()
@@ -103,15 +105,22 @@ class NavigationTest : TvTest() {
         finishPoll.countDown()
         release.complete(Unit)
         server.stop(0)
+        if (::flow.isInitialized && flow.hasSession) {
+            runBlocking { flow.sync.removeAll() }
+        }
         client.close()
         directory.deleteRecursively()
     }
 
-    private suspend fun open() = SignIns.open(client, storage, "TV")
+    private suspend fun open(): TvSession {
+        val store = FileCopyStore(directory.resolve("copies"), AndroidSQLiteDriver())
+        val accounts = SignIns.open(client, storage, "TV", store)
+        return TvSession(accounts, LibrarySync(client, accounts, store))
+    }
 
     private fun start(people: Int = 0) {
         runBlocking {
-            val accounts = open()
+            val accounts = open().accounts
             accounts.connect(address)
             if (people > 0) accounts.login("Iris", "example")
             if (people > 1) accounts.login("Sage", "example")
@@ -138,7 +147,13 @@ class NavigationTest : TvTest() {
         ui.waitUntil(15_000) { ui.onAllNodesWithText(text, substring = true).fetchSemanticsNodes().isNotEmpty() }
     }
 
-    private fun savedNames() = runBlocking { open().read()!!.people.map { it.user.name } }
+    private fun awaitHome() {
+        ui.waitUntil(15_000) {
+            ui.onAllNodesWithText("Home").fetchSemanticsNodes().isNotEmpty() && flow.page is Page.Dashboard
+        }
+    }
+
+    private fun savedNames() = runBlocking { open().accounts.read()!!.people.map { it.user.name } }
 
     @Test
     fun acceptedPollSurvivesAWritePastExpiryAndRecreation() {
@@ -156,7 +171,7 @@ class NavigationTest : TvTest() {
         assertTrue(flow.page is Page.Loading)
         assertTrue(savedNames().isEmpty())
         release.complete(Unit)
-        awaitText("Home")
+        awaitHome()
         assertEquals(listOf("Iris"), savedNames())
         assertEquals(1, writes.get())
         assertEquals(completedPoll, polls.get())
@@ -262,7 +277,7 @@ class NavigationTest : TvTest() {
         ui.onNodeWithText("Sign in with a password instead").assertIsDisplayed().assertIsFocused()
         press(Key.DirectionCenter)
         ui.onNodeWithText("Sign in").performClick()
-        awaitText("Home")
+        awaitHome()
         assertEquals(listOf("Iris"), savedNames())
         assertEquals(1, starts.get())
     }
@@ -314,7 +329,7 @@ class NavigationTest : TvTest() {
         recreate()
         ui.onNodeWithText("Signing in…").performClick()
         release.complete(Unit)
-        awaitText("Home")
+        awaitHome()
         assertEquals(1, logins.get())
         assertEquals(1, writes.get())
         assertEquals(listOf("Iris"), savedNames())
@@ -337,7 +352,7 @@ class NavigationTest : TvTest() {
         awaitText("Who’s watching?")
         ui.onNodeWithText("Iris").performSemanticsAction(androidx.compose.ui.semantics.SemanticsActions.OnLongClick)
         ui.onNodeWithText("Sign out").performClick()
-        awaitText("Home")
+        awaitHome()
         assertEquals(listOf("Sage"), savedNames())
         ui.onNodeWithText("Sage").assertExists()
     }

@@ -19,11 +19,18 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import ca.gureet.runnel.core.LocalLibrary
+import ca.gureet.runnel.core.SyncProgress
 import ca.gureet.runnel.core.User
+import java.text.NumberFormat
 
 private val avatarColors = listOf(
     Color(0xff2f6b7b), Color(0xffb5573f), Color(0xff6e4a85),
@@ -90,13 +97,66 @@ internal fun WhoScreen(
     LaunchedEffect(Unit) { first.requestFocus() }
 }
 
+@Composable
+internal fun FirstSyncScreen(progress: SyncProgress?) {
+    val c = LocalColors.current
+    val format = remember { NumberFormat.getIntegerInstance() }
+    val total = progress?.totalItems
+    val fraction = if (total != null && total > 0) {
+        (progress.appliedItems.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.padding(top = 98.dp).width(500.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xff0b3b48))) {
+                Image(
+                    painterResource(R.drawable.ic_launcher_foreground),
+                    stringResource(R.string.app_name),
+                    Modifier.fillMaxSize().scale(1.55f),
+                )
+            }
+            Text(
+                stringResource(R.string.first_sync_title),
+                Modifier.padding(top = 12.dp),
+                color = c.ink,
+                style = TvType.headlineLarge,
+                textAlign = TextAlign.Center,
+            )
+            Box(Modifier.width(400.dp).height(4.dp).progressSemantics(fraction).background(c.divider, CircleShape)) {
+                if (fraction > 0f) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(c.primary, CircleShape))
+                }
+            }
+            val countText = if (total != null) {
+                stringResource(R.string.first_sync_count, format.format(progress.appliedItems), format.format(total))
+            } else {
+                stringResource(R.string.wait)
+            }
+            Text(countText, color = c.ink, style = TvType.bodyLarge.tabular, textAlign = TextAlign.Center)
+            Text(
+                stringResource(R.string.first_sync_note),
+                color = c.muted,
+                style = TvType.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
 internal data class Home(
-    val person: User, val people: List<User>, val device: String, val server: Destination,
-    val libraries: List<String>,
+    val person: User,
+    val people: List<User>,
+    val device: String,
+    val server: Destination,
+    val libraries: List<LocalLibrary>,
+    val serverAway: Boolean = false,
 )
 
 @Composable
-internal fun HomeScreen(home: Home, open: () -> Unit) {
+internal fun HomeScreen(home: Home, open: () -> Unit, tryAgain: () -> Unit = {}) {
     val c = LocalColors.current
     val first = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
@@ -114,6 +174,16 @@ internal fun HomeScreen(home: Home, open: () -> Unit) {
                 Avatar(home.person, 36, focused)
             }
         }
+        if (home.serverAway) {
+            Banner(stringResource(R.string.server_away), icon = R.drawable.ic_cloud_off) {
+                TvButton(
+                    stringResource(R.string.try_again),
+                    kind = ButtonKind.Text,
+                    contentColor = c.onWarningContainer,
+                    onClick = tryAgain,
+                )
+            }
+        }
         Headline(home.person.name)
         Note(home.server.name)
         Text(stringResource(R.string.libraries), color = c.primary, style = TvType.titleMedium)
@@ -122,9 +192,23 @@ internal fun HomeScreen(home: Home, open: () -> Unit) {
             .verticalScroll(rememberScrollState())) {
             for (library in home.libraries) {
                 var active by remember { mutableStateOf(false) }
-                Text(library, Modifier.fillMaxWidth().onFocusChanged { active = it.isFocused }.focusable()
-                    .background(if (active) c.focus else Color.Transparent, ControlShape).padding(12.dp),
-                    color = if (active) c.onFocus else c.ink, style = TvType.bodyLarge)
+                val items = pluralStringResource(R.plurals.library_items, library.items, library.items)
+                val counts = if (library.unplayed > 0) {
+                    stringResource(R.string.library_counts, items, library.unplayed)
+                } else {
+                    items
+                }
+                val textColor = if (active) c.onFocus else c.ink
+                val countColor = if (active) c.onFocus else c.muted
+                Row(
+                    Modifier.fillMaxWidth().onFocusChanged { active = it.isFocused }.focusable()
+                        .background(if (active) c.focus else Color.Transparent, ControlShape).padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(library.name, color = textColor, style = TvType.bodyLarge)
+                    Text(counts, color = countColor, style = TvType.bodyMedium.tabular)
+                }
             }
         }
     }

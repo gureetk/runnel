@@ -32,16 +32,24 @@ internal sealed class Page(val back: Page? = null) {
     class Watching(val people: List<User>, val last: Long?, val from: Dashboard? = null) : Page(from) {
         var focused = last
     }
-    class Dashboard(val home: Home) : Page() {
+    class FirstSync(val person: Person, val server: Destination, initial: SyncProgress? = null) : Page() {
+        var progress by mutableStateOf(initial)
+    }
+    class Dashboard(initialHome: Home) : Page() {
+        var home by mutableStateOf(initialHome)
         var panel by mutableStateOf<PanelItem?>(null)
+        var syncAttempt by mutableIntStateOf(0)
     }
     class ServerDetails(val dashboard: Dashboard) : Page(dashboard)
 }
 
 /** Only a Loading page runs its operation. Leaving the page cancels the operation. */
-internal class SignInFlow(private val open: suspend (Boolean) -> SignIns) : ViewModel() {
+internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : ViewModel() {
     lateinit var accounts: SignIns
         private set
+    lateinit var sync: LibrarySync
+        private set
+    val hasSession get() = ::accounts.isInitialized && ::sync.isInitialized
     lateinit var server: Destination
         private set
     private var loading: Job? = null
@@ -74,27 +82,59 @@ internal class SignInFlow(private val open: suspend (Boolean) -> SignIns) : View
 
     fun start(erase: Boolean = false) = Page.Loading("", null) {
         connected = false
-        accounts = try {
+        val session = try {
             open(erase)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
             return@Loading Page.Storage
         }
+        accounts = session.accounts
+        sync = session.sync
         val saved = accounts.read()
         people = saved?.people.orEmpty().map { it.user }
-        if (saved == null) Page.Choose else connect(saved.address, back = null)
+        if (saved == null) Page.Choose else connect(saved.address, back = null, offlineCapable = true)
     }
 
-    fun connect(input: String, id: String? = null, back: Page? = Page.Choose): Page.Loading =
-        Page.Loading(input, back) {
-            connected = false
-            val checked = accounts.connect(input, id)
-            server = checked.destination()
-            connected = true
-            if (!checked.info.setupDone) Page.Problem(R.string.setup_needed, server.address, connect(input, id, back), back)
-            else resume()
+    fun connect(
+        input: String,
+        id: String? = null,
+        back: Page? = Page.Choose,
+        offlineCapable: Boolean = false,
+    ): Page.Loading = Page.Loading(input, back) {
+        connected = false
+        val checked = try {
+            accounts.connect(input, id)
+        } catch (e: ApiError.NoAnswer) {
+            if (!offlineCapable) throw e
+            val saved = accounts.read() ?: throw e
+            val hasCopy = withContext(Dispatchers.IO) {
+                saved.people.any { sync.state(it.user.id, saved.instanceId)?.completed == true }
+            }
+            if (!hasCopy) throw e
+            server = Destination(
+                saved.serverName?.ifEmpty { saved.address } ?: saved.address,
+                saved.address,
+                saved.serverVersion.orEmpty(),
+                saved.instanceId,
+            )
+            people = saved.people.map { it.user }
+            return@Loading if (people.size == 1) {
+                val user = people.single()
+                val libraries = withContext(Dispatchers.IO) { sync.libraries(user.id, server.id) }
+                Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = true))
+            } else {
+                Page.Watching(people, accounts.lastUserId() ?: people.first().id)
+            }
         }
+        server = checked.destination()
+        connected = true
+        if (!checked.info.setupDone) {
+            Page.Problem(R.string.setup_needed, server.address, connect(input, id, back, offlineCapable), back)
+        } else {
+            resume()
+        }
+    }
 
     private suspend fun resume(): Page {
         people = accounts.read()?.people.orEmpty().map { it.user }
@@ -105,14 +145,119 @@ internal class SignInFlow(private val open: suspend (Boolean) -> SignIns) : View
         }
     }
 
-    fun select(user: User, back: Page? = null) = Page.Loading(server.address, back) {
-        home(accounts.select(user.id))
+    fun select(user: User, back: Page? = null): Page.Loading = Page.Loading(server.address, back) {
+        if (connected) {
+            openHomeOrSync(accounts.select(user.id))
+        } else {
+            val state = withContext(Dispatchers.IO) { sync.state(user.id, server.id) }
+            if (state != null && state.completed) {
+                people = accounts.read()?.people.orEmpty().map { it.user }
+                val libraries = withContext(Dispatchers.IO) { sync.libraries(user.id, server.id) }
+                Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = true))
+            } else {
+                val checked = accounts.connect(server.address)
+                server = checked.destination()
+                connected = true
+                if (!checked.info.setupDone) {
+                    Page.Problem(R.string.setup_needed, server.address, select(user, back), back)
+                } else {
+                    openHomeOrSync(accounts.select(user.id))
+                }
+            }
+        }
     }
 
     fun home(person: Person) = Page.Loading(server.address, null) {
+        openHomeOrSync(person)
+    }
+
+    private suspend fun openHomeOrSync(person: Person): Page {
         people = accounts.read()?.people.orEmpty().map { it.user }
-        val libraries = accounts.libraries(person.user.id)
-        Page.Dashboard(Home(person.user, people, accounts.deviceName, server, libraries.map { it.name }))
+        val state = withContext(Dispatchers.IO) { sync.state(person.user.id, server.id) }
+        return if (state != null && state.completed) {
+            val libraries = withContext(Dispatchers.IO) { sync.libraries(person.user.id, server.id) }
+            Page.Dashboard(Home(person.user, people, accounts.deviceName, server, libraries, serverAway = false))
+        } else {
+            val initial = state?.takeIf { it.itemCount > 0 }?.let {
+                SyncProgress(it.itemCount, it.totalItems, reset = false)
+            }
+            Page.FirstSync(person, server, initial)
+        }
+    }
+
+    suspend fun syncFirst(page: Page.FirstSync) {
+        perform(page, Page.FirstSync(page.person, page.server, page.progress), page.server.address) {
+            val libraries = withContext(Dispatchers.IO) {
+                sync.sync(page.person.user.id) { page.progress = it }
+                sync.libraries(page.person.user.id, page.server.id)
+            }
+            people = accounts.read()?.people.orEmpty().map { it.user }
+            Page.Dashboard(
+                Home(page.person.user, people, accounts.deviceName, page.server, libraries, serverAway = false)
+            )
+        }
+    }
+
+    suspend fun refreshDashboard(page: Page.Dashboard) {
+        if (!hasSession) return
+        try {
+            if (!connected) {
+                val checked = accounts.connect(page.home.server.address)
+                server = checked.destination()
+                connected = true
+                if (!checked.info.setupDone) {
+                    if (this.page === page) {
+                        this.page = Page.Problem(
+                            R.string.setup_needed,
+                            server.address,
+                            connect(page.home.server.address, back = null, offlineCapable = true),
+                            null,
+                        )
+                    }
+                    return
+                }
+                val updatedPeople = accounts.read()?.people.orEmpty().map { it.user }
+                people = updatedPeople
+                if (updatedPeople.none { it.id == page.home.person.id }) {
+                    if (this.page === page) {
+                        perform(page, connect(page.home.server.address, back = null), page.home.server.address) {
+                            resume()
+                        }
+                    }
+                    return
+                }
+            }
+            val libraries = withContext(Dispatchers.IO) {
+                sync.sync(page.home.person.id)
+                sync.libraries(page.home.person.id, server.id)
+            }
+            val updatedPeople = accounts.read()?.people.orEmpty().map { it.user }
+            currentCoroutineContext().ensureActive()
+            people = updatedPeople
+            if (this.page === page) {
+                page.home = page.home.copy(
+                    people = updatedPeople,
+                    server = server,
+                    libraries = libraries,
+                    serverAway = false,
+                )
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ApiError.AppTooOld) {
+            if (this.page === page) this.page = Page.Update(e.minimum)
+        } catch (_: ApiError.SignedOut) {
+            if (this.page === page) {
+                perform(page, connect(page.home.server.address, back = null), page.home.server.address) {
+                    resume()
+                }
+            }
+        } catch (_: ApiError.NoAnswer) {
+            connected = false
+            if (this.page === page) page.home = page.home.copy(serverAway = true)
+        } catch (_: ApiError) {
+            if (this.page === page) page.home = page.home.copy(serverAway = true)
+        }
     }
 
     // Only the running request needs the password. No secret goes into navigation state.
@@ -123,7 +268,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> SignIns) : View
             try {
                 perform(form, form, form.pair.server.address) {
                     form.error = try {
-                        return@perform home(accounts.login(name.trim(), password))
+                        return@perform openHomeOrSync(accounts.login(name.trim(), password))
                     } catch (_: ApiError.WrongPassword) {
                         R.string.wrong_password
                     } catch (_: ApiError.TooMany) {

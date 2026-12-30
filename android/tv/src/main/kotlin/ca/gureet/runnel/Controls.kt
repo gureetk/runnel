@@ -63,6 +63,7 @@ fun TvButton(
     modifier: Modifier = Modifier,
     kind: ButtonKind = ButtonKind.Primary,
     icon: Int? = null,
+    contentColor: Color? = null,
     onClick: () -> Unit,
 ) {
     val c = LocalColors.current
@@ -73,7 +74,7 @@ fun TvButton(
         ButtonKind.Text -> Color.Transparent to c.primary
         ButtonKind.Danger -> c.errorContainer to c.onErrorContainer
     }
-    val color = if (focused) c.onFocus else text
+    val color = if (focused) c.onFocus else contentColor ?: text
     Row(
         modifier.height(40.dp)
             .background(if (focused) Color.Transparent else background, CircleShape)
@@ -206,7 +207,12 @@ fun TvField(
 }
 
 @Composable
-fun Banner(message: String, error: Boolean = false, action: @Composable () -> Unit = {}) {
+fun Banner(
+    message: String,
+    error: Boolean = false,
+    icon: Int = R.drawable.ic_warning,
+    action: @Composable () -> Unit = {},
+) {
     val c = LocalColors.current
     val color = if (error) c.onErrorContainer else c.onWarningContainer
     Row(
@@ -216,7 +222,7 @@ fun Banner(message: String, error: Boolean = false, action: @Composable () -> Un
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(R.drawable.ic_warning), null, Modifier.size(24.dp), tint = color)
+        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = color)
         Text(message, Modifier.weight(1f), color = color, style = TvType.bodyMedium)
         action()
     }

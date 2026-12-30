@@ -7,6 +7,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.*
+import ca.gureet.runnel.core.LibraryKind
+import ca.gureet.runnel.core.LocalLibrary
 import ca.gureet.runnel.core.SignInStorageUnavailable
 import ca.gureet.runnel.core.User
 import com.google.zxing.BinaryBitmap
@@ -21,7 +23,17 @@ class SignInTest : TvTest() {
     private val server = Destination("Juniper", "http://192.0.2.10:8610", "0.4.0", "first")
     private val found = listOf(Found(server.name, server), Found("Willow"))
     private val people = listOf(User(1, "Iris", false), User(2, "Jules", true), User(3, "Kai", false))
-    private val home = Home(people[1], people, "Studio TV", server, listOf("Films", "Series", "Shorts"))
+    private val home = Home(
+        people[1],
+        people,
+        "Studio TV",
+        server,
+        listOf(
+            LocalLibrary(1, "Films", LibraryKind.MOVIES, true, 12, 4, emptyList()),
+            LocalLibrary(2, "Series", LibraryKind.SHOWS, true, 5, 2, emptyList()),
+            LocalLibrary(3, "Shorts", LibraryKind.VIDEOS, true, 3, 0, emptyList()),
+        ),
+    )
     private val code = CodeDisplay("H7W2M9", "9:41")
 
     @Test
@@ -244,10 +256,10 @@ class SignInTest : TvTest() {
                 PasswordScreen(server.name, screen == "signing-in", error, 1, { _, _ -> }, {})
             }
             "who" -> WhoScreen(people, 2L, {}, {})
-            "home" -> HomeScreen(home) {}
-            "empty" -> HomeScreen(home.copy(libraries = emptyList())) {}
+            "home" -> HomeScreen(home, open = {})
+            "empty" -> HomeScreen(home.copy(libraries = emptyList()), open = {})
             "panel", "one-person", "sign-out" -> {
-                HomeScreen(home) {}
+                HomeScreen(home, open = {})
                 PersonPanel(if (screen == "one-person") home.copy(people = listOf(home.person)) else home,
                     if (screen == "sign-out") PanelItem.SignOut else PanelItem.People, {}, {})
                 if (screen == "sign-out") Confirm(Confirmation.Logout(home.person), {}, {})
