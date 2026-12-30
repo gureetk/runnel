@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import ca.gureet.runnel.core.LibraryKind
 import ca.gureet.runnel.core.LocalLibrary
@@ -209,11 +211,82 @@ class SignInTest : TvTest() {
         press(Key.DirectionCenter)
         assertEquals(1, retried)
         press(Key.DirectionDown)
-        ui.onNode(isFocusable() and hasAnyDescendant(hasText("Films"))).assertIsFocused()
+        ui.onNode(isFocused()).assertTextContains("Films").assertTextContains("12 items · 4 unplayed")
         ui.onNodeWithText("12 items · 4 unplayed").assertIsDisplayed()
         ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         ui.waitForIdle()
         ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+    }
+
+    @Test
+    fun focusedLibraryRowExposesCombinedAccessibilitySemantics() {
+        ui.setContent {
+            RunnelTheme {
+                Frame(compact = true) {
+                    HomeScreen(home, open = {})
+                }
+            }
+        }
+        press(Key.DirectionDown)
+        val mergedNode = ui.onNode(isFocused(), useUnmergedTree = false).fetchSemanticsNode()
+        val unmergedNode = ui.onNode(isFocused(), useUnmergedTree = true).fetchSemanticsNode()
+        val mergedText = mergedNode.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)
+            ?.joinToString(" ") { it.text }.orEmpty()
+        val mergedDesc = mergedNode.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription)
+            ?.joinToString(" ").orEmpty()
+        val spoken = "$mergedDesc $mergedText"
+        assertEquals("merged focused library row should merge its child text nodes", 0, mergedNode.children.size)
+        assertEquals("unmerged focused library row still has its two text children", 2, unmergedNode.children.size)
+        assertTrue("focused library row must include library name in its own merged semantics, got [$spoken]", "Films" in spoken)
+        assertTrue("focused library row must include item count in its own merged semantics, got [$spoken]", "12 items" in spoken)
+        assertTrue("focused library row must include unplayed count in its own merged semantics, got [$spoken]", "4 unplayed" in spoken)
+    }
+
+    @Test
+    fun homeFocusRecoversWhenTryAgainDisappearsOrFocusedLibraryRemovedOrListScrolls() {
+        var current by mutableStateOf(home.copy(serverAway = true))
+        ui.setContent {
+            RunnelTheme {
+                Frame(compact = true) {
+                    HomeScreen(current, open = {}, tryAgain = {})
+                }
+            }
+        }
+        // 1. Focus Try again, then reconnect so Try again disappears -> focus must stay visible & reachable on Home.
+        press(Key.DirectionDown)
+        ui.onNodeWithText("Try again").assertIsFocused()
+        ui.runOnIdle { current = current.copy(serverAway = false) }
+        ui.waitForIdle()
+        assertTrue(
+            "focus must recover when Try again disappears",
+            ui.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty(),
+        )
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+
+        // 2. Focus first library ("Films"), remove it -> focus must move to remaining library ("Series").
+        press(Key.DirectionDown)
+        ui.onNode(isFocused()).assertTextContains("Films")
+        ui.runOnIdle { current = current.copy(libraries = current.libraries.drop(1)) }
+        ui.waitForIdle()
+        assertTrue(
+            "focus must recover when focused library is removed",
+            ui.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty(),
+        )
+        ui.onNode(isFocused()).assertTextContains("Series")
+
+        // 3. Remove all remaining libraries -> focus recovers to avatar.
+        ui.runOnIdle { current = current.copy(libraries = emptyList()) }
+        ui.waitForIdle()
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+
+        // 4. Long library list requires scrolling -> D-pad down reaches and displays the last library.
+        val many = (1..20).map { i ->
+            LocalLibrary(i.toLong(), "Library $i", LibraryKind.MOVIES, true, i, 1, emptyList())
+        }
+        ui.runOnIdle { current = current.copy(libraries = many) }
+        ui.waitForIdle()
+        repeat(20) { press(Key.DirectionDown) }
+        ui.onNode(isFocused()).assertTextContains("Library 20").assertIsDisplayed()
     }
 
     @Test
@@ -310,7 +383,7 @@ class SignInTest : TvTest() {
             "who" -> WhoScreen(people, 2L, {}, {})
             "first-sync", "stop-sync" -> {
                 FirstSyncScreen(SyncProgress(1284, 3361, reset = false))
-                if (screen == "stop-sync") Confirm(Confirmation.StopSync, {}, {})
+                if (screen == "stop-sync") Confirm(Confirmation.StopSync(people[1], hasOthers = false), {}, {})
             }
             "home" -> HomeScreen(home, open = {})
             "server-away" -> HomeScreen(home.copy(serverAway = true), open = {})

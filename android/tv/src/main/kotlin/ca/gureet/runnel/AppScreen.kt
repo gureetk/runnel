@@ -111,6 +111,8 @@ private fun PairingRoute(flow: SignInFlow, page: Page.Pair, paused: Boolean, ano
         lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
             if (page.display != null && page.display?.left == null) return@repeatOnLifecycle
             flow.perform(page, Page.Pair(page.server, page.addingFrom), page.server.address) {
+                flow.ensureConnected(page.server, Page.Pair(page.server, page.addingFrom), page.back)
+                    ?.let { return@perform it }
                 val ticket = page.ticket ?: flow.accounts.startPairing().also {
                     page.ticket = it
                     page.deadline = SystemClock.elapsedRealtime() + it.expiresInMs
@@ -179,6 +181,29 @@ internal fun Failure(
 }
 
 @Composable
+internal fun CopyFailure(
+    message: String,
+    retry: () -> Unit,
+    rebuild: () -> Unit,
+    switchPerson: (() -> Unit)? = null,
+) {
+    val first = remember { FocusRequester() }
+    Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(24.dp)) {
+        Brand()
+        Spacer(Modifier.height(40.dp))
+        Banner(message, error = true)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvButton(stringResource(R.string.try_again), Modifier.focusRequester(first), onClick = retry)
+            TvButton(stringResource(R.string.rebuild_copy), kind = ButtonKind.Danger, onClick = rebuild)
+        }
+        if (switchPerson != null) {
+            TvButton(stringResource(R.string.switch_person), kind = ButtonKind.Tonal, onClick = switchPerson)
+        }
+    }
+    LaunchedEffect(Unit) { first.requestFocus() }
+}
+
+@Composable
 internal fun BoxScope.Loading() {
     Note(stringResource(R.string.wait), Modifier.align(Alignment.Center))
 }
@@ -195,7 +220,8 @@ internal fun Update(minimum: String?) {
 internal sealed interface Confirmation {
     data object Change : Confirmation
     data object Erase : Confirmation
-    data object StopSync : Confirmation
+    class StopSync(val user: User, val hasOthers: Boolean) : Confirmation
+    class RebuildCopy(val user: User) : Confirmation
     class Logout(val user: User) : Confirmation
 }
 
@@ -204,23 +230,36 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
     val title = when (action) {
         Confirmation.Change -> stringResource(R.string.change_title)
         Confirmation.Erase -> stringResource(R.string.erase_title)
-        Confirmation.StopSync -> stringResource(R.string.stop_sync_title)
+        is Confirmation.StopSync -> stringResource(R.string.stop_sync_title)
+        is Confirmation.RebuildCopy -> stringResource(R.string.rebuild_copy_title, action.user.name)
         is Confirmation.Logout -> stringResource(R.string.confirm_sign_out, action.user.name)
     }
-    val (body, button) = when (action) {
-        Confirmation.Change -> R.string.change_body to R.string.other_server
-        Confirmation.Erase -> R.string.erase_body to R.string.erase
-        Confirmation.StopSync -> R.string.stop_sync_body to R.string.stop_sync_confirm
-        is Confirmation.Logout -> R.string.confirm_body to R.string.sign_out
+    val body = when (action) {
+        Confirmation.Change -> stringResource(R.string.change_body)
+        Confirmation.Erase -> stringResource(R.string.erase_body)
+        is Confirmation.StopSync -> if (action.hasOthers) {
+            stringResource(R.string.stop_sync_body_other, action.user.name)
+        } else {
+            stringResource(R.string.stop_sync_body)
+        }
+        is Confirmation.RebuildCopy -> stringResource(R.string.rebuild_copy_body, action.user.name)
+        is Confirmation.Logout -> stringResource(R.string.confirm_body)
     }
-    TvDialog(title, stringResource(body), stringResource(R.string.safe_cancel), stringResource(button), cancel, accept)
+    val button = when (action) {
+        Confirmation.Change -> R.string.other_server
+        Confirmation.Erase -> R.string.erase
+        is Confirmation.StopSync -> R.string.stop_sync_confirm
+        is Confirmation.RebuildCopy -> R.string.rebuild_copy_confirm
+        is Confirmation.Logout -> R.string.sign_out
+    }
+    TvDialog(title, body, stringResource(R.string.safe_cancel), stringResource(button), cancel, accept)
 }
 
 @Composable
 private fun FirstSyncRoute(flow: SignInFlow, page: Page.FirstSync, stop: () -> Unit) {
     BackHandler(onBack = stop)
     LaunchedEffect(page) {
-        flow.syncFirst(page)
+        flow.ensureFirstSync(page)
     }
     FirstSyncScreen(page.progress)
 }
@@ -228,18 +267,36 @@ private fun FirstSyncRoute(flow: SignInFlow, page: Page.FirstSync, stop: () -> U
 @Composable
 private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Confirmation) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    LaunchedEffect(page, page.syncAttempt, lifecycle) {
-        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
-            flow.refreshDashboard(page)
-        }
+    LaunchedEffect(page, page.syncAttempt) {
+        flow.ensureDashboardRefresh(page, page.syncAttempt)
     }
-    HomeScreen(page.home, { page.panel = PanelItem.People }) { page.syncAttempt++ }
+    DisposableEffect(page, lifecycle) {
+        var stopped = false
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_STOP -> stopped = true
+                Lifecycle.Event.ON_RESUME -> if (stopped) {
+                    stopped = false
+                    flow.refreshOnResume(page)
+                }
+                else -> {}
+            }
+        }
+        lifecycle.addObserver(observer)
+        onDispose { lifecycle.removeObserver(observer) }
+    }
+    HomeScreen(
+        page.home,
+        open = { page.panel = PanelItem.People },
+        tryAgain = { page.syncAttempt++ },
+        rebuildCopy = { prompt(Confirmation.RebuildCopy(page.home.person)) },
+    )
     page.panel?.let { initial ->
         PersonPanel(page.home, initial, { page.panel = null }) { item ->
             page.panel = item
             when (item) {
                 PanelItem.People -> flow.page = if (page.home.people.size == 1)
-                    Page.Pair(flow.server, page)
+                    flow.addPerson(page)
                 else Page.Watching(page.home.people, page.home.person.id, page)
                 PanelItem.Server -> flow.page = Page.ServerDetails(page)
                 PanelItem.SignOut -> prompt(Confirmation.Logout(page.home.person))
@@ -268,6 +325,21 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                 }
                 Page.Storage -> Failure(stringResource(R.string.storage_failure), true,
                     { flow.page = flow.start() }, { prompt = Confirmation.Erase })
+                is Page.CopyProblem -> {
+                    val message = when (page.failure) {
+                        CopyStorageFailure.CORRUPT -> stringResource(R.string.copy_corrupt, page.user.name)
+                        CopyStorageFailure.FULL -> stringResource(R.string.copy_full, page.user.name)
+                        CopyStorageFailure.UNAVAILABLE -> stringResource(R.string.copy_unavailable, page.user.name)
+                    }
+                    CopyFailure(
+                        message = message,
+                        retry = { flow.page = page.retry },
+                        rebuild = { prompt = Confirmation.RebuildCopy(page.user) },
+                        switchPerson = if (flow.people.size > 1 && page.back !is Page.Watching) {
+                            { flow.page = Page.Watching(flow.people, page.user.id) }
+                        } else null,
+                    )
+                }
                 is Page.Update -> Update(page.minimum)
                 is Page.Loading -> {
                     Loading()
@@ -294,11 +366,19 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                 }
                 is Page.Pair -> PairingRoute(flow, page, prompt != null, change)
                 is Page.Password -> PasswordRoute(flow, page)
-                is Page.Watching -> WhoScreen(page.people, page.focused, { user ->
-                    page.focused = user?.id
-                    flow.page = if (user == null) Page.Pair(flow.server, page) else flow.select(user, page)
-                }, { prompt = Confirmation.Logout(it) })
-                is Page.FirstSync -> FirstSyncRoute(flow, page) { prompt = Confirmation.StopSync }
+                is Page.Watching -> {
+                    LaunchedEffect(page) { flow.ensurePickerVerify(page) }
+                    WhoScreen(page.people, page.focused, { user ->
+                        page.focused = user?.id
+                        flow.page = if (user == null) flow.addPerson(page) else flow.select(user, page)
+                    }, { prompt = Confirmation.Logout(it) })
+                }
+                is Page.FirstSync -> FirstSyncRoute(flow, page) {
+                    prompt = Confirmation.StopSync(
+                        page.person.user,
+                        hasOthers = flow.people.any { it.id != page.person.user.id },
+                    )
+                }
                 is Page.Dashboard -> DashboardRoute(flow, page) { prompt = it }
                 is Page.ServerDetails -> ServerRoute(flow, page, change)
             }
@@ -307,8 +387,10 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
     prompt?.let { action ->
         Confirm(action, { prompt = null }) {
             flow.page = when (action) {
-                Confirmation.Change, Confirmation.StopSync -> flow.leave()
+                Confirmation.Change -> flow.leave()
+                is Confirmation.StopSync -> flow.stopSync(action.user)
                 Confirmation.Erase -> flow.start(erase = true)
+                is Confirmation.RebuildCopy -> flow.rebuildCopy(action.user)
                 is Confirmation.Logout -> flow.logout(action.user)
             }
         }
