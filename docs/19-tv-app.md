@@ -1,6 +1,6 @@
 # Android TV
 
-The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). The launcher opens sign-in or the saved account. Home only lists library names. There is no local copy or player yet.
+The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). Sign-in, the per-person local copy and sync, the First Sync screen and an offline copy-backed placeholder Home are in place (D104, D105, D106, D107). The real Home, browse grids, detail pages, search, settings and player are not built yet.
 
 ## Build and test
 
@@ -12,11 +12,11 @@ Use JDK 21, set `ANDROID_HOME` to an SDK with platform 37.2 and build tools 36.0
 
 `checkDebugApk` assembles the debug APK, then checks for the engine and JNI bridge under both `arm64-v8a` and `armeabi-v7a`. The build verifies the SHA-256 of the [release AAR](https://github.com/gureetk/plasma-libmpv/releases/tag/v0.42.0-plasma.1) before packaging. When updating it, check the new release digest and change the pin and digest together.
 
-The TV tests use Robolectric on the JVM. They drive focus with key presses and compare the screens against 1920 × 1080 images at xhdpi. Review both palettes when changing the UI. The navigation tests also use a loopback HTTP server, an encrypted file with a temporary key, activity recreation and a fresh view model to simulate losing process memory. These checks cannot establish how the remote, keyboard or native libraries behave on a TV.
+The TV tests use Robolectric on the JVM. They drive focus with key presses and compare the screens against 1920 × 1080 images at xhdpi. Review both palettes when changing the UI. Production keeps each local copy with `androidx.sqlite:sqlite-bundled`, while `:tv` unit tests use `androidx.sqlite:sqlite-framework` under Robolectric (D107). The navigation tests also use a loopback HTTP server, an encrypted file with a temporary key, activity recreation and a fresh view model to simulate losing process memory. These checks cannot establish how the remote, keyboard or native libraries behave on a TV.
 
 The debug APK is `tv/build/outputs/apk/debug/tv-debug.apk`. Android's build tools sign it with the local debug key. CI restores the debug keystore from `ANDROID_DEBUG_KEYSTORE_BASE64` when available and otherwise uses the generated key. Keep keys out of Git. Download and unzip the Android workflow's APK artifact and run `adb install -r tv-debug.apk` with the TV connected. Updating in place requires the same signing key. Uninstalling first removes the app's data. No release key is configured.
 
-To include the sign-in test against this checkout, start at the repository root with the Go toolchain and a C compiler:
+To include the live-server sign-in and sync tests against this checkout, start at the repository root with the Go toolchain, a C compiler and `ffmpeg` on `PATH` (required by `SyncIntegrationTest` to generate tiny test videos):
 
 ```
 go build -tags sqlite_fts5 ./cmd/runnel
@@ -24,7 +24,7 @@ cd android
 RUNNEL_TEST_BINARY="$PWD/../runnel" ./gradlew :core:jvmTest
 ```
 
-The Android workflow supplies the binary. Without it the JVM suite skips that test. It starts a separate server on loopback with fresh data, makes the first person through setup and uses another device to approve the TV. Polling the spent code exercises the server's expiry response without waiting ten minutes.
+The Android workflow supplies the binary. Without it the JVM suite skips `RunnelIntegrationTest` and `SyncIntegrationTest`. `RunnelIntegrationTest` starts a separate server on loopback with fresh data, makes the first person through setup and uses another device to approve the TV. Polling the spent code exercises the server's expiry response without waiting ten minutes. `SyncIntegrationTest` exercises first sync in small pages, updates, deletions, a clean restart, a killed server, restoring an older backup and two people on one device.
 
 ## Connecting
 
@@ -63,6 +63,23 @@ If the server does not answer or reports an error, **Manage saved sign-ins** let
 Server shows the name, address, version and a QR code for the web interface. On opening it, the TV times ten consecutive unauthenticated `GET /server` calls with a monotonic clock. Response time in milliseconds is the mean of the fifth and sixth sorted durations. A failed check leaves it unavailable. This measures the round trip through the client, including reading the answer. Choosing another server asks for confirmation before signing everyone out. The TV tries to revoke each token on the verified server and clears the local records even if the server is offline.
 
 If the TV cannot open saved sign-ins, try again or confirm erasure to start over.
+
+## Local copy and sync
+
+Each person gets their own SQLite database file (`user_<id>.db`) under `noBackupFilesDir/copies`, kept in common Kotlin code through `androidx.sqlite` with `sqlite-bundled` 2.7.1 (D107). Copy files store only library metadata, items, watch state, My list, series track choices and sync position—never tokens or passwords.
+
+`LibrarySync` pulls `/api/v1/changes` through `SignIns` and applies each page inside a single `BEGIN IMMEDIATE` / `COMMIT` transaction, rolling back the whole page on failure so `seq` and `epoch` never run ahead of the rows. Syncs are serialized per person and cancellable between pages and inside requests.
+
+- A `reset` response, or a changed `instance_id`, empties and rebuilds the copy from `since` 0 (bounded against repeated resets).
+- A clean server restart changes `epoch` while continuing the same sequence and keeps the copy without resetting.
+- Tombstones in `deleted` remove the item and its genres, images, watch state, list entry and series preferences.
+- Libraries absent from `library_ids` are dropped with their roots and items.
+- Foreign keys are not enforced, so out-of-order `state`, `list` or `prefs` rows arriving before their item survive until the item arrives.
+- Unknown JSON fields are ignored and unfamiliar enum values map to `other` (preserving `null` as a reset on `sub_mode`, D61).
+
+Sync runs automatically after sign-in (via First Sync when the person has no completed copy), on app open, and whenever Home opens or resumes. `SignIns` coordinates cleanup with `LibrarySync` so active syncs are cancelled and open handles are closed before copy files are deleted on sign-out, token revocation, a different `instance_id`, disconnecting or erasing local storage.
+
+When a person has no completed copy, **Getting your library** shows progress against the first page's total with nothing focusable on screen. Pressing Back asks for confirmation before stopping, signing out locally and returning to Choose your server. Once a copy is complete, Home reads library names and item/unplayed counts from SQLite even if the server is unreachable on a cold start, showing the server-away banner with **Try again** to reconnect and resume incremental sync.
 
 ## Debugging and comparing the screens
 

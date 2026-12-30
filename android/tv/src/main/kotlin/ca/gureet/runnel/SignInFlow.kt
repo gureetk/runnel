@@ -186,6 +186,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     }
 
     suspend fun syncFirst(page: Page.FirstSync) {
+        if (!hasSession) return
         perform(page, Page.FirstSync(page.person, page.server, page.progress), page.server.address) {
             val libraries = withContext(Dispatchers.IO) {
                 sync.sync(page.person.user.id) { page.progress = it }

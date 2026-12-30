@@ -15,6 +15,7 @@ import com.sun.net.httpserver.HttpServer
 import java.net.InetSocketAddress
 import java.nio.file.Files
 import java.time.Duration
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -32,8 +33,12 @@ class NavigationTest : TvTest() {
     private val key = KeyGenerator.getInstance("AES").generateKey()
     private val file = EncryptedFile(directory.resolve("accounts")) { key }
     private val client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"))
-    private val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
-    private val address = "http://127.0.0.1:${server.address.port}"
+    private lateinit var server: HttpServer
+    private var port = 0
+    private lateinit var address: String
+    @Volatile private var changesHandler: (String?) -> Pair<Int, String> = {
+        200 to """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":0,"latest":0,"total":{"items":0}}"""
+    }
     private lateinit var flow: SignInFlow
     private var theme = Colorway.Paper
     private val logins = AtomicInteger()
@@ -63,6 +68,13 @@ class NavigationTest : TvTest() {
 
     @Before
     fun listen() {
+        startServer(0)
+    }
+
+    private fun startServer(bindPort: Int) {
+        server = HttpServer.create(InetSocketAddress("127.0.0.1", bindPort), 0)
+        port = server.address.port
+        address = "http://127.0.0.1:$port"
         server.createContext("/api/v1/") { exchange ->
             exchange.use {
                 val request = it.requestBody.bufferedReader().readText()
@@ -89,7 +101,7 @@ class NavigationTest : TvTest() {
                         logoutStatus to "{}"
                     }
                     "libraries" -> 200 to """{"libraries":[]}"""
-                    "changes" -> 200 to """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":0,"latest":0,"total":{"items":0}}"""
+                    "changes" -> changesHandler(it.requestURI.rawQuery)
                     else -> 404 to "{}"
                 }
                 val bytes = response.encodeToByteArray()
@@ -355,5 +367,137 @@ class NavigationTest : TvTest() {
         awaitHome()
         assertEquals(listOf("Sage"), savedNames())
         ui.onNodeWithText("Sage").assertExists()
+    }
+
+    private fun queryLong(query: String?, key: String): Long =
+        query?.split('&')
+            ?.firstOrNull { it.startsWith("$key=") }
+            ?.substringAfter('=')
+            ?.toLongOrNull() ?: 0L
+
+    @Test
+    fun firstSyncShowsProgressDrawsHomeFromCopyOfflineAndRecoversOnTryAgain() {
+        val releasePage2 = CountDownLatch(1)
+        val serverRestarted = AtomicBoolean(false)
+        changesHandler = { query ->
+            when (queryLong(query, "since")) {
+                0L -> 200 to """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":0,"upto":2,"latest":4,
+                    "total":{"items":3},
+                    "libraries":[
+                        {"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[{"id":10,"available":true}],"seq":1},
+                        {"id":2,"name":"Shows","kind":"shows","new_on_home":true,"roots":[{"id":20,"available":true}],"seq":1}
+                    ],
+                    "library_ids":[1,2],
+                    "items":[
+                        {"id":101,"type":"movie","library_id":1,"title":"Amber Clockwork","sort_title":"amber clockwork","available":true,"added_at":1,"seq":1},
+                        {"id":102,"type":"movie","library_id":1,"title":"Paper Comets","sort_title":"paper comets","available":true,"added_at":2,"seq":2}
+                    ]
+                }"""
+                2L -> {
+                    releasePage2.await(15, TimeUnit.SECONDS)
+                    200 to """{
+                        "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":4,"latest":4,
+                        "library_ids":[1,2],
+                        "items":[
+                            {"id":201,"type":"series","library_id":2,"title":"Harbor Lantern","sort_title":"harbor lantern","available":true,"added_at":3,"seq":3},
+                            {"id":202,"type":"episode","library_id":2,"series_id":201,"season":1,"episode":1,"title":"Pilot","sort_title":"pilot","available":true,"added_at":3,"seq":3}
+                        ],
+                        "state":[
+                            {"item_id":101,"position_ms":0,"played":true,"play_count":1,"seq":4}
+                        ]
+                    }"""
+                }
+                4L -> if (!serverRestarted.get()) {
+                    200 to """{"instance_id":"alpha","epoch":"epoch-one","since":4,"upto":4,"latest":4,"library_ids":[1,2]}"""
+                } else {
+                    200 to """{
+                        "instance_id":"alpha","epoch":"epoch-one","since":4,"upto":5,"latest":5,
+                        "library_ids":[1,2],
+                        "items":[
+                            {"id":103,"type":"movie","library_id":1,"title":"Silver Lantern","sort_title":"silver lantern","available":true,"added_at":5,"seq":5}
+                        ]
+                    }"""
+                }
+                else -> 200 to """{"instance_id":"alpha","epoch":"epoch-one","since":5,"upto":5,"latest":5,"library_ids":[1,2]}"""
+            }
+        }
+        try {
+            start()
+            awaitText("Waiting for approval")
+            press(Key.DirectionCenter)
+            awaitText("Sign in to Juniper")
+            ui.onNodeWithText("Sign in").performClick()
+            awaitText("Getting your library")
+            awaitText("2 of 3 films and episodes")
+            releasePage2.countDown()
+            awaitHome()
+            ui.onNodeWithText("Films").assertExists()
+            ui.onNodeWithText("2 items · 1 unplayed").assertExists()
+            ui.onNodeWithText("Shows").assertExists()
+            ui.onNodeWithText("1 item · 1 unplayed").assertExists()
+
+            server.stop(0)
+            recreate(newProcess = true)
+            awaitHome()
+            ui.onNodeWithText("Films").assertExists()
+            ui.onNodeWithText("2 items · 1 unplayed").assertExists()
+            ui.onNodeWithText("Shows").assertExists()
+            ui.onNodeWithText("1 item · 1 unplayed").assertExists()
+            ui.onNodeWithText("The server is away. You can browse; playing needs the server.").assertExists()
+            ui.onNodeWithText("Try again").assertExists()
+
+            serverRestarted.set(true)
+            startServer(port)
+            ui.onNodeWithText("Try again").performClick()
+            ui.waitUntil(15_000) {
+                ui.onAllNodesWithText("The server is away", substring = true).fetchSemanticsNodes().isEmpty() &&
+                    ui.onAllNodesWithText("3 items · 2 unplayed").fetchSemanticsNodes().isNotEmpty()
+            }
+        } finally {
+            releasePage2.countDown()
+        }
+    }
+
+    @Test
+    fun backOnFirstSyncConfirmsAndReturnsToChooseServer() {
+        val releasePage1 = CountDownLatch(1)
+        changesHandler = {
+            releasePage1.await(15, TimeUnit.SECONDS)
+            200 to """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":0,"latest":0,"total":{"items":0}}"""
+        }
+        try {
+            start()
+            awaitText("Waiting for approval")
+            press(Key.DirectionCenter)
+            awaitText("Sign in to Juniper")
+            ui.onNodeWithText("Sign in").performClick()
+            awaitText("Getting your library")
+            assertTrue(flow.page is Page.FirstSync)
+
+            ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            ui.waitForIdle()
+            awaitText("Stop getting your library?")
+            ui.onNodeWithText("Cancel").assertIsFocused()
+            press(Key.DirectionCenter)
+            ui.onNodeWithText("Stop getting your library?").assertDoesNotExist()
+            assertTrue(flow.page is Page.FirstSync)
+
+            ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            ui.waitForIdle()
+            awaitText("Stop getting your library?")
+            press(Key.DirectionDown)
+            ui.onNodeWithText("Stop").assertIsFocused()
+            press(Key.DirectionCenter)
+            releasePage1.countDown()
+            ui.waitUntil(15_000) {
+                ui.onAllNodesWithText("Choose your server").fetchSemanticsNodes().isNotEmpty() &&
+                    flow.page is Page.Choose
+            }
+            assertNull(runBlocking { open().accounts.read() })
+            assertTrue(directory.resolve("copies").listFiles().orEmpty().isEmpty())
+        } finally {
+            releasePage1.countDown()
+        }
     }
 }

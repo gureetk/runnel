@@ -9,7 +9,10 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.*
 import ca.gureet.runnel.core.LibraryKind
 import ca.gureet.runnel.core.LocalLibrary
+import ca.gureet.runnel.core.Person
+import ca.gureet.runnel.core.Scope
 import ca.gureet.runnel.core.SignInStorageUnavailable
+import ca.gureet.runnel.core.SyncProgress
 import ca.gureet.runnel.core.User
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
@@ -174,6 +177,46 @@ class SignInTest : TvTest() {
     }
 
     @Test
+    fun firstSyncHasNothingFocusableAndBackAsksBeforeStopping() {
+        val flow = SignInFlow { error("unexpected storage access") }
+        flow.page = Page.FirstSync(Person(people[1], Scope.PLAYBACK), server, SyncProgress(1284, 3361, false))
+        ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
+        ui.onNodeWithText("Getting your library").assertExists()
+        ui.onNodeWithText("1,284 of 3,361 films and episodes").assertExists()
+        assertTrue(ui.onAllNodes(isFocusable()).fetchSemanticsNodes().isEmpty())
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.waitForIdle()
+        ui.onNodeWithText("Stop getting your library?").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").assertIsFocused()
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Stop getting your library?").assertDoesNotExist()
+        assertTrue(flow.page is Page.FirstSync)
+    }
+
+    @Test
+    fun serverAwayHomeReachesTryAgainAndLibrariesByDpad() {
+        var retried = 0
+        ui.setContent {
+            RunnelTheme {
+                Frame(compact = true) {
+                    HomeScreen(home.copy(serverAway = true), open = {}, tryAgain = { retried++ })
+                }
+            }
+        }
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+        press(Key.DirectionDown)
+        ui.onNodeWithText("Try again").assertIsFocused()
+        press(Key.DirectionCenter)
+        assertEquals(1, retried)
+        press(Key.DirectionDown)
+        ui.onNode(isFocusable() and hasAnyDescendant(hasText("Films"))).assertIsFocused()
+        ui.onNodeWithText("12 items · 4 unplayed").assertIsDisplayed()
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.waitForIdle()
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+    }
+
+    @Test
     fun signInStates() = render(
         "choose", "looking", "none", "permission", "address", "connecting", "no-answer", "no-access", "wrong-server",
         "old-server", "update", "setup", "storage", "erase", "pair-loading", "pair", "add", "expired",
@@ -182,18 +225,27 @@ class SignInTest : TvTest() {
 
     @Test
     fun signedInStates() = render(
-        "who", "home", "empty", "panel", "one-person", "sign-out", "server", "measuring", "unavailable", "change",
+        "who", "first-sync", "stop-sync", "home", "server-away", "empty", "panel", "one-person", "sign-out",
+        "server", "measuring", "unavailable", "change",
     )
 
     @Test
-    fun lagoon() = render("choose", "pair", "password", "who", "home", "panel", "server", theme = Colorway.Lagoon)
+    fun lagoon() = render(
+        "choose", "pair", "password", "who", "first-sync", "home", "server-away", "panel", "server",
+        theme = Colorway.Lagoon,
+    )
 
     private fun render(vararg names: String, theme: Colorway = Colorway.Paper) {
         var screen by mutableStateOf(names.first())
         ui.setContent {
             RunnelTheme(theme) {
                 key(screen) {
-                    Frame(screen in setOf("who", "home", "empty", "panel", "one-person", "sign-out")) {
+                    Frame(
+                        screen in setOf(
+                            "who", "first-sync", "stop-sync", "home", "server-away", "empty", "panel", "one-person",
+                            "sign-out",
+                        )
+                    ) {
                         Example(screen)
                     }
                 }
@@ -256,7 +308,12 @@ class SignInTest : TvTest() {
                 PasswordScreen(server.name, screen == "signing-in", error, 1, { _, _ -> }, {})
             }
             "who" -> WhoScreen(people, 2L, {}, {})
+            "first-sync", "stop-sync" -> {
+                FirstSyncScreen(SyncProgress(1284, 3361, reset = false))
+                if (screen == "stop-sync") Confirm(Confirmation.StopSync, {}, {})
+            }
             "home" -> HomeScreen(home, open = {})
+            "server-away" -> HomeScreen(home.copy(serverAway = true), open = {})
             "empty" -> HomeScreen(home.copy(libraries = emptyList()), open = {})
             "panel", "one-person", "sign-out" -> {
                 HomeScreen(home, open = {})
