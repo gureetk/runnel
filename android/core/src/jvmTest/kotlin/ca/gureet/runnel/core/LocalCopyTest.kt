@@ -39,6 +39,38 @@ class LocalCopyTest {
         }
     }
 
+    @Test
+    fun homeEpisodesFollowTheirSeriesFolderWithoutLosingTheirOwnAvailability() = runBlocking {
+        newStore().open(7).use { copy ->
+            fun shows(seq: Long, available: Boolean) = library(2, LibraryKind.SHOWS,
+                roots = listOf(LibraryRoot(2), LibraryRoot(9, available)), seq = seq)
+            copy.applyPage(page(upto = 17, libraries = listOf(shows(2, true)),
+                items = listOf(
+                    seriesItem(10).copy(rootId = 9),
+                    episode(11, 10, 1, 1),
+                    episode(12, 10, 1, 2),
+                    episode(13, 10, 1, 3),
+                    episode(14, 10, 1, 4).copy(available = false),
+                ),
+                state = listOf(
+                    ChangedState(11, played = true, lastPlayedAt = 1, seq = 15),
+                    ChangedState(13, positionMs = 40_000, lastPlayedAt = 3, seq = 16),
+                    ChangedState(14, positionMs = 40_000, lastPlayedAt = 2, seq = 17),
+                )))
+            suspend fun checkRows(folderAvailable: Boolean) {
+                val rows = copy.homeRows(0)
+                assertEquals(listOf(13L to folderAvailable, 14L to false),
+                    rows.continuing.map { it.card.id to it.available })
+                assertEquals(listOf(12L to folderAvailable), rows.nextUp.map { it.card.id to it.available })
+            }
+            checkRows(true)
+            copy.applyPage(page(since = 17, upto = 18, libraries = listOf(shows(18, false))))
+            checkRows(false)
+            copy.applyPage(page(since = 18, upto = 19, libraries = listOf(shows(19, true))))
+            checkRows(true)
+        }
+    }
+
     // ---- builders -----------------------------------------------------------
 
     private fun newStore(): FileCopyStore =

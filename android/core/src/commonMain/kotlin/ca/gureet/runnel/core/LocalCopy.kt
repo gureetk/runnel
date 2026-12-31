@@ -323,12 +323,13 @@ class LocalCopy(
 
     private fun homeCard(id: Long, newEpisodes: Int? = null): HomeCard? {
         val card = readItems(id).singleOrNull()?.card ?: return null
-        val rootAvailable = card.rootId?.let { root ->
-            connection.prepare("SELECT available FROM library_roots WHERE id = ?").use {
-                it.bindLong(1, root)
-                !it.step() || it.getLong(0) == 1L
-            }
-        } ?: true
+        // Seasons and episodes share their series' folder (API 2.1).
+        val rootAvailable = connection.prepare("""
+            SELECT r.available FROM items i JOIN library_roots r ON r.id = i.root_id WHERE i.id = ?
+        """).use {
+            it.bindLong(1, card.seriesId ?: card.id)
+            !it.step() || it.getLong(0) == 1L
+        }
         return HomeCard(card, readStates(id).singleOrNull(), readListings(id).singleOrNull()?.listedAt,
             newEpisodes, available = card.available && rootAvailable)
     }
