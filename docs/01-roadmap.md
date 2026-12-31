@@ -314,7 +314,7 @@ Build:
 
 ## 7c. Random pick on Home
 
-Numbered 7c so that the sections after it keep their numbers (D103). It does not hold up stage 6, and stage 6 does not include it. Home opens with one large banner offering each person a film or series from the libraries they can see, chosen by the server once a day, with a shuffle button to ask for another.
+Numbered 7c so that the sections after it keep their numbers (D103). It does not hold up stage 6, and stage 6 does not include it. Web Home opens with one large banner offering each person a film or series from the libraries they can see, chosen by the server once a day, with a shuffle button to ask for another. TV Home instead has a remote-driven row of up to eight server picks, without shuffle (D108, section 8).
 
 Build:
 
@@ -340,7 +340,7 @@ The player is libmpv from `github.com/gureetk/plasma-libmpv`, a published releas
 
 With sections 7a and 7b merged, the foundation, sign-in and the server's discovery responder may go ahead, and so do the local copy and sync, before the hardware checks and before the response time is measured on a real TV; the risks are recorded in D106. The player still waits for the hardware checks of section 7a, including stages 1 to 5. Stage 6 is not done until those checks and its own have run (D70, D104, D106).
 
-The apps live here (D105). `19-tv-app.md` describes the TV app as built. `CONTRIBUTING.md` gives the grant needed before accepting outside work on the shared core (D69).
+The apps live here (D105). The TV Home has a row of up to eight server picks (D108), then Continue watching, Next up, Recently added and My list from the local copy; the library grids follow it. `19-tv-app.md` describes the TV app as built. `CONTRIBUTING.md` gives the grant needed before accepting outside work on the shared core (D69).
 
 Do first:
 

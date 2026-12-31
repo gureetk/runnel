@@ -22,14 +22,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
-import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import androidx.compose.runtime.saveable.rememberSaveable
 import ca.gureet.runnel.core.CopyStorageFailure
 import ca.gureet.runnel.core.LocalLibrary
+import ca.gureet.runnel.core.HomeRows
 import ca.gureet.runnel.core.SyncProgress
 import ca.gureet.runnel.core.User
 import java.text.NumberFormat
@@ -40,7 +39,7 @@ private val avatarColors = listOf(
 )
 
 @Composable
-private fun Avatar(user: User?, size: Int, focused: Boolean = false) {
+internal fun Avatar(user: User?, size: Int, focused: Boolean = false) {
     val c = LocalColors.current
     val background = if (user == null) c.surface3 else avatarColors[(user.id - 1).mod(avatarColors.size)]
     val ring = if (focused) Modifier.border(4.dp, c.focus, CircleShape) else Modifier
@@ -156,165 +155,8 @@ internal data class Home(
     val libraries: List<LocalLibrary>,
     val serverAway: Boolean = false,
     val copyFailure: CopyStorageFailure? = null,
+    val rows: HomeRows = HomeRows(),
 )
-
-@Composable
-internal fun HomeScreen(
-    home: Home,
-    open: () -> Unit,
-    tryAgain: () -> Unit = {},
-    rebuildCopy: () -> Unit = {},
-) {
-    val c = LocalColors.current
-    val first = remember { FocusRequester() }
-    var focused by remember { mutableStateOf(false) }
-    val label = stringResource(R.string.person_action, home.person.name)
-    var inLibraries by remember { mutableStateOf(false) }
-    var bannerFocused by remember { mutableStateOf(false) }
-    var focusedLibraryId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var focusedLibraryIndex by rememberSaveable { mutableIntStateOf(-1) }
-    val rowRequesters = remember { mutableMapOf<Long, FocusRequester>() }
-    val libraryIds = remember(home.libraries) { home.libraries.map { it.id } }
-    BackHandler(inLibraries) { first.requestFocus() }
-    Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Brand()
-            Spacer(Modifier.weight(1f))
-            Note(stringResource(R.string.home))
-            Spacer(Modifier.width(16.dp))
-            Box(Modifier.focusRequester(first).semantics { contentDescription = label }
-                .personAction({
-                    focused = it
-                    if (it) {
-                        bannerFocused = false
-                        focusedLibraryId = null
-                        focusedLibraryIndex = -1
-                    }
-                }, click = open)) {
-                Avatar(home.person, 36, focused)
-            }
-        }
-        if (home.copyFailure != null) {
-            val copyMessage = when (home.copyFailure) {
-                CopyStorageFailure.FULL -> stringResource(R.string.copy_banner_full)
-                else -> stringResource(R.string.copy_banner_unavailable)
-            }
-            Banner(copyMessage, error = true) {
-                Row(
-                    Modifier.onFocusChanged {
-                        if (it.hasFocus) {
-                            bannerFocused = true
-                            focusedLibraryId = null
-                            focusedLibraryIndex = -1
-                        }
-                    },
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TvButton(
-                        stringResource(R.string.try_again),
-                        kind = ButtonKind.Text,
-                        contentColor = c.onErrorContainer,
-                        onClick = tryAgain,
-                    )
-                    TvButton(
-                        stringResource(R.string.rebuild_copy),
-                        kind = ButtonKind.Text,
-                        contentColor = c.onErrorContainer,
-                        onClick = rebuildCopy,
-                    )
-                }
-            }
-        } else if (home.serverAway) {
-            Banner(stringResource(R.string.server_away), icon = R.drawable.ic_cloud_off) {
-                TvButton(
-                    stringResource(R.string.try_again),
-                    Modifier.onFocusChanged {
-                        if (it.isFocused) {
-                            bannerFocused = true
-                            focusedLibraryId = null
-                            focusedLibraryIndex = -1
-                        }
-                    },
-                    kind = ButtonKind.Text,
-                    contentColor = c.onWarningContainer,
-                    onClick = tryAgain,
-                )
-            }
-        }
-        Headline(home.person.name)
-        Note(home.server.name)
-        Text(stringResource(R.string.libraries), color = c.primary, style = TvType.titleMedium)
-        if (home.libraries.isEmpty()) Note(stringResource(R.string.no_libraries))
-        Column(Modifier.onFocusChanged { inLibraries = it.hasFocus }.focusGroup()
-            .verticalScroll(rememberScrollState())) {
-            home.libraries.forEachIndexed { index, library ->
-                key(library.id) {
-                    var active by remember { mutableStateOf(false) }
-                    val rowRequester = remember(library.id) {
-                        rowRequesters.getOrPut(library.id) { FocusRequester() }
-                    }
-                    val items = pluralStringResource(R.plurals.library_items, library.items, library.items)
-                    val counts = if (library.unplayed > 0) {
-                        stringResource(R.string.library_counts, items, library.unplayed)
-                    } else {
-                        items
-                    }
-                    val textColor = if (active) c.onFocus else c.ink
-                    val countColor = if (active) c.onFocus else c.muted
-                    Row(
-                        Modifier.fillMaxWidth()
-                            .focusRequester(rowRequester)
-                            .semantics(mergeDescendants = true) {}
-                            .onFocusChanged {
-                                active = it.isFocused
-                                if (it.isFocused) {
-                                    bannerFocused = false
-                                    focusedLibraryId = library.id
-                                    focusedLibraryIndex = index
-                                }
-                            }
-                            .focusable()
-                            .background(if (active) c.focus else Color.Transparent, ControlShape)
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(library.name, color = textColor, style = TvType.bodyLarge)
-                        Text(counts, color = countColor, style = TvType.bodyMedium.tabular)
-                    }
-                }
-            }
-        }
-    }
-    LaunchedEffect(Unit) {
-        val savedTarget = focusedLibraryId?.let { rowRequesters[it] }
-        if (savedTarget != null) savedTarget.requestFocus() else first.requestFocus()
-    }
-    LaunchedEffect(home.serverAway, home.copyFailure) {
-        if (!home.serverAway && home.copyFailure == null && bannerFocused) {
-            bannerFocused = false
-            first.requestFocus()
-        }
-    }
-    LaunchedEffect(libraryIds) {
-        val activeIds = libraryIds.toSet()
-        rowRequesters.keys.retainAll(activeIds)
-        val lostId = focusedLibraryId
-        if (lostId != null && lostId !in activeIds) {
-            if (home.libraries.isNotEmpty()) {
-                val targetIndex = focusedLibraryIndex.coerceIn(0, home.libraries.lastIndex)
-                val target = home.libraries[targetIndex]
-                focusedLibraryId = target.id
-                focusedLibraryIndex = targetIndex
-                rowRequesters[target.id]?.requestFocus() ?: first.requestFocus()
-            } else {
-                focusedLibraryId = null
-                focusedLibraryIndex = -1
-                first.requestFocus()
-            }
-        }
-    }
-}
 
 internal enum class PanelItem { People, Server, SignOut }
 

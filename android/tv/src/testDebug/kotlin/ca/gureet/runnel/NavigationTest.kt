@@ -49,6 +49,7 @@ class NavigationTest : TvTest() {
         200 to """{"user":${user(id)},"device":{"scope":"playback"}}"""
     }
     @Volatile private var pairPollHandler: (() -> Pair<Int, String>)? = null
+    @Volatile private var pickHandler: (() -> Pair<Int, String>)? = null
     @Volatile private var copyDriver: androidx.sqlite.SQLiteDriver = AndroidSQLiteDriver()
     @Volatile private var blockCopyDelete: ((Long) -> Boolean)? = null
     private lateinit var flow: SignInFlow
@@ -113,6 +114,7 @@ class NavigationTest : TvTest() {
                         logoutStatus to "{}"
                     }
                     "libraries" -> 200 to """{"libraries":[]}"""
+                    "home/pick" -> pickHandler?.invoke() ?: (404 to "{}")
                     "changes" -> changesWithAuth?.invoke(it.requestURI.rawQuery, auth) ?: changesHandler(it.requestURI.rawQuery)
                     else -> 404 to "{}"
                 }
@@ -189,6 +191,15 @@ class NavigationTest : TvTest() {
         ui.waitUntil(15_000) {
             ui.onAllNodesWithText("Home").fetchSemanticsNodes().isNotEmpty() && flow.page is Page.Dashboard
         }
+    }
+
+    private fun hasCounts(items: Int, unplayed: Int): Boolean = ui.runOnIdle {
+        (flow.page as? Page.Dashboard)?.home?.libraries?.any { it.items == items && it.unplayed == unplayed } == true
+    }
+
+    private fun openPersonPanel() {
+        val person = (flow.page as Page.Dashboard).home.person.name
+        ui.onNodeWithContentDescription("Open $person’s person panel").performClick()
     }
 
     private fun savedNames() = runBlocking { open().accounts.read()!!.people.map { it.user.name } }
@@ -392,7 +403,7 @@ class NavigationTest : TvTest() {
         ui.onNodeWithText("Sign out").performClick()
         awaitHome()
         assertEquals(listOf("Sage"), savedNames())
-        ui.onNodeWithText("Sage").assertExists()
+        ui.onNodeWithContentDescription("Open Sage’s person panel").assertExists()
     }
 
     private fun queryLong(query: String?, key: String): Long =
@@ -462,17 +473,17 @@ class NavigationTest : TvTest() {
             releasePage2.countDown()
             awaitHome()
             ui.onNodeWithText("Films").assertExists()
-            ui.onNodeWithText("2 items · 1 unplayed").assertExists()
+            assertTrue(hasCounts(2, 1))
             ui.onNodeWithText("Shows").assertExists()
-            ui.onNodeWithText("1 item · 1 unplayed").assertExists()
+            assertTrue(hasCounts(1, 1))
 
             server.stop(0)
             recreate(newProcess = true)
             awaitHome()
             ui.onNodeWithText("Films").assertExists()
-            ui.onNodeWithText("2 items · 1 unplayed").assertExists()
+            assertTrue(hasCounts(2, 1))
             ui.onNodeWithText("Shows").assertExists()
-            ui.onNodeWithText("1 item · 1 unplayed").assertExists()
+            assertTrue(hasCounts(1, 1))
             awaitText("The server is away. You can browse; playing needs the server.")
             ui.onNodeWithText("Try again").assertExists()
 
@@ -481,7 +492,7 @@ class NavigationTest : TvTest() {
             ui.onNodeWithText("Try again").performClick()
             ui.waitUntil(15_000) {
                 ui.onAllNodesWithText("The server is away", substring = true).fetchSemanticsNodes().isEmpty() &&
-                    ui.onAllNodesWithText("3 items · 2 unplayed").fetchSemanticsNodes().isNotEmpty()
+                    hasCounts(3, 2)
             }
         } finally {
             releasePage2.countDown()
@@ -584,7 +595,7 @@ class NavigationTest : TvTest() {
             ui.onNodeWithText("Films").assertExists()
 
             // Open PersonPanel -> Add a person -> sign in as Sage with password -> FirstSync.
-            press(Key.DirectionCenter)
+            openPersonPanel()
             awaitText("Add a person")
             ui.onNodeWithText("Add a person").performClick()
             awaitText("Add a person to this TV")
@@ -613,7 +624,7 @@ class NavigationTest : TvTest() {
 
             awaitHome()
             assertEquals(listOf("Iris"), savedNames())
-            ui.onNodeWithText("Iris").assertExists()
+            ui.onNodeWithContentDescription("Open Iris’s person panel").assertExists()
             ui.onNodeWithText("Films").assertExists()
             assertTrue(directory.resolve("copies/user_1.db").exists())
             assertFalse(directory.resolve("copies/user_2.db").exists())
@@ -641,7 +652,7 @@ class NavigationTest : TvTest() {
         server.stop(0)
         attach()
         awaitHome()
-        press(Key.DirectionCenter)
+        openPersonPanel()
         awaitText("Add a person")
         ui.onNodeWithText("Add a person").performClick()
         awaitText("No answer")
@@ -728,7 +739,7 @@ class NavigationTest : TvTest() {
         ui.onNodeWithText("Films").assertExists()
 
         // Switch back to Iris, confirm explicit Rebuild library copy -> Iris recovers from zero!
-        press(Key.DirectionCenter)
+        openPersonPanel()
         awaitText("Switch person")
         ui.onNodeWithText("Switch person").performClick()
         awaitText("Who’s watching?")
@@ -826,7 +837,7 @@ class NavigationTest : TvTest() {
         ui.onNodeWithText("Try again").performClick()
         awaitHome()
         assertTrue("retry should resume from committed checkpoint seq=2, saw $sinceHistory", sinceHistory.firstOrNull() == 2L)
-        ui.onNodeWithText("47 items · 47 unplayed").assertExists()
+        assertTrue(hasCounts(47, 47))
 
         // Part B: Incremental refresh on Home hits SQLITE_FULL -> Home stays browsable with banner!
         capFull = true
@@ -835,14 +846,14 @@ class NavigationTest : TvTest() {
         awaitText("Storage is full")
         assertTrue(flow.page is Page.Dashboard)
         ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("47 items · 47 unplayed").assertExists()
+        assertTrue(hasCounts(47, 47))
 
         // Free space -> Try again on banner clears error and finishes incremental refresh!
         capFull = false
         ui.onNodeWithText("Try again").performClick()
         ui.waitUntil(15_000) {
             ui.onAllNodesWithText("Storage is full", substring = true).fetchSemanticsNodes().isEmpty() &&
-                ui.onAllNodesWithText("103 items · 103 unplayed").fetchSemanticsNodes().isNotEmpty()
+                hasCounts(103, 103)
         }
     }
 
@@ -935,7 +946,7 @@ class NavigationTest : TvTest() {
             }
 
             // Switch to Sage while Iris's refresh is still in flight.
-            press(Key.DirectionCenter)
+            openPersonPanel()
             awaitText("Switch person")
             ui.onNodeWithText("Switch person").performClick()
             awaitText("Who’s watching?")
@@ -1123,7 +1134,7 @@ class NavigationTest : TvTest() {
                     (flow.page is Page.Dashboard &&
                         (flow.page as Page.Dashboard).home.person.name == "Sage" &&
                         sageChangesCalls.get() >= 1 &&
-                        ui.onAllNodesWithText("2 items · 2 unplayed").fetchSemanticsNodes().isNotEmpty()) ||
+                        hasCounts(2, 2)) ||
                         flow.page is Page.Pair
                 )
             }
@@ -1133,7 +1144,7 @@ class NavigationTest : TvTest() {
             assertEquals("Sage", sageHome.person.name)
             assertFalse("Sage's refresh must complete online", sageHome.serverAway)
             assertTrue("Sage's /changes refresh must complete", sageChangesCalls.get() >= 1)
-            ui.onNodeWithText("2 items · 2 unplayed").assertExists()
+            assertTrue(hasCounts(2, 2))
             assertEquals(listOf("Sage"), savedNames())
             assertFalse(directory.resolve("copies/user_1.db").exists())
             assertTrue(directory.resolve("copies/user_2.db").exists())
@@ -1143,7 +1154,7 @@ class NavigationTest : TvTest() {
             ui.waitForIdle()
             assertTrue(flow.page is Page.Dashboard)
             assertEquals("Sage", (flow.page as Page.Dashboard).home.person.name)
-            ui.onNodeWithText("2 items · 2 unplayed").assertExists()
+            assertTrue(hasCounts(2, 2))
             assertEquals(listOf("Sage"), savedNames())
             assertFalse(directory.resolve("copies/user_1.db").exists())
             assertTrue(directory.resolve("copies/user_2.db").exists())
@@ -1154,6 +1165,18 @@ class NavigationTest : TvTest() {
 
     @Test
     fun revokingAllSavedAccountsClearsEveryCopyAndReturnsToPairing() {
+        val pickStarted = AtomicBoolean(false)
+        val releasePick = CountDownLatch(1)
+        val oldServerHandler = serverHandler
+        serverHandler = { auth ->
+            val (status, body) = oldServerHandler(auth)
+            status to body.replace("\"epoch\"]", "\"epoch\",\"home_pick\"]")
+        }
+        pickHandler = {
+            pickStarted.set(true)
+            releasePick.await(15, TimeUnit.SECONDS)
+            200 to """{"day":"2026-12-31","count":0,"pick":null}"""
+        }
         val revokedTokens = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         val rejectedMeTokens = java.util.Collections.synchronizedSet(mutableSetOf<String>())
         changesWithAuth = { query, auth ->
@@ -1190,16 +1213,23 @@ class NavigationTest : TvTest() {
         awaitText("Who’s watching?")
         ui.onNodeWithText("Iris").performClick()
         awaitHome()
-        awaitText("2 items · 2 unplayed")
+        ui.waitUntil(15_000) { hasCounts(2, 2) }
         ui.waitForIdle()
         ui.onNodeWithText("Films").assertExists()
         assertTrue(directory.resolve("copies/user_1.db").exists())
         assertTrue(directory.resolve("copies/user_2.db").exists())
 
-        // Revoke every saved account on the same server ("Juniper" / "alpha") and refresh.
-        revokedTokens += "Bearer example1"
-        revokedTokens += "Bearer example2"
-        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+        // The copy is visible while the optional pick is still in flight. A new retry
+        // must not be discarded just because the original refresh has not returned.
+        try {
+            ui.waitUntil(15_000) { ui.runOnIdle { pickStarted.get() } }
+            revokedTokens += "Bearer example1"
+            revokedTokens += "Bearer example2"
+            ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+            ui.waitForIdle()
+        } finally {
+            releasePick.countDown()
+        }
 
         ui.waitUntil(15_000) {
             org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -1248,15 +1278,19 @@ class NavigationTest : TvTest() {
         ui.onNodeWithText("Films").assertExists()
         ui.onNodeWithText("Shows").assertExists()
 
-        // Focus Shows (second library row) and verify merged semantics on the focused element itself.
-        press(Key.DirectionDown)
-        ui.onNode(isFocused()).assertTextContains("Films")
-        press(Key.DirectionDown)
-        ui.onNode(isFocused()).assertTextContains("Shows").assertTextContains("1 item")
+        // From content (or the selected Home tab), Back to the tab row and move to Shows.
+        if (ui.onAllNodes(hasText("Home") and isFocused()).fetchSemanticsNodes().isEmpty()) {
+            ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            ui.waitForIdle()
+        }
+        press(Key.DirectionRight)
+        ui.onNodeWithText("Films").assertIsFocused()
+        press(Key.DirectionRight)
+        ui.onNodeWithText("Shows").assertIsFocused()
 
-        // Recreate Activity -> focus remains visible and reachable on Shows with its combined semantics.
+        // Recreate Activity -> the focused tab remains visible.
         recreate()
-        ui.onNode(isFocused()).assertTextContains("Shows").assertTextContains("1 item")
+        ui.onNodeWithText("Shows").assertIsFocused()
     }
 
     @Test
@@ -1429,9 +1463,9 @@ class NavigationTest : TvTest() {
         awaitText("Who’s watching?")
         ui.onNodeWithText("Iris").performClick()
         awaitHome()
-        awaitText("2 items · 2 unplayed")
+        ui.waitUntil(15_000) { hasCounts(2, 2) }
         ui.waitForIdle()
-        ui.onNodeWithText("Juniper").assertExists()
+        assertEquals("Juniper", (flow.page as Page.Dashboard).home.server.name)
         ui.onNodeWithText("Films").assertExists()
         assertTrue(directory.resolve("copies/user_1.db").exists())
         assertTrue(directory.resolve("copies/user_2.db").exists())
@@ -1469,7 +1503,7 @@ class NavigationTest : TvTest() {
         awaitText("Waiting for approval")
         approved = true
         awaitHome()
-        ui.onNodeWithText("Cedar").assertExists()
+        assertEquals("Cedar", (flow.page as Page.Dashboard).home.server.name)
         ui.onNodeWithText("Cedar Films").assertExists()
         ui.onNodeWithText("Films").assertDoesNotExist()
         assertEquals(listOf("Iris"), savedNames())
@@ -1495,7 +1529,7 @@ class NavigationTest : TvTest() {
         seedCompletedCopies("Iris")
         attach()
         awaitHome()
-        awaitText("2 items · 2 unplayed")
+        ui.waitUntil(15_000) { hasCounts(2, 2) }
         ui.waitForIdle()
         ui.onNodeWithText("Films").assertExists()
         ui.onNodeWithText("Shows").assertExists()
@@ -1593,7 +1627,7 @@ class NavigationTest : TvTest() {
         }
         startServer(port)
 
-        press(Key.DirectionCenter)
+        openPersonPanel()
         awaitText("Add a person")
         ui.onNodeWithText("Add a person").performClick()
         awaitText("set up this server first")

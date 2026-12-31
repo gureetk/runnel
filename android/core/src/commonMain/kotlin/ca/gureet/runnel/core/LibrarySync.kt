@@ -238,6 +238,33 @@ class LibrarySync(
             }
         }
 
+    /** Read Home only from this person's matching copy. */
+    suspend fun homeRows(userId: Long, expectedInstanceId: String, recentSince: Long): HomeRows =
+        withPersonLock(userId) {
+            ensureNotPendingDelete(userId)
+            if (!store.exists(userId)) return@withPersonLock HomeRows()
+            try {
+                val copy = openUnderLock(userId)
+                if (copy.state().instanceId != expectedInstanceId) HomeRows() else copy.homeRows(recentSince)
+            } catch (e: CopyStorageException) {
+                evictHandleUnderLock(userId)
+                throw e
+            }
+        }
+
+    /** Get the server's picks independently of drawing Home. Only commit a complete answer. */
+    suspend fun refreshPicks(userId: Long, expectedInstanceId: String) = withPersonLock(userId) {
+        withContext(OwningPersonLock(userId)) {
+            val ids = signIns.withToken(userId) { server, token ->
+                if (server.info.instanceId != expectedInstanceId) throw ApiError.InstanceChanged()
+                client.homePicks(server, token)
+            }
+            if (!store.exists(userId)) return@withContext
+            val copy = openUnderLock(userId)
+            if (copy.state().instanceId == expectedInstanceId) copy.savePicks(ids)
+        }
+    }
+
     private suspend fun <T> withPersonLock(userId: Long, block: suspend () -> T): T {
         if (currentCoroutineContext()[OwningPersonLock]?.userId == userId) return block()
         return withContext(ioDispatcher) {

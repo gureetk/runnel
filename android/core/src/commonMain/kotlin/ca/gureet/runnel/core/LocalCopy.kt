@@ -209,6 +209,7 @@ class LocalCopy(
                 applyList(page.list)
                 applyDeleted(page.deleted)
                 val librariesRemoved = dropMissingLibraries(page)
+                prunePicks()
                 val caughtUp = page.upto == page.latest
                 val hadPersonalOrRemoval =
                     page.state.isNotEmpty() || page.list.isNotEmpty() || page.prefs.isNotEmpty() || librariesRemoved
@@ -242,6 +243,96 @@ class LocalCopy(
      * not played.
      */
     suspend fun libraries(): List<LocalLibrary> = onIo { readLibraries() }
+
+    /** Bounded Home rows. [recentSince] is the start of the day 30 days ago, in milliseconds. */
+    suspend fun homeRows(recentSince: Long): HomeRows = onIo {
+        HomeRows(
+            picks = pickIds().mapNotNull { homeCard(it) },
+            continuing = homeQuery("""
+                SELECT i.id, NULL FROM item_state s JOIN items i ON i.id = s.item_id
+                WHERE s.played = 0 AND s.position_ms > 0
+                ORDER BY s.last_played_at DESC, i.id DESC LIMIT 20
+            """),
+            nextUp = homeQuery("""
+                WITH last_played AS (
+                    SELECT e.series_id, e.season AS s, e.episode AS n, us.last_played_at AS t,
+                        ROW_NUMBER() OVER (PARTITION BY e.series_id ORDER BY
+                            us.last_played_at DESC, e.season DESC, e.episode DESC) AS r
+                    FROM item_state us JOIN items e ON e.id = us.item_id
+                    WHERE us.played = 1 AND e.type = 'episode' AND e.season > 0
+                        AND e.episode IS NOT NULL
+                ), nx(id, t) AS (
+                    SELECT (SELECT c.id FROM items c WHERE c.series_id = lp.series_id
+                        AND c.type = 'episode' AND c.season > 0 AND c.episode IS NOT NULL
+                        AND (c.season, c.episode) > (lp.s, lp.n)
+                        AND NOT EXISTS (SELECT 1 FROM item_state u
+                            WHERE u.item_id = c.id AND u.played = 1)
+                        ORDER BY c.season, c.episode, COALESCE(c.absolute_number, 0), c.id
+                        LIMIT 1), lp.t FROM last_played lp WHERE lp.r = 1
+                )
+                SELECT id, NULL FROM nx WHERE id IS NOT NULL AND NOT EXISTS (
+                    SELECT 1 FROM item_state u WHERE u.item_id = nx.id AND u.position_ms > 0
+                ) ORDER BY t DESC, id DESC LIMIT 20
+            """),
+            recent = homeQuery("""
+                WITH libs(id) AS (SELECT id FROM libraries WHERE new_on_home = 1),
+                r(id, t, n) AS (
+                    SELECT id, added_at, NULL FROM items WHERE type IN ('movie', 'video')
+                        AND added_at > ?1 AND library_id IN (SELECT id FROM libs)
+                    UNION ALL
+                    SELECT series_id, MAX(added_at), COUNT(*) FROM items WHERE type = 'episode'
+                        AND added_at > ?1 AND library_id IN (SELECT id FROM libs) GROUP BY series_id
+                ), top(id, t, n) AS (SELECT id, t, n FROM r ORDER BY t DESC, id DESC LIMIT 20)
+                SELECT i.id, top.n FROM top JOIN items i ON i.id = top.id ORDER BY top.t DESC, i.id DESC
+            """, recentSince),
+            listed = homeQuery("""
+                SELECT i.id, NULL FROM item_list l JOIN items i ON i.id = l.item_id
+                WHERE i.type IN ('movie', 'series', 'video')
+                ORDER BY l.listed_at DESC, i.sort_title, i.id LIMIT 20
+            """),
+        )
+    }
+
+    /** Store only ids, never the network cards. An empty successful answer clears the row. */
+    suspend fun savePicks(ids: List<Long>) = onIo {
+        setMeta("home_picks", ids.distinct().take(8).joinToString(","))
+        prunePicks()
+    }
+
+    private fun pickIds(): List<Long> =
+        meta("home_picks").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.take(8)
+
+    private fun prunePicks() {
+        val ids = pickIds()
+        val kept = ids.filter { id ->
+            connection.prepare("SELECT 1 FROM items WHERE id = ? AND type IN ('movie', 'series')").use {
+                it.bindLong(1, id)
+                it.step()
+            }
+        }
+        if (ids != kept) setMeta("home_picks", kept.joinToString(","))
+    }
+
+    private fun homeQuery(sql: String, since: Long? = null): List<HomeCard> =
+        connection.prepare(sql).use { rows ->
+            if (since != null) rows.bindLong(1, since)
+            buildList {
+                while (rows.step()) homeCard(rows.getLong(0), nullableInt(rows, 1))?.let { add(it) }
+            }
+        }
+
+    private fun homeCard(id: Long, newEpisodes: Int? = null): HomeCard? {
+        val card = readItems(id).singleOrNull()?.card ?: return null
+        // Seasons and episodes share their series' folder (API 2.1).
+        val rootAvailable = connection.prepare("""
+            SELECT r.available FROM items i JOIN library_roots r ON r.id = i.root_id WHERE i.id = ?
+        """).use {
+            it.bindLong(1, card.seriesId ?: card.id)
+            !it.step() || it.getLong(0) == 1L
+        }
+        return HomeCard(card, readStates(id).singleOrNull(), readListings(id).singleOrNull()?.listedAt,
+            newEpisodes, available = card.available && rootAvailable)
+    }
 
     /** Closes the underlying SQLite connection off the caller's thread. */
     suspend fun closeCopy() = mutex.withLock {
@@ -368,9 +459,10 @@ class LocalCopy(
         return libraries
     }
 
-    private fun readItems(): List<StoredItem> {
+    private fun readItems(idOnly: Long? = null): List<StoredItem> {
         val items = ArrayList<StoredItem>()
-        connection.prepare("SELECT * FROM items ORDER BY id").use { rows ->
+        connection.prepare(if (idOnly == null) "SELECT * FROM items ORDER BY id" else "SELECT * FROM items WHERE id = ?").use { rows ->
+            if (idOnly != null) rows.bindLong(1, idOnly)
             while (rows.step()) {
                 val id = rows.getLong(0)
                 val genres = ArrayList<String>()
@@ -455,11 +547,13 @@ class LocalCopy(
         return items
     }
 
-    private fun readStates(): List<ChangedState> {
+    private fun readStates(idOnly: Long? = null): List<ChangedState> {
         val states = ArrayList<ChangedState>()
         connection
-            .prepare("SELECT item_id, position_ms, played, play_count, last_played_at, file_id, seq FROM item_state ORDER BY item_id")
+            .prepare("SELECT item_id, position_ms, played, play_count, last_played_at, file_id, seq FROM item_state" +
+                if (idOnly == null) " ORDER BY item_id" else " WHERE item_id = ?")
             .use { rows ->
+                if (idOnly != null) rows.bindLong(1, idOnly)
                 while (rows.step()) {
                     states.add(
                         ChangedState(
@@ -477,9 +571,11 @@ class LocalCopy(
         return states
     }
 
-    private fun readListings(): List<ChangedListing> {
+    private fun readListings(idOnly: Long? = null): List<ChangedListing> {
         val listings = ArrayList<ChangedListing>()
-        connection.prepare("SELECT item_id, listed_at, seq FROM item_list ORDER BY item_id").use { rows ->
+        connection.prepare("SELECT item_id, listed_at, seq FROM item_list" +
+            if (idOnly == null) " ORDER BY item_id" else " WHERE item_id = ?").use { rows ->
+            if (idOnly != null) rows.bindLong(1, idOnly)
             while (rows.step()) {
                 listings.add(
                     ChangedListing(
@@ -524,6 +620,7 @@ class LocalCopy(
 
     private fun clearDataTables() {
         for (table in DATA_TABLES) exec("DELETE FROM $table")
+        exec("DELETE FROM copy_meta WHERE key = 'home_picks'")
     }
 
     private fun wipeForNewInstance() {

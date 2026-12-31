@@ -13,6 +13,64 @@ import kotlinx.coroutines.runBlocking
 
 class LocalCopyTest {
 
+    @Test
+    fun homeLimitsRowsAndPrunesPicksAcrossDeletionAndReset() = runBlocking {
+        val store = newStore()
+        store.open(7).use { copy ->
+            val films = (3L..27L).map { movie(it).copy(addedAt = 10) }
+            val other = movie(28, libraryId = 2).copy(addedAt = 10)
+            copy.applyPage(page(upto = 28, items = films + other,
+                libraries = listOf(library(1), library(2).copy(newOnHome = false))))
+            val rows = copy.homeRows(0)
+            assertEquals((27L downTo 8L).toList(), rows.recent.map { it.card.id })
+            assertTrue(copy.homeRows(10).recent.isEmpty(), "the cutoff is exclusive")
+            copy.savePicks(listOf(28, 3, 27, 404, 3))
+            assertEquals(listOf(28L, 3L, 27L), copy.homeRows(0).picks.map { it.card.id })
+            copy.applyPage(page(since = 28, upto = 29, deleted = listOf(3), libraryIds = listOf(1)))
+            assertEquals(listOf(27L), copy.homeRows(0).picks.map { it.card.id })
+            // A once-deleted id returning does not bring back an old pick.
+            copy.applyPage(page(since = 29, upto = 30, items = listOf(movie(3, seq = 30)), libraryIds = listOf(1)))
+            assertEquals(listOf(27L), copy.homeRows(0).picks.map { it.card.id })
+        }
+        store.open(7).use { copy ->
+            assertEquals(listOf(27L), copy.homeRows(0).picks.map { it.card.id })
+            copy.reset("instance-one")
+            assertEquals(HomeRows(), copy.homeRows(0))
+        }
+    }
+
+    @Test
+    fun homeEpisodesFollowTheirSeriesFolderWithoutLosingTheirOwnAvailability() = runBlocking {
+        newStore().open(7).use { copy ->
+            fun shows(seq: Long, available: Boolean) = library(2, LibraryKind.SHOWS,
+                roots = listOf(LibraryRoot(2), LibraryRoot(9, available)), seq = seq)
+            copy.applyPage(page(upto = 17, libraries = listOf(shows(2, true)),
+                items = listOf(
+                    seriesItem(10).copy(rootId = 9),
+                    episode(11, 10, 1, 1),
+                    episode(12, 10, 1, 2),
+                    episode(13, 10, 1, 3),
+                    episode(14, 10, 1, 4).copy(available = false),
+                ),
+                state = listOf(
+                    ChangedState(11, played = true, lastPlayedAt = 1, seq = 15),
+                    ChangedState(13, positionMs = 40_000, lastPlayedAt = 3, seq = 16),
+                    ChangedState(14, positionMs = 40_000, lastPlayedAt = 2, seq = 17),
+                )))
+            suspend fun checkRows(folderAvailable: Boolean) {
+                val rows = copy.homeRows(0)
+                assertEquals(listOf(13L to folderAvailable, 14L to false),
+                    rows.continuing.map { it.card.id to it.available })
+                assertEquals(listOf(12L to folderAvailable), rows.nextUp.map { it.card.id to it.available })
+            }
+            checkRows(true)
+            copy.applyPage(page(since = 17, upto = 18, libraries = listOf(shows(18, false))))
+            checkRows(false)
+            copy.applyPage(page(since = 18, upto = 19, libraries = listOf(shows(19, true))))
+            checkRows(true)
+        }
+    }
+
     // ---- builders -----------------------------------------------------------
 
     private fun newStore(): FileCopyStore =
