@@ -282,6 +282,19 @@ class SignInTest : TvTest() {
     }
 
     @Test
+    fun syncMovingTheFocusedCardToTheFrontKeepsItInView() {
+        val cards = (1L..10L).map { tile(it, "Film $it", "#35566d", progress = 40_000) }
+        var rows by mutableStateOf(HomeRows(continuing = cards))
+        ui.setContent { RunnelTheme { Frame(compact = true) { HomeScreen(home.copy(rows = rows), open = {}) } } }
+        repeat(cards.lastIndex) { press(Key.DirectionRight) }
+        ui.onNodeWithText("Film 10").assertIsFocused().assertIsDisplayed()
+        ui.onNodeWithText("Film 1").assertIsNotDisplayed()
+
+        ui.runOnIdle { rows = rows.copy(continuing = listOf(cards.last()) + cards.dropLast(1)) }
+        ui.onNodeWithText("Film 10").assertIsFocused().assertIsDisplayed()
+    }
+
+    @Test
     fun homeFocusRecoversWhenBannerOrFocusedCardDisappears() {
         var current by mutableStateOf(home.copy(serverAway = true))
         ui.setContent { RunnelTheme { Frame(compact = true) {

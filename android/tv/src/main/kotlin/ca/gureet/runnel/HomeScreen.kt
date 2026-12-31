@@ -5,6 +5,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -239,8 +241,13 @@ internal fun HomeScreen(
                             androidx.compose.runtime.key(key) {
                                 val up = shelves.getOrNull(index - 1)?.let { target(it) } ?: bannerKeys.firstOrNull() ?: selected
                                 val down = shelves.getOrNull(index + 1)?.let { target(it) }
+                                val visibility = remember { BringIntoViewRequester() }
+                                // A keyed card can move during sync without another focus event.
+                                LaunchedEffect(cardIndex) {
+                                    if (focused == key) visibility.bringIntoView()
+                                }
                                 HomeTile(home, entry, shelf.kind,
-                                    Modifier.focusRequester(requester(key)).focusProperties {
+                                    Modifier.bringIntoViewRequester(visibility).focusRequester(requester(key)).focusProperties {
                                         canFocus = true
                                         this.up = requester(up)
                                         this.down = down?.let { requester(it) } ?: FocusRequester.Cancel
