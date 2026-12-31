@@ -55,6 +55,7 @@ private class Saved(
     val serverName: String? = null,
     val serverVersion: String? = null,
     val pendingDeletes: Set<Long> = emptySet(),
+    val pendingRefreshes: Set<Long> = emptySet(),
 )
 
 /** One per installation. A saved address must be checked again before its tokens can be used. */
@@ -125,7 +126,7 @@ class SignIns private constructor(
         }
 
         override suspend fun removeAll() {
-            val pending = pendingDeletes()
+            val pending = pendingDeletes() + pendingRefreshes()
             val removed = try {
                 store.removeAll()
             } catch (e: CancellationException) {
@@ -174,27 +175,64 @@ class SignIns private constructor(
         userId in saved.pendingDeletes
     }
 
+    internal suspend fun pendingRefreshes(): Set<Long> = lock.withLock { saved.pendingRefreshes }
+
+    internal suspend fun isPendingRefresh(userId: Long): Boolean = lock.withLock {
+        userId in saved.pendingRefreshes
+    }
+
+    internal suspend fun markPendingRefresh(userId: Long) {
+        lock.withLock {
+            if (userId !in saved.pendingRefreshes && userId !in saved.pendingDeletes) {
+                save(saved.accounts, pendingRefreshes = saved.pendingRefreshes + userId)
+            }
+        }
+    }
+
+    internal suspend fun clearPendingRefresh(userId: Long) {
+        lock.withLock {
+            if (userId in saved.pendingRefreshes) {
+                save(saved.accounts, pendingRefreshes = saved.pendingRefreshes - userId)
+            }
+        }
+    }
+
     internal suspend fun markPendingDelete(userId: Long) {
         lock.withLock {
-            if (userId !in saved.pendingDeletes) {
-                save(saved.accounts, pendingDeletes = saved.pendingDeletes + userId)
+            if (userId !in saved.pendingDeletes || userId in saved.pendingRefreshes) {
+                save(
+                    saved.accounts,
+                    pendingDeletes = saved.pendingDeletes + userId,
+                    pendingRefreshes = saved.pendingRefreshes - userId,
+                )
             }
         }
     }
 
     internal suspend fun clearPendingDelete(userId: Long) {
         lock.withLock {
-            if (userId in saved.pendingDeletes) {
-                save(saved.accounts, pendingDeletes = saved.pendingDeletes - userId)
+            if (userId in saved.pendingDeletes || userId in saved.pendingRefreshes) {
+                save(
+                    saved.accounts,
+                    pendingDeletes = saved.pendingDeletes - userId,
+                    pendingRefreshes = saved.pendingRefreshes - userId,
+                )
             }
         }
     }
 
     internal suspend fun clearPendingDeletes(userIds: Set<Long>) {
         lock.withLock {
-            val remaining = saved.pendingDeletes - userIds
-            if (remaining.size != saved.pendingDeletes.size) {
-                save(saved.accounts, pendingDeletes = remaining)
+            val remainingDeletes = saved.pendingDeletes - userIds
+            val remainingRefreshes = saved.pendingRefreshes - userIds
+            if (remainingDeletes.size != saved.pendingDeletes.size ||
+                remainingRefreshes.size != saved.pendingRefreshes.size
+            ) {
+                save(
+                    saved.accounts,
+                    pendingDeletes = remainingDeletes,
+                    pendingRefreshes = remainingRefreshes,
+                )
             }
         }
     }
@@ -214,8 +252,16 @@ class SignIns private constructor(
     suspend fun disconnect() = connecting.withLock {
         lock.withLock {
             val removed = saved.accounts
-            val pending = saved.pendingDeletes + removed.map { it.user.id }
-            save(emptyList(), null, null, null, null, pendingDeletes = pending)
+            val pending = saved.pendingDeletes + saved.pendingRefreshes + removed.map { it.user.id }
+            save(
+                emptyList(),
+                null,
+                null,
+                null,
+                null,
+                pendingDeletes = pending,
+                pendingRefreshes = emptySet(),
+            )
             bumpGenerations(removed)
             connected = null
         }
@@ -237,10 +283,11 @@ class SignIns private constructor(
                 // A copy belongs to one instance and its people: another instance leaves nothing.
                 dropCopies = !sameInstance && saved.instanceId != null
                 val pending = if (dropCopies) {
-                    saved.pendingDeletes + removed.map { it.user.id }
+                    saved.pendingDeletes + saved.pendingRefreshes + removed.map { it.user.id }
                 } else {
                     saved.pendingDeletes
                 }
+                val refreshes = if (dropCopies) emptySet() else saved.pendingRefreshes
                 save(
                     accounts,
                     server.address,
@@ -248,6 +295,7 @@ class SignIns private constructor(
                     server.info.name,
                     server.info.version,
                     pendingDeletes = pending,
+                    pendingRefreshes = refreshes,
                 )
                 if (!sameInstance) bumpGenerations(removed)
             }
@@ -365,7 +413,11 @@ class SignIns private constructor(
         lock.withLock {
             val current = saved.accounts.firstOrNull { it.user.id == account.user.id && it.token == account.token }
             if (saved.instanceId == instance && current != null) {
-                save(saved.accounts - current, pendingDeletes = saved.pendingDeletes + account.user.id)
+                save(
+                    saved.accounts - current,
+                    pendingDeletes = saved.pendingDeletes + account.user.id,
+                    pendingRefreshes = saved.pendingRefreshes - account.user.id,
+                )
                 removedGeneration = bumpGeneration(account.user.id)
             }
         }
@@ -390,6 +442,7 @@ class SignIns private constructor(
         serverVersion: String? = saved.serverVersion,
         lastUserId: Long? = saved.lastUserId?.takeIf { id -> accounts.any { it.user.id == id } },
         pendingDeletes: Set<Long> = saved.pendingDeletes,
+        pendingRefreshes: Set<Long> = saved.pendingRefreshes,
     ) {
         val next = Saved(
             saved.deviceId,
@@ -400,6 +453,7 @@ class SignIns private constructor(
             serverName,
             serverVersion,
             pendingDeletes,
+            pendingRefreshes,
         )
         withContext(NonCancellable) {
             try {
