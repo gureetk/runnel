@@ -7,7 +7,6 @@ import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
-import ca.gureet.runnel.core.SignIns
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -19,5 +18,5 @@ class MainActivity : ComponentActivity() {
 }
 
 // Configuration changes retain the route in memory. A new process starts from the encrypted file.
-internal fun ComponentActivity.signInFlow(open: suspend (Boolean) -> SignIns): SignInFlow =
+internal fun ComponentActivity.signInFlow(open: suspend (Boolean) -> TvSession): SignInFlow =
     ViewModelProvider(this, viewModelFactory { initializer { SignInFlow(open) } })[SignInFlow::class.java]

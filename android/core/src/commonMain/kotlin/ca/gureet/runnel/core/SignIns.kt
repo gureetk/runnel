@@ -3,11 +3,14 @@ package ca.gureet.runnel.core
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlin.concurrent.Volatile
 import kotlin.uuid.Uuid
 
 /** Implementations encrypt at rest and do file and key operations off the UI thread. */
@@ -26,7 +29,21 @@ class Approval internal constructor(private val save: suspend () -> Person) {
 
 enum class SignOut { REVOKED, LOCAL_ONLY }
 
-data class SavedServer(val address: String, val instanceId: String, val people: List<Person>)
+data class SavedServer(
+    val address: String,
+    val instanceId: String,
+    val people: List<Person>,
+    /** What the server called itself at the last check, for a cold launch with no connection. */
+    val serverName: String? = null,
+    val serverVersion: String? = null,
+)
+
+/** Who takes a person's copy away when sign-ins drop them (5). [LibrarySync] is that, so an
+ * open copy closes before its files go; without one, the store deletes the files directly. */
+internal interface CopyCleanup {
+    suspend fun remove(userId: Long, expectedGeneration: Long? = null)
+    suspend fun removeAll()
+}
 
 @Serializable
 private class Saved(
@@ -35,6 +52,9 @@ private class Saved(
     val instanceId: String? = null,
     val accounts: List<SignIn> = emptyList(),
     val lastUserId: Long? = null,
+    val serverName: String? = null,
+    val serverVersion: String? = null,
+    val pendingDeletes: Set<Long> = emptySet(),
 )
 
 /** One per installation. A saved address must be checked again before its tokens can be used. */
@@ -43,13 +63,19 @@ class SignIns private constructor(
     private val storage: SignInStorage,
     private val device: Device,
     private var saved: Saved,
+    copies: LocalCopyStore?,
 ) {
     companion object {
-        suspend fun open(client: RunnelClient, storage: SignInStorage, deviceName: String): SignIns = try {
+        suspend fun open(
+            client: RunnelClient,
+            storage: SignInStorage,
+            deviceName: String,
+            copies: LocalCopyStore? = null,
+        ): SignIns = try {
             val saved = storage.read()?.let { decode(it) } ?: Saved(Uuid.random().toString()).also {
                 storage.replace(json.encodeToString(it).encodeToByteArray())
             }
-            SignIns(client, storage, client.device(saved.deviceId, shortName(deviceName)), saved)
+            SignIns(client, storage, client.device(saved.deviceId, shortName(deviceName)), saved, copies)
         } catch (_: CancellationException) {
             throw CancellationException("Opening sign-ins was cancelled")
         } catch (_: Exception) {
@@ -78,11 +104,106 @@ class SignIns private constructor(
     private val lock = Mutex()
     private var connected: Server? = null
     private val connecting = Mutex()
+    private val userGenerations = HashMap<Long, Long>()
+
+    private inner class DirectCleanup(private val store: LocalCopyStore) : CopyCleanup {
+        override suspend fun remove(userId: Long, expectedGeneration: Long?) {
+            if (expectedGeneration != null && userGeneration(userId) != expectedGeneration) return
+            val removed = try {
+                store.remove(userId)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (removed) {
+                try {
+                    clearPendingDelete(userId)
+                } catch (_: SignInStorageUnavailable) {
+                }
+            }
+        }
+
+        override suspend fun removeAll() {
+            val pending = pendingDeletes()
+            val removed = try {
+                store.removeAll()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                false
+            }
+            if (removed && pending.isNotEmpty()) {
+                try {
+                    clearPendingDeletes(pending)
+                } catch (_: SignInStorageUnavailable) {
+                }
+            }
+        }
+    }
+
+    // Set once while the installation is built; read under the paths that drop copies.
+    @Volatile
+    private var cleanup: CopyCleanup? = copies?.let { DirectCleanup(it) }
+
+    /** The sync engine takes the copies over: it closes what it holds before the files go (5). */
+    internal fun coordinate(cleanup: CopyCleanup) {
+        this.cleanup = cleanup
+    }
 
     suspend fun read(): SavedServer? = lock.withLock {
         val current = saved
         SavedServer(current.address ?: return null, current.instanceId ?: return null,
-            current.accounts.map { it.person })
+            current.accounts.map { it.person }, current.serverName, current.serverVersion)
+    }
+
+    /** Currently verified server connection, or null when offline or invalidated. */
+    suspend fun connectedServer(): Server? = lock.withLock { connected }
+
+    internal suspend fun hasAccount(userId: Long): Boolean = lock.withLock {
+        saved.accounts.any { it.user.id == userId }
+    }
+
+    internal suspend fun userGeneration(userId: Long): Long = lock.withLock {
+        userGenerations[userId] ?: 0L
+    }
+
+    internal suspend fun pendingDeletes(): Set<Long> = lock.withLock { saved.pendingDeletes }
+
+    internal suspend fun isPendingDelete(userId: Long): Boolean = lock.withLock {
+        userId in saved.pendingDeletes
+    }
+
+    internal suspend fun markPendingDelete(userId: Long) {
+        lock.withLock {
+            if (userId !in saved.pendingDeletes) {
+                save(saved.accounts, pendingDeletes = saved.pendingDeletes + userId)
+            }
+        }
+    }
+
+    internal suspend fun clearPendingDelete(userId: Long) {
+        lock.withLock {
+            if (userId in saved.pendingDeletes) {
+                save(saved.accounts, pendingDeletes = saved.pendingDeletes - userId)
+            }
+        }
+    }
+
+    internal suspend fun clearPendingDeletes(userIds: Set<Long>) {
+        lock.withLock {
+            val remaining = saved.pendingDeletes - userIds
+            if (remaining.size != saved.pendingDeletes.size) {
+                save(saved.accounts, pendingDeletes = remaining)
+            }
+        }
+    }
+
+    /** Clears the active connection if it still belongs to [instanceId], so stale credentials cannot be reused. */
+    internal suspend fun invalidateConnection(instanceId: String) {
+        lock.withLock {
+            if (connected?.info?.instanceId == instanceId) connected = null
+        }
     }
 
     val deviceName get() = device.name
@@ -92,21 +213,50 @@ class SignIns private constructor(
     /** Drop the destination too, so a restart cannot reconnect to a server we left. */
     suspend fun disconnect() = connecting.withLock {
         lock.withLock {
-            save(emptyList(), null, null)
+            val removed = saved.accounts
+            val pending = saved.pendingDeletes + removed.map { it.user.id }
+            save(emptyList(), null, null, null, null, pendingDeletes = pending)
+            bumpGenerations(removed)
             connected = null
         }
+        withContext(NonCancellable) { cleanup?.removeAll() }
     }
 
     suspend fun connect(address: String, advertisedId: String? = null): Server = connecting.withLock {
         // A failed recheck must not leave the previous connection usable.
         lock.withLock { connected = null }
         val server = client.check(address, advertisedId)
+        var dropCopies = false
         lock.withLock {
-            if (server.address != saved.address || server.info.instanceId != saved.instanceId) {
-                val accounts = if (server.info.instanceId == saved.instanceId) saved.accounts else emptyList()
-                save(accounts, server.address, server.info.instanceId)
+            if (server.address != saved.address || server.info.instanceId != saved.instanceId ||
+                server.info.name != saved.serverName || server.info.version != saved.serverVersion
+            ) {
+                val sameInstance = server.info.instanceId == saved.instanceId
+                val removed = if (sameInstance) emptyList() else saved.accounts
+                val accounts = if (sameInstance) saved.accounts else emptyList()
+                // A copy belongs to one instance and its people: another instance leaves nothing.
+                dropCopies = !sameInstance && saved.instanceId != null
+                val pending = if (dropCopies) {
+                    saved.pendingDeletes + removed.map { it.user.id }
+                } else {
+                    saved.pendingDeletes
+                }
+                save(
+                    accounts,
+                    server.address,
+                    server.info.instanceId,
+                    server.info.name,
+                    server.info.version,
+                    pendingDeletes = pending,
+                )
+                if (!sameInstance) bumpGenerations(removed)
             }
-            connected = server
+            connected = if (dropCopies) null else server
+        }
+        if (dropCopies) {
+            withContext(NonCancellable) { cleanup?.removeAll() }
+            currentCoroutineContext().ensureActive()
+            lock.withLock { connected = server }
         }
         server
     }
@@ -154,22 +304,37 @@ class SignIns private constructor(
             if (e.status !in 500..599) throw e
             SignOut.LOCAL_ONLY
         }
-        forget(instance, account)
+        val removedGen = forget(instance, account)
+        if (removedGen != null) withContext(NonCancellable) { cleanup?.remove(userId, removedGen) }
         return result
     }
 
     private suspend fun server() = lock.withLock { checkNotNull(connected) { "Connect first" } }
 
-    // Do not hold the storage lock over HTTP. A late 401 must not remove a newer token.
+    /** One authenticated call for a person; the token stays inside sign-ins (5). */
+    internal suspend fun <T> withToken(userId: Long, call: suspend (Server, String) -> T): T =
+        authenticated(userId) { server, account -> call(server, account.token) }
+
+    // Do not hold the storage lock over HTTP. A late 401 must not remove a newer token,
+    // and a late 200 after sign-out, disconnect or replacement login must not proceed.
     private suspend fun <T> authenticated(userId: Long, call: suspend (Server, SignIn) -> T): T {
         val (server, account) = lock.withLock {
             val account = saved.accounts.firstOrNull { it.user.id == userId } ?: throw ApiError.SignedOut()
             checkNotNull(connected) { "Connect first" } to account
         }
         try {
-            return call(server, account)
+            val result = call(server, account)
+            lock.withLock {
+                if (connected !== server ||
+                    saved.accounts.none { it.user.id == account.user.id && it.token == account.token }
+                ) {
+                    throw CancellationException("Sign-in changed while the request was in flight")
+                }
+            }
+            return result
         } catch (e: ApiError.SignedOut) {
-            forget(server.info.instanceId, account)
+            val removedGen = forget(server.info.instanceId, account)
+            if (removedGen != null) withContext(NonCancellable) { cleanup?.remove(userId, removedGen) }
             throw e
         }
     }
@@ -184,30 +349,58 @@ class SignIns private constructor(
             val index = saved.accounts.indexOfFirst { it.user.id == account.user.id }
             if (index < 0) {
                 save(saved.accounts + account, lastUserId = account.user.id)
+                bumpGeneration(account.user.id)
             } else if (saved.lastUserId != account.user.id || saved.accounts[index].person != account.person ||
                 saved.accounts[index].token != account.token
             ) {
+                val tokenChanged = saved.accounts[index].token != account.token
                 save(saved.accounts.toMutableList().apply { this[index] = account }, lastUserId = account.user.id)
+                if (tokenChanged) bumpGeneration(account.user.id)
             }
             account.person
         }
 
-    private suspend fun forget(instance: String?, account: SignIn) = withContext(NonCancellable) {
+    private suspend fun forget(instance: String?, account: SignIn): Long? = withContext(NonCancellable) {
+        var removedGeneration: Long? = null
         lock.withLock {
             val current = saved.accounts.firstOrNull { it.user.id == account.user.id && it.token == account.token }
             if (saved.instanceId == instance && current != null) {
-                save(saved.accounts - current)
+                save(saved.accounts - current, pendingDeletes = saved.pendingDeletes + account.user.id)
+                removedGeneration = bumpGeneration(account.user.id)
             }
         }
+        removedGeneration
+    }
+
+    private fun bumpGeneration(userId: Long): Long {
+        val next = (userGenerations[userId] ?: 0L) + 1L
+        userGenerations[userId] = next
+        return next
+    }
+
+    private fun bumpGenerations(accounts: Iterable<SignIn>) {
+        for (account in accounts) bumpGeneration(account.user.id)
     }
 
     private suspend fun save(
         accounts: List<SignIn>,
         address: String? = saved.address,
         instanceId: String? = saved.instanceId,
+        serverName: String? = saved.serverName,
+        serverVersion: String? = saved.serverVersion,
         lastUserId: Long? = saved.lastUserId?.takeIf { id -> accounts.any { it.user.id == id } },
+        pendingDeletes: Set<Long> = saved.pendingDeletes,
     ) {
-        val next = Saved(saved.deviceId, address, instanceId, accounts, lastUserId)
+        val next = Saved(
+            saved.deviceId,
+            address,
+            instanceId,
+            accounts,
+            lastUserId,
+            serverName,
+            serverVersion,
+            pendingDeletes,
+        )
         withContext(NonCancellable) {
             try {
                 storage.replace(json.encodeToString(next).encodeToByteArray())

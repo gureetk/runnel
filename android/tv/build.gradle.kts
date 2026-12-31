@@ -67,6 +67,7 @@ dependencies {
     implementation("androidx.compose.foundation:foundation:1.13.1")
 
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+    testImplementation("androidx.sqlite:sqlite-framework:2.7.1")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("androidx.compose.ui:ui-test-junit4:1.13.1")
@@ -85,7 +86,7 @@ tasks.register("checkDebugApk") {
     doLast {
         ZipFile(apk.get().asFile).use { zip ->
             for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
-                for (lib in listOf("libmpv.so", "libplayer.so")) {
+                for (lib in listOf("libmpv.so", "libplayer.so", "libsqliteJni.so")) {
                     val path = "lib/$abi/$lib"
                     check((zip.getEntry(path)?.size ?: 0) > 0) { "Missing or empty $path" }
                 }

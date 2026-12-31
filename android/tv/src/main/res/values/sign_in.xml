@@ -73,4 +73,26 @@
     <string name="erase">Erase saved sign-ins</string>
     <string name="erase_title">Erase all saved sign-ins?</string>
     <string name="erase_body">Everyone will need to sign in again. This removes the saved server and sign-ins from this TV only.</string>
+    <string name="first_sync_title">Getting your library</string>
+    <string name="first_sync_count">%1$s of %2$s items</string>
+    <string name="first_sync_note">This happens once. After this, Runnel opens straight to Home.</string>
+    <string name="stop_sync_title">Stop getting your library?</string>
+    <string name="stop_sync_body">This stops setup and returns to Choose your server.</string>
+    <string name="stop_sync_body_other">This signs %1$s out and removes their incomplete library copy. Other saved people stay signed in.</string>
+    <string name="stop_sync_confirm">Stop</string>
+    <string name="server_away">The server is away. You can browse; playing needs the server.</string>
+    <string name="copy_corrupt">Couldn’t open %1$s’s local library copy because the file is damaged. Your saved sign-ins are safe.</string>
+    <string name="copy_full">Not enough storage space to update %1$s’s local library copy. Free some space and try again.</string>
+    <string name="copy_unavailable">Couldn’t access %1$s’s local library copy right now. Try again.</string>
+    <string name="copy_banner_full">Storage is full. You can browse what’s already saved; free space and try again.</string>
+    <string name="copy_banner_unavailable">Couldn’t save library updates right now. You can keep browsing and try again.</string>
+    <string name="rebuild_copy">Rebuild library copy</string>
+    <string name="rebuild_copy_title">Rebuild %1$s’s library copy?</string>
+    <string name="rebuild_copy_body">This clears only %1$s’s local library data on this TV and downloads it again. Saved sign-ins and other people aren’t affected.</string>
+    <string name="rebuild_copy_confirm">Rebuild</string>
+    <plurals name="library_items">
+        <item quantity="one">%d item</item>
+        <item quantity="other">%d items</item>
+    </plurals>
+    <string name="library_counts">%1$s · %2$d unplayed</string>
 </resources>

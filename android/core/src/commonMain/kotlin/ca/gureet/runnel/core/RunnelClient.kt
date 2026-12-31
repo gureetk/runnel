@@ -28,6 +28,7 @@ sealed class ApiError : Exception() {
     class Expired : ApiError()
     class PlaybackOnly : ApiError()
     class InvalidResponse : ApiError()
+    class InstanceChanged : ApiError()
     class Http(val status: Int, val detail: String?) : ApiError()
 }
 
@@ -119,6 +120,31 @@ class RunnelClient internal constructor(
     internal suspend fun libraries(server: Server, token: String): List<Library> =
         call<Libraries>(server.address, "/libraries", token).libraries
 
+    /**
+     * One page of the person's change feed (04-api.md, section 5), checked before a copy
+     * rests on it: the page names an instance and an epoch, and unless it asks for a reset
+     * it answers the `since` that was asked, moves to an `upto` no further than `latest`.
+     * The token travels in the header, never in a query string or an error.
+     */
+    internal suspend fun changes(
+        server: Server,
+        token: String,
+        since: Long,
+        epoch: String? = null,
+        limit: Int = 500,
+    ): ChangesPage {
+        server.requireFeature("changes")
+        server.requireFeature("epoch")
+        require(limit in 1..2000) { "limit must be 1 to 2000" }
+        val reply = request(server.address, "/changes", token, query = {
+            parameters.append("since", since.toString())
+            parameters.append("limit", limit.toString())
+            // The epoch goes with every sequence above zero, and only then (5).
+            if (since > 0L && !epoch.isNullOrEmpty()) parameters.append("epoch", epoch)
+        })
+        return decodeChangesPage(reply.text, expectedSince = since)
+    }
+
     internal suspend fun logout(server: Server, token: String) {
         if (request(server.address, "/auth/logout", token, post = true).status != 204) {
             throw ApiError.InvalidResponse()
@@ -139,15 +165,16 @@ class RunnelClient internal constructor(
 
     private suspend inline fun <reified T> call(
         base: String, path: String, token: String? = null, body: JsonObject? = null,
+        noinline query: URLBuilder.() -> Unit = {},
     ): T {
-        val reply = request(base, path, token, body)
+        val reply = request(base, path, token, body, query = query)
         if (path == "/server" && reply.text.trimStart().startsWith("<")) throw ApiError.NotRunnel()
         return reply.decode<T>()
     }
 
     private suspend fun request(
         base: String, path: String, token: String? = null, body: JsonObject? = null,
-        post: Boolean = body != null,
+        post: Boolean = body != null, query: URLBuilder.() -> Unit = {},
     ): Reply {
         stopped.value?.let { throw it }
         val response = try {
@@ -159,6 +186,7 @@ class RunnelClient internal constructor(
                     contentType(ContentType.Application.Json)
                     setBody(body.toString())
                 }
+                url(query)
             }
         } catch (e: CancellationException) {
             throw e

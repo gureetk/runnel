@@ -6,8 +6,15 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
+import ca.gureet.runnel.core.LibraryKind
+import ca.gureet.runnel.core.LocalLibrary
+import ca.gureet.runnel.core.Person
+import ca.gureet.runnel.core.Scope
 import ca.gureet.runnel.core.SignInStorageUnavailable
+import ca.gureet.runnel.core.SyncProgress
 import ca.gureet.runnel.core.User
 import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
@@ -21,7 +28,17 @@ class SignInTest : TvTest() {
     private val server = Destination("Juniper", "http://192.0.2.10:8610", "0.4.0", "first")
     private val found = listOf(Found(server.name, server), Found("Willow"))
     private val people = listOf(User(1, "Iris", false), User(2, "Jules", true), User(3, "Kai", false))
-    private val home = Home(people[1], people, "Studio TV", server, listOf("Films", "Series", "Shorts"))
+    private val home = Home(
+        people[1],
+        people,
+        "Studio TV",
+        server,
+        listOf(
+            LocalLibrary(1, "Films", LibraryKind.MOVIES, true, 12, 4, emptyList()),
+            LocalLibrary(2, "Series", LibraryKind.SHOWS, true, 5, 2, emptyList()),
+            LocalLibrary(3, "Shorts", LibraryKind.VIDEOS, true, 3, 0, emptyList()),
+        ),
+    )
     private val code = CodeDisplay("H7W2M9", "9:41")
 
     @Test
@@ -162,6 +179,117 @@ class SignInTest : TvTest() {
     }
 
     @Test
+    fun firstSyncHasNothingFocusableAndBackAsksBeforeStopping() {
+        val flow = SignInFlow { error("unexpected storage access") }
+        flow.page = Page.FirstSync(Person(people[1], Scope.PLAYBACK), server, SyncProgress(1284, 3361, false))
+        ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
+        ui.onNodeWithText("Getting your library").assertExists()
+        ui.onNodeWithText("1,284 of 3,361 items").assertExists()
+        assertTrue(ui.onAllNodes(isFocusable()).fetchSemanticsNodes().isEmpty())
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.waitForIdle()
+        ui.onNodeWithText("Stop getting your library?").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").assertIsFocused()
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Stop getting your library?").assertDoesNotExist()
+        assertTrue(flow.page is Page.FirstSync)
+    }
+
+    @Test
+    fun serverAwayHomeReachesTryAgainAndLibrariesByDpad() {
+        var retried = 0
+        ui.setContent {
+            RunnelTheme {
+                Frame(compact = true) {
+                    HomeScreen(home.copy(serverAway = true), open = {}, tryAgain = { retried++ })
+                }
+            }
+        }
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+        press(Key.DirectionDown)
+        ui.onNodeWithText("Try again").assertIsFocused()
+        press(Key.DirectionCenter)
+        assertEquals(1, retried)
+        press(Key.DirectionDown)
+        ui.onNode(isFocused()).assertTextContains("Films").assertTextContains("12 items · 4 unplayed")
+        ui.onNodeWithText("12 items · 4 unplayed").assertIsDisplayed()
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.waitForIdle()
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+    }
+
+    @Test
+    fun focusedLibraryRowExposesCombinedAccessibilitySemantics() {
+        ui.setContent {
+            RunnelTheme {
+                Frame(compact = true) {
+                    HomeScreen(home, open = {})
+                }
+            }
+        }
+        press(Key.DirectionDown)
+        val mergedNode = ui.onNode(isFocused(), useUnmergedTree = false).fetchSemanticsNode()
+        val unmergedNode = ui.onNode(isFocused(), useUnmergedTree = true).fetchSemanticsNode()
+        val mergedText = mergedNode.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)
+            ?.joinToString(" ") { it.text }.orEmpty()
+        val mergedDesc = mergedNode.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription)
+            ?.joinToString(" ").orEmpty()
+        val spoken = "$mergedDesc $mergedText"
+        assertEquals("merged focused library row should merge its child text nodes", 0, mergedNode.children.size)
+        assertEquals("unmerged focused library row still has its two text children", 2, unmergedNode.children.size)
+        assertTrue("focused library row must include library name in its own merged semantics, got [$spoken]", "Films" in spoken)
+        assertTrue("focused library row must include item count in its own merged semantics, got [$spoken]", "12 items" in spoken)
+        assertTrue("focused library row must include unplayed count in its own merged semantics, got [$spoken]", "4 unplayed" in spoken)
+    }
+
+    @Test
+    fun homeFocusRecoversWhenTryAgainDisappearsOrFocusedLibraryRemovedOrListScrolls() {
+        var current by mutableStateOf(home.copy(serverAway = true))
+        ui.setContent {
+            RunnelTheme {
+                Frame(compact = true) {
+                    HomeScreen(current, open = {}, tryAgain = {})
+                }
+            }
+        }
+        // 1. Focus Try again, then reconnect so Try again disappears -> focus must stay visible & reachable on Home.
+        press(Key.DirectionDown)
+        ui.onNodeWithText("Try again").assertIsFocused()
+        ui.runOnIdle { current = current.copy(serverAway = false) }
+        ui.waitForIdle()
+        assertTrue(
+            "focus must recover when Try again disappears",
+            ui.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty(),
+        )
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+
+        // 2. Focus first library ("Films"), remove it -> focus must move to remaining library ("Series").
+        press(Key.DirectionDown)
+        ui.onNode(isFocused()).assertTextContains("Films")
+        ui.runOnIdle { current = current.copy(libraries = current.libraries.drop(1)) }
+        ui.waitForIdle()
+        assertTrue(
+            "focus must recover when focused library is removed",
+            ui.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty(),
+        )
+        ui.onNode(isFocused()).assertTextContains("Series")
+
+        // 3. Remove all remaining libraries -> focus recovers to avatar.
+        ui.runOnIdle { current = current.copy(libraries = emptyList()) }
+        ui.waitForIdle()
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+
+        // 4. Long library list requires scrolling -> D-pad down reaches and displays the last library.
+        val many = (1..20).map { i ->
+            LocalLibrary(i.toLong(), "Library $i", LibraryKind.MOVIES, true, i, 1, emptyList())
+        }
+        ui.runOnIdle { current = current.copy(libraries = many) }
+        ui.waitForIdle()
+        repeat(20) { press(Key.DirectionDown) }
+        ui.onNode(isFocused()).assertTextContains("Library 20").assertIsDisplayed()
+    }
+
+    @Test
     fun signInStates() = render(
         "choose", "looking", "none", "permission", "address", "connecting", "no-answer", "no-access", "wrong-server",
         "old-server", "update", "setup", "storage", "erase", "pair-loading", "pair", "add", "expired",
@@ -170,18 +298,27 @@ class SignInTest : TvTest() {
 
     @Test
     fun signedInStates() = render(
-        "who", "home", "empty", "panel", "one-person", "sign-out", "server", "measuring", "unavailable", "change",
+        "who", "first-sync", "stop-sync", "home", "server-away", "empty", "panel", "one-person", "sign-out",
+        "server", "measuring", "unavailable", "change",
     )
 
     @Test
-    fun lagoon() = render("choose", "pair", "password", "who", "home", "panel", "server", theme = Colorway.Lagoon)
+    fun lagoon() = render(
+        "choose", "pair", "password", "who", "first-sync", "home", "server-away", "panel", "server",
+        theme = Colorway.Lagoon,
+    )
 
     private fun render(vararg names: String, theme: Colorway = Colorway.Paper) {
         var screen by mutableStateOf(names.first())
         ui.setContent {
             RunnelTheme(theme) {
                 key(screen) {
-                    Frame(screen in setOf("who", "home", "empty", "panel", "one-person", "sign-out")) {
+                    Frame(
+                        screen in setOf(
+                            "who", "first-sync", "stop-sync", "home", "server-away", "empty", "panel", "one-person",
+                            "sign-out",
+                        )
+                    ) {
                         Example(screen)
                     }
                 }
@@ -244,10 +381,15 @@ class SignInTest : TvTest() {
                 PasswordScreen(server.name, screen == "signing-in", error, 1, { _, _ -> }, {})
             }
             "who" -> WhoScreen(people, 2L, {}, {})
-            "home" -> HomeScreen(home) {}
-            "empty" -> HomeScreen(home.copy(libraries = emptyList())) {}
+            "first-sync", "stop-sync" -> {
+                FirstSyncScreen(SyncProgress(1284, 3361, reset = false))
+                if (screen == "stop-sync") Confirm(Confirmation.StopSync(people[1], hasOthers = false), {}, {})
+            }
+            "home" -> HomeScreen(home, open = {})
+            "server-away" -> HomeScreen(home.copy(serverAway = true), open = {})
+            "empty" -> HomeScreen(home.copy(libraries = emptyList()), open = {})
             "panel", "one-person", "sign-out" -> {
-                HomeScreen(home) {}
+                HomeScreen(home, open = {})
                 PersonPanel(if (screen == "one-person") home.copy(people = listOf(home.person)) else home,
                     if (screen == "sign-out") PanelItem.SignOut else PanelItem.People, {}, {})
                 if (screen == "sign-out") Confirm(Confirmation.Logout(home.person), {}, {})

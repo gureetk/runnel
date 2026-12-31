@@ -212,6 +212,337 @@ class RunnelClientTest {
     }
 
     @Test
+    fun changesSendsTheCopyPositionAndNeverPutsTheTokenInTheQuery() = runTest {
+        val info = """{"product":"runnel","version":"dev","name":"Orchid","instance_id":"alpha",
+            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,
+            "features":["changes","epoch"]}}"""
+        val queries = mutableListOf<String>()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(info)
+                "/api/v1/changes" -> {
+                    assertEquals("Bearer sample", request.headers["Authorization"])
+                    queries += request.url.encodedQuery
+                    val since = request.url.parameters["since"]!!
+                    respond(
+                        """{"instance_id":"alpha","epoch":"epoch-one","since":$since,
+                            "upto":${since.toInt() + 2},"latest":4,"reset":false,
+                            "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+                    )
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val server = client.check(ADDRESS)
+            assertEquals(2, client.changes(server, "sample", 0).upto)
+            assertEquals("since=0&limit=500", queries.single())
+            assertEquals(4, client.changes(server, "sample", 2, "epoch one").upto)
+            // The epoch travels encoded, and only with a sequence above zero.
+            assertEquals("since=2&limit=500&epoch=epoch+one", queries.last())
+            assertFailsWith<IllegalArgumentException> { client.changes(server, "sample", 0, limit = 0) }
+            assertFailsWith<IllegalArgumentException> { client.changes(server, "sample", 0, limit = 2001) }
+        }
+    }
+
+    @Test
+    fun changesValidatesWhatACopyRestsOn() = runTest {
+        fun reply(instance: String, epoch: String, since: Long, upto: Long, latest: Long) =
+            """{"instance_id":"$instance","epoch":"$epoch","since":$since,"upto":$upto,"latest":$latest}"""
+        val info = """{"product":"runnel","version":"dev","name":"Orchid","instance_id":"alpha",
+            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,
+            "features":["changes","epoch"]}}"""
+        val replies = listOf(
+            reply("", "epoch-one", 0, 2, 2),
+            reply("alpha", "", 0, 2, 2),
+            reply("alpha", "epoch-one", 1, 2, 2),
+            reply("alpha", "epoch-one", 0, 5, 2),
+        ).iterator()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(info)
+                "/api/v1/changes" -> respond(replies.next())
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val server = client.check(ADDRESS)
+            repeat(4) { assertFailsWith<ApiError.InvalidResponse> { client.changes(server, "sample", 0) } }
+        }
+        // A server without the calls answers MissingCall before anything is sent.
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(INFO)
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            assertFailsWith<ApiError.MissingCall> { client.changes(client.check(ADDRESS), "sample", 0) }
+        }
+    }
+
+    @Test
+    fun changesRejectsMalformedPagesAndKeepsValidEdgeCases() = runTest {
+        val info = """{"product":"runnel","version":"dev","name":"Orchid","instance_id":"alpha",
+            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,
+            "features":["changes","epoch"]}}"""
+        val malformed = listOf(
+            // Missing library_ids must NOT default to emptyList() and wipe copies.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[]}""",
+            // Explicit null library_ids must NOT coerce to emptyList().
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":null}""",
+            // Missing reset flag.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Null items array.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":null,"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing items array on non-reset page.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing listed_at removal indicator must NOT default to null (unlist).
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[{"item_id":1,"seq":1}],
+                "deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing sub_mode removal indicator must NOT default to null (prefs reset).
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[{"series_id":1,"seq":1}],"list":[],
+                "deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing or null item type must NOT default to OTHER.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[{"id":1,"library_id":1,"title":"X","sort_title":"x","available":true,"added_at":1,"seq":1}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[{"id":1,"type":null,"library_id":1,"title":"X","sort_title":"x","available":true,"added_at":1,"seq":1}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Missing library roots or null kind.
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],
+                "libraries":[{"id":1,"name":"L","kind":"movies","new_on_home":true,"seq":1}],"library_ids":[1]}""",
+            """{"instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],
+                "libraries":[{"id":1,"name":"L","kind":null,"new_on_home":true,"roots":[],"seq":1}],"library_ids":[1]}""",
+        )
+        for ((index, payload) in malformed.withIndex()) {
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(info)
+                    "/api/v1/changes" -> respond(payload)
+                    else -> error("unexpected request")
+                }
+            }.use { client ->
+                val server = client.check(ADDRESS)
+                assertFailsWith<ApiError.InvalidResponse>("case $index should fail: $payload") {
+                    client.changes(server, "sample", 0)
+                }
+            }
+        }
+
+        // Valid edge cases: empty library_ids, explicit null removals, unfamiliar open enums,
+        // unknown fields, opaque epoch, parent seq > upto, and reset response.
+        val valid = listOf(
+            // Legitimate empty library_ids.
+            0L to """{"instance_id":"alpha","epoch":"opaque/epoch.2","since":0,"upto":0,"latest":0,"reset":false,
+                "total":{"items":0},"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],
+                "library_ids":[],"future_flag":true}""",
+            // Explicit null removal indicators + unfamiliar enum values + parent ahead of upto.
+            0L to """{"instance_id":"alpha","epoch":"opaque/epoch.2","since":0,"upto":2,"latest":5,"reset":false,
+                "items":[{"id":10,"type":"reel","library_id":1,"title":"Parent","sort_title":"parent",
+                    "available":true,"added_at":1,"seq":5,"extra":1}],
+                "state":[{"item_id":10,"position_ms":0,"played":false,"play_count":0,"last_played_at":null,"file_id":null,"seq":2}],
+                "prefs":[{"series_id":10,"audio_lang":null,"audio_title":null,"audio_channels":null,
+                    "sub_lang":null,"sub_title":null,"sub_forced":null,"sub_mode":null,"seq":2},
+                    {"series_id":11,"audio_lang":null,"audio_title":null,"audio_channels":null,
+                    "sub_lang":null,"sub_title":null,"sub_forced":null,"sub_mode":"future_mode","seq":2}],
+                "list":[{"item_id":10,"listed_at":null,"seq":2}],
+                "deleted":[],"libraries":[{"id":1,"name":"Lib","kind":"future_kind","new_on_home":true,
+                    "roots":[{"id":1,"available":true}],"seq":1}],"library_ids":[1]}""",
+            // Valid reset response (minimal 04-api.md shape without non-reset arrays).
+            2L to """{"instance_id":"alpha","epoch":"opaque/epoch.3","latest":9,"reset":true,"library_ids":[1]}""",
+        )
+        for ((since, payload) in valid) {
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(info)
+                    "/api/v1/changes" -> respond(payload)
+                    else -> error("unexpected request")
+                }
+            }.use { client ->
+                val server = client.check(ADDRESS)
+                val decoded = client.changes(server, "sample", since, if (since > 0) "opaque/epoch.2" else null)
+                assertEquals("alpha", decoded.instanceId)
+            }
+        }
+    }
+
+    @Test
+    fun malformedSequenceWindowsAndContradictoryResetsAreRejectedWhileValidCasesPass() = runTest {
+        val info = """{"product":"runnel","name":"Juniper","version":"0.4.0","instance_id":"alpha",
+            "epoch":"epoch-one","setup_done":true,
+            "api":{"version":1,"revision":38,"features":["changes","epoch","token_scope","pairing"]}}"""
+
+        val rejected = listOf(
+            // Stale state (seq == since and seq < since) and future state (seq > upto).
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[{"item_id":1,"position_ms":0,"played":false,"play_count":0,"seq":10}],
+                "prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[{"item_id":1,"position_ms":0,"played":false,"play_count":0,"seq":5}],
+                "prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[{"item_id":1,"position_ms":0,"played":false,"play_count":0,"seq":16}],
+                "prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Stale list (upsert and null removal) and future list.
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[{"item_id":1,"listed_at":100,"seq":9}],
+                "deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[{"item_id":1,"listed_at":null,"seq":10}],
+                "deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[{"item_id":1,"listed_at":100,"seq":16}],
+                "deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Stale prefs (upsert and null reset) and future prefs.
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[{"series_id":10,"sub_mode":"on","seq":10}],
+                "list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[{"series_id":10,"sub_mode":null,"seq":4}],
+                "list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[{"series_id":10,"sub_mode":"on","seq":16}],
+                "list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Stale and future library rows.
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],
+                "libraries":[{"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[],"seq":10}],
+                "library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],
+                "libraries":[{"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[],"seq":16}],
+                "library_ids":[1]}""",
+            // Stale item, future movie, future episode, unreferenced future series/season, parent > latest,
+            // and non-empty deleted on an empty window (since == upto).
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[{"id":1,"type":"movie","library_id":1,"title":"A","sort_title":"a","available":true,"added_at":1,"seq":10}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[{"id":1,"type":"movie","library_id":1,"title":"A","sort_title":"a","available":true,"added_at":1,"seq":18}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[{"id":30,"type":"episode","library_id":2,"series_id":10,"season_id":20,"title":"E","sort_title":"e","available":true,"added_at":1,"seq":18}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[2]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[{"id":10,"type":"series","library_id":2,"title":"S","sort_title":"s","available":true,"added_at":1,"seq":18}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[2]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[{"id":20,"type":"season","library_id":2,"series_id":10,"title":"S1","sort_title":"s1","available":true,"added_at":1,"seq":18}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[2]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[
+                    {"id":10,"type":"series","library_id":2,"title":"S","sort_title":"s","available":true,"added_at":1,"seq":21},
+                    {"id":30,"type":"episode","library_id":2,"series_id":10,"season_id":20,"title":"E","sort_title":"e","available":true,"added_at":1,"seq":12}
+                ],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[2]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":10,"latest":20,"reset":false,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[1],"libraries":[],"library_ids":[1]}""",
+            // Duplicate primary ids inside one page.
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[],"state":[
+                    {"item_id":1,"position_ms":9000,"played":true,"play_count":2,"seq":14},
+                    {"item_id":1,"position_ms":100,"played":false,"play_count":0,"seq":12}
+                ],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Contradictory reset payloads carrying nonempty known change arrays (all 6 arrays) or total.
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":10,"latest":20,"reset":true,
+                "items":[{"id":1,"type":"movie","library_id":1,"title":"A","sort_title":"a","available":true,"added_at":1,"seq":11}],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":10,"latest":20,"reset":true,
+                "items":[],"state":[{"item_id":1,"position_ms":0,"played":false,"play_count":0,"seq":11}],
+                "prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":10,"latest":20,"reset":true,
+                "items":[],"state":[],"prefs":[{"series_id":10,"sub_mode":"on","seq":11}],
+                "list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":10,"latest":20,"reset":true,
+                "items":[],"state":[],"prefs":[],"list":[{"item_id":1,"listed_at":100,"seq":11}],
+                "deleted":[],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":10,"latest":20,"reset":true,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[1],"libraries":[],"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":10,"latest":20,"reset":true,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],
+                "libraries":[{"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[],"seq":11}],
+                "library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":10,"latest":20,"reset":true,
+                "total":{"items":1},"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}""",
+            // Invalid reset cursor fields: reset for since=0, since=0 supplied, mismatched since, mismatched/zero upto, dangling upto.
+            0L to """{"instance_id":"alpha","epoch":"epoch-two","latest":20,"reset":true,"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":0,"upto":0,"latest":20,"reset":true,"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":9,"upto":9,"latest":20,"reset":true,"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":0,"latest":20,"reset":true,"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","since":10,"upto":11,"latest":20,"reset":true,"library_ids":[1]}""",
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","upto":10,"latest":20,"reset":true,"library_ids":[1]}""",
+        )
+        for ((index, entry) in rejected.withIndex()) {
+            val (since, payload) = entry
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(info)
+                    "/api/v1/changes" -> respond(payload)
+                    else -> error("unexpected request")
+                }
+            }.use { client ->
+                val server = client.check(ADDRESS)
+                assertFailsWith<ApiError.InvalidResponse>("case $index (since=$since) should fail: $payload") {
+                    client.changes(server, "sample", since, if (since > 0) "epoch-one" else null)
+                }
+            }
+        }
+
+        // Valid preserved cases: minimal reset, restored-server reset (since == upto > latest),
+        // contextual parent rows referenced by in-window children, unknown enum values and unknown fields.
+        val accepted = listOf(
+            // Minimal reset with unknown field.
+            10L to """{"instance_id":"alpha","epoch":"epoch-two","latest":20,"reset":true,"library_ids":[1],"future":true}""",
+            // Restored-server full reset where since == upto > latest.
+            50L to """{"instance_id":"alpha","epoch":"epoch-restored","since":50,"upto":50,"latest":12,"reset":true,
+                "items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1],"extra":"ok"}""",
+            // Minimal restored-server reset where requested since > latest.
+            50L to """{"instance_id":"alpha","epoch":"epoch-restored","latest":12,"reset":true,"library_ids":[1]}""",
+            // Contextual series and season rows ahead of upto (<= latest) referenced by an in-window episode.
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,
+                "items":[
+                    {"id":10,"type":"series","library_id":2,"title":"Show","sort_title":"show","available":true,"added_at":1,"seq":20,"extra_parent":1},
+                    {"id":20,"type":"season","library_id":2,"series_id":10,"season":1,"title":"S1","sort_title":"s1","available":true,"added_at":1,"seq":18},
+                    {"id":30,"type":"episode","library_id":2,"series_id":10,"season_id":20,"season":1,"episode":1,"title":"E1","sort_title":"e1","available":true,"added_at":1,"seq":12}
+                ],
+                "state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[2]}""",
+            // Contextual series ahead of upto referenced by an in-window season + unknown enum values/fields.
+            10L to """{"instance_id":"alpha","epoch":"epoch-one","since":10,"upto":15,"latest":20,"reset":false,"extra_root":9,
+                "items":[
+                    {"id":10,"type":"series","library_id":2,"title":"Show","sort_title":"show","available":true,"added_at":1,"seq":19},
+                    {"id":20,"type":"season","library_id":2,"series_id":10,"season":1,"title":"S1","sort_title":"s1","available":true,"added_at":1,"seq":14},
+                    {"id":40,"type":"reel","library_id":2,"title":"Future","sort_title":"future","available":true,"added_at":1,"seq":17}
+                ],
+                "state":[],"prefs":[{"series_id":10,"sub_mode":"future_mode","seq":13}],
+                "list":[],"deleted":[],
+                "libraries":[{"id":2,"name":"Shows","kind":"future_kind","new_on_home":true,"roots":[],"seq":11}],
+                "library_ids":[2]}""",
+        )
+        for ((index, entry) in accepted.withIndex()) {
+            val (since, payload) = entry
+            fake { request ->
+                when (request.url.encodedPath) {
+                    "/api/v1/server" -> respond(info)
+                    "/api/v1/changes" -> respond(payload)
+                    else -> error("unexpected request")
+                }
+            }.use { client ->
+                val server = client.check(ADDRESS)
+                val decoded = client.changes(server, "sample", since, "epoch-one")
+                assertEquals("alpha", decoded.instanceId, "accepted case $index")
+            }
+        }
+    }
+
+    @Test
     fun lossOfConnectionIsDifferentFromCancellation() = runTest {
         fake { error("offline") }.use { client ->
             assertFailsWith<ApiError.NoAnswer> { client.check(ADDRESS) }

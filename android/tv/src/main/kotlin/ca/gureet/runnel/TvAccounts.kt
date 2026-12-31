@@ -6,6 +6,8 @@ import android.provider.Settings
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import ca.gureet.runnel.core.ClientIdentity
+import ca.gureet.runnel.core.FileCopyStore
+import ca.gureet.runnel.core.LibrarySync
 import ca.gureet.runnel.core.RunnelClient
 import ca.gureet.runnel.core.SignIns
 import java.security.KeyStore
@@ -16,22 +18,40 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
+internal class TvSession(val accounts: SignIns, val sync: LibrarySync)
+
 /** Shared by discovery and sign-in. Accessing the gallery does not open storage. */
 internal object TvAccounts {
     val client = RunnelClient(ClientIdentity("runnel-androidtv", BuildConfig.VERSION_NAME, "android-tv"))
     private val lock = Mutex()
-    private var accounts: SignIns? = null
+    private var session: TvSession? = null
 
-    suspend fun open(context: Context, erase: Boolean = false): SignIns = lock.withLock {
+    suspend fun open(context: Context, erase: Boolean = false): TvSession = lock.withLock {
         if (erase) {
-            accounts = null
-            EncryptedFile(context.noBackupFilesDir.resolve("sign-ins"), AndroidKey).erase(AndroidKey::delete)
+            session?.sync?.removeAll()
+            withContext(Dispatchers.IO) {
+                val copiesDir = context.noBackupFilesDir.resolve("copies")
+                FileCopyStore(copiesDir.path).removeAll()
+                copiesDir.deleteRecursively()
+                EncryptedFile(context.noBackupFilesDir.resolve("sign-ins"), AndroidKey).erase(AndroidKey::delete)
+            }
+            session = null
         }
-        accounts ?: withContext(Dispatchers.IO) {
+        session ?: withContext(Dispatchers.IO) {
+            val copiesDir = context.noBackupFilesDir.resolve("copies")
             val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             val file = context.noBackupFilesDir.resolve("sign-ins")
-            SignIns.open(client, EncryptedFile(file, AndroidKey), name.orEmpty().ifBlank { "Android TV" })
-        }.also { accounts = it }
+            val store = FileCopyStore(copiesDir.path)
+            val accounts = SignIns.open(
+                client,
+                EncryptedFile(file, AndroidKey),
+                name.orEmpty().ifBlank { "Android TV" },
+                store,
+            )
+            val sync = LibrarySync(client, accounts, store)
+            sync.reconcile()
+            TvSession(accounts, sync)
+        }.also { session = it }
     }
 }
 

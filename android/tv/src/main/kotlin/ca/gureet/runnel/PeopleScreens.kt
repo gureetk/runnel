@@ -19,11 +19,20 @@ import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import androidx.compose.runtime.saveable.rememberSaveable
+import ca.gureet.runnel.core.CopyStorageFailure
+import ca.gureet.runnel.core.LocalLibrary
+import ca.gureet.runnel.core.SyncProgress
 import ca.gureet.runnel.core.User
+import java.text.NumberFormat
 
 private val avatarColors = listOf(
     Color(0xff2f6b7b), Color(0xffb5573f), Color(0xff6e4a85),
@@ -90,18 +99,82 @@ internal fun WhoScreen(
     LaunchedEffect(Unit) { first.requestFocus() }
 }
 
+@Composable
+internal fun FirstSyncScreen(progress: SyncProgress?) {
+    val c = LocalColors.current
+    val format = remember { NumberFormat.getIntegerInstance() }
+    val total = progress?.totalItems
+    val fraction = if (total != null && total > 0) {
+        (progress.appliedItems.toFloat() / total.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Column(
+            Modifier.padding(top = 98.dp).width(500.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Box(Modifier.size(64.dp).clip(RoundedCornerShape(16.dp)).background(Color(0xff0b3b48))) {
+                Image(
+                    painterResource(R.drawable.ic_launcher_foreground),
+                    stringResource(R.string.app_name),
+                    Modifier.fillMaxSize().scale(1.55f),
+                )
+            }
+            Text(
+                stringResource(R.string.first_sync_title),
+                Modifier.padding(top = 12.dp),
+                color = c.ink,
+                style = TvType.headlineLarge,
+                textAlign = TextAlign.Center,
+            )
+            Box(Modifier.width(400.dp).height(4.dp).progressSemantics(fraction).background(c.divider, CircleShape)) {
+                if (fraction > 0f) {
+                    Box(Modifier.fillMaxHeight().fillMaxWidth(fraction).background(c.primary, CircleShape))
+                }
+            }
+            val countText = if (total != null) {
+                stringResource(R.string.first_sync_count, format.format(progress.appliedItems), format.format(total))
+            } else {
+                stringResource(R.string.wait)
+            }
+            Text(countText, color = c.ink, style = TvType.bodyLarge.tabular, textAlign = TextAlign.Center)
+            Text(
+                stringResource(R.string.first_sync_note),
+                color = c.muted,
+                style = TvType.bodyMedium,
+                textAlign = TextAlign.Center,
+            )
+        }
+    }
+}
+
 internal data class Home(
-    val person: User, val people: List<User>, val device: String, val server: Destination,
-    val libraries: List<String>,
+    val person: User,
+    val people: List<User>,
+    val device: String,
+    val server: Destination,
+    val libraries: List<LocalLibrary>,
+    val serverAway: Boolean = false,
+    val copyFailure: CopyStorageFailure? = null,
 )
 
 @Composable
-internal fun HomeScreen(home: Home, open: () -> Unit) {
+internal fun HomeScreen(
+    home: Home,
+    open: () -> Unit,
+    tryAgain: () -> Unit = {},
+    rebuildCopy: () -> Unit = {},
+) {
     val c = LocalColors.current
     val first = remember { FocusRequester() }
     var focused by remember { mutableStateOf(false) }
     val label = stringResource(R.string.person_action, home.person.name)
     var inLibraries by remember { mutableStateOf(false) }
+    var bannerFocused by remember { mutableStateOf(false) }
+    var focusedLibraryId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var focusedLibraryIndex by rememberSaveable { mutableIntStateOf(-1) }
+    val rowRequesters = remember { mutableMapOf<Long, FocusRequester>() }
+    val libraryIds = remember(home.libraries) { home.libraries.map { it.id } }
     BackHandler(inLibraries) { first.requestFocus() }
     Column(verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -110,8 +183,62 @@ internal fun HomeScreen(home: Home, open: () -> Unit) {
             Note(stringResource(R.string.home))
             Spacer(Modifier.width(16.dp))
             Box(Modifier.focusRequester(first).semantics { contentDescription = label }
-                .personAction({ focused = it }, click = open)) {
+                .personAction({
+                    focused = it
+                    if (it) {
+                        bannerFocused = false
+                        focusedLibraryId = null
+                        focusedLibraryIndex = -1
+                    }
+                }, click = open)) {
                 Avatar(home.person, 36, focused)
+            }
+        }
+        if (home.copyFailure != null) {
+            val copyMessage = when (home.copyFailure) {
+                CopyStorageFailure.FULL -> stringResource(R.string.copy_banner_full)
+                else -> stringResource(R.string.copy_banner_unavailable)
+            }
+            Banner(copyMessage, error = true) {
+                Row(
+                    Modifier.onFocusChanged {
+                        if (it.hasFocus) {
+                            bannerFocused = true
+                            focusedLibraryId = null
+                            focusedLibraryIndex = -1
+                        }
+                    },
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    TvButton(
+                        stringResource(R.string.try_again),
+                        kind = ButtonKind.Text,
+                        contentColor = c.onErrorContainer,
+                        onClick = tryAgain,
+                    )
+                    TvButton(
+                        stringResource(R.string.rebuild_copy),
+                        kind = ButtonKind.Text,
+                        contentColor = c.onErrorContainer,
+                        onClick = rebuildCopy,
+                    )
+                }
+            }
+        } else if (home.serverAway) {
+            Banner(stringResource(R.string.server_away), icon = R.drawable.ic_cloud_off) {
+                TvButton(
+                    stringResource(R.string.try_again),
+                    Modifier.onFocusChanged {
+                        if (it.isFocused) {
+                            bannerFocused = true
+                            focusedLibraryId = null
+                            focusedLibraryIndex = -1
+                        }
+                    },
+                    kind = ButtonKind.Text,
+                    contentColor = c.onWarningContainer,
+                    onClick = tryAgain,
+                )
             }
         }
         Headline(home.person.name)
@@ -120,15 +247,73 @@ internal fun HomeScreen(home: Home, open: () -> Unit) {
         if (home.libraries.isEmpty()) Note(stringResource(R.string.no_libraries))
         Column(Modifier.onFocusChanged { inLibraries = it.hasFocus }.focusGroup()
             .verticalScroll(rememberScrollState())) {
-            for (library in home.libraries) {
-                var active by remember { mutableStateOf(false) }
-                Text(library, Modifier.fillMaxWidth().onFocusChanged { active = it.isFocused }.focusable()
-                    .background(if (active) c.focus else Color.Transparent, ControlShape).padding(12.dp),
-                    color = if (active) c.onFocus else c.ink, style = TvType.bodyLarge)
+            home.libraries.forEachIndexed { index, library ->
+                key(library.id) {
+                    var active by remember { mutableStateOf(false) }
+                    val rowRequester = remember(library.id) {
+                        rowRequesters.getOrPut(library.id) { FocusRequester() }
+                    }
+                    val items = pluralStringResource(R.plurals.library_items, library.items, library.items)
+                    val counts = if (library.unplayed > 0) {
+                        stringResource(R.string.library_counts, items, library.unplayed)
+                    } else {
+                        items
+                    }
+                    val textColor = if (active) c.onFocus else c.ink
+                    val countColor = if (active) c.onFocus else c.muted
+                    Row(
+                        Modifier.fillMaxWidth()
+                            .focusRequester(rowRequester)
+                            .semantics(mergeDescendants = true) {}
+                            .onFocusChanged {
+                                active = it.isFocused
+                                if (it.isFocused) {
+                                    bannerFocused = false
+                                    focusedLibraryId = library.id
+                                    focusedLibraryIndex = index
+                                }
+                            }
+                            .focusable()
+                            .background(if (active) c.focus else Color.Transparent, ControlShape)
+                            .padding(12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(library.name, color = textColor, style = TvType.bodyLarge)
+                        Text(counts, color = countColor, style = TvType.bodyMedium.tabular)
+                    }
+                }
             }
         }
     }
-    LaunchedEffect(Unit) { first.requestFocus() }
+    LaunchedEffect(Unit) {
+        val savedTarget = focusedLibraryId?.let { rowRequesters[it] }
+        if (savedTarget != null) savedTarget.requestFocus() else first.requestFocus()
+    }
+    LaunchedEffect(home.serverAway, home.copyFailure) {
+        if (!home.serverAway && home.copyFailure == null && bannerFocused) {
+            bannerFocused = false
+            first.requestFocus()
+        }
+    }
+    LaunchedEffect(libraryIds) {
+        val activeIds = libraryIds.toSet()
+        rowRequesters.keys.retainAll(activeIds)
+        val lostId = focusedLibraryId
+        if (lostId != null && lostId !in activeIds) {
+            if (home.libraries.isNotEmpty()) {
+                val targetIndex = focusedLibraryIndex.coerceIn(0, home.libraries.lastIndex)
+                val target = home.libraries[targetIndex]
+                focusedLibraryId = target.id
+                focusedLibraryIndex = targetIndex
+                rowRequesters[target.id]?.requestFocus() ?: first.requestFocus()
+            } else {
+                focusedLibraryId = null
+                focusedLibraryIndex = -1
+                first.requestFocus()
+            }
+        }
+    }
 }
 
 internal enum class PanelItem { People, Server, SignOut }

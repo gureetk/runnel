@@ -133,7 +133,7 @@ class SignInsTest {
             accounts.connect(ADDRESS)
             val first = accounts.login("Iris", "example")
             val reopened = SignIns.open(client, storage, "é".repeat(51))
-            assertEquals(SavedServer(ADDRESS, "alpha", listOf(first)), reopened.read())
+            assertEquals(SavedServer(ADDRESS, "alpha", listOf(first), "Orchid", "dev"), reopened.read())
             assertFailsWith<IllegalStateException> { reopened.select(1) }
             reopened.connect(ADDRESS)
             val pairing = reopened.startPairing()
@@ -184,10 +184,39 @@ class SignInsTest {
                 val active = if (mode == "unchecked") open() else accounts
                 assertEquals(if (mode == "revoked") SignOut.REVOKED else SignOut.LOCAL_ONLY, active.logout(1))
                 assertEquals(if (mode == "unchecked") 0 else 1, calls)
-                assertEquals(SavedServer(ADDRESS, "alpha", listOf(other)), open().read())
+                assertEquals(SavedServer(ADDRESS, "alpha", listOf(other), "Orchid", "dev"), open().read())
                 assertEquals(2L, open().lastUserId())
                 assertEquals(SignOut.REVOKED, active.logout(1))
             }
+        }
+    }
+
+    @Test
+    fun theServerNameAndVersionSurviveARestartAndOldSavedFilesStillOpen() = runTest {
+        val storage = Memory()
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(INFO)
+                "/api/v1/auth/login" -> respond(iris)
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val accounts = SignIns.open(client, storage, "TV")
+            accounts.connect(ADDRESS)
+            val person = accounts.login("Iris", "example")
+            // A cold launch shows the server's name and version without a connection.
+            assertEquals(SavedServer(ADDRESS, "alpha", listOf(person), "Orchid", "dev"),
+                SignIns.open(client, storage, "TV").read())
+
+            // Saved files from before the name was kept still open, with the name absent.
+            val old = """{"deviceId":"d","address":"$ADDRESS","instanceId":"alpha",
+                "accounts":[],"lastUserId":null}"""
+            storage.replace(old.encodeToByteArray())
+            val reopened = SignIns.open(client, storage, "TV")
+            assertEquals(SavedServer(ADDRESS, "alpha", emptyList()), reopened.read())
+            // The next check writes the name again.
+            reopened.connect(ADDRESS)
+            assertEquals("Orchid", SignIns.open(client, storage, "TV").read()?.serverName)
         }
     }
 
@@ -213,7 +242,7 @@ class SignInsTest {
             accounts.connect(ADDRESS)
             assertFailsWith<ApiError.Expired> { accounts.poll(pending) }
             assertFailsWith<ApiError.SignedOut> { accounts.select(1) }
-            assertEquals(SavedServer(ADDRESS, "beta", emptyList()), SignIns.open(client, storage, "TV").read())
+            assertEquals(SavedServer(ADDRESS, "beta", emptyList(), "Orchid", "dev"), SignIns.open(client, storage, "TV").read())
         }
     }
 
@@ -277,6 +306,24 @@ class SignInsTest {
             old.await()
             assertEquals(listOf(replacement), accounts.read()?.people)
             assertTrue(accounts.libraries(1).isEmpty())
+        }
+    }
+
+    @Test
+    fun savedFileWithOldPendingRefreshesFieldStaysReadable() = runTest {
+        val storage = Memory()
+        storage.replace(
+            (
+                """{"deviceId":"dev-1","address":"http://192.0.2.10:8610","instanceId":"alpha",""" +
+                    """"accounts":[{"user":{"id":1,"name":"Iris","is_admin":true},"token":"tok","scope":"full"}],""" +
+                    """"lastUserId":1,"pendingDeletes":[],"pendingRefreshes":[1]}"""
+                ).encodeToByteArray()
+        )
+        fake { error("should not make network requests") }.use { client ->
+            val accounts = SignIns.open(client, storage, "TV")
+            val saved = accounts.read()
+            assertEquals("alpha", saved?.instanceId)
+            assertEquals(listOf("Iris"), saved?.people?.map { it.user.name })
         }
     }
 }
