@@ -13,6 +13,32 @@ import kotlinx.coroutines.runBlocking
 
 class LocalCopyTest {
 
+    @Test
+    fun homeLimitsRowsAndPrunesPicksAcrossDeletionAndReset() = runBlocking {
+        val store = newStore()
+        store.open(7).use { copy ->
+            val films = (3L..27L).map { movie(it).copy(addedAt = 10) }
+            val other = movie(28, libraryId = 2).copy(addedAt = 10)
+            copy.applyPage(page(upto = 28, items = films + other,
+                libraries = listOf(library(1), library(2).copy(newOnHome = false))))
+            val rows = copy.homeRows(0)
+            assertEquals((27L downTo 8L).toList(), rows.recent.map { it.card.id })
+            assertTrue(copy.homeRows(10).recent.isEmpty(), "the cutoff is exclusive")
+            copy.savePicks(listOf(28, 3, 27, 404, 3))
+            assertEquals(listOf(28L, 3L, 27L), copy.homeRows(0).picks.map { it.card.id })
+            copy.applyPage(page(since = 28, upto = 29, deleted = listOf(3), libraryIds = listOf(1)))
+            assertEquals(listOf(27L), copy.homeRows(0).picks.map { it.card.id })
+            // A once-deleted id returning does not bring back an old pick.
+            copy.applyPage(page(since = 29, upto = 30, items = listOf(movie(3, seq = 30)), libraryIds = listOf(1)))
+            assertEquals(listOf(27L), copy.homeRows(0).picks.map { it.card.id })
+        }
+        store.open(7).use { copy ->
+            assertEquals(listOf(27L), copy.homeRows(0).picks.map { it.card.id })
+            copy.reset("instance-one")
+            assertEquals(HomeRows(), copy.homeRows(0))
+        }
+    }
+
     // ---- builders -----------------------------------------------------------
 
     private fun newStore(): FileCopyStore =

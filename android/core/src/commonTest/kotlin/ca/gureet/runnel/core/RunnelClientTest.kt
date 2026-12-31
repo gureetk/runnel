@@ -22,6 +22,28 @@ internal fun fake(handler: MockRequestHandler) = RunnelClient(
 
 class RunnelClientTest {
     @Test
+    fun picksStopAtCountAndNeverRequestMoreThanEight() = runTest {
+        for (count in listOf(0, 3, 12)) {
+            val skips = mutableListOf<Int>()
+            fake { request ->
+                if (request.url.encodedPath.endsWith("/server")) respond(INFO.replace("future", "home_pick"))
+                else {
+                    assertEquals("/api/v1/home/pick", request.url.encodedPath)
+                    assertEquals("Bearer invented", request.headers[HttpHeaders.Authorization])
+                    val skip = request.url.parameters["skip"]!!.toInt()
+                    skips.add(skip)
+                    val entry = if (count == 0) "null" else
+                        """{"item":{"id":${skip + 1},"type":"movie","library_id":1,"title":"Film $skip","sort_title":"film $skip","available":true,"added_at":0,"seq":1}}"""
+                    respond("""{"day":"2026-12-31","count":$count,"pick":$entry}""")
+                }
+            }.use { client ->
+                assertEquals((1L..minOf(8, count).toLong()).toList(), client.homePicks(client.check(ADDRESS), "invented"))
+            }
+            assertEquals((0 until maxOf(1, minOf(count, 8))).toList(), skips)
+        }
+    }
+
+    @Test
     fun typedAddressesKeepExplicitPortsAndProxyPaths() {
         assertEquals(ADDRESS, serverAddress(" 192.0.2.3 "))
         assertEquals("http://192.0.2.3:9010", serverAddress("192.0.2.3:9010"))

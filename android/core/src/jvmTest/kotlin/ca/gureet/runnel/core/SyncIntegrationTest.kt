@@ -12,6 +12,8 @@ import java.net.http.HttpRequest
 import java.net.http.HttpResponse
 import java.nio.file.Files
 import java.time.Duration
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -27,6 +29,8 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.long
+import kotlinx.serialization.json.longOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -424,19 +428,159 @@ class SyncIntegrationTest {
         }
     }
 
+    @Test
+    fun homeRowsAndPicksMatchTheLiveServerForTwoPeople() {
+        val binary = System.getenv("RUNNEL_TEST_BINARY")
+        assumeNotNull(binary)
+        runBlocking {
+            val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val temporary = Files.createTempDirectory("runnel-home").toFile()
+            val seed = temporary.resolve("seed").apply { mkdirs() }
+            val data = temporary.resolve("data").apply { mkdirs() }
+            val copies = temporary.resolve("copies").apply { mkdirs() }
+            val movies = temporary.resolve("movies")
+            val shows = temporary.resolve("shows")
+            val server = RunnelServer(binary!!, port, data)
+            val client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"))
+            try {
+                makeSeedVideo(seed, seconds = 65)
+                plant(seed, movies, movieFiles)
+                plant(seed, shows, showFiles + listOf(
+                    "Copper Meadow (2022)/Season 01/Copper Meadow - S01E01.mkv",
+                    "Copper Meadow (2022)/Season 01/Copper Meadow - S01E02.mkv",
+                    "Copper Meadow (2022)/Season 00/Copper Meadow - S00E01.mkv",
+                ))
+                server.start()
+                awaitReady(client, server)
+                val admin = json.decodeFromString<SignIn>(call("POST", server.address, "setup", 200,
+                    body = """{"code":"${server.setupCode()}","name":"Iris","password":"violet petals","device":{"id":"first"}}"""))
+                val films = json.decodeFromString<MadeLibrary>(call("POST", server.address, "admin/libraries", 201,
+                    token = admin.token, body = """{"name":"Films","kind":"movies","roots":["${movies.absolutePath}"]}"""))
+                val showLibrary = json.decodeFromString<MadeLibrary>(call("POST", server.address, "admin/libraries", 201,
+                    token = admin.token, body = """{"name":"Shows","kind":"shows","roots":["${shows.absolutePath}"]}"""))
+                awaitSettled(client, server.address, admin.token, mapOf("Films" to 3, "Shows" to 2))
+                val store = FileCopyStore(copies)
+                val accounts = SignIns.open(client, MemoryStorage(), "Home Test", store)
+                val sync = LibrarySync(client, accounts, store)
+                val instance = accounts.connect(server.address).info.instanceId
+                val iris = accounts.login("Iris", "violet petals")
+                val userId = iris.user.id
+                sync.sync(userId, limit = 2)
+                val all = snapshotOf(copies, userId)
+                fun film(title: String) = all.items.single { it.card.title == title }.card
+                fun episode(series: String, season: Int, number: Int) = all.items.single {
+                    it.card.seriesTitle == series && it.card.season == season && it.card.episode == number
+                }.card
+                val amber = film("Amber Clockwork")
+                val paper = film("Paper Comets")
+                val harborFirst = episode("Harbor Lantern", 1, 1)
+                val harborNext = episode("Harbor Lantern", 1, 2)
+                val copperFirst = episode("Copper Meadow", 1, 1)
+                val copperNext = episode("Copper Meadow", 1, 2)
+                val special = episode("Copper Meadow", 0, 1)
+                suspend fun started(card: ItemCard, token: String) {
+                    call("POST", server.address, "progress", 204, token = token, body =
+                        """{"session":"home-${card.id}","item_id":${card.id},"file_id":${assertNotNull(card.play).fileId},"position_ms":40000,"seq":1,"state":"paused","mode":"direct"}""")
+                }
+                call("PUT", server.address, "items/${harborFirst.id}/played", 204, token = admin.token)
+                call("PUT", server.address, "items/${copperFirst.id}/played", 204, token = admin.token)
+                call("PUT", server.address, "items/${special.id}/played", 204, token = admin.token)
+                started(paper, admin.token)
+                started(harborNext, admin.token)
+                call("PUT", server.address, "items/${amber.id}/list", 204, token = admin.token)
+                val copperSeries = film("Copper Meadow")
+                call("PUT", server.address, "items/${copperSeries.id}/list", 204, token = admin.token)
+                sync.sync(userId, limit = 2)
+                val cutoff = LocalDate.now().minusDays(30).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+                suspend fun compare(id: Long, token: String): HomeRows {
+                    val actual = sync.homeRows(id, instance, cutoff)
+                    val response = json.decodeFromString<JsonObject>(call("GET", server.address, "home", 200, token = token))
+                    for ((name, row) in listOf("continue" to actual.continuing, "next_up" to actual.nextUp,
+                        "recent" to actual.recent, "list" to actual.listed)) {
+                        val expected = response.getValue(name).jsonArray.map { it.jsonObject }
+                        assertEquals(expected.map { it.getValue("id").jsonPrimitive.long }, row.map { it.card.id }, name)
+                        for ((wire, card) in expected.zip(row)) {
+                            assertEquals(wire.getValue("title").jsonPrimitive.content, card.card.title, name)
+                            if (name == "recent") assertEquals(wire["new_episodes"]?.jsonPrimitive?.int, card.newEpisodes, name)
+                            assertEquals(wire["listed_at"]?.jsonPrimitive?.longOrNull, card.listedAt, name)
+                            val position = (wire["state"] as? JsonObject)?.get("position_ms")?.jsonPrimitive?.longOrNull ?: 0L
+                            assertEquals(position, card.state?.positionMs ?: 0L, name)
+                        }
+                    }
+                    return actual
+                }
+                val rows = compare(userId, admin.token)
+                assertEquals(setOf(paper.id, harborNext.id), rows.continuing.map { it.card.id }.toSet())
+                assertEquals(listOf(copperNext.id), rows.nextUp.map { it.card.id })
+                assertEquals(2, rows.listed.size)
+                assertEquals(3, rows.recent.single { it.card.id == copperSeries.id }.newEpisodes)
+                // D56 excludes the library from Recent alone, not the other rows or picks.
+                call("PATCH", server.address, "admin/libraries/${showLibrary.id}", 200, token = admin.token,
+                    body = """{"new_on_home":false}""")
+                sync.sync(userId, limit = 2)
+                assertTrue(compare(userId, admin.token).recent.all { it.card.libraryId == films.id })
+
+                suspend fun picks(id: Long, token: String): List<Long> {
+                    sync.refreshPicks(id, instance)
+                    val ids = mutableListOf<Long>()
+                    for (skip in 0..7) {
+                        val reply = json.decodeFromString<JsonObject>(call("GET", server.address, "home/pick?skip=$skip", 200, token = token))
+                        val count = reply.getValue("count").jsonPrimitive.int
+                        if (count == 0) break
+                        ids.add(reply.getValue("pick").jsonObject.getValue("item").jsonObject.getValue("id").jsonPrimitive.long)
+                        if (ids.size == count) break
+                    }
+                    assertTrue(ids.isNotEmpty())
+                    assertEquals(ids, sync.homeRows(id, instance, cutoff).picks.map { it.card.id })
+                    return ids
+                }
+                val irisPicks = picks(userId, admin.token)
+
+                val sage = json.decodeFromString<MadeUser>(call("POST", server.address, "admin/users", 201, token = admin.token,
+                    body = """{"name":"Sage","password":"cedar breeze","is_admin":false,"libraries":[${films.id}]}"""))
+                accounts.login("Sage", "cedar breeze")
+                val other = json.decodeFromString<SignIn>(call("POST", server.address, "auth/login", 200,
+                    body = """{"name":"Sage","password":"cedar breeze","device":{"id":"second"}}"""))
+                started(amber, other.token)
+                call("PUT", server.address, "items/${paper.id}/list", 204, token = other.token)
+                sync.sync(sage.id, limit = 2)
+                val onlyFilms = compare(sage.id, other.token)
+                assertEquals(listOf(amber.id), onlyFilms.continuing.map { it.card.id })
+                assertEquals(listOf(paper.id), onlyFilms.listed.map { it.card.id })
+                assertTrue(onlyFilms.nextUp.isEmpty())
+                assertTrue(onlyFilms.recent.all { it.card.libraryId == films.id })
+                val sagePicks = picks(sage.id, other.token)
+                assertTrue(sync.homeRows(sage.id, instance, cutoff).picks.all { it.card.libraryId == films.id })
+                assertEquals(irisPicks, sync.homeRows(userId, instance, cutoff).picks.map { it.card.id })
+
+                server.stopCleanly()
+                sync.close(userId)
+                sync.close(sage.id)
+                assertEquals(irisPicks, sync.homeRows(userId, instance, cutoff).picks.map { it.card.id })
+                assertEquals(sagePicks, sync.homeRows(sage.id, instance, cutoff).picks.map { it.card.id })
+                sync.close(userId)
+                sync.close(sage.id)
+            } finally {
+                client.close()
+                server.stop()
+                temporary.deleteRecursively()
+            }
+        }
+    }
+
     // ---- the tiny videos the libraries serve ---------------------------------
 
     private var plantedCount = 0
 
     /** One tiny valid video, made once and remuxed with unique metadata under every invented name. */
-    private fun makeSeedVideo(seed: File) {
+    private fun makeSeedVideo(seed: File, seconds: Int = 1) {
         val output = seed.resolve("seed.mkv")
         runFfmpeg(
             listOf(
                 "ffmpeg", "-y", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=64x64:d=1",
+                "-f", "lavfi", "-i", "color=c=black:s=64x64:d=$seconds",
                 "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
-                "-t", "1",
+                "-t", seconds.toString(),
                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
                 "-c:a", "aac", "-shortest", output.path,
             ),

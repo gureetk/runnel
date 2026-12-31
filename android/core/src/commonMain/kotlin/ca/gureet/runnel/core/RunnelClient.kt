@@ -145,6 +145,31 @@ class RunnelClient internal constructor(
         return decodeChangesPage(reply.text, expectedSince = since)
     }
 
+    internal suspend fun homePicks(server: Server, token: String): List<Long> {
+        server.requireFeature("home_pick")
+        val ids = mutableListOf<Long>()
+        var day: String? = null
+        var count: Int? = null
+        for (skip in 0..7) {
+            val answer = call<PickAnswer>(server.address, "/home/pick", token, query = {
+                parameters.append("skip", skip.toString())
+            })
+            if (answer.count < 0 || answer.day.isBlank() ||
+                (day != null && (day != answer.day || count != answer.count))) throw ApiError.InvalidResponse()
+            day = answer.day
+            count = answer.count
+            if (count == 0) {
+                if (answer.pick != null) throw ApiError.InvalidResponse()
+                break
+            }
+            val id = answer.pick?.item?.id ?: throw ApiError.InvalidResponse()
+            if (id in ids) throw ApiError.InvalidResponse()
+            ids.add(id)
+            if (ids.size >= count) break
+        }
+        return ids
+    }
+
     internal suspend fun logout(server: Server, token: String) {
         if (request(server.address, "/auth/logout", token, post = true).status != 204) {
             throw ApiError.InvalidResponse()

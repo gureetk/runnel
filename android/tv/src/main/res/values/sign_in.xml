@@ -95,4 +95,20 @@
         <item quantity="other">%d items</item>
     </plurals>
     <string name="library_counts">%1$s · %2$d unplayed</string>
+    <string name="continue_watching">Continue watching</string>
+    <string name="next_up">Next up</string>
+    <string name="recently_added">Recently added</string>
+    <string name="my_list">My list</string>
+    <string name="choose_library">Choose a library</string>
+    <string name="nothing_here">Nothing here yet</string>
+    <string name="empty_home_help">Add folders to your library in the web interface, at %1$s.</string>
+    <plurals name="new_episodes">
+        <item quantity="one">%1$d new</item>
+        <item quantity="other">%1$d new</item>
+    </plurals>
+    <string name="episode_number">S%1$d E%2$d</string>
+    <string name="video_kind">Video</string>
+    <string name="film_kind">Film</string>
+    <string name="hours_left">%1$d h %2$d min left</string>
+    <string name="minutes_left">%1$d min left</string>
 </resources>

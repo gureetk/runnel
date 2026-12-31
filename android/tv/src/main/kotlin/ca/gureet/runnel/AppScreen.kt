@@ -290,6 +290,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         open = { page.panel = PanelItem.People },
         tryAgain = { page.syncAttempt++ },
         rebuildCopy = { prompt(Confirmation.RebuildCopy(page.home.person)) },
+        restoreAvatar = page.panel != null,
     )
     page.panel?.let { initial ->
         PersonPanel(page.home, initial, { page.panel = null }) { item ->

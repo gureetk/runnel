@@ -5,9 +5,14 @@ import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import ca.gureet.runnel.core.*
+import java.time.LocalDate
+import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
+
+// The API does not give the server's time zone. Until it does, use the TV's calendar.
+private fun recentSince(): Long = LocalDate.now().minusDays(30).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
 internal fun Server.destination() = Destination(info.name, address, info.version, info.instanceId)
 
@@ -133,14 +138,14 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 return@Loading Page.CopyProblem(user, e.kind, start(), null)
             }
             if (state != null && state.completed) {
-                val libraries = try {
-                    sync.libraries(user.id, saved.instanceId)
+                val (libraries, rows) = try {
+                    localHome(user.id, saved.instanceId)
                 } catch (e: CopyStorageException) {
                     server = cached
                     return@Loading Page.CopyProblem(user, e.kind, start(), null)
                 }
                 server = cached
-                return@Loading Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = false))
+                return@Loading Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = false, rows = rows))
             }
         } else if (people.size > 1) {
             val anyReady = people.any { person ->
@@ -195,8 +200,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 return Page.CopyProblem(user, e.kind, start(), null)
             }
             if (state == null || !state.completed) return null
-            val libraries = try {
-                sync.libraries(user.id, saved.instanceId)
+            val (libraries, rows) = try {
+                localHome(user.id, saved.instanceId)
             } catch (e: CopyStorageException) {
                 server = cached
                 people = savedPeople
@@ -204,7 +209,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             }
             server = cached
             people = savedPeople
-            return Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = true))
+            return Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = true, rows = rows))
         }
         val anyReady = savedPeople.any { person ->
             try {
@@ -273,8 +278,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         val state = sync.state(user.id, server.id)
         if (state != null && state.completed) {
             people = accounts.read()?.people.orEmpty().map { it.user }
-            val libraries = sync.libraries(user.id, server.id)
-            return@Loading Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = false))
+            val (libraries, rows) = localHome(user.id, server.id)
+            return@Loading Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = false, rows = rows))
         }
         ensureConnected(server, select(user, back), back)?.let { return@Loading it }
         openHomeOrSync(accounts.select(user.id))
@@ -288,8 +293,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         people = accounts.read()?.people.orEmpty().map { it.user }
         val state = sync.state(person.user.id, server.id)
         return if (state != null && state.completed) {
-            val libraries = sync.libraries(person.user.id, server.id)
-            Page.Dashboard(Home(person.user, people, accounts.deviceName, server, libraries, serverAway = false))
+            val (libraries, rows) = localHome(person.user.id, server.id)
+            Page.Dashboard(Home(person.user, people, accounts.deviceName, server, libraries, serverAway = false, rows = rows))
         } else {
             val initial = state?.takeIf { it.itemCount > 0 }?.let {
                 SyncProgress(it.itemCount, it.totalItems, reset = false)
@@ -327,10 +332,10 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                     }
                 }
             }
-            val libraries = sync.libraries(page.person.user.id, page.server.id)
+            val (libraries, rows) = localHome(page.person.user.id, page.server.id)
             people = accounts.read()?.people.orEmpty().map { it.user }
             Page.Dashboard(
-                Home(page.person.user, people, accounts.deviceName, page.server, libraries, serverAway = false)
+                Home(page.person.user, people, accounts.deviceName, page.server, libraries, serverAway = false, rows = rows)
             )
         }
     }
@@ -393,12 +398,16 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
 
     fun ensureDashboardRefresh(page: Page.Dashboard, attempt: Int) {
         if (this.page !== page || !hasSession) return
-        if (refreshTarget === page && refreshJob?.isActive == true) return
         if (refreshTarget === page && refreshAttemptSeen == attempt) return
+        // A retry during an in-flight refresh (including optional picks) must not be lost.
+        // Cancel and join before starting again, just as on resume.
+        val previous = refreshJob
+        previous?.cancel()
         refreshTarget = page
         refreshAttemptSeen = attempt
         refreshJob = viewModelScope.launch {
-            refreshDashboard(page)
+            previous?.join()
+            if (this@SignInFlow.page === page) refreshDashboard(page)
         }
     }
 
@@ -431,7 +440,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             connected = true
             if (checked.info.instanceId != expectedServerId) {
                 // Server at this address was replaced; old accounts and copies are gone.
-                page.home = page.home.copy(libraries = emptyList())
+                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
             }
             checkVerifiedServer(
                 checked,
@@ -446,7 +455,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             val savedPeople = accounts.read()?.people.orEmpty().map { it.user }
             people = savedPeople
             if (savedPeople.none { it.id == userId }) {
-                page.home = page.home.copy(libraries = emptyList())
+                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
                 if (isStillActive()) {
                     perform(page, connect(targetAddress, back = null), targetAddress) { resume() }
                 }
@@ -472,18 +481,18 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                         resetTriggered.set(true)
                         throw CancellationException("Copy reset handed off to FirstSync")
                     }
-                    val updatedLibraries = sync.libraries(userId, expectedServerId)
+                    val (updatedLibraries, updatedRows) = localHome(userId, expectedServerId)
                     val seq = progressSeq.incrementAndGet()
                     viewModelScope.launch(Dispatchers.Main.immediate) {
                         if (isStillActive() && progressSeq.get() == seq) {
-                            page.home = page.home.copy(libraries = updatedLibraries, copyFailure = null)
+                            page.home = page.home.copy(libraries = updatedLibraries, rows = updatedRows, copyFailure = null)
                         }
                     }
                 }
             } catch (e: CancellationException) {
                 if (resetTriggered.get() && currentCoroutineContext().isActive) {
                     progressSeq.incrementAndGet()
-                    page.home = page.home.copy(libraries = emptyList())
+                    page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
                     if (isStillActive()) {
                         this@SignInFlow.page = Page.FirstSync(refreshedPerson, server, initial = null)
                     }
@@ -491,7 +500,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 }
                 throw e
             }
-            val libraries = sync.libraries(userId, expectedServerId)
+            val (libraries, rows) = localHome(userId, expectedServerId)
             val updatedPeople = accounts.read()?.people.orEmpty().map { it.user }
             currentCoroutineContext().ensureActive()
             progressSeq.incrementAndGet()
@@ -502,9 +511,21 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                     people = updatedPeople,
                     server = server,
                     libraries = libraries,
+                    rows = rows,
                     serverAway = false,
                     copyFailure = null,
                 )
+            }
+            // The copy is already on screen. Picking is optional artwork discovery, not a
+            // prerequisite for Home; a failed request leaves the last remembered picks intact.
+            try {
+                sync.refreshPicks(userId, expectedServerId)
+                val picksAndRows = sync.homeRows(userId, expectedServerId, recentSince())
+                if (isStillActive()) page.home = page.home.copy(rows = picksAndRows)
+            } catch (_: ApiError.MissingCall) {
+                // Older servers can still draw all four local rows.
+            } catch (_: ApiError.InvalidResponse) {
+                // The day's candidate set may have changed mid-request. Keep the previous row.
             }
         } catch (e: CancellationException) {
             throw e
@@ -527,12 +548,12 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 this.page = Page.Problem(R.string.wrong_server, "", connect(targetAddress, back = null), null)
             }
         } catch (_: ApiError.SignedOut) {
-            page.home = page.home.copy(libraries = emptyList())
+            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
             if (isStillActive()) {
                 perform(page, connect(targetAddress, back = null), targetAddress) { resume() }
             }
         } catch (_: ApiError.InstanceChanged) {
-            page.home = page.home.copy(libraries = emptyList())
+            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
             if (isStillActive()) {
                 perform(
                     origin = page,
@@ -549,6 +570,9 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
     }
 
+    private suspend fun localHome(userId: Long, instanceId: String): Pair<List<LocalLibrary>, HomeRows> =
+        sync.libraries(userId, instanceId) to sync.homeRows(userId, instanceId, recentSince())
+
     private suspend fun handleDashboardCopyFailure(
         page: Page.Dashboard,
         userId: Long,
@@ -558,7 +582,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     ) {
         val back = if (people.size > 1) Page.Watching(people, userId) else null
         if (failure == CopyStorageFailure.CORRUPT) {
-            page.home = page.home.copy(libraries = emptyList())
+            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
             if (isStillActive()) {
                 this.page = Page.CopyProblem(page.home.person, failure, select(page.home.person, back), back)
             }
@@ -566,9 +590,9 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
         val readable = try {
             val state = sync.state(userId, expectedServerId)
-            if (state != null && state.completed) sync.libraries(userId, expectedServerId) else null
+            if (state != null && state.completed) localHome(userId, expectedServerId) else null
         } catch (_: SignInStorageUnavailable) {
-            page.home = page.home.copy(libraries = emptyList())
+            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
             if (isStillActive()) this.page = Page.Storage
             return
         } catch (_: CopyStorageException) {
@@ -576,10 +600,10 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
         if (readable != null) {
             if (isStillActive()) {
-                page.home = page.home.copy(libraries = readable, copyFailure = failure)
+                page.home = page.home.copy(libraries = readable.first, rows = readable.second, copyFailure = failure)
             }
         } else {
-            page.home = page.home.copy(libraries = emptyList())
+            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
             if (isStillActive()) {
                 this.page = Page.CopyProblem(page.home.person, failure, select(page.home.person, back), back)
             }
@@ -598,7 +622,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         val state = try {
             sync.state(userId, expectedServerId)
         } catch (_: SignInStorageUnavailable) {
-            page.home = page.home.copy(libraries = emptyList())
+            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
             if (isStillActive()) this.page = Page.Storage
             return
         } catch (e: CopyStorageException) {
@@ -607,9 +631,9 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
         if (state != null && state.completed) {
             val committed = try {
-                sync.libraries(userId, expectedServerId)
+                localHome(userId, expectedServerId)
             } catch (_: SignInStorageUnavailable) {
-                page.home = page.home.copy(libraries = emptyList())
+                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
                 if (isStillActive()) this.page = Page.Storage
                 return
             } catch (e: CopyStorageException) {
@@ -617,11 +641,11 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 return
             }
             if (isStillActive()) {
-                page.home = page.home.copy(libraries = committed, serverAway = true, copyFailure = null)
+                page.home = page.home.copy(libraries = committed.first, rows = committed.second, serverAway = true, copyFailure = null)
             }
         } else {
             // The copy was invalidated (e.g. reset) before failing: never keep obsolete libraries on Home.
-            page.home = page.home.copy(libraries = emptyList())
+            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
             if (isStillActive()) {
                 val retry = select(page.home.person, back)
                 this.page = when (error) {

@@ -570,7 +570,7 @@ The cards are shortened here. They are whole cards, so every card carries its `o
 
 #### `GET /home/pick`
 
-One pick for the top of Home, chosen by the server once a day per person (D103). Optional parameter: `skip` (a whole number, 0 or more, default 0). Any other parameter, or a `skip` that is not a non-negative whole number, is `400`.
+One pick for the top of Home, chosen by the server once a day per person (D103). The TV asks for up to eight consecutive picks for its large-card row (D108). Optional parameter: `skip` (a whole number, 0 or more, default 0). Any other parameter, or a `skip` that is not a non-negative whole number, is `400`.
 
 ```json
 {

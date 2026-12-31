@@ -130,7 +130,7 @@ All of it is in `04-api.md`. In a designer's terms:
 - Collections: films that belong together, shown when a library holds two or more of them.
 - People: a photo, what they are known for, and the films and series on the server that credit them.
 - For each file: resolution, HDR or not, every audio track with its language and channels, every subtitle track with its language, chapters with their times, and other versions of the same film.
-- Home rows: Continue watching, Next up, Recently added (new episodes folded into their series), My list.
+- Home rows: Continue watching, Next up, Recently added (new episodes folded into their series), My list. The TV has a large-card row of up to eight server-chosen picks before them (D108); the web retains its single banner (D103).
 - Search, by any part of a title, and a list of genres, for one library or for all.
 - The server's name, and whether a library folder is away.
 

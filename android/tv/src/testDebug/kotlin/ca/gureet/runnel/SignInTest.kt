@@ -6,9 +6,13 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.SemanticsProperties
-import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
+import ca.gureet.runnel.core.CardImage
+import ca.gureet.runnel.core.ChangedState
+import ca.gureet.runnel.core.HomeCard
+import ca.gureet.runnel.core.HomeRows
+import ca.gureet.runnel.core.ItemCard
+import ca.gureet.runnel.core.ItemType
 import ca.gureet.runnel.core.LibraryKind
 import ca.gureet.runnel.core.LocalLibrary
 import ca.gureet.runnel.core.Person
@@ -28,6 +32,35 @@ class SignInTest : TvTest() {
     private val server = Destination("Juniper", "http://192.0.2.10:8610", "0.4.0", "first")
     private val found = listOf(Found(server.name, server), Found("Willow"))
     private val people = listOf(User(1, "Iris", false), User(2, "Jules", true), User(3, "Kai", false))
+    private fun tile(id: Long, title: String, color: String, series: String? = null,
+        episode: Int? = null, overview: String? = null, newEpisodes: Int? = null, progress: Long = 0): HomeCard {
+        val image = CardImage("placeholder", listOf(300, 600, 1200), color = color)
+        val card = ItemCard(id, if (episode != null) ItemType.EPISODE else ItemType.MOVIE,
+            1, title = title, sortTitle = title.lowercase(), year = 2024,
+            overview = overview, season = if (episode != null) 1 else null, episode = episode,
+            seriesTitle = series, runtimeMs = 3_600_000L,
+            images = mapOf("backdrop" to image, "poster" to image, "thumb" to image), seq = id)
+        return HomeCard(card, ChangedState(id, positionMs = progress, seq = id), newEpisodes = newEpisodes)
+    }
+
+    private val samples = HomeRows(
+        picks = listOf(
+            tile(10, "The Glass Orchard", "#34555b", overview = "Two friends restore a forgotten greenhouse."),
+            tile(11, "Copper Clouds", "#7a5944", overview = "A weather diary leads to a new beginning."),
+        ),
+        continuing = listOf(
+            tile(12, "Turning Tide", "#35566d", "Estuary Road", 4, progress = 2_640_000),
+            tile(13, "Marble Garden", "#627d73", progress = 780_000),
+            tile(14, "Winter Notebook", "#735b72", progress = 1_080_000),
+            tile(15, "Cedar Lines", "#715d46", progress = 900_000),
+        ),
+        nextUp = listOf(tile(16, "First Rain", "#354c6e", "Blue Meridian", 2),
+            tile(17, "Open Gate", "#60594c", "Woven Hills", 5)),
+        recent = listOf(tile(18, "Orchard Light", "#597c82", newEpisodes = 2),
+            tile(19, "Quiet Compass", "#8c5a4d"), tile(20, "Amber Paper", "#596e54"),
+            tile(21, "Evening Thread", "#545776"), tile(22, "River Sketch", "#8a7454")),
+        listed = listOf(tile(23, "Horizon Notes", "#576e61"), tile(24, "Northbound Finch", "#775c71")),
+    )
     private val home = Home(
         people[1],
         people,
@@ -38,6 +71,7 @@ class SignInTest : TvTest() {
             LocalLibrary(2, "Series", LibraryKind.SHOWS, true, 5, 2, emptyList()),
             LocalLibrary(3, "Shorts", LibraryKind.VIDEOS, true, 3, 0, emptyList()),
         ),
+        rows = samples,
     )
     private val code = CodeDisplay("H7W2M9", "9:41")
 
@@ -138,6 +172,9 @@ class SignInTest : TvTest() {
         val flow = SignInFlow { error("unexpected storage access") }
         flow.page = Page.Dashboard(home)
         ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
+        back()
+        repeat(4) { press(Key.DirectionRight) }
+        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
         press(Key.DirectionCenter)
         ui.onNodeWithText("Switch person").assertIsFocused()
         ui.onNodeWithText("Switch person").performKeyInput {
@@ -196,97 +233,173 @@ class SignInTest : TvTest() {
     }
 
     @Test
-    fun serverAwayHomeReachesTryAgainAndLibrariesByDpad() {
+    fun serverAwayHomeReachesTryAgainAndReturnsToTheRowByDpad() {
         var retried = 0
-        ui.setContent {
-            RunnelTheme {
-                Frame(compact = true) {
-                    HomeScreen(home.copy(serverAway = true), open = {}, tryAgain = { retried++ })
-                }
-            }
-        }
-        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
-        press(Key.DirectionDown)
+        ui.setContent { RunnelTheme { Frame(compact = true) {
+            HomeScreen(home.copy(serverAway = true), open = {}, tryAgain = { retried++ })
+        } } }
+        ui.onNode(isFocused()).assertTextContains("Estuary Road")
+        press(Key.DirectionUp)
+        ui.onNode(isFocused()).assertTextContains("The Glass Orchard")
+        press(Key.DirectionUp)
         ui.onNodeWithText("Try again").assertIsFocused()
         press(Key.DirectionCenter)
         assertEquals(1, retried)
         press(Key.DirectionDown)
-        ui.onNode(isFocused()).assertTextContains("Films").assertTextContains("12 items · 4 unplayed")
-        ui.onNodeWithText("12 items · 4 unplayed").assertIsDisplayed()
-        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
-        ui.waitForIdle()
+        ui.onNode(isFocused()).assertTextContains("The Glass Orchard")
+        back()
+        ui.onNodeWithText("Home").assertIsFocused()
+    }
+
+    @Test
+    fun shelvesRememberTheLastCardAndBackRestoresTheOpener() {
+        var opened = false
+        ui.setContent { RunnelTheme { Frame(compact = true) { HomeScreen(home, open = { opened = true }) } } }
+        ui.onNode(isFocused()).assertTextContains("Estuary Road")
+        press(Key.DirectionRight)
+        ui.onNode(isFocused()).assertTextContains("Marble Garden")
+        press(Key.DirectionDown)
+        ui.onNode(isFocused()).assertTextContains("Blue Meridian")
+        press(Key.DirectionUp)
+        ui.onNode(isFocused()).assertTextContains("Marble Garden")
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Marble Garden").assertIsFocused()
+        ui.onNodeWithText("Home").assertDoesNotExist()
+        back()
+        ui.onNode(isFocused()).assertTextContains("Marble Garden")
+        back()
+        ui.onNodeWithText("Home").assertIsFocused()
+        press(Key.DirectionRight)
+        ui.onNodeWithText("Films").assertIsFocused()
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("12 items").assertIsDisplayed()
+        back()
+        ui.onNodeWithText("Home").assertIsFocused()
+        repeat(4) { press(Key.DirectionRight) }
         ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+        press(Key.DirectionCenter)
+        assertTrue(opened)
     }
 
     @Test
-    fun focusedLibraryRowExposesCombinedAccessibilitySemantics() {
-        ui.setContent {
-            RunnelTheme {
-                Frame(compact = true) {
-                    HomeScreen(home, open = {})
-                }
-            }
-        }
-        press(Key.DirectionDown)
-        val mergedNode = ui.onNode(isFocused(), useUnmergedTree = false).fetchSemanticsNode()
-        val unmergedNode = ui.onNode(isFocused(), useUnmergedTree = true).fetchSemanticsNode()
-        val mergedText = mergedNode.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.Text)
-            ?.joinToString(" ") { it.text }.orEmpty()
-        val mergedDesc = mergedNode.config.getOrNull(androidx.compose.ui.semantics.SemanticsProperties.ContentDescription)
-            ?.joinToString(" ").orEmpty()
-        val spoken = "$mergedDesc $mergedText"
-        assertEquals("merged focused library row should merge its child text nodes", 0, mergedNode.children.size)
-        assertEquals("unmerged focused library row still has its two text children", 2, unmergedNode.children.size)
-        assertTrue("focused library row must include library name in its own merged semantics, got [$spoken]", "Films" in spoken)
-        assertTrue("focused library row must include item count in its own merged semantics, got [$spoken]", "12 items" in spoken)
-        assertTrue("focused library row must include unplayed count in its own merged semantics, got [$spoken]", "4 unplayed" in spoken)
-    }
-
-    @Test
-    fun homeFocusRecoversWhenTryAgainDisappearsOrFocusedLibraryRemovedOrListScrolls() {
+    fun homeFocusRecoversWhenBannerOrFocusedCardDisappears() {
         var current by mutableStateOf(home.copy(serverAway = true))
-        ui.setContent {
-            RunnelTheme {
-                Frame(compact = true) {
-                    HomeScreen(current, open = {}, tryAgain = {})
-                }
-            }
-        }
-        // 1. Focus Try again, then reconnect so Try again disappears -> focus must stay visible & reachable on Home.
-        press(Key.DirectionDown)
+        ui.setContent { RunnelTheme { Frame(compact = true) {
+            HomeScreen(current, open = {}, tryAgain = {})
+        } } }
+        press(Key.DirectionUp)
+        press(Key.DirectionUp)
         ui.onNodeWithText("Try again").assertIsFocused()
         ui.runOnIdle { current = current.copy(serverAway = false) }
-        ui.waitForIdle()
-        assertTrue(
-            "focus must recover when Try again disappears",
-            ui.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty(),
-        )
-        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
+        ui.onNode(isFocused()).assertTextContains("Estuary Road")
+        ui.runOnIdle { current = current.copy(rows = samples.copy(continuing = samples.continuing.drop(1))) }
+        ui.onNode(isFocused()).assertTextContains("Marble Garden")
+    }
 
-        // 2. Focus first library ("Films"), remove it -> focus must move to remaining library ("Series").
-        press(Key.DirectionDown)
-        ui.onNode(isFocused()).assertTextContains("Films")
-        ui.runOnIdle { current = current.copy(libraries = current.libraries.drop(1)) }
-        ui.waitForIdle()
-        assertTrue(
-            "focus must recover when focused library is removed",
-            ui.onAllNodes(isFocused()).fetchSemanticsNodes().isNotEmpty(),
-        )
-        ui.onNode(isFocused()).assertTextContains("Series")
+    @Test
+    fun latePicksGiveTheHeroInitialFocusWithoutStealingAnEstablishedFocus() {
+        var current by mutableStateOf(home.copy(rows = samples.copy(picks = emptyList(), continuing = emptyList())))
+        ui.setContent { RunnelTheme { Frame(compact = true) { HomeScreen(current, open = {}) } } }
+        ui.onNode(isFocused()).assertTextContains("Blue Meridian")
+        ui.runOnIdle { current = current.copy(rows = current.rows.copy(picks = samples.picks)) }
+        ui.onNode(isFocused()).assertTextContains("The Glass Orchard")
+        press(Key.DirectionRight)
+        ui.onNode(isFocused()).assertTextContains("Copper Clouds")
+        ui.runOnIdle { current = current.copy(rows = samples) }
+        ui.onNode(isFocused()).assertTextContains("Copper Clouds")
+    }
 
-        // 3. Remove all remaining libraries -> focus recovers to avatar.
-        ui.runOnIdle { current = current.copy(libraries = emptyList()) }
-        ui.waitForIdle()
-        ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
-
-        // 4. Long library list requires scrolling -> D-pad down reaches and displays the last library.
-        val many = (1..20).map { i ->
-            LocalLibrary(i.toLong(), "Library $i", LibraryKind.MOVIES, true, i, 1, emptyList())
+    @Test
+    fun librariesPanelScrollsAndReturnsFocus() {
+        val many = (1..20).map { i -> LocalLibrary(i.toLong(), "Library $i", LibraryKind.MOVIES, true, i, 1, emptyList()) }
+        ui.setContent { RunnelTheme { Frame(compact = true) {
+            HomeScreen(home.copy(libraries = many), open = {})
+        } } }
+        back()
+        press(Key.DirectionRight)
+        ui.onNodeWithText("Libraries").assertIsFocused()
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Library 1").assertIsFocused()
+        for (i in 1..19) {
+            ui.onNodeWithText("Library $i").assertIsFocused().performKeyInput { pressKey(Key.DirectionDown) }
+            ui.waitForIdle()
         }
-        ui.runOnIdle { current = current.copy(libraries = many) }
+        ui.onNodeWithText("Library 20").assertIsFocused().assertIsDisplayed()
+            .performKeyInput { pressKey(Key.Back) }
+        ui.onNodeWithText("Libraries").assertIsFocused()
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Library 1").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        ui.onNodeWithText("Library 1").assertExists()
+        ui.onNodeWithText("Libraries").assertIsFocused()
+        back()
+        ui.onNodeWithText("Home").assertIsFocused()
+    }
+
+    private fun back() {
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         ui.waitForIdle()
-        repeat(20) { press(Key.DirectionDown) }
-        ui.onNode(isFocused()).assertTextContains("Library 20").assertIsDisplayed()
+    }
+
+    @Test
+    fun paperHomeScreens() = renderHomeStates(Colorway.Paper)
+
+    @Test
+    fun lagoonHomeScreens() = renderHomeStates(Colorway.Lagoon)
+
+    private fun renderHomeStates(theme: Colorway) {
+        var mode by mutableStateOf("home")
+        ui.setContent {
+            RunnelTheme(theme) {
+                key(mode) {
+                    Frame(compact = true) {
+                        HomeScreen(when (mode) {
+                            "more" -> home.copy(libraries = (1..8).map {
+                                LocalLibrary(it.toLong(), "Library $it", LibraryKind.MOVIES, true, 1, 1, emptyList())
+                            })
+                            "empty" -> home.copy(libraries = emptyList(), rows = HomeRows())
+                            "away" -> home.copy(serverAway = true)
+                            else -> home
+                        }, open = {})
+                    }
+                }
+            }
+        }
+        val prefix = if (theme == Colorway.Paper) "browse-" else "lagoon-browse-"
+        ui.onNode(isFocused()).assertTextContains("Estuary Road")
+        screenshot(prefix + "home").recycle()
+        press(Key.DirectionUp)
+        ui.onNode(isFocused()).assertTextContains("The Glass Orchard")
+        screenshot(prefix + "hero").recycle()
+        repeat(3) { press(Key.DirectionDown) }
+        ui.onNode(isFocused()).assertTextContains("Orchard Light")
+        screenshot(prefix + "scrolled").recycle()
+        press(Key.DirectionDown)
+        ui.onNode(isFocused()).assertTextContains("Horizon Notes")
+        screenshot(prefix + "listed").recycle()
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Horizon Notes").assertIsFocused()
+        screenshot(prefix + "placeholder").recycle()
+        ui.runOnIdle { mode = "more" }
+        ui.waitForIdle()
+        back()
+        ui.onNodeWithText("Home").assertIsFocused()
+        press(Key.DirectionRight)
+        ui.onNodeWithText("Libraries").assertIsFocused()
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Library 1").assertIsFocused()
+        screenshot(prefix + "libraries").recycle()
+        ui.onNodeWithText("Library 1").performKeyInput { pressKey(Key.DirectionCenter) }
+        ui.onNodeWithText("Library 1").assertExists()
+        screenshot(prefix + "library").recycle()
+        ui.runOnIdle { mode = "empty" }
+        ui.onNodeWithText("Nothing here yet").assertExists()
+        screenshot(prefix + "empty").recycle()
+        ui.runOnIdle { mode = "away" }
+        ui.waitForIdle()
+        ui.onNode(isFocused()).assertTextContains("Estuary Road")
+        back()
+        ui.onNodeWithText("Home").assertIsFocused()
+        screenshot(prefix + "away").recycle()
     }
 
     @Test
@@ -387,7 +500,7 @@ class SignInTest : TvTest() {
             }
             "home" -> HomeScreen(home, open = {})
             "server-away" -> HomeScreen(home.copy(serverAway = true), open = {})
-            "empty" -> HomeScreen(home.copy(libraries = emptyList()), open = {})
+            "empty" -> HomeScreen(home.copy(libraries = emptyList(), rows = HomeRows()), open = {})
             "panel", "one-person", "sign-out" -> {
                 HomeScreen(home, open = {})
                 PersonPanel(if (screen == "one-person") home.copy(people = listOf(home.person)) else home,

@@ -65,6 +65,8 @@ dependencies {
     implementation("androidx.tv:tv-material:1.1.0")
     implementation("androidx.compose.ui:ui:1.13.1")
     implementation("androidx.compose.foundation:foundation:1.13.1")
+    implementation("io.coil-kt.coil3:coil-compose:3.7.0")
+    implementation("io.coil-kt.coil3:coil-network-okhttp:3.7.0")
 
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("androidx.sqlite:sqlite-framework:2.7.1")
@@ -75,6 +77,8 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    // Keep Robolectric native rendering state isolated between test classes.
+    forkEvery = 1
     inputs.dir("src/testDebug/screenshots")
     inputs.property("recordGallery", providers.environmentVariable("RECORD_GALLERY").orElse("0"))
 }
