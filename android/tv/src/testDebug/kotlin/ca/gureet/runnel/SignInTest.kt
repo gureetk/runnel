@@ -4,6 +4,8 @@ package ca.gureet.runnel
 import android.graphics.Bitmap
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.*
@@ -292,6 +294,23 @@ class SignInTest : TvTest() {
 
         ui.runOnIdle { rows = rows.copy(continuing = listOf(cards.last()) + cards.dropLast(1)) }
         ui.onNodeWithText("Film 10").assertIsFocused().assertIsDisplayed()
+    }
+
+    @Test
+    fun recentAndListedVideosShowTheThumbnailWhenThereIsNoPoster() {
+        val thumb = CardImage("placeholder", listOf(300), color = "#35566d")
+        val video = HomeCard(ItemCard(25, ItemType.VIDEO, 3, title = "Harbour", sortTitle = "harbour",
+            images = mapOf("thumb" to thumb), seq = 25))
+        val rows = HomeRows(recent = listOf(video), listed = listOf(video))
+        ui.setContent { RunnelTheme { Frame(compact = true) { HomeScreen(home.copy(rows = rows), open = {}) } } }
+        // The thumbnail's placeholder colour identifies which artwork each row selected.
+        fun assertThumbnail() {
+            val pixels = ui.onNode(isFocused()).assertTextContains("Harbour").captureToImage().toPixelMap()
+            assertEquals(Color(0xff35566d), pixels[pixels.width / 2, pixels.height / 2])
+        }
+        assertThumbnail()
+        press(Key.DirectionDown)
+        assertThumbnail()
     }
 
     @Test

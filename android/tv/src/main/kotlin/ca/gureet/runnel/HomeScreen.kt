@@ -320,7 +320,7 @@ private fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modif
     val image = when {
         hero -> item.images["backdrop"]
         wide -> item.images["thumb"] ?: item.images["backdrop"]
-        else -> item.images["poster"]
+        else -> item.images["poster"] ?: item.images["thumb"]
     }
     val title = if (wide) item.seriesTitle ?: item.title else item.title
     val subtitle = if (wide) wideSubtitle(entry, kind) else item.year?.toString().orEmpty()
