@@ -35,7 +35,7 @@ import androidx.tv.material3.Text
 import ca.gureet.runnel.core.*
 import kotlin.math.roundToInt
 
-private enum class HomeRow(val label: Int?) {
+internal enum class HomeRow(val label: Int?) {
     Picks(null), Continuing(R.string.continue_watching), Next(R.string.next_up),
     Recent(R.string.recently_added), Listed(R.string.my_list)
 }
@@ -57,6 +57,8 @@ internal fun HomeScreen(
     tryAgain: () -> Unit = {},
     rebuildCopy: () -> Unit = {},
     restoreAvatar: Boolean = false,
+    revision: Int = 0,
+    loadGrid: suspend (GridQuery, Int, Long?) -> GridPage = { _, _, _ -> GridPage() },
 ) {
     val colors = LocalColors.current
     var libraryId by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -88,7 +90,22 @@ internal fun HomeScreen(
     val start = showing.firstOrNull { it.kind == HomeRow.Continuing }
         ?: showing.firstOrNull { it.kind == HomeRow.Picks } ?: showing.firstOrNull()
     val default = if (restoreAvatar) AVATAR else start?.let { target(it) } ?: selected
-    val activeKeys = tabKeys + bannerKeys + showing.flatMap { shelf -> shelf.cards.map { shelf.key(it) } }
+    val library = home.libraries.firstOrNull { it.id == libraryId }
+    val grid = remember(libraryId) { GridState(libraryId ?: 0L) }
+    val gridKeys = grid.keys
+    LaunchedEffect(library, revision, grid.query, grid.request) {
+        if (library == null) return@LaunchedEffect
+        val entering = grid.page == null
+        val jump = grid.jump
+        val result = jump?.let { grid.cached(it, revision) }
+            ?: loadGrid(grid.query, jump ?: 0, if (jump == null) grid.anchor else null)
+        grid.update(result, revision)
+        if ((entering && !restoreAvatar || focused?.startsWith("poster:") == true || jump != null) && !more) {
+            returnTo = grid.target ?: selected
+        }
+        if (detail != null) detail = result.cards.find { it.card.id == detail?.card?.id }
+    }
+    val activeKeys = tabKeys + bannerKeys + gridKeys + showing.flatMap { shelf -> shelf.cards.map { shelf.key(it) } }
     activeKeys.forEach { requester(it) }
     fun move(key: String) { requester(key).requestFocus() }
     val columnScroll = rememberScrollState()
@@ -105,13 +122,21 @@ internal fun HomeScreen(
     }
 
     // Reconcile a grant being withdrawn, a card going away, or a banner clearing during sync.
-    LaunchedEffect(activeKeys, detail, more, libraryId, restoreAvatar) {
-        if (libraryId != null && home.libraries.none { it.id == libraryId }) libraryId = null
+    val pendingFocus = returnTo
+    LaunchedEffect(activeKeys, detail, more, libraryId, restoreAvatar, returnTo, grid.panel) {
+        // A local read can finish before this effect runs. Wait for its controls to be composed.
+        if (pendingFocus != returnTo || gridKeys != grid.keys) return@LaunchedEffect
+        if (libraryId != null && library == null) {
+            libraryId = null
+            detail = null
+            returnTo = HOME
+            return@LaunchedEffect
+        }
         if (more && !collapsed) more = false
-        if (detail != null && shelves.none { shelf -> shelf.cards.any { it.card.id == detail?.card?.id } }) {
+        if (detail != null && libraryId == null && shelves.none { shelf -> shelf.cards.any { it.card.id == detail?.card?.id } }) {
             detail = null
         }
-        if (detail == null && !more) {
+        if (detail == null && !more && grid.panel == null && (library == null || gridKeys.isNotEmpty() || grid.page?.total == 0)) {
             val key = returnTo?.takeIf { it in activeKeys }
                 ?: if (restoreAvatar) AVATAR
                 else if (!navigated) default else focused?.takeIf { it in activeKeys } ?: default
@@ -148,14 +173,15 @@ internal fun HomeScreen(
     Column(Modifier.fillMaxSize()
         .onPreviewKeyEvent { event -> if (event.type == KeyEventType.KeyDown) navigated = true; false }
         .onGloballyPositioned { homeTop = it.positionInRoot().y.roundToInt() }
-        .verticalScroll(columnScroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+        .then(if (library == null) Modifier.verticalScroll(columnScroll) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(if (library == null) 16.dp else 6.dp)) {
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Brand(compact = true)
             Spacer(Modifier.width(8.dp))
             fun tabModifier(key: String): Modifier {
                 val index = tabKeys.indexOf(key)
-                val down = bannerKeys.firstOrNull() ?: showing.firstOrNull()?.let { target(it) }
+                val down = bannerKeys.firstOrNull() ?: gridKeys.firstOrNull() ?: showing.firstOrNull()?.let { target(it) }
                 return Modifier.focusRequester(requester(key)).focusProperties {
                     canFocus = true
                     left = tabKeys.getOrNull(index - 1)?.let { requester(it) } ?: FocusRequester.Cancel
@@ -203,7 +229,7 @@ internal fun HomeScreen(
                         TvButton(stringResource(if (key == RETRY) R.string.try_again else R.string.rebuild_copy),
                             Modifier.focusRequester(requester(key)).focusProperties {
                                 up = requester(selected)
-                                down = showing.firstOrNull()?.let { requester(target(it)) } ?: FocusRequester.Cancel
+                                down = gridKeys.firstOrNull()?.let { requester(it) } ?: showing.firstOrNull()?.let { requester(target(it)) } ?: FocusRequester.Cancel
                             }.onFocusChanged { if (it.isFocused) focused = key },
                             kind = ButtonKind.Text,
                             contentColor = if (home.copyFailure != null) colors.onErrorContainer else colors.onWarningContainer,
@@ -213,10 +239,12 @@ internal fun HomeScreen(
             }
         }
 
-        val library = home.libraries.firstOrNull { it.id == libraryId }
         if (library != null) {
-            Headline(library.name)
-            Note(pluralStringResource(R.plurals.library_items, library.items, library.items))
+            LibraryContent(home, library, grid, requester(bannerKeys.firstOrNull() ?: selected),
+                ::requester, { focused = it }, { returnTo = it }, { entry ->
+                    returnTo = grid.target
+                    detail = entry
+                })
         } else if (shelves.isEmpty()) {
             Column(Modifier.fillMaxWidth().height(180.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.Center) {
@@ -270,6 +298,7 @@ internal fun HomeScreen(
         }
     }
     if (more) LibraryPanel(home.libraries, libraryId, dismiss = { more = false }, select = {
+        returnTo = if (libraryId == it) grid.target else null
         libraryId = it
         more = false
     })
@@ -310,7 +339,7 @@ private fun LibraryPanel(libraries: List<LocalLibrary>, selected: Long?, dismiss
 }
 
 @Composable
-private fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modifier, open: () -> Unit) {
+internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modifier, open: () -> Unit) {
     val c = LocalColors.current
     val item = entry.card
     val hero = kind == HomeRow.Picks

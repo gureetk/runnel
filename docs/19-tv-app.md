@@ -1,6 +1,6 @@
 # Android TV
 
-The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). Sign-in, the per-person local copy and sync, the First Sync screen and copy-backed Home with random picks and local shelves are in place (D104 to D109). The library grids, detail pages, search, My list tab, card menus, settings and player are not built yet.
+The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). Sign-in, the per-person local copy and sync, the First Sync screen and copy-backed Home with random picks and local shelves, and library grids are in place (D104 to D109). The detail pages, search, My list tab, card menus, settings and player are not built yet.
 
 ## Build and test
 
@@ -87,7 +87,7 @@ Copy-storage failures (a damaged SQLite file, a full disk or an unavailable copy
 
 ## Home
 
-The top row has Home, a tab per visible library by name (one Libraries tab opening a scrollable list when there are more than six), and the person's avatar. Until the library grid step, choosing a library shows its name and count; Back returns to Home. The existing person panel opens from the avatar and Back restores it.
+The top row has Home, a tab per visible library by name (one Libraries tab opening a scrollable list when there are more than six), and the person's avatar. Choosing a library opens its grid. The existing person panel opens from the avatar and Back restores it.
 
 Home shows a horizontal row of up to eight large 520 × 180 dp picks from `GET /home/pick`, in the server's order (D108). It asks for consecutive skips, stops at the count or eight, and does not advance or shuffle on its own. The ordered ids of a complete successful answer are stored with the person's copy, not the response cards. Only ids still present in the copy are drawn; deletion, loss of library access and copy reset remove them. The web's single banner is unchanged. The four smaller rows, in order, are Continue watching, Next up, Recently added and My list. Empty rows are omitted, each holds at most 20 cards, and SQL selects and orders just those rows in `:core`. Pictures come from the card's image keys through `GET /api/v1/img/{key}/{w}` (D109), using the nearest stored width at or above the display width, or the widest available. The fixed colour-filled rectangles are present first. Images decode to the display bounds; one shared loader keeps a bounded disk cache (64 MiB) and memory cache (10% of the app's available memory as a sizing policy), and sends no token. The cache budget and rendering performance are not measured on hardware.
 
@@ -102,6 +102,16 @@ Focus starts on the first Continue watching card, otherwise the first available 
 When the server is away, the banner and Try again sit under the tabs, the copy still supplies the rows, and cached artwork remains available. A server with no items shows Nothing here yet and its web address; a nonempty library with no Home rows offers the library tabs. A full or unavailable copy keeps its existing retry and rebuild actions.
 
 The Android workflow exercises the live Runnel Home comparisons using the server built at that checkout and small 64 × 64 synthetic videos made by ffmpeg. It compares ordered ids and the displayed row data to the four rows of `GET /home` for two users, one restricted to a library, and checks the pick order and offline persistence. JVM focus and 1920 × 1080 screenshots cover Home, scrolled rows, the library picker, the card placeholder, an empty Home and the server-away state in Paper and Lagoon; no device result is implied.
+
+## Library grids
+
+OK on a library opens six posters across, with the title, year when known and an unavailable badge when the item or its folder is away. Films, series and home videos use the same top-level list as `GET /items?library=…`. Focus starts on the first poster. Left and Right stay in the row. Up and Down move a row at a time, stopping at the last poster in a short row. OK opens the same title placeholder as Home. Back restores the poster, then the current tab, then Home. Up from the first row reaches the filters and then the tabs, via the retry banner when present.
+
+**Sort** opens a side panel. Title uses the server's sort title, which omits leading articles. Date added uses the newest episode for a series. Release date falls back to the year. Those two and Rating run highest first with missing values last. Ties go by sort title and id. **Genre** opens the genre choices with library counts. **Unwatched** includes a series while a numbered episode outside the specials remains unplayed. Both filters are also in the sort panel. Changes apply immediately and keep the current poster when possible. Back restores the opening control. With no matches, **Show everything** clears both filters. An empty library shows the web address for adding folders.
+
+In title order **Jump to a letter** starts on the current poster's group and skips empty groups. OK moves to the first matching poster. As in `GET /items/letters`, # covers titles before A and ~ appears for titles after Z.
+
+The TV reads a window of up to 24 cards from the open per-person copy. SQLite computes counts, letter offsets and the current item's position after a change. The grid does not wait for a sync request or a pick. The live JVM comparison uses the same generated videos and two accounts as the Home test. It seeds synthetic provider fields in the stopped test server's database before the first sync and compares grid ids in order and totals with `GET /items`.
 
 ## Debugging and comparing the screens
 

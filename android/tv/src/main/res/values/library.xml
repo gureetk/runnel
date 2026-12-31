@@ -1,0 +1,22 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="library_empty">This library is empty</string>
+    <string name="library_help">Folders are added to it in the web interface, at %1$s.</string>
+    <string name="library_sort">Sort: %1$s</string>
+    <string name="sort_title">Title</string>
+    <string name="sort_added">Date added</string>
+    <string name="sort_date">Release date</string>
+    <string name="sort_rating">Rating</string>
+    <string name="genre">Genre</string>
+    <string name="genre_choice">Genre: %1$s</string>
+    <string name="all_genres">All genres</string>
+    <string name="unwatched">Unwatched</string>
+    <string name="jump_letter">Jump to a letter</string>
+    <string name="sort_filter">Sort and filter</string>
+    <string name="sort_by">SORT BY</string>
+    <string name="show_filter">SHOW</string>
+    <string name="unwatched_only">Unwatched only</string>
+    <string name="nothing_unwatched">Nothing unwatched in %1$s</string>
+    <string name="no_matches">No matches in %1$s</string>
+    <string name="show_everything">Show everything</string>
+</resources>

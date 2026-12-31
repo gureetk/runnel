@@ -429,7 +429,7 @@ class SyncIntegrationTest {
     }
 
     @Test
-    fun homeRowsAndPicksMatchTheLiveServerForTwoPeople() {
+    fun gridsHomeRowsAndPicksMatchTheLiveServerForTwoPeople() {
         val binary = System.getenv("RUNNEL_TEST_BINARY")
         assumeNotNull(binary)
         runBlocking {
@@ -459,6 +459,15 @@ class SyncIntegrationTest {
                 val showLibrary = json.decodeFromString<MadeLibrary>(call("POST", server.address, "admin/libraries", 201,
                     token = admin.token, body = """{"name":"Shows","kind":"shows","roots":["${shows.absolutePath}"]}"""))
                 awaitSettled(client, server.address, admin.token, mapOf("Films" to 3, "Shows" to 2))
+                // Seed provider fields offline before the first /changes, without a provider key.
+                server.stopCleanly()
+                BundledSQLiteDriver().open(data.resolve("runnel.db").path).use { db ->
+                    db.prepare("INSERT INTO item_genres SELECT id, 'Drama' FROM items WHERE title IN ('Amber Clockwork','Paper Comets')").use { it.step() }
+                    db.prepare("UPDATE items SET rating=8.5, release_date='2020-01-02' WHERE title='Amber Clockwork'").use { it.step() }
+                    db.prepare("UPDATE items SET rating=9.0 WHERE title='Paper Comets'").use { it.step() }
+                }
+                server.start()
+                awaitReady(client, server)
                 val store = FileCopyStore(copies)
                 val accounts = SignIns.open(client, MemoryStorage(), "Home Test", store)
                 val sync = LibrarySync(client, accounts, store)
@@ -552,6 +561,28 @@ class SyncIntegrationTest {
                 val sagePicks = picks(sage.id, other.token)
                 assertTrue(sync.homeRows(sage.id, instance, cutoff).picks.all { it.card.libraryId == films.id })
                 assertEquals(irisPicks, sync.homeRows(userId, instance, cutoff).picks.map { it.card.id })
+
+                call("PUT", server.address, "items/${amber.id}/played", 204, token = admin.token)
+                call("PUT", server.address, "items/${copperNext.id}/played", 204, token = admin.token)
+                sync.sync(userId)
+                suspend fun compareGrid(id: Long, token: String, library: Long) {
+                    val genres = if (library == films.id) listOf(null, "Drama", "Mystery") else listOf(null)
+                    for (sort in LibrarySort.entries) for (genre in genres) for (unwatched in listOf(false, true)) {
+                        val path = "items?library=$library&sort=${sort.name.lowercase()}" +
+                            (genre?.let { "&genre=$it" } ?: "") + if (unwatched) "&played=false" else ""
+                        val response = json.decodeFromString<JsonObject>(call("GET", server.address, path, 200, token = token))
+                        val expected = response.getValue("items").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.long }
+                        val actual = sync.grid(id, instance, GridQuery(library, sort, genre, unwatched))
+                        assertEquals(expected, actual.cards.map { it.card.id }, path)
+                        assertEquals(response.getValue("total").jsonPrimitive.int, actual.total, path)
+                        if (library == films.id) assertEquals(mapOf("Drama" to 2), actual.genres)
+                    }
+                }
+                compareGrid(userId, admin.token, films.id)
+                compareGrid(userId, admin.token, showLibrary.id)
+                compareGrid(sage.id, other.token, films.id)
+                call("GET", server.address, "items?library=${showLibrary.id}", 404, token = other.token)
+                assertEquals(GridPage(), sync.grid(sage.id, instance, GridQuery(showLibrary.id)))
 
                 server.stopCleanly()
                 sync.close(userId)

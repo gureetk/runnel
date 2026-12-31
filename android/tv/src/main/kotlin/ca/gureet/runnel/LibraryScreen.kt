@@ -1,0 +1,342 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package ca.gureet.runnel
+
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.focus.*
+import androidx.compose.ui.input.key.*
+import androidx.compose.ui.res.*
+import androidx.compose.ui.semantics.*
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.tv.material3.Icon
+import androidx.tv.material3.Text
+import ca.gureet.runnel.core.*
+
+private const val SORT = "sort"
+private const val GENRE = "genre"
+private const val UNWATCHED = "unwatched"
+private const val LETTERS = "letters"
+private const val CLEAR = "clear"
+private fun poster(card: HomeCard) = "poster:${card.card.id}"
+
+internal class GridState(id: Long) {
+    var query by mutableStateOf(GridQuery(id))
+    var page by mutableStateOf<GridPage?>(null)
+    var index by mutableIntStateOf(0)
+    var jump: Int? = null
+    private var loadedQuery by mutableStateOf<GridQuery?>(null)
+    private var loadedRevision = -1
+    var request by mutableIntStateOf(0)
+    var panel by mutableStateOf<String?>(null)
+    var opener = SORT
+    val current get() = page?.let { it.cards.getOrNull(index - it.offset) }
+    val anchor get() = current?.card?.id
+    val row get() = index / 6
+    val chips get() = listOf(SORT, GENRE, UNWATCHED) +
+        if (query.sort == LibrarySort.TITLE && current != null) listOf(LETTERS) else emptyList()
+    val visible get() = page?.let { it.cards.drop(row * 6 - it.offset).take(12) }.orEmpty()
+    val filtered get() = loadedQuery?.genre != null || loadedQuery?.unwatched == true
+    val keys get() = when {
+        page == null || current == null && !filtered -> emptyList()
+        current == null -> chips + CLEAR
+        else -> chips + visible.take(6).map(::poster)
+    }
+    val target get() = current?.let(::poster) ?: CLEAR.takeIf { filtered }
+
+    // Reuse the bounded page only while it still covers this row and the preview below.
+    fun cached(to: Int, revision: Int): GridPage? {
+        val data = page ?: return null
+        if (query != loadedQuery || revision != loadedRevision) return null
+        val start = to / 6 * 6
+        if (start < data.offset || to >= data.total ||
+            minOf(start + 12, data.total) > data.offset + data.cards.size) return null
+        return data.copy(index = to)
+    }
+
+    fun update(result: GridPage, revision: Int) {
+        loadedQuery = query
+        loadedRevision = revision
+        page = result
+        index = result.index
+        jump = null
+        if (result.total == 0 && (!filtered || panel == LETTERS)) panel = null
+    }
+
+    fun go(to: Int) {
+        jump = to
+        request++
+    }
+}
+
+private val LibrarySort.label get() = when (this) {
+    LibrarySort.TITLE -> R.string.sort_title
+    LibrarySort.ADDED -> R.string.sort_added
+    LibrarySort.DATE -> R.string.sort_date
+    LibrarySort.RATING -> R.string.sort_rating
+}
+
+@Composable
+internal fun LibraryContent(
+    home: Home, library: LocalLibrary, grid: GridState, above: FocusRequester,
+    requester: (String) -> FocusRequester, focused: (String) -> Unit,
+    restore: (String) -> Unit, open: (HomeCard) -> Unit,
+) {
+    val c = LocalColors.current
+    val page = grid.page ?: return
+    val query = grid.query
+    if (page.total == 0 && !grid.filtered) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
+            Icon(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(64.dp), tint = c.primary)
+            Headline(stringResource(R.string.library_empty))
+            Note(stringResource(R.string.library_help, home.server.address))
+        }
+        return
+    }
+    fun control(key: String) = Modifier.focusRequester(requester(key))
+        .onFocusChanged { if (it.isFocused) focused(key) }
+    Row(Modifier.fillMaxWidth().height(46.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(library.name, Modifier.weight(1f, fill = false), color = c.ink, style = TvType.headlineLarge,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Note(pluralStringResource(R.plurals.library_items, page.total, page.total))
+        }
+        grid.chips.forEachIndexed { i, key ->
+            val label = when (key) {
+                SORT -> stringResource(R.string.library_sort, stringResource(query.sort.label))
+                GENRE -> query.genre?.let { stringResource(R.string.genre_choice, it) } ?: stringResource(R.string.genre)
+                UNWATCHED -> stringResource(R.string.unwatched)
+                else -> stringResource(R.string.jump_letter)
+            }
+            val active = key == UNWATCHED && query.unwatched || key == GENRE && query.genre != null
+            Choice(control(key).height(40.dp).widthIn(max = 194.dp).focusProperties {
+                up = above
+                down = grid.target?.let(requester) ?: FocusRequester.Cancel
+                left = grid.chips.getOrNull(i - 1)?.let(requester) ?: FocusRequester.Cancel
+                right = grid.chips.getOrNull(i + 1)?.let(requester) ?: FocusRequester.Cancel
+            }, active, pill = true, click = {
+                if (key == UNWATCHED) grid.query = query.copy(unwatched = !query.unwatched)
+                else {
+                    grid.opener = key
+                    grid.panel = key
+                }
+            }) { color ->
+                if (key == LETTERS) Icon(painterResource(R.drawable.ic_letters), label, Modifier.size(20.dp), tint = color)
+                else {
+                    if (active) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(16.dp), tint = color)
+                    Text(label, Modifier.widthIn(max = if (key == SORT) 145.dp else 115.dp), style = TvType.labelLarge, color = color,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    if (key != UNWATCHED) Icon(painterResource(R.drawable.ic_chev_down), null, Modifier.size(16.dp), tint = color)
+                }
+            }
+        }
+    }
+    if (page.total == 0) {
+        Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
+            Headline(stringResource(if (query.unwatched) R.string.nothing_unwatched else R.string.no_matches, library.name))
+            TvButton(stringResource(R.string.show_everything), control(CLEAR).focusProperties {
+                up = requester(UNWATCHED)
+                down = FocusRequester.Cancel
+            }, ButtonKind.Tonal) {
+                grid.query = query.copy(unwatched = false, genre = null)
+                grid.go(0)
+            }
+        }
+    } else {
+        PosterRows(home, grid, requester, focused, open)
+    }
+    if (grid.panel != null) GridPanel(grid) {
+        grid.panel = null
+        restore(grid.opener)
+    }
+}
+
+@Composable
+private fun PosterRows(home: Home, grid: GridState, requester: (String) -> FocusRequester,
+    focused: (String) -> Unit, open: (HomeCard) -> Unit) {
+    val page = grid.page ?: return
+    val row = grid.row
+    val shift = remember { Animatable(0f) }
+    val top = row * 6 - page.offset
+    val before = if (top >= 6) 6 else 0
+    var previous by remember { mutableIntStateOf(row) }
+    LaunchedEffect(row) {
+        val distance = row - previous
+        previous = row
+        if (distance == 1 || distance == -1) {
+            shift.snapTo(distance * 304f)
+            shift.animateTo(0f, tween(180))
+        } else shift.snapTo(0f)
+    }
+    Box(Modifier.fillMaxSize().clipToBounds()) {
+        Column(Modifier.offset { IntOffset(0, (shift.value - if (before == 0) 0 else 304).dp.roundToPx()) }
+            .wrapContentHeight(Alignment.Top, unbounded = true),
+            verticalArrangement = Arrangement.spacedBy(28.dp)) {
+            page.cards.drop(top - before).take(before + 12).chunked(6).forEachIndexed { line, cards ->
+                Row(Modifier.height(276.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    cards.forEachIndexed { col, entry ->
+                        val key = poster(entry)
+                        val modifier = if (line * 6 != before) Modifier.focusProperties { canFocus = false } else
+                            Modifier.focusRequester(requester(key)).focusProperties {
+                                canFocus = true
+                                up = if (row == 0) requester(SORT) else FocusRequester.Cancel
+                                down = FocusRequester.Cancel
+                                left = cards.getOrNull(col - 1)?.let { requester(poster(it)) } ?: FocusRequester.Cancel
+                                right = cards.getOrNull(col + 1)?.let { requester(poster(it)) } ?: FocusRequester.Cancel
+                            }.onFocusChanged {
+                                if (it.isFocused) {
+                                    grid.index = row * 6 + col
+                                    focused(key)
+                                }
+                            }.onPreviewKeyEvent {
+                                if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                                when {
+                                    it.key == Key.DirectionUp && row > 0 -> grid.go(grid.index - 6)
+                                    it.key == Key.DirectionDown && (row + 1) * 6 < page.total ->
+                                        grid.go(minOf(grid.index + 6, page.total - 1))
+                                    else -> return@onPreviewKeyEvent false
+                                }
+                                true
+                            }
+                        HomeTile(home, entry, HomeRow.Recent, modifier) { open(entry) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun Choice(modifier: Modifier, checked: Boolean, pill: Boolean = false, click: () -> Unit,
+    content: @Composable RowScope.(androidx.compose.ui.graphics.Color) -> Unit) {
+    val c = LocalColors.current
+    var focused by remember { mutableStateOf(false) }
+    val shape = if (pill) CircleShape else ControlShape
+    val fill = when {
+        focused -> c.focus
+        checked && pill -> c.primaryContainer
+        else -> c.surface3
+    }
+    Row(modifier.focusProperties { canFocus = true }.background(fill, shape).onFocusChanged { focused = it.isFocused }
+        .semantics { selected = checked }
+        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
+            role = Role.Button, onClick = click)
+        .padding(horizontal = if (pill) 10.dp else 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
+        content(if (focused) c.onFocus else if (checked && pill) c.onPrimaryContainer else c.ink)
+    }
+}
+
+@Composable
+private fun GridPanel(grid: GridState, dismiss: () -> Unit) {
+    val c = LocalColors.current
+    val page = grid.page ?: return
+    val query = grid.query
+    val panel = grid.panel
+    val letters = panel == LETTERS
+    val back = {
+        if (panel == GENRE && grid.opener == SORT) grid.panel = SORT else dismiss()
+    }
+    Dialog(back, DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(back), contentAlignment = Alignment.CenterEnd) {
+            Column(Modifier.width(if (letters) 360.dp else 400.dp).fillMaxHeight().background(c.surface2)
+                .padding(start = if (letters) 8.dp else 48.dp, end = 48.dp, top = 27.dp, bottom = 27.dp)
+                .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val first = remember(panel) { FocusRequester() }
+                val initialSort = remember { query.sort }
+                val initialGenre = remember(panel) { query.genre }
+                var returning by remember { mutableStateOf(false) }
+                @Composable
+                fun option(text: String, selected: Boolean, initial: Boolean, count: Int? = null,
+                    switch: Boolean = false, menu: Boolean = false, choose: () -> Unit) {
+                    Choice(Modifier.fillMaxWidth().height(44.dp)
+                        .then(if (initial) Modifier.focusRequester(first) else Modifier), selected, click = choose) { ink ->
+                        Text(text, Modifier.weight(1f), color = ink, style = TvType.titleSmall,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (count != null) Text(count.toString(), color = ink, style = TvType.bodyMedium)
+                        when {
+                            menu -> Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(20.dp), tint = ink)
+                            switch -> Box(Modifier.size(34.dp, 20.dp).border(2.dp, ink, CircleShape).padding(4.dp),
+                                contentAlignment = if (selected) Alignment.CenterEnd else Alignment.CenterStart) {
+                                Box(Modifier.size(12.dp).background(ink, CircleShape))
+                            }
+                            else -> Box(Modifier.size(18.dp).border(2.dp, ink, CircleShape).padding(4.dp)) {
+                                if (selected) Box(Modifier.fillMaxSize().background(ink, CircleShape))
+                            }
+                        }
+                    }
+                }
+                when (panel) {
+                    LETTERS -> {
+                        Headline(stringResource(R.string.jump_letter))
+                        val start = page.letters.entries.lastOrNull { it.value <= grid.index }?.key
+                        val keys = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ" + if ("~" in page.letters) "~" else ""
+                        keys.chunked(6).forEach { row ->
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                row.forEach { char ->
+                                    val letter = char.toString()
+                                    val offset = page.letters[letter]
+                                    val modifier = Modifier.size(44.dp)
+                                    if (offset == null) {
+                                        Box(modifier.semantics { disabled() }, contentAlignment = Alignment.Center) {
+                                            Text(letter, color = c.muted.copy(alpha = 0.45f), style = TvType.titleMedium)
+                                        }
+                                    } else Choice(if (letter == start) modifier.focusRequester(first) else modifier,
+                                        false, click = { dismiss(); grid.go(offset) }) { ink ->
+                                        Text(letter, color = ink, style = TvType.titleMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    GENRE -> {
+                        Headline(stringResource(R.string.genre))
+                        option(stringResource(R.string.all_genres), query.genre == null, initialGenre !in page.genres) {
+                            grid.query = query.copy(genre = null)
+                        }
+                        page.genres.forEach { (name, count) ->
+                            option(name, query.genre == name, initialGenre == name, count) {
+                                grid.query = query.copy(genre = name)
+                            }
+                        }
+                    }
+                    else -> {
+                        Headline(stringResource(R.string.sort_filter))
+                        Note(stringResource(R.string.sort_by))
+                        LibrarySort.entries.forEach { sort ->
+                            option(stringResource(sort.label), query.sort == sort, !returning && initialSort == sort) {
+                                grid.query = query.copy(sort = sort)
+                            }
+                        }
+                        Note(stringResource(R.string.show_filter))
+                        option(stringResource(R.string.unwatched_only), query.unwatched, false, switch = true) {
+                            grid.query = query.copy(unwatched = !query.unwatched)
+                        }
+                        option(stringResource(R.string.genre_choice, query.genre ?: stringResource(R.string.all_genres)),
+                            false, returning, menu = true) {
+                            returning = true
+                            grid.panel = GENRE
+                        }
+                    }
+                }
+                LaunchedEffect(panel) { first.requestFocus() }
+            }
+        }
+    }
+}

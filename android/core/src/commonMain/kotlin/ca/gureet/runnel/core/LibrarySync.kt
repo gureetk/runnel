@@ -238,6 +238,14 @@ class LibrarySync(
             }
         }
 
+    // Home already opened this handle. The copy mutex serializes reads with commits and close.
+    // Taking personMutex here would wait for the entire sync or the network fetch of picks.
+    suspend fun grid(userId: Long, instance: String, query: GridQuery, index: Int = 0, anchor: Long? = null): GridPage {
+        val copy = guard.withLock { copies[userId]?.takeUnless { userId in pendingDeletes } }
+        // Release the copy mutex on IO even if the UI is paused or being torn down.
+        return withContext(ioDispatcher) { copy?.grid(instance, query, index, anchor) ?: GridPage() }
+    }
+
     /** Read Home only from this person's matching copy. */
     suspend fun homeRows(userId: Long, expectedInstanceId: String, recentSince: Long): HomeRows =
         withPersonLock(userId) {

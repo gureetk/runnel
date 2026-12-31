@@ -941,6 +941,8 @@ class LibrarySyncTest {
 
             val job = launch { sync.sync(1, limit = 1) }
             pageTwoStarted.await()
+            // Navigation reads the last commit while the next network response is still blocked.
+            assertEquals(3, sync.grid(1, "alpha", GridQuery(1)).total)
             job.cancel()
             job.join()
             hold.complete(Unit)

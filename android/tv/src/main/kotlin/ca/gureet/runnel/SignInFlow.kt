@@ -46,6 +46,7 @@ internal sealed class Page(val back: Page? = null) {
     class Dashboard(initialHome: Home) : Page() {
         var home by mutableStateOf(initialHome)
         var panel by mutableStateOf<PanelItem?>(null)
+        var copyRevision by mutableIntStateOf(0)
         var syncAttempt by mutableIntStateOf(0)
     }
     class ServerDetails(val dashboard: Dashboard) : Page(dashboard)
@@ -422,6 +423,18 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
     }
 
+    suspend fun grid(page: Page.Dashboard, query: GridQuery, index: Int, anchor: Long?): GridPage {
+        val home = page.home
+        return try {
+            sync.grid(home.person.id, home.server.id, query, index, anchor)
+        } catch (e: CopyStorageException) {
+            if (this.page === page) {
+                handleDashboardCopyFailure(page, home.person.id, home.server.id, e.kind) { this.page === page }
+            }
+            GridPage()
+        }
+    }
+
     suspend fun refreshDashboard(page: Page.Dashboard) {
         if (!hasSession) return
         val userId = page.home.person.id
@@ -485,6 +498,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                     val seq = progressSeq.incrementAndGet()
                     viewModelScope.launch(Dispatchers.Main.immediate) {
                         if (isStillActive() && progressSeq.get() == seq) {
+                            page.copyRevision++
                             page.home = page.home.copy(libraries = updatedLibraries, rows = updatedRows, copyFailure = null)
                         }
                     }
@@ -506,6 +520,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             progressSeq.incrementAndGet()
             people = updatedPeople
             if (isStillActive()) {
+                page.copyRevision++
                 page.home = page.home.copy(
                     person = refreshedPerson.user,
                     people = updatedPeople,
