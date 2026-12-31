@@ -15,7 +15,7 @@ import kotlinx.coroutines.withContext
 
 /**
  * Classifies local copy database or filesystem failures without leaking raw paths,
- * SQLite diagnostics or credentials (Finding 3).
+ * SQLite diagnostics or credentials.
  */
 enum class CopyStorageFailure {
     /** The copy database is damaged or not a valid SQLite file; an explicit rebuild can recover. */

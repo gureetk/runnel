@@ -60,7 +60,6 @@ class NavigationTest : TvTest() {
     private val writes = AtomicInteger()
     private val release = CompletableDeferred<Unit>()
     @Volatile private var delayWrite = false
-    @Volatile private var failSignInWrite = false
     @Volatile private var startStatus = 200
     @Volatile private var loginStatus = 200
     @Volatile private var approved = false
@@ -68,7 +67,6 @@ class NavigationTest : TvTest() {
     private val finishPoll = CountDownLatch(1)
     private val storage = object : SignInStorage by file {
         override suspend fun replace(bytes: ByteArray) {
-            if (failSignInWrite) throw java.io.IOException("simulated sign-in storage write failure")
             if (delayWrite) {
                 writes.incrementAndGet()
                 release.await()
@@ -133,7 +131,6 @@ class NavigationTest : TvTest() {
     @After
     fun close() {
         blockCopyDelete = null
-        failSignInWrite = false
         finishPoll.countDown()
         release.complete(Unit)
         server.stop(0)
@@ -461,7 +458,7 @@ class NavigationTest : TvTest() {
             awaitText("Sign in to Juniper")
             ui.onNodeWithText("Sign in").performClick()
             awaitText("Getting your library")
-            awaitText("2 of 3 films and episodes")
+            awaitText("2 of 3 items")
             releasePage2.countDown()
             awaitHome()
             ui.onNodeWithText("Films").assertExists()
@@ -1525,319 +1522,10 @@ class NavigationTest : TvTest() {
     }
 
     @Test
-    fun failedResetWithTotalStorageFailureNeverRedisplaysWithdrawnCopyAfterProcessDeathAndOfflineRecovery() {
-        var failWrites = false
-        val baseDriver = AndroidSQLiteDriver()
-        copyDriver = object : androidx.sqlite.SQLiteDriver {
-            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
-                val conn = baseDriver.open(fileName)
-                if (!fileName.endsWith("user_1.db")) return conn
-                return object : androidx.sqlite.SQLiteConnection by conn {
-                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
-                        val trimmed = sql.trimStart().uppercase()
-                        if (failWrites && (
-                                trimmed.startsWith("BEGIN IMMEDIATE") ||
-                                    trimmed.startsWith("DELETE") ||
-                                    trimmed.startsWith("INSERT") ||
-                                    trimmed.startsWith("UPDATE") ||
-                                    trimmed.startsWith("DROP")
-                            )
-                        ) {
-                            throw androidx.sqlite.SQLiteException(
-                                "Error code: 8, message: attempt to write a readonly database"
-                            )
-                        }
-                        return conn.prepare(sql)
-                    }
-                }
-            }
-        }
-        val sageSeedPage = """{
-            "instance_id":"alpha","epoch":"epoch-one","since":0,"upto":1,"latest":1,"reset":false,
-            "total":{"items":1},
-            "libraries":[{"id":3,"name":"Docs","kind":"videos","new_on_home":true,"roots":[{"id":30,"available":true}],"seq":1}],
-            "library_ids":[3],
-            "items":[{"id":301,"type":"video","library_id":3,"title":"Harbor","sort_title":"harbor","available":true,"added_at":1,"seq":1}],
-            "state":[],"prefs":[],"list":[],"deleted":[]
-        }"""
-        val withdrawn = AtomicBoolean(false)
-        val resetCount = AtomicInteger(0)
-        val irisInitialRefreshDone = CountDownLatch(1)
-        changesWithAuth = { query, auth ->
-            val since = queryLong(query, "since")
-            val epoch = query?.split('&')?.firstOrNull { it.startsWith("epoch=") }?.substringAfter('=')
-            if (auth == "Bearer example2") {
-                if (since == 0L) 200 to sageSeedPage
-                else 200 to """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":1,"latest":1,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[3]}"""
-            } else {
-                when {
-                    !withdrawn.get() && since == 0L -> 200 to twoLibrariesPage
-                    !withdrawn.get() -> {
-                        irisInitialRefreshDone.countDown()
-                        200 to unchangedTwoLibrariesPage
-                    }
-                    since > 0L && epoch != "epoch-one.1" -> {
-                        // All three storage failures hit after receiving the reset response.
-                        if (resetCount.incrementAndGet() == 1) {
-                            failWrites = true
-                            blockCopyDelete = { it == 1L }
-                            failSignInWrite = true
-                        }
-                        200 to """{"instance_id":"alpha","epoch":"epoch-one.1","since":$since,"upto":$since,"latest":5,"reset":true,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
-                    }
-                    since == 0L -> 200 to """{
-                        "instance_id":"alpha","epoch":"epoch-one.1","since":0,"upto":5,"latest":5,"reset":false,
-                        "total":{"items":1},
-                        "libraries":[{"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[{"id":10,"available":true}],"seq":1}],
-                        "library_ids":[1],
-                        "items":[{"id":101,"type":"movie","library_id":1,"title":"Amber","sort_title":"amber","available":true,"added_at":1,"seq":5}],
-                        "state":[],"prefs":[],"list":[],"deleted":[]
-                    }"""
-                    else -> 200 to """{"instance_id":"alpha","epoch":"epoch-one.1","since":$since,"upto":5,"latest":5,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
-                }
-            }
-        }
-
-        // 1. Completed copies: Iris has Films + Shows, Sage has Docs.
-        seedCompletedCopies("Iris", "Sage")
-        attach()
-        awaitText("Who’s watching?")
-        ui.onNodeWithText("Iris").performClick()
-        awaitHome()
-        ui.waitUntil(10_000) {
-            org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            irisInitialRefreshDone.count == 0L
-        }
-        ui.waitForIdle()
-        ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("Shows").assertExists()
-
-        // 2-5. Server withdraws Shows and returns reset; DB writes, copy deletion, and
-        // sign-in storage replacement all fail after receiving the reset.
-        withdrawn.set(true)
-        ui.runOnIdle { flow.refreshOnResume(flow.page as Page.Dashboard) }
-        awaitText("Rebuild library copy")
-        assertEquals(1, resetCount.get())
-        assertTrue("expected CopyProblem after failed reset, got ${flow.page}", flow.page is Page.CopyProblem)
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-        ui.onNodeWithText("Films").assertDoesNotExist()
-        ui.onNodeWithText("Erase saved sign-ins").assertDoesNotExist()
-        assertTrue(directory.resolve("copies/user_1.db").exists())
-
-        // Activity recreation before process death also keeps CopyProblem without showing Shows.
-        recreate(newProcess = false)
-        assertTrue(flow.page is Page.CopyProblem)
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-        ui.onNodeWithText("Films").assertDoesNotExist()
-
-        // 6-7. Process terminates; storage recovers with the server offline.
-        failWrites = false
-        blockCopyDelete = null
-        failSignInWrite = false
-        server.stop(0)
-        recreate(newProcess = true)
-
-        // 8-9. Unaffected Sage's copy remains browsable offline and both sign-ins stay intact,
-        // while selecting Iris offline MUST NOT redisplay the withdrawn Films/Shows copy.
-        awaitText("Who’s watching?")
-        assertEquals(listOf("Iris", "Sage"), savedNames())
-        ui.onNodeWithText("Sage").performClick()
-        awaitHome()
-        awaitText("The server is away")
-        ui.onNodeWithText("Docs").assertExists()
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-
-        press(Key.DirectionCenter)
-        awaitText("Switch person")
-        ui.onNodeWithText("Switch person").performClick()
-        awaitText("Who’s watching?")
-        ui.onNodeWithText("Iris").performClick()
-        awaitText("No answer")
-        assertTrue("expected offline Problem for Iris, got ${flow.page}", flow.page is Page.Problem)
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-        ui.onNodeWithText("Films").assertDoesNotExist()
-        ui.onNodeWithText("Erase saved sign-ins").assertDoesNotExist()
-        assertEquals(listOf("Iris", "Sage"), savedNames())
-        assertTrue(directory.resolve("copies/user_2.db").exists())
-
-        // 10. Subsequent online recovery rebuilds Iris's copy with only Films while keeping Sage intact.
-        startServer(port)
-        ui.onNodeWithText("Try again").performClick()
-        awaitHome()
-        ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-        assertEquals(listOf("Iris", "Sage"), savedNames())
-        assertEquals(listOf("Docs"), runBlocking { open().sync.libraries(2, "alpha").map { it.name } })
-    }
-
-    @Test
-    fun singlePersonFailedResetWithTotalStorageFailureDoesNotReopenCachedHomeOffline() {
-        var failWrites = false
-        val baseDriver = AndroidSQLiteDriver()
-        copyDriver = object : androidx.sqlite.SQLiteDriver {
-            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
-                val conn = baseDriver.open(fileName)
-                if (!fileName.endsWith("user_1.db")) return conn
-                return object : androidx.sqlite.SQLiteConnection by conn {
-                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
-                        val trimmed = sql.trimStart().uppercase()
-                        if (failWrites && (
-                                trimmed.startsWith("BEGIN IMMEDIATE") ||
-                                    trimmed.startsWith("DELETE") ||
-                                    trimmed.startsWith("INSERT") ||
-                                    trimmed.startsWith("UPDATE") ||
-                                    trimmed.startsWith("DROP")
-                            )
-                        ) {
-                            throw androidx.sqlite.SQLiteException(
-                                "Error code: 8, message: attempt to write a readonly database"
-                            )
-                        }
-                        return conn.prepare(sql)
-                    }
-                }
-            }
-        }
-        val withdrawn = AtomicBoolean(false)
-        val resetCount = AtomicInteger(0)
-        val initialRefreshDone = CountDownLatch(1)
-        changesHandler = { query ->
-            val since = queryLong(query, "since")
-            val epoch = query?.split('&')?.firstOrNull { it.startsWith("epoch=") }?.substringAfter('=')
-            when {
-                !withdrawn.get() && since == 0L -> 200 to twoLibrariesPage
-                !withdrawn.get() -> {
-                    initialRefreshDone.countDown()
-                    200 to unchangedTwoLibrariesPage
-                }
-                since > 0L && epoch != "epoch-one.1" -> {
-                    if (resetCount.incrementAndGet() == 1) {
-                        failWrites = true
-                        blockCopyDelete = { it == 1L }
-                        failSignInWrite = true
-                    }
-                    200 to """{"instance_id":"alpha","epoch":"epoch-one.1","since":$since,"upto":$since,"latest":5,"reset":true,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
-                }
-                since == 0L -> 200 to """{
-                    "instance_id":"alpha","epoch":"epoch-one.1","since":0,"upto":5,"latest":5,"reset":false,
-                    "total":{"items":1},
-                    "libraries":[{"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[{"id":10,"available":true}],"seq":1}],
-                    "library_ids":[1],
-                    "items":[{"id":101,"type":"movie","library_id":1,"title":"Amber","sort_title":"amber","available":true,"added_at":1,"seq":5}],
-                    "state":[],"prefs":[],"list":[],"deleted":[]
-                }"""
-                else -> 200 to """{"instance_id":"alpha","epoch":"epoch-one.1","since":$since,"upto":5,"latest":5,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
-            }
-        }
-
-        // 1. Seed single-person completed copy containing Films and Shows.
-        seedCompletedCopies("Iris")
-        attach()
-        awaitHome()
-        ui.waitUntil(10_000) {
-            org.robolectric.shadows.ShadowLooper.idleMainLooper()
-            initialRefreshDone.count == 0L
-        }
-        ui.waitForIdle()
-        ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("Shows").assertExists()
-
-        // 2-5. Withdraw Shows and fail DB writes, copy deletion, and sign-in replacement after reset.
-        withdrawn.set(true)
-        ui.runOnIdle { flow.refreshOnResume(flow.page as Page.Dashboard) }
-        awaitText("Rebuild library copy")
-        assertEquals(1, resetCount.get())
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-        ui.onNodeWithText("Films").assertDoesNotExist()
-        ui.onNodeWithText("Erase saved sign-ins").assertDoesNotExist()
-
-        // 6-8. Process terminates; storage recovers with server offline -> cold start MUST NOT
-        // reopen the cached Home containing withdrawn Shows (SignInFlow.start single-person path).
-        failWrites = false
-        blockCopyDelete = null
-        failSignInWrite = false
-        server.stop(0)
-        recreate(newProcess = true)
-        awaitText("No answer")
-        assertTrue("expected offline Problem on cold start, got ${flow.page}", flow.page is Page.Problem)
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-        ui.onNodeWithText("Films").assertDoesNotExist()
-        ui.onNodeWithText("Erase saved sign-ins").assertDoesNotExist()
-        assertEquals(listOf("Iris"), savedNames())
-
-        // 10. Subsequent online recovery rebuilds with only Films and re-enables normal offline Home.
-        startServer(port)
-        ui.onNodeWithText("Try again").performClick()
-        awaitHome()
-        ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-        assertEquals(listOf("Iris"), savedNames())
-
-        server.stop(0)
-        recreate(newProcess = true)
-        awaitHome()
-        awaitText("The server is away")
-        ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("Shows").assertDoesNotExist()
-    }
-
-    @Test
-    fun normalOfflineStartupAfterIncrementalRefreshAndTransientErrorOpensCachedHome() {
-        val failIncremental = AtomicBoolean(false)
-        changesHandler = { query ->
-            val since = queryLong(query, "since")
-            when {
-                since == 0L -> 200 to twoLibrariesPage
-                failIncremental.get() -> 503 to "{}"
-                since == 2L -> 200 to """{
-                    "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
-                    "libraries":[],"library_ids":[1,2],
-                    "items":[{"id":102,"type":"movie","library_id":1,"title":"Paper","sort_title":"paper","available":true,"added_at":3,"seq":3}],
-                    "state":[],"prefs":[],"list":[],"deleted":[]
-                }"""
-                else -> 200 to """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
-            }
-        }
-        seedCompletedCopies("Iris")
-        attach()
-        awaitHome()
-        awaitText("2 items · 2 unplayed")
-        ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("Shows").assertExists()
-
-        // 1. Cold offline restart after a clean incremental refresh opens cached Home promptly.
-        server.stop(0)
-        recreate(newProcess = true)
-        awaitHome()
-        awaitText("The server is away")
-        ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("2 items · 2 unplayed").assertExists()
-        ui.onNodeWithText("Shows").assertExists()
-
-        // 2. Transient 503 during an online incremental refresh still keeps offline startup working.
-        failIncremental.set(true)
-        startServer(port)
-        ui.onNodeWithText("Try again").performClick()
-        awaitText("The server is away")
-        assertTrue(flow.page is Page.Dashboard)
-        ui.onNodeWithText("Films").assertExists()
-
-        server.stop(0)
-        recreate(newProcess = true)
-        awaitHome()
-        awaitText("The server is away")
-        ui.onNodeWithText("Films").assertExists()
-        ui.onNodeWithText("2 items · 2 unplayed").assertExists()
-        ui.onNodeWithText("Shows").assertExists()
-    }
-
-    @Test
-    fun interruptedIncrementalRefreshRequiresOnlineCheckThenResumesIncrementallyWithoutFullRebuild() {
+    fun interruptedIncrementalRefreshStillDrawsHomeFromCopyOffline() {
         val incrementalStarted = CountDownLatch(1)
         val releaseIncremental = CountDownLatch(1)
         val holdIncremental = AtomicBoolean(false)
-        val serveDelta = AtomicBoolean(false)
-        val recoveryQueries = java.util.Collections.synchronizedList(mutableListOf<String?>())
         var crashFileSnapshot: ByteArray? = null
 
         changesHandler = { query ->
@@ -1845,24 +1533,10 @@ class NavigationTest : TvTest() {
             when {
                 since == 0L -> 200 to twoLibrariesPage
                 holdIncremental.get() -> {
-                    // Snapshot the encrypted sign-ins file while /changes is in flight to simulate SIGKILL.
                     crashFileSnapshot = directory.resolve("accounts").readBytes()
                     incrementalStarted.countDown()
                     releaseIncremental.await(15, TimeUnit.SECONDS)
                     503 to "{}"
-                }
-                serveDelta.get() -> {
-                    recoveryQueries += query
-                    if (since == 2L) {
-                        200 to """{
-                            "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
-                            "libraries":[],"library_ids":[1,2],
-                            "items":[{"id":102,"type":"movie","library_id":1,"title":"Delta","sort_title":"delta","available":true,"added_at":3,"seq":3}],
-                            "state":[],"prefs":[],"list":[],"deleted":[]
-                        }"""
-                    } else {
-                        200 to """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
-                    }
                 }
                 else -> 200 to unchangedTwoLibrariesPage
             }
@@ -1879,53 +1553,59 @@ class NavigationTest : TvTest() {
             }
             val crashedBytes = checkNotNull(crashFileSnapshot)
 
-            // Stop server, prevent the dying process from writing anything else to sign-in storage,
-            // drain its in-flight sync, restore the exact mid-flight crash snapshot onto disk
-            // (simulating abrupt process termination), and cold-start offline.
-            failSignInWrite = true
             server.stop(0)
             releaseIncremental.countDown()
             val dyingSync = flow.sync
             ui.activityRule.scenario.onActivity { it.viewModelStore.clear() }
             runBlocking { dyingSync.close(1) }
             directory.resolve("accounts").writeBytes(crashedBytes)
-            failSignInWrite = false
             holdIncremental.set(false)
             ui.activityRule.scenario.recreate()
             attach()
 
-            // Offline cold start must conservatively refuse to display the unverified copy,
-            // while keeping Iris's sign-in and user_1.db intact on disk.
-            awaitText("No answer")
-            assertTrue("expected offline Problem after interrupted refresh, got ${flow.page}", flow.page is Page.Problem)
-            ui.onNodeWithText("Films").assertDoesNotExist()
-            ui.onNodeWithText("Shows").assertDoesNotExist()
-            assertEquals(listOf("Iris"), savedNames())
-            assertTrue(directory.resolve("copies/user_1.db").exists())
-
-            // Bring server back online -> Try again resumes INCREMENTALLY from since=2 (no since=0 full rebuild!).
-            serveDelta.set(true)
-            startServer(port)
-            ui.onNodeWithText("Try again").performClick()
-            awaitHome()
-            awaitText("2 items · 2 unplayed")
-            ui.onNodeWithText("Films").assertExists()
-            ui.onNodeWithText("Shows").assertExists()
-            assertTrue(
-                "recovery should resume from since=2 without full rebuild, saw $recoveryQueries",
-                recoveryQueries.firstOrNull()?.startsWith("since=2&") == true &&
-                    recoveryQueries.none { it?.startsWith("since=0&") == true },
-            )
-
-            // Once online verification completed, subsequent offline startup opens Home again.
-            server.stop(0)
-            recreate(newProcess = true)
             awaitHome()
             awaitText("The server is away")
             ui.onNodeWithText("Films").assertExists()
-            ui.onNodeWithText("2 items · 2 unplayed").assertExists()
+            ui.onNodeWithText("Shows").assertExists()
+            assertEquals(listOf("Iris"), savedNames())
         } finally {
             releaseIncremental.countDown()
         }
+    }
+
+    @Test
+    fun addPersonFromCachedHomeAgainstUnsetReplacementServerDropsOldStateAndBlocksBack() {
+        changesHandler = { query ->
+            when (queryLong(query, "since")) {
+                0L -> 200 to twoLibrariesPage
+                else -> 200 to unchangedTwoLibrariesPage
+            }
+        }
+        seedCompletedCopies("Iris")
+        server.stop(0)
+        attach()
+        awaitHome()
+        awaitText("The server is away")
+
+        serverHandler = {
+            200 to """{"product":"runnel","version":"0.2.0","name":"Beta","instance_id":"beta",
+            "epoch":"epoch-beta","setup_done":false,"api":{"version":1,"revision":38,"features":["token_scope","pairing","changes","epoch"]}}"""
+        }
+        startServer(port)
+
+        press(Key.DirectionCenter)
+        awaitText("Add a person")
+        ui.onNodeWithText("Add a person").performClick()
+        awaitText("set up this server first")
+
+        assertTrue("expected Problem page, got ${flow.page}", flow.page is Page.Problem)
+        assertEquals(null, flow.page.back)
+        assertTrue("old people must be cleared, got ${flow.people}", flow.people.isEmpty())
+        assertEquals(emptyList<String>(), savedNames())
+
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.waitForIdle()
+        assertFalse("Back must not return to old Home", flow.page is Page.Dashboard)
+        ui.onNodeWithText("Films").assertDoesNotExist()
     }
 }

@@ -74,7 +74,7 @@
     <string name="erase_title">Erase all saved sign-ins?</string>
     <string name="erase_body">Everyone will need to sign in again. This removes the saved server and sign-ins from this TV only.</string>
     <string name="first_sync_title">Getting your library</string>
-    <string name="first_sync_count">%1$s of %2$s films and episodes</string>
+    <string name="first_sync_count">%1$s of %2$s items</string>
     <string name="first_sync_note">This happens once. After this, Runnel opens straight to Home.</string>
     <string name="stop_sync_title">Stop getting your library?</string>
     <string name="stop_sync_body">This stops setup and returns to Choose your server.</string>

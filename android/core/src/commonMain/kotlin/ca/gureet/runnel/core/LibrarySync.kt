@@ -144,7 +144,6 @@ class LibrarySync(
                 invalidateAfterFailedResetUnderLock(userId)
                 throw e
             }
-            clearPendingRefreshBestEffort(userId)
             state = copy.state()
         }
         phase.value = SyncPhase.Syncing(SyncProgress(state.itemCount, state.totalItems, false))
@@ -157,62 +156,26 @@ class LibrarySync(
         while (true) {
             currentCoroutineContext().ensureActive()
             val since = state.seq
-            // Establish durable recovery state before an incremental refresh on a completed copy
-            // can receive a reset or instance-change response, so complete storage failure plus
-            // process death cannot allow the stale copy to reappear offline.
-            val guardRefresh = state.completed && since > 0L
-            val wasPendingRefresh = signIns.isPendingRefresh(userId)
-            var armedRefresh = false
-            var receivedInvalidation = false
-            val (sessionInstance, page) = try {
-                if (guardRefresh && !wasPendingRefresh) {
-                    try {
-                        withContext(NonCancellable) {
-                            signIns.markPendingRefresh(userId)
-                            armedRefresh = true
-                        }
-                    } catch (_: SignInStorageUnavailable) {
-                        throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
-                    }
-                    currentCoroutineContext().ensureActive()
-                }
-                signIns.withToken(userId) { server, token ->
-                    val fetched = client.changes(
-                        server,
-                        token,
-                        since,
-                        if (since > 0L) state.epoch else null,
-                        limit,
-                    )
-                    if (fetched.reset ||
-                        fetched.instanceId != server.info.instanceId ||
-                        server.info.instanceId != expectedInstance
-                    ) {
-                        receivedInvalidation = true
-                    }
-                    server.info.instanceId to fetched
-                }
-            } catch (e: CancellationException) {
-                if (armedRefresh && !receivedInvalidation) clearPendingRefreshBestEffort(userId)
-                throw e
-            } catch (e: ApiError.SignedOut) {
-                throw e
-            } catch (e: Exception) {
-                if (armedRefresh && !receivedInvalidation) clearPendingRefreshBestEffort(userId)
-                throw e
+            val (sessionInstance, page) = signIns.withToken(userId) { server, token ->
+                server.info.instanceId to client.changes(
+                    server,
+                    token,
+                    since,
+                    if (since > 0L) state.epoch else null,
+                    limit,
+                )
             }
             pages++
             if (sessionInstance != expectedInstance ||
                 page.instanceId != sessionInstance ||
                 (state.instanceId.isNotEmpty() && state.instanceId != sessionInstance)
             ) {
-                // Feed instance disagrees with the verified authenticated session (Finding 7).
+                // Feed instance disagrees with the verified authenticated session.
                 // Stop immediately, invalidate this copy and drop the stale connection so the
                 // caller rechecks /server without credentials instead of reusing old tokens.
                 withContext(NonCancellable) {
                     try {
                         copy.reset("")
-                        clearPendingRefreshBestEffort(userId)
                     } catch (_: CopyStorageException) {
                         invalidateAfterFailedResetUnderLock(userId)
                     }
@@ -223,60 +186,31 @@ class LibrarySync(
             if (page.reset) {
                 // `reset` is the one thing in the feed that says the copy cannot carry on (5).
                 if (since == 0L || resets >= 2) throw ApiError.InvalidResponse()
-                withContext(NonCancellable) {
-                    try {
-                        copy.reset(page.instanceId)
-                    } catch (e: CopyStorageException) {
-                        invalidateAfterFailedResetUnderLock(userId)
-                        throw e
-                    }
-                    clearPendingRefreshBestEffort(userId)
+                try {
+                    copy.reset(page.instanceId)
+                } catch (e: CopyStorageException) {
+                    invalidateAfterFailedResetUnderLock(userId)
+                    throw e
                 }
-                currentCoroutineContext().ensureActive()
                 state = copy.state()
                 resets++
                 report(SyncProgress(0, null, reset = true))
                 continue
             }
             // A clean restart names another epoch but carries the sequence on: never a reset (5).
-            if (page.upto == page.since && page.upto < page.latest) {
-                if (armedRefresh) clearPendingRefreshBestEffort(userId)
-                throw ApiError.InvalidResponse()
-            }
-            state = try {
-                copy.applyPage(page)
-            } catch (e: CancellationException) {
-                if (armedRefresh) clearPendingRefreshBestEffort(userId)
-                throw e
-            } catch (e: ApiError.InvalidResponse) {
-                if (armedRefresh) clearPendingRefreshBestEffort(userId)
-                throw e
-            } catch (e: CopyStorageException) {
-                if (armedRefresh) clearPendingRefreshBestEffort(userId)
-                throw e
-            }
-            if (armedRefresh || wasPendingRefresh) {
-                try {
-                    withContext(NonCancellable) {
-                        signIns.clearPendingRefresh(userId)
-                    }
-                } catch (_: SignInStorageUnavailable) {
-                    throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
-                }
-            }
+            if (page.upto == page.since && page.upto < page.latest) throw ApiError.InvalidResponse()
+            state = copy.applyPage(page)
             report(SyncProgress(state.itemCount, state.totalItems, reset = false))
             if (page.upto == page.latest) return SyncResult(state, pages, resets)
         }
     }
 
     /**
-     * The person's copy state, or null when they have no copy, one of another instance, or a
-     * copy whose previous incremental refresh did not finish verification before process death.
+     * The person's copy state, or null when they have no copy or one of another instance.
      * Never makes a file just to look: a person who never synced leaves nothing behind (5).
      */
     suspend fun state(userId: Long, expectedInstanceId: String? = null): CopyState? = withPersonLock(userId) {
         ensureNotPendingDelete(userId)
-        if (signIns.isPendingRefresh(userId)) return@withPersonLock null
         if (!store.exists(userId)) return@withPersonLock null
         try {
             val found = openUnderLock(userId).state()
@@ -288,13 +222,12 @@ class LibrarySync(
     }
 
     /**
-     * The person's libraries as their copy counts them (4.1), or none when they have no copy,
-     * one of another instance, or a copy awaiting online verification after an interrupted refresh.
+     * The person's libraries as their copy counts them (4.1), or none when they have no copy
+     * or one of another instance.
      */
     suspend fun libraries(userId: Long, expectedInstanceId: String): List<LocalLibrary> =
         withPersonLock(userId) {
             ensureNotPendingDelete(userId)
-            if (signIns.isPendingRefresh(userId)) return@withPersonLock emptyList()
             if (!store.exists(userId)) return@withPersonLock emptyList()
             try {
                 val copy = openUnderLock(userId)
@@ -407,7 +340,7 @@ class LibrarySync(
                 for (job in jobs) job.join()
             }
             val knownUsers = guard.withLock { (locks.keys + copies.keys + pendingDeletes).toSet() } +
-                signIns.pendingDeletes() + signIns.pendingRefreshes()
+                signIns.pendingDeletes()
             val diskUsers = try {
                 store.storedUserIds()
             } catch (_: Exception) {
@@ -444,16 +377,6 @@ class LibrarySync(
         }
     }
 
-    private suspend fun clearPendingRefreshBestEffort(userId: Long) {
-        withContext(NonCancellable) {
-            try {
-                signIns.clearPendingRefresh(userId)
-            } catch (_: SignInStorageUnavailable) {
-                // Keep the conservative durable marker on disk if sign-in storage cannot be updated.
-            }
-        }
-    }
-
     // Caller must hold personMutex(userId). After a server-mandated reset fails to write, ensure
     // the stale completed copy cannot be displayed again, even across recreation and process restart.
     private suspend fun invalidateAfterFailedResetUnderLock(userId: Long) {
@@ -462,8 +385,7 @@ class LibrarySync(
             try {
                 signIns.markPendingDelete(userId)
             } catch (_: SignInStorageUnavailable) {
-                // Keep the in-memory block (and any pre-request pendingRefresh already on disk)
-                // and still try removing the copy file without risking sign-ins.
+                // Keep the in-memory block and still try removing the copy file without risking sign-ins.
             }
             closeAndDeleteUnderLock(userId)
         }

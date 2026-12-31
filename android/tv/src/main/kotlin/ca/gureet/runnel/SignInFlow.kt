@@ -122,7 +122,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         people = saved?.people.orEmpty().map { it.user }
         if (saved == null) return@Loading Page.Choose
 
-        // Promptly restore a usable completed copy without waiting on /server (Finding 8).
+        // Promptly restore a usable completed copy without waiting on /server.
         val cached = saved.cachedDestination()
         if (people.size == 1) {
             val user = people.single()
@@ -228,9 +228,30 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
     }
 
+    private fun checkVerifiedServer(
+        checked: Server,
+        expectedInstanceId: String,
+        targetAddress: String,
+        setupRetry: Page,
+        setupBack: Page?,
+    ): Page? {
+        if (checked.info.instanceId != expectedInstanceId) {
+            people = emptyList()
+            return if (!checked.info.setupDone) {
+                Page.Problem(R.string.setup_needed, server.address, connect(targetAddress, back = null), null)
+            } else {
+                Page.Pair(server, addingFrom = null)
+            }
+        }
+        if (!checked.info.setupDone) {
+            return Page.Problem(R.string.setup_needed, server.address, setupRetry, setupBack)
+        }
+        return null
+    }
+
     /**
      * Verifies the server connection before entering pairing or password sign-in from an
-     * offline state so credentials are never sent to an unverified address (Finding 2).
+     * offline state so credentials are never sent to an unverified address.
      */
     fun addPerson(from: Page): Page {
         if (connected) return Page.Pair(server, from)
@@ -240,39 +261,22 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             val checked = accounts.connect(targetAddress)
             server = checked.destination()
             connected = true
-            if (!checked.info.setupDone) {
-                Page.Problem(R.string.setup_needed, server.address, addPerson(from), from)
-            } else if (checked.info.instanceId != expectedInstance) {
-                people = emptyList()
-                Page.Pair(server, addingFrom = null)
-            } else {
-                people = accounts.read()?.people.orEmpty().map { it.user }
-                Page.Pair(server, addingFrom = from)
-            }
+            checkVerifiedServer(checked, expectedInstance, targetAddress, addPerson(from), from)
+                ?.let { return@Loading it }
+            people = accounts.read()?.people.orEmpty().map { it.user }
+            Page.Pair(server, addingFrom = from)
         }
     }
 
     fun select(user: User, back: Page? = null): Page.Loading = Page.Loading(server.address, back, copyUser = user) {
-        // Restore a completed copy immediately without waiting on /server or /auth/me (Finding 8).
+        // Restore a completed copy immediately without waiting on /server or /auth/me.
         val state = sync.state(user.id, server.id)
         if (state != null && state.completed) {
             people = accounts.read()?.people.orEmpty().map { it.user }
             val libraries = sync.libraries(user.id, server.id)
             return@Loading Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = false))
         }
-        if (!connected || accounts.connectedServer()?.info?.instanceId != server.id) {
-            val previousInstance = server.id
-            val checked = accounts.connect(server.address)
-            server = checked.destination()
-            connected = true
-            if (!checked.info.setupDone) {
-                return@Loading Page.Problem(R.string.setup_needed, server.address, select(user, back), back)
-            }
-            if (checked.info.instanceId != previousInstance) {
-                people = emptyList()
-                return@Loading Page.Pair(server, addingFrom = null)
-            }
-        }
+        ensureConnected(server, select(user, back), back)?.let { return@Loading it }
         openHomeOrSync(accounts.select(user.id))
     }
 
@@ -312,27 +316,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             copyUser = page.person.user,
             previousInstanceId = page.server.id,
         ) {
-            if (!connected || accounts.connectedServer()?.info?.instanceId != page.server.id) {
-                val checked = accounts.connect(page.server.address)
-                server = checked.destination()
-                connected = true
-                if (checked.info.instanceId != page.server.id) {
-                    people = emptyList()
-                    return@perform if (!checked.info.setupDone) {
-                        Page.Problem(R.string.setup_needed, server.address, connect(page.server.address, back = null), null)
-                    } else {
-                        Page.Pair(server, addingFrom = null)
-                    }
-                }
-                if (!checked.info.setupDone) {
-                    return@perform Page.Problem(
-                        R.string.setup_needed,
-                        server.address,
-                        Page.FirstSync(page.person, page.server, page.progress),
-                        null,
-                    )
-                }
-            }
+            ensureConnected(page.server, Page.FirstSync(page.person, page.server, page.progress), null)
+                ?.let { return@perform it }
             val progressSeq = AtomicLong(0L)
             sync.sync(page.person.user.id) { progress ->
                 val seq = progressSeq.incrementAndGet()
@@ -362,16 +347,15 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 if (this@SignInFlow.page !== page) return@launch
                 server = checked.destination()
                 connected = true
-                if (!checked.info.setupDone) {
-                    this@SignInFlow.page = Page.Problem(
-                        R.string.setup_needed,
-                        server.address,
-                        connect(targetAddress, back = null, offlineCapable = true),
-                        null,
-                    )
-                } else if (checked.info.instanceId != expectedInstance) {
-                    people = emptyList()
-                    this@SignInFlow.page = Page.Pair(server, addingFrom = null)
+                val redirected = checkVerifiedServer(
+                    checked,
+                    expectedInstance,
+                    targetAddress,
+                    connect(targetAddress, back = null, offlineCapable = true),
+                    null,
+                )
+                if (redirected != null) {
+                    this@SignInFlow.page = redirected
                 } else {
                     people = accounts.read()?.people.orEmpty().map { it.user }
                 }
@@ -404,14 +388,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         val checked = accounts.connect(expected.address)
         server = checked.destination()
         connected = true
-        if (!checked.info.setupDone) {
-            return Page.Problem(R.string.setup_needed, server.address, retry, back)
-        }
-        if (checked.info.instanceId != expected.id) {
-            people = emptyList()
-            return Page.Pair(server, addingFrom = null)
-        }
-        return null
+        return checkVerifiedServer(checked, expected.id, expected.address, retry, back)
     }
 
     fun ensureDashboardRefresh(page: Page.Dashboard, attempt: Int) {
@@ -455,30 +432,15 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             if (checked.info.instanceId != expectedServerId) {
                 // Server at this address was replaced; old accounts and copies are gone.
                 page.home = page.home.copy(libraries = emptyList())
-                people = emptyList()
-                if (isStillActive()) {
-                    this.page = if (!checked.info.setupDone) {
-                        Page.Problem(
-                            R.string.setup_needed,
-                            server.address,
-                            connect(targetAddress, back = null),
-                            null,
-                        )
-                    } else {
-                        Page.Pair(server, addingFrom = null)
-                    }
-                }
-                return
             }
-            if (!checked.info.setupDone) {
-                if (isStillActive()) {
-                    this.page = Page.Problem(
-                        R.string.setup_needed,
-                        server.address,
-                        connect(targetAddress, back = null, offlineCapable = true),
-                        null,
-                    )
-                }
+            checkVerifiedServer(
+                checked,
+                expectedServerId,
+                targetAddress,
+                connect(targetAddress, back = null, offlineCapable = true),
+                null,
+            )?.let { redirected ->
+                if (isStillActive()) this.page = redirected
                 return
             }
             val savedPeople = accounts.read()?.people.orEmpty().map { it.user }
@@ -491,7 +453,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 return
             }
 
-            // Verify this person's token and refresh their profile metadata (Finding 8).
+            // Verify this person's token and refresh their profile metadata.
             val refreshedPerson = accounts.select(userId)
             val activePeople = accounts.read()?.people.orEmpty().map { it.user }
             currentCoroutineContext().ensureActive()
@@ -501,7 +463,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             }
 
             // Apply incremental updates on IO without blocking personMutex on Dispatchers.Main;
-            // surface committed library removals immediately and hand off resets to FirstSync (Finding 5).
+            // surface committed library removals immediately and hand off resets to FirstSync.
             val progressSeq = AtomicLong(0L)
             val resetTriggered = AtomicBoolean(false)
             try {
@@ -679,7 +641,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         back: Page?,
     ): Page {
         connected = false
-        // Recheck /server without credentials before trusting the address again (Finding 7).
+        // Recheck /server without credentials before trusting the address again.
         val checked = accounts.connect(targetAddress)
         server = checked.destination()
         connected = true
@@ -733,7 +695,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
 
     /**
      * Stops only [person]'s First Sync, removing their sign-in and incomplete copy while
-     * preserving all other saved people, their credentials and their databases (Finding 1).
+     * preserving all other saved people, their credentials and their databases.
      */
     fun stopSync(person: User) = Page.Loading(if (connected) server.address else address, null) {
         val result = accounts.logout(person.id)
@@ -751,7 +713,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
 
     /**
      * Explicitly confirmed recovery that clears only [user]'s local copy files and resyncs
-     * from zero without touching encrypted credentials or other people's copies (Finding 3).
+     * from zero without touching encrypted credentials or other people's copies.
      */
     fun rebuildCopy(user: User): Page.Loading {
         val back = if (people.size > 1) Page.Watching(people, user.id) else null

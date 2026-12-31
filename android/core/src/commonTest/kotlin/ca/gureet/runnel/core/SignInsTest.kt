@@ -308,4 +308,22 @@ class SignInsTest {
             assertTrue(accounts.libraries(1).isEmpty())
         }
     }
+
+    @Test
+    fun savedFileWithOldPendingRefreshesFieldStaysReadable() = runTest {
+        val storage = Memory()
+        storage.replace(
+            (
+                """{"deviceId":"dev-1","address":"http://192.0.2.10:8610","instanceId":"alpha",""" +
+                    """"accounts":[{"user":{"id":1,"name":"Iris","is_admin":true},"token":"tok","scope":"full"}],""" +
+                    """"lastUserId":1,"pendingDeletes":[],"pendingRefreshes":[1]}"""
+                ).encodeToByteArray()
+        )
+        fake { error("should not make network requests") }.use { client ->
+            val accounts = SignIns.open(client, storage, "TV")
+            val saved = accounts.read()
+            assertEquals("alpha", saved?.instanceId)
+            assertEquals(listOf("Iris"), saved?.people?.map { it.user.name })
+        }
+    }
 }

@@ -184,7 +184,7 @@ class SignInTest : TvTest() {
         flow.page = Page.FirstSync(Person(people[1], Scope.PLAYBACK), server, SyncProgress(1284, 3361, false))
         ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
         ui.onNodeWithText("Getting your library").assertExists()
-        ui.onNodeWithText("1,284 of 3,361 films and episodes").assertExists()
+        ui.onNodeWithText("1,284 of 3,361 items").assertExists()
         assertTrue(ui.onAllNodes(isFocusable()).fetchSemanticsNodes().isEmpty())
         ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         ui.waitForIdle()
