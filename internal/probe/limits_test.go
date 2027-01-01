@@ -88,3 +88,14 @@ func TestAComplaintIsCutAtACharacter(t *testing.T) {
 		t.Errorf("%q", got)
 	}
 }
+
+// TestAProbeTheSystemKilled: an ffprobe that is killed from outside, as the
+// kernel kills one when memory runs out, does not make its file unreadable:
+// the error is one that the queue tries again after.
+func TestAProbeTheSystemKilled(t *testing.T) {
+	_, err := stand(t, `kill -9 $$`).Probe(context.Background(), "/media/Film (2020).mkv")
+	var u *UnreadableError
+	if err == nil || errors.As(err, &u) || errors.Is(err, ErrNoFFprobe) || !strings.Contains(err.Error(), "the system killed ffprobe") {
+		t.Errorf("%T %v", err, err)
+	}
+}

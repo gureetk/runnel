@@ -3,6 +3,7 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -37,6 +38,7 @@ func TestValues(t *testing.T) {
 		"RUNNEL_SIDECAR_CACHE_MB":  "256",
 		"RUNNEL_TMDB_KEY":          " an-invented-key-0123 ",
 		"RUNNEL_DISCOVERY":         "OFF",
+		"RUNNEL_LANGUAGE":          " DE-de ",
 		"RUNNEL_UPDATE_CHECK":      "Off",
 		"RUNNEL_NIGHTLY_BACKUP":    "Off",
 		"RUNNEL_INSTALL":           "Container",
@@ -55,6 +57,9 @@ func TestValues(t *testing.T) {
 	}
 	if c.TMDBKey != "an-invented-key-0123" {
 		t.Errorf("TMDBKey = %q", c.TMDBKey)
+	}
+	if c.Language != "de-DE" {
+		t.Errorf("Language = %q", c.Language)
 	}
 	if c.LogLevel != slog.LevelDebug {
 		t.Errorf("LogLevel = %v", c.LogLevel)
@@ -98,6 +103,24 @@ func TestFollowLinks(t *testing.T) {
 	}
 }
 
+// TestTrustedProxies: addresses and ranges, and none by default (D112).
+func TestTrustedProxies(t *testing.T) {
+	for v, want := range map[string]string{
+		"":                         "[]",
+		" , ":                      "[]",
+		"127.0.0.1":                "[127.0.0.1/32]",
+		"127.0.0.1, ::1,":          "[127.0.0.1/32 ::1/128]",
+		"192.0.2.7/24":             "[192.0.2.0/24]",
+		"2001:db8::/64,192.0.2.70": "[2001:db8::/64 192.0.2.70/32]",
+		"::ffff:192.0.2.70":        "[192.0.2.70/32]",
+	} {
+		c, err := FromEnv(env(map[string]string{"RUNNEL_TRUSTED_PROXIES": v}))
+		if got := fmt.Sprint(c.TrustedProxies); err != nil || got != want {
+			t.Errorf("RUNNEL_TRUSTED_PROXIES=%q: %s, %v; want %s", v, got, err, want)
+		}
+	}
+}
+
 func TestRejects(t *testing.T) {
 	for _, m := range []map[string]string{
 		{"RUNNEL_LISTEN": "8610"},
@@ -114,9 +137,27 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_TMDB_KEY": "an invented key"},
 		{"RUNNEL_DISCOVERY": "yes"},
 		{"RUNNEL_UPDATE_CHECK": "daily"},
+		{"RUNNEL_LANGUAGE": "de"},
+		{"RUNNEL_LANGUAGE": "de_DE"},
+		{"RUNNEL_LANGUAGE": "deu-DE"},
+		{"RUNNEL_LANGUAGE": "de-DE-x"},
+		{"RUNNEL_LANGUAGE": "d3-DE"},
+		{"RUNNEL_LANGUAGE": "en-UK"},
+		{"RUNNEL_LANGUAGE": "uk-UK"},
+		{"RUNNEL_LANGUAGE": "en-EN"},
+		{"RUNNEL_LANGUAGE": "cn-CN"},
+		{"RUNNEL_LANGUAGE": "s -SE"},
 		{"RUNNEL_NIGHTLY_BACKUP": "0"},
 		{"RUNNEL_INSTALL": "docker"},
 		{"RUNNEL_FOLLOW_LINKS": "yes"},
+		{"RUNNEL_TRUSTED_PROXIES": "proxy.example"},
+		{"RUNNEL_TRUSTED_PROXIES": "192.0.2.1 192.0.2.2"},
+		{"RUNNEL_TRUSTED_PROXIES": "127.0.0.1,192.0.2.0/33"},
+		{"RUNNEL_TRUSTED_PROXIES": "192.0.2.1:8080"},
+		{"RUNNEL_TRUSTED_PROXIES": "fe80::1%eth0"},
+		{"RUNNEL_TRUSTED_PROXIES": "::ffff:192.0.2.0/120"},
+		{"RUNNEL_TRUSTED_PROXIES": "0.0.0.0/0"},
+		{"RUNNEL_TRUSTED_PROXIES": "127.0.0.1,::/0"},
 	} {
 		_, err := FromEnv(env(m))
 		if err == nil {
@@ -124,5 +165,22 @@ func TestRejects(t *testing.T) {
 		} else if strings.Contains(err.Error(), "invented") {
 			t.Errorf("the error holds the key: %v", err)
 		}
+	}
+}
+
+// TestLanguageCodes: a code that no standard has is refused, since TMDB
+// would have no text or no age rating of it, and the one that is often
+// written for the United Kingdom is told apart.
+func TestLanguageCodes(t *testing.T) {
+	for _, v := range []string{"en-US", "en-GB", "uk-UA", "zh-HK", "da-DK", "aa-AD", "zu-ZW"} {
+		if c, err := FromEnv(env(map[string]string{"RUNNEL_LANGUAGE": v})); err != nil || c.Language != v {
+			t.Errorf("%s: %q, %v", v, c.Language, err)
+		}
+	}
+	if _, err := FromEnv(env(map[string]string{"RUNNEL_LANGUAGE": "en-uk"})); err == nil || !strings.Contains(err.Error(), "want en-GB") {
+		t.Errorf("en-uk: %v", err)
+	}
+	if n, m := len(strings.Fields(languages)), len(strings.Fields(countries)); n != 184 || m != 249 {
+		t.Errorf("%d languages and %d countries", n, m)
 	}
 }

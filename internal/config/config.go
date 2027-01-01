@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/netip"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -30,6 +31,10 @@ type Config struct {
 	// TMDBKey is the metadata key, which replaces the one an admin sets.
 	// Empty means the one an admin sets, if any. It is never logged.
 	TMDBKey string
+	// Language is the language of titles and descriptions and the country
+	// of age ratings, as the provider is asked for them, such as "de-DE"
+	// (D120).
+	Language string
 	// FFprobe and FFmpeg are the paths of ffprobe and ffmpeg. Empty means
 	// the ones found on PATH.
 	FFprobe string
@@ -65,6 +70,10 @@ type Config struct {
 	// Install is how the server was installed, for the notice of a newer
 	// release: InstallService or InstallContainer.
 	Install string
+	// TrustedProxies are the reverse proxies whose word on a client's
+	// address is taken, from X-Forwarded-For: single addresses and ranges
+	// that hold proxies only. Empty, the default, takes nobody's (D112).
+	TrustedProxies []netip.Prefix
 	// FollowLinks is whether a link in a library folder may lead out of it.
 	// Off, the default, a link that does is not scanned and not served. A
 	// link into the data directory is never followed (D78).
@@ -75,6 +84,7 @@ type Config struct {
 const (
 	DefaultListen      = ":8610"
 	DefaultDataDir     = "/var/lib/runnel"
+	DefaultLanguage    = "en-US"
 	DefaultHWAccel     = "auto"
 	DefaultVAAPIDevice = "/dev/dri/renderD128"
 )
@@ -93,6 +103,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	c := Config{
 		Listen:         DefaultListen,
 		DataDir:        DefaultDataDir,
+		Language:       DefaultLanguage,
 		HWAccel:        DefaultHWAccel,
 		VAAPIDevice:    DefaultVAAPIDevice,
 		TranscodeSlots: 0,
@@ -131,6 +142,19 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if !printable(c.TMDBKey) {
 		// The error never holds the key.
 		return Config{}, fmt.Errorf("RUNNEL_TMDB_KEY: want TMDB's API read access token or API key: up to 1000 printable characters, without spaces")
+	}
+	if v := strings.TrimSpace(getenv("RUNNEL_LANGUAGE")); v != "" {
+		language, country, _ := strings.Cut(v, "-")
+		language, country = strings.ToLower(language), strings.ToUpper(country)
+		switch {
+		case language == "uk" && country == "UK":
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: Ukraine's code is UA: want uk-UA", v)
+		case country == "UK":
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: the United Kingdom's code is GB: want %s-GB", v, language)
+		case !isCode(languages, language) || !isCode(countries, country):
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: want a language of ISO 639-1 and a country of ISO 3166-1, such as en-US or de-DE", v)
+		}
+		c.Language = language + "-" + country
 	}
 	c.FFprobe = getenv("RUNNEL_FFPROBE")
 	c.FFmpeg = getenv("RUNNEL_FFMPEG")
@@ -239,7 +263,36 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		}
 	}
 
+	if c.TrustedProxies, err = proxies(getenv("RUNNEL_TRUSTED_PROXIES")); err != nil {
+		return Config{}, err
+	}
+
 	return c, nil
+}
+
+// proxies reads a list of addresses and CIDR ranges, separated by commas. An
+// IPv4 address written as an IPv6 one is refused in a range: a client's
+// address is compared as IPv4, which such a range would never hold.
+func proxies(list string) ([]netip.Prefix, error) {
+	var out []netip.Prefix
+	for _, v := range strings.Split(list, ",") {
+		if v = strings.TrimSpace(v); v == "" {
+			continue
+		}
+		p, err := netip.ParsePrefix(v)
+		if ip, aerr := netip.ParseAddr(v); aerr == nil && ip.Zone() == "" {
+			ip = ip.Unmap()
+			p, err = netip.PrefixFrom(ip, ip.BitLen()), nil
+		}
+		if err == nil && p.Bits() == 0 {
+			return nil, fmt.Errorf("RUNNEL_TRUSTED_PROXIES: %q is every address there is, so that each client could choose the one it is counted under: name the proxies only", v)
+		}
+		if err != nil || p.Addr().Is4In6() {
+			return nil, fmt.Errorf("RUNNEL_TRUSTED_PROXIES: %q: want addresses and ranges separated by commas, such as 127.0.0.1,192.0.2.0/24", v)
+		}
+		out = append(out, p.Masked())
+	}
+	return out, nil
 }
 
 // printable reports whether a key, if set, has the form of TMDB's

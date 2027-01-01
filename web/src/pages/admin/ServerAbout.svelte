@@ -1,6 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- About, for admins: this server's name, address, version and metadata
      key, each changed here unless the server's environment sets it; the
+     language of titles and details, which only the environment sets; the
      anime profile's two files (D54); Runnel's licence; and the notice TMDB
      asks of a client (docs/04-api.md, section 8.1;
      docs/06-library-and-metadata.md, sections 6.4 and 6.5). -->
@@ -189,6 +190,11 @@
       {/if}
     {/snippet}
   </SettingRow>
+  {#if settings?.metadata_language}
+    <SettingRow label="Language of titles and details" line="And the country whose age ratings are shown. Set by RUNNEL_LANGUAGE in the server's environment.">
+      {#snippet trail()}<span class="value">{settings?.metadata_language}</span>{/snippet}
+    </SettingRow>
+  {/if}
 </Block>
 
 {#if settings}

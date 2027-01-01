@@ -65,6 +65,41 @@ export function howPlayed(r: Pick<PlayRow, 'mode' | 'warmed'>): string {
   }
 }
 
+// wrong is what went wrong: a pill's label with its tone, and why. A
+// playback that started has no label, and a why only where another encoder
+// failed first; null is nothing wrong. An outcome this page does not know
+// reads plainly (D61).
+export function wrong(r: Pick<PlayRow, 'outcome' | 'reason' | 'tried'>): { label: string; tone: 'warn' | 'error'; why: string } | null {
+  switch (r.outcome) {
+    case 'played':
+    case 'fell_back':
+      return r.tried.length ? { label: '', tone: 'warn', why: 'After another encoder failed' } : null
+    case 'start_failed':
+      return { label: 'Did not start', tone: 'error', why: r.reason === 'unavailable' ? 'The file could not be opened' : 'ffmpeg failed' }
+    case 'busy':
+      return { label: 'Refused', tone: 'warn', why: refusals[r.reason ?? ''] ?? 'The server was busy' }
+    case 'died':
+      return { label: 'Broke off', tone: 'error', why: r.reason === 'memory' ? 'ffmpeg took too much memory' : 'ffmpeg failed' }
+    default:
+      return { label: 'Something went wrong', tone: 'error', why: '' }
+  }
+}
+
+const refusals: Record<string, string> = {
+  slots: 'Every slot was in use',
+  memory: 'There was no memory for another',
+  cpu: 'There was no processor time for another',
+  behind: 'A stream was falling behind',
+  starting: 'Another was starting',
+}
+
+// said is what ffmpeg said of a row, one part for each time it ran.
+export function said(r: Pick<PlayRow, 'tried' | 'error'>): { title: string; text: string }[] {
+  const out = r.tried.map((t) => ({ title: t.decode ? `${t.encoder}, decoding in ${t.decode}` : t.encoder, text: t.error }))
+  if (r.error) out.push({ title: 'What ffmpeg said', text: r.error })
+  return out
+}
+
 // ms is "140 ms", "1.2 s", or a dash for a time the row does not carry.
 export function ms(v: number | null | undefined): string {
   if (v === null || v === undefined) return '–'
@@ -90,9 +125,10 @@ export function today(rows: PlayRow[], now: number = Date.now()): PlayRow[] {
 }
 
 // medians is today's line: "Today, 12 starts: 640 ms to the picture, the
-// server's first byte in 140 ms", or that none started today.
+// server's first byte in 140 ms", or that none started today. What went
+// wrong is no start, and is left out.
 export function medians(rows: PlayRow[], now: number = Date.now()): string {
-  const t = today(rows, now)
+  const t = today(rows, now).filter((r) => r.outcome === 'played')
   if (!t.length) return 'Nothing started today.'
   const total = median(t.map((r) => r.client_playing_ms))
   const first = median(t.map((r) => r.server_first_byte_ms))

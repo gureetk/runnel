@@ -23,6 +23,19 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # The most memory the server and its ffmpeg processes take together, so
+    # that they never crowd out the rest of this machine. 3 GiB holds the
+    # server (64 MiB) and two transcodes at the most one may take (1 GiB
+    # each), with about 1 GiB over for fonts, probes and images. Most take far
+    # less, and the server lets another in while 1 GiB of this is free
+    # (docs/05-playback.md, section 4.4). Another figure goes in the file .env
+    # beside this one, such as RUNNEL_MEMORY=6g.
+    mem_limit: ${RUNNEL_MEMORY:-3g}
+    # The health check is the image's own: runnel health, every 30 seconds,
+    # as docker ps shows it. Compose runs it without a word here; to turn it
+    # off, uncomment these:
+    # healthcheck:
+    #   disable: true
     cap_drop:
       - ALL
     security_opt:
@@ -30,6 +43,17 @@ services:
     environment:
       # The server's local time, for its nightly scan: the machine's zone.
       TZ: Etc/UTC
+      # Behind a reverse proxy, the address its requests arrive from, so that
+      # wrong passwords are counted for each client and not for all of them
+      # together (docs/02-architecture.md, section 10). Read there first what
+      # the proxy has to do. A range may be named, such as 192.0.2.0/29, if it
+      # holds proxies only: a client in it could choose the address it is
+      # counted under. For one on this machine:
+      # RUNNEL_TRUSTED_PROXIES: 127.0.0.1,::1
+      # The language of titles and descriptions, and the country of age
+      # ratings, where they are not to be en-US (docs/02-architecture.md,
+      # section 6):
+      # RUNNEL_LANGUAGE: de-DE
     volumes:
       - runnel-data:/var/lib/runnel
       # Each media folder, read-only, at the same path as on this machine.

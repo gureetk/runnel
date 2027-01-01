@@ -14,8 +14,8 @@ export function devices(count: number): string {
 }
 
 // waiting is the banner's line for the devices waiting with a code. The
-// codes themselves are not shown: a code is approved by someone who reads
-// it on the device's own screen (docs/04-api.md, section 3.3).
+// server does not give the codes: one is approved by someone who reads it on
+// the device's own screen (docs/04-api.md, section 3.3).
 export function waiting(p: Pick<Pairing, 'device'>[]): string {
   if (!p.length) return ''
   if (p.length === 1) return `${p[0].device.name} is waiting to sign in with a code.`

@@ -125,9 +125,15 @@ type ScanChanges struct {
 // ApplyScan writes one walk of a root in a single transaction, records its
 // result on the root, marks the root available, and removes files that
 // have been missing since before purgeBefore (docs/03-data-model.md,
-// section 4).
+// section 4). A new file was first seen now, except on the first scan that
+// finds files in a folder of a library: what lay there already was added when
+// it was last changed (D114; firstScan, firstSeen).
 func (d *DB) ApplyScan(ctx context.Context, rootID int64, c ScanChanges, now, purgeBefore int64) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		first, err := tx.firstScan(ctx, rootID)
+		if err != nil {
+			return err
+		}
 		ins, err := tx.tx.PrepareContext(ctx,
 			`INSERT INTO files (id, root_id, rel_path, kind, size, mtime_ns, first_seen_at) VALUES (?, ?, ?, ?, ?, ?, ?)`)
 		if err != nil {
@@ -141,7 +147,7 @@ func (d *DB) ApplyScan(ctx context.Context, rootID int64, c ScanChanges, now, pu
 			if err != nil {
 				return err
 			}
-			if _, err := ins.ExecContext(ctx, id, rootID, f.RelPath, f.Kind, f.Size, f.MtimeNS, now); err != nil {
+			if _, err := ins.ExecContext(ctx, id, rootID, f.RelPath, f.Kind, f.Size, f.MtimeNS, firstSeen(first, f.MtimeNS, now)); err != nil {
 				return fmt.Errorf("new file %q: %w", f.RelPath, err)
 			}
 		}
@@ -210,6 +216,27 @@ func (d *DB) ApplyScan(ctx context.Context, rootID int64, c ScanChanges, now, pu
 		return fmt.Errorf("db: apply scan of root %d: %w", rootID, err)
 	}
 	return nil
+}
+
+// firstScan reports whether a root has never held a file, which is what makes
+// a scan of it its first (D114). That a scan completed says too little: a disk
+// that is not mounted yet leaves an empty folder in its place, which is
+// scanned like any other. A folder that is really empty looks the same, and so
+// does one whose every file moved away or was given up as gone.
+func (t *Tx) firstScan(ctx context.Context, rootID int64) (bool, error) {
+	var first bool
+	err := t.tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM files WHERE root_id = ?)`, rootID).Scan(&first)
+	return first, err
+}
+
+// firstSeen is the first_seen_at of a new file. On a folder's first scan
+// it is when the file was last changed. A time that is not after the
+// start of 1970 is no time, and one in the future is wrong: both are now.
+func firstSeen(firstScan bool, mtimeNS, now int64) int64 {
+	if at := mtimeNS / 1_000_000; firstScan && at > 0 && at < now {
+		return at
+	}
+	return now
 }
 
 // RootUnavailable records a scan that found the root away: it cannot be

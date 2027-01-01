@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
+	"strconv"
 )
 
 // StampBatch is the most rows that one sequence value is stamped on. A
@@ -23,6 +24,11 @@ type Tx struct {
 	seq  int64            // 0 until Seq is first called
 	used int              // rows stamped with seq so far
 	ids  map[string]int64 // the next id newID gives, by its key in meta
+
+	// Whose the changes stamped so far are, for the ETags (recordWhose):
+	// the catalogue's, which is every person's, or the people's alone.
+	catalogue bool
+	people    map[int64]struct{}
 }
 
 // Write runs fn in a write transaction and commits it if fn returns nil.
@@ -65,6 +71,9 @@ func (d *DB) Write(ctx context.Context, fn func(ctx context.Context, tx *Tx) err
 			return fmt.Errorf("db: record the ids given: %w", err)
 		}
 	}
+	if err := t.recordWhose(ctx); err != nil {
+		return err
+	}
 	if err := sqlTx.Commit(); err != nil {
 		return fmt.Errorf("db: commit: %w", err)
 	}
@@ -100,9 +109,62 @@ func (t *Tx) newID(ctx context.Context, key, table string) (int64, error) {
 // so does the first call after every StampBatch rows. A transaction that
 // changes nothing a client can see never calls it, so it uses up no value
 // (docs/03-data-model.md, section 5).
+//
+// The change counts as the catalogue's: it moves everybody's ETags. SeqOf
+// is for what one person alone sees. Where that is not certain this is the
+// one to call: it costs a page asked for again, and never a stale answer.
 func (t *Tx) Seq(ctx context.Context) (int64, error) {
 	seq, _, err := t.seqFor(ctx, 1)
 	return seq, err
+}
+
+// SeqOf is Seq for a change that only the answers to this person show:
+// their play state, their list, their track choices, or which libraries
+// they see. It moves the person's ETags and nobody else's (D118). The value
+// is of the one sequence that Seq's are of, and /changes knows no
+// difference.
+func (t *Tx) SeqOf(ctx context.Context, userID int64) (int64, error) {
+	seq, _, err := t.next(ctx, 1)
+	if err != nil {
+		return 0, err
+	}
+	if t.people == nil {
+		t.people = map[int64]struct{}{}
+	}
+	t.people[userID] = struct{}{}
+	return seq, nil
+}
+
+// The rows of meta that the ETags are built from: the sequence value of the
+// last transaction that changed the catalogue, and, with a person's id
+// after it, of the last that changed what is that person's alone. No row
+// is 0.
+const (
+	catalogueSeqKey = "seq_catalogue"
+	personSeqKey    = "seq_user_"
+)
+
+// recordWhose writes, as the transaction's last statements, whose its
+// changes were. In the database, and in the same transaction, they are
+// rolled back with it, and a reader sees them with the data they speak for,
+// never before it. A change to the catalogue moves every ETag, so what was
+// a person's beside it needs no row.
+func (t *Tx) recordWhose(ctx context.Context) error {
+	var keys []string
+	if t.catalogue {
+		keys = []string{catalogueSeqKey}
+	} else {
+		for id := range t.people {
+			keys = append(keys, personSeqKey+strconv.FormatInt(id, 10))
+		}
+	}
+	for _, key := range keys {
+		if _, err := t.tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?)
+			ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, t.seq); err != nil {
+			return fmt.Errorf("db: record whose a change is: %w", err)
+		}
+	}
+	return nil
 }
 
 // Stamped is the highest sequence value this transaction has stamped on a
@@ -122,8 +184,15 @@ func (t *Tx) Stamped(ctx context.Context) (int64, error) {
 }
 
 // seqFor returns the value to stamp on up to n rows, and on how many of
-// them it may go.
+// them it may go. The change counts as the catalogue's, as with Seq.
 func (t *Tx) seqFor(ctx context.Context, n int) (int64, int, error) {
+	t.catalogue = true
+	return t.next(ctx, n)
+}
+
+// next is what Seq, SeqOf and seqFor have in common, and they alone call
+// it: it does not say whose the change is.
+func (t *Tx) next(ctx context.Context, n int) (int64, int, error) {
 	if t.seq == 0 || t.used >= StampBatch {
 		err := t.tx.QueryRowContext(ctx,
 			`UPDATE meta SET value = CAST(value AS INTEGER) + 1 WHERE key = 'seq' RETURNING CAST(value AS INTEGER) AS seq`,
@@ -192,6 +261,18 @@ func (d *DB) Seq(ctx context.Context) (int64, error) {
 	err := d.r.QueryRowContext(ctx, `SELECT CAST(value AS INTEGER) FROM meta WHERE key = 'seq'`).Scan(&seq)
 	if err != nil {
 		return 0, fmt.Errorf("db: read sequence: %w", err)
+	}
+	return seq, nil
+}
+
+// CatalogueSeq reads the sequence value of the last change to the
+// catalogue: to anything but what is one person's alone. TokenUser.Seq is
+// the other half of an ETag.
+func (d *DB) CatalogueSeq(ctx context.Context) (int64, error) {
+	var seq int64
+	err := d.r.QueryRowContext(ctx, `SELECT COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '`+catalogueSeqKey+`'), 0)`).Scan(&seq)
+	if err != nil {
+		return 0, fmt.Errorf("db: read the catalogue's sequence: %w", err)
 	}
 	return seq, nil
 }
