@@ -320,9 +320,9 @@ func (d *DB) AnimeSeries(ctx context.Context) ([][2]int64, error) {
 // the episode offset. Without such an entry, or with one that maps to
 // TMDB's specials, which a running count leaves out, it is the zero
 // Override, which changes nothing.
-func animeOffsets(ctx context.Context, tx *Tx, seriesID int64) (o Override, err error) {
+func animeOffsets(ctx context.Context, q rowQuerier, seriesID int64) (o Override, err error) {
 	var season, offset int
-	err = tx.tx.QueryRowContext(ctx, `SELECT COALESCE(m.tmdb_season, -1), COALESCE(m.tmdb_offset, 0) FROM items i
+	err = q.QueryRowContext(ctx, `SELECT COALESCE(m.tmdb_season, -1), COALESCE(m.tmdb_offset, 0) FROM items i
 		JOIN libraries l ON l.id = i.library_id AND l.profile = 'anime'
 		JOIN external_ids a ON a.item_id = i.id AND a.provider = 'anidb'
 		JOIN external_ids t ON t.item_id = i.id AND t.provider = 'tmdb'

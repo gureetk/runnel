@@ -151,11 +151,19 @@ test('people and devices as an admin reads them', async () => {
 })
 
 test('review and match as an admin reads it', async () => {
-  const { why, pill, kindName, sample, mapped, offset, score, showNumbering } = await import('./reviewadmin.ts')
+  const { why, pill, kindName, sample, mapped, offset, score, showNumbering, notListed, unlistedLine } = await import('./reviewadmin.ts')
   assert.equal(why({ reason: 'no_results', candidates: 0 }), 'No results')
   assert.equal(why({ reason: 'low_score', candidates: 2, best: 0.86 }), '2 candidates, best 0.86')
   assert.equal(why({ reason: 'too_close', candidates: 2, best: 0.9, second: 0.9 }), '2 candidates too close to tell apart, 0.90 and 0.90')
   assert.equal(why({ reason: 'unmapped', files: 3 }), "3 files do not map to TMDB's episodes")
+  assert.equal(why({ reason: 'unlisted', episodes: 2 }), '2 episodes that TMDB does not list')
+  assert.equal(why({ reason: 'unlisted', episodes: 1 }), '1 episode that TMDB does not list')
+  assert.ok(notListed({ reason: 'unlisted', episodes: 1 }) && notListed({ reason: 'unmapped', files: 1 }) && !notListed({ reason: 'stray', stray: true }))
+  assert.deepEqual(unlistedLine({ season: 1, episode: 13, episode_end: null, path: '/m/Salt Road/Season 01/Salt Road - S01E13.mkv' }), {
+    number: 'S1 E13',
+    file: 'Salt Road - S01E13.mkv',
+  })
+  assert.equal(unlistedLine({ season: 2, episode: 13, episode_end: 14, path: '/m/a.mkv' }).number, 'S2 E13–14')
   assert.equal(why({ reason: 'unnumbered' }), 'An episode without a number')
   assert.equal(why({ reason: 'stray', stray: true }), 'Its folder has no year and no season folder, so it was read as a title of its own')
   assert.equal(why({ reason: 'no_results', candidates: 0, stray: true }), 'No results. Its folder has no year and no season folder, so it was read as a title of its own')
@@ -179,6 +187,25 @@ test('review and match as an admin reads it', async () => {
   assert.equal(showNumbering(false, { unmapped: 1 }), true)
   assert.equal(showNumbering(true, null), true)
   assert.equal(showNumbering(true, { unmapped: 0 }), true)
+})
+
+test('a match as its dialog begins from it', async () => {
+  const { choiceOf, handMade, numbered } = await import('./reviewadmin.ts')
+  const none = { numbering: null, season_offset: 0, episode_offset: 0, anime_lists: null }
+  const m = { provider: 'tmdb' as const, value: '700', title: 'Salt Road', year: 2010, poster: null }
+  assert.deepEqual(choiceOf(m), { id: '700', title: 'Salt Road', year: 2010, poster: null })
+  assert.equal(choiceOf({ ...m, provider: 'none', value: null }), null)
+  assert.equal(choiceOf({ ...m, provider: null, value: null }), null)
+  const hand = { match: { state: 'manual' as const, confidence: null }, provider: 'tmdb' as const, value: '700', numbering: 'absolute' as const, season_offset: 1, episode_offset: -2 }
+  assert.deepEqual(handMade(hand), { provider: 'tmdb', value: '700', numbering: 'absolute', season_offset: 1, episode_offset: -2 })
+  assert.equal(handMade({ ...hand, numbering: null })?.numbering, '')
+  assert.equal(handMade({ ...hand, match: { state: 'matched', confidence: 0.9 } }), null)
+  assert.equal(handMade({ ...hand, provider: null, value: null }), null)
+  assert.equal(handMade(null), null)
+  assert.equal(numbered(none), 'Numbered as the names say')
+  assert.equal(numbered({ ...none, numbering: 'seasons', episode_offset: 12 }), 'Numbered by season, episode offset 12')
+  assert.equal(numbered({ ...none, numbering: 'absolute', season_offset: 1, episode_offset: -2 }), 'Numbered in one running count, season offset 1, episode offset -2')
+  assert.equal(numbered({ ...none, anime_lists: { season_offset: 1, episode_offset: 12 } }), 'Numbered by Anime-Lists, season offset 1, episode offset 12')
 })
 
 test('an import from Jellyfin as an admin reads it', async () => {

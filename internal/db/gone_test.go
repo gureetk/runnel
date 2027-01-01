@@ -55,6 +55,7 @@ func goneFixture(t *testing.T) *DB {
 		(77720, 1, 'series', NULL, NULL, NULL, NULL, 1, 'Zebra Days', 'Zebra Days', 'zebra days', 777000, 4, 'matched', NULL, 5),
 		(77721, 1, 'season', 77720, 77720, 1, NULL, NULL, NULL, 'Season 1', 'season 1', 777000, 4, 'unmatched', NULL, 5),
 		(777211, 1, 'episode', 77721, 77720, 1, 1, NULL, NULL, 'Episode 1', 'episode 1', 777000, 4, 'unmatched', NULL, 5)`)
+	exec(t, d, `UPDATE items SET listed = 1 WHERE type = 'episode' AND refreshed_at IS NOT NULL`)
 	// Collections, films and home videos.
 	exec(t, d, `INSERT INTO items (id, library_id, type, root_id, path_key, title, sort_title, added_at, updated_seq,
 		  match_state, refreshed_at, collection_id, gone_since) VALUES
@@ -398,7 +399,7 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 			"SetItemPrefs":       d.SetItemPrefs(ctx, 1, id, Prefs{SubMode: "off"}, AllAccess()),
 			"SetSeasonOnlyPrefs": d.SetSeasonOnlyPrefs(ctx, 1, id, Prefs{SubMode: "off"}, AllAccess()),
 			"SaveProgress":       second(d.SaveProgress(ctx, 1, Progress{ItemID: id, FileID: 500, PositionMS: 700000, At: 60}, AllAccess())),
-			"SetOverride":        d.SetOverride(ctx, id, Override{Provider: "tmdb", Value: "1"}, 9),
+			"SetOverride":        second(d.SetOverride(ctx, id, Override{Provider: "tmdb", Value: "1"}, 9)),
 			"ForgetMatch":        d.ForgetMatch(ctx, id),
 		} {
 			if !errors.Is(err, ErrNotFound) {

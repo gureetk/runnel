@@ -251,7 +251,7 @@ func TestAFolderTakenOutWhoseCopySomeoneWatched(t *testing.T) {
 	// its folder and its match, and is given the rest.
 	t.Run("the series, matched by hand", func(t *testing.T) {
 		e, w, first, second, copied, _ := emptied(t)
-		if err := e.db.SetOverride(context.Background(), copied, db.Override{Provider: "tmdb", Value: "9"}, 9); err != nil {
+		if _, err := e.db.SetOverride(context.Background(), copied, db.Override{Provider: "tmdb", Value: "9"}, 9); err != nil {
 			t.Fatal(err)
 		}
 		e.scan()
@@ -617,7 +617,7 @@ func TestAFolderTakenOutForAnotherLibrarysTitle(t *testing.T) {
 		a.probed()
 		user := a.user()
 		a.playAll(user)
-		if err := a.db.SetOverride(ctx, a.items()[0].ID, db.Override{Provider: "none"}, 1); err != nil {
+		if _, err := a.db.SetOverride(ctx, a.items()[0].ID, db.Override{Provider: "none"}, 1); err != nil {
 			t.Fatal(err)
 		}
 		a.scan()

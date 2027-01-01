@@ -124,6 +124,7 @@ func TestOlderTokensStayFull(t *testing.T) {
 			`ALTER TABLE items DROP COLUMN awaits_build`,
 			`DELETE FROM meta WHERE key = 'last_file_id'`,
 			`DROP INDEX user_state_file`,
+			`ALTER TABLE items DROP COLUMN listed`,
 			`DROP TABLE item_names`, `DROP TABLE season_prefs`, `DROP TABLE library_prefs`,
 			`DROP TABLE user_libraries`,
 			`ALTER TABLE users DROP COLUMN all_libraries`, `ALTER TABLE users DROP COLUMN access_gen`,
