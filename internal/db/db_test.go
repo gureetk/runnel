@@ -166,7 +166,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 18 || SchemaVersion() != 18 {
+	if err != nil || v != 19 || SchemaVersion() != 19 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
