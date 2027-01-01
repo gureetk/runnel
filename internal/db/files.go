@@ -125,9 +125,9 @@ type ScanChanges struct {
 // ApplyScan writes one walk of a root in a single transaction, records its
 // result on the root, marks the root available, and removes files that
 // have been missing since before purgeBefore (docs/03-data-model.md,
-// section 4). A new file was first seen now, except on the first scan of a
-// folder of a library: what lay there already was added when it was last
-// changed (D114; firstSeen).
+// section 4). A new file was first seen now, except on the first scan that
+// finds files in a folder of a library: what lay there already was added when
+// it was last changed (D114; firstScan, firstSeen).
 func (d *DB) ApplyScan(ctx context.Context, rootID int64, c ScanChanges, now, purgeBefore int64) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		first, err := tx.firstScan(ctx, rootID)
@@ -218,14 +218,14 @@ func (d *DB) ApplyScan(ctx context.Context, rootID int64, c ScanChanges, now, pu
 	return nil
 }
 
-// firstScan reports whether no scan of a root has completed yet: none was
-// recorded, or only ones that found the folder away. A folder that has
-// been scanned, was empty, and is away now looks the same, and counts as
-// one that was not.
+// firstScan reports whether a root has never held a file, which is what makes
+// a scan of it its first (D114). That a scan completed says too little: a disk
+// that is not mounted yet leaves an empty folder in its place, which is
+// scanned like any other. A folder that is really empty looks the same, and so
+// does one whose every file moved away or was given up as gone.
 func (t *Tx) firstScan(ctx context.Context, rootID int64) (bool, error) {
 	var first bool
-	err := t.tx.QueryRowContext(ctx, `SELECT last_scan_at IS NULL OR (available = 0 AND NOT EXISTS (SELECT 1 FROM files WHERE root_id = roots.id))
-		FROM roots WHERE id = ?`, rootID).Scan(&first)
+	err := t.tx.QueryRowContext(ctx, `SELECT NOT EXISTS (SELECT 1 FROM files WHERE root_id = ?)`, rootID).Scan(&first)
 	return first, err
 }
 

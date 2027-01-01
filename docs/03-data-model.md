@@ -624,7 +624,7 @@ CREATE TABLE user_libraries (
 
 - A file's identity is `(root_id, rel_path)`. Its `fingerprint` is the size plus a hash of the first and last 64 KiB: two small reads.
 - A scan that finds a new path whose fingerprint equals that of a file of the same root with `missing_since` set, or one that this scan did not see where it was, treats it as a move: it updates `rel_path` and clears `missing_since`. The file keeps its id, its probe, its items and its watch state.
-- `first_seen_at` is the day the file counts as added, from which a build works out `items.added_at`. It is when a scan found the file; on the first scan of its folder of a library, when the file was last changed (D114); and the day another server gives, once an import has brought it (D115; `06-library-and-metadata.md`, sections 5 and 7). So it does not say in which order files were found. Their ids do.
+- `first_seen_at` is the day the file counts as added, from which a build works out `items.added_at`. It is when a scan found the file; on the first scan that finds files in its folder of a library, when the file was last changed (D114); and the day another server gives, once an import has brought it (D115; `06-library-and-metadata.md`, sections 5 and 7). So it does not say in which order files were found. Their ids do.
 - A changed `size` or `mtime_ns` resets `probe_version` to 0 and queues a probe.
 - `probe_version` is a number in the code. Raising it re-probes every file once, after a change to how probe output is mapped.
 - A root that cannot be listed, or lists empty when it held files before, is marked `available = 0` and skipped. None of its files is marked missing. Nothing in a folder below a root that cannot be read is marked missing either.

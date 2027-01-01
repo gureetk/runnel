@@ -3,10 +3,13 @@
 package library
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/gureetk/runnel/internal/db"
 )
 
 // aged is put in one of the library's folders, with the time the file was
@@ -53,6 +56,17 @@ func TestTheFirstScanOfAFolderTakesTheFilesDates(t *testing.T) {
 	e.aged(e.root, "No Date (2001)/No Date (2001).mkv", time.Unix(0, 0))
 	rename(t, e.root, away)
 	e.scan()
+	// Nor is one that finds the empty folder that the disk is mounted on.
+	if err := os.Mkdir(e.root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.scan()
+	if libs, err := e.db.Libraries(context.Background(), db.AllAccess()); err != nil || !libs[0].Roots[0].Available {
+		t.Fatalf("the empty folder was not scanned: %+v %v", libs, err)
+	}
+	if err := os.Remove(e.root); err != nil {
+		t.Fatal(err)
+	}
 	rename(t, away, e.root)
 	e.scan()
 	e.wasAdded("movie", "Salt Road", spring, start)
@@ -75,8 +89,10 @@ func TestTheFirstScanOfAFolderTakesTheFilesDates(t *testing.T) {
 	e.scan()
 	e.wasAdded("movie", "Salt Road", spring, start)
 
-	// A folder that the library is given later has a first scan of its own.
+	// A folder that the library is given later has a first scan of its own,
+	// which is the one that first finds something in it.
 	_, more := e.folder()
+	e.scan()
 	e.aged(more, "Glass River (2003)/Glass River (2003).mkv", autumn)
 	e.scan()
 	e.wasAdded("movie", "Glass River", autumn, start)
