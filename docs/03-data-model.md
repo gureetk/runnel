@@ -635,10 +635,11 @@ Migration `0019_user_state_file.sql`, for taking a deleted file off the watch st
 CREATE INDEX user_state_file ON user_state(file_id) WHERE file_id IS NOT NULL;
 ```
 
-Migration `0020_split_from.sql`, so that a film or a series that is moved in parts takes its new folder once the last of its files is there (D124; `06-library-and-metadata.md`, section 5). Its default is right for every row: of a title that was split before this version, nothing is known:
+Migration `0020_split_from.sql`, so that a film or a series that is moved in parts takes its new folder once the last of its files is there (D124; `06-library-and-metadata.md`, section 5). Its default is right for every row: of a title that was split before this version, nothing is known. The index finds what was split from a title, which is asked for every title whose folder another one takes: without it, taking out a folder of 50,000 files read every item 1,000 times:
 
 ```sql
 ALTER TABLE items ADD COLUMN split_from INTEGER;  -- a film's or a series': the title whose files it was made of
+CREATE INDEX items_split_from ON items(split_from) WHERE split_from IS NOT NULL;
 ```
 
 ## 4. Rules that keep it consistent

@@ -140,7 +140,7 @@ var frozen = map[string]string{
 	"0017_library_access.sql":  "b2c5d80a5eb015f451c4a55395b94db8849297607df2d1e898deea14bbf8ff8a",
 	"0018_item_names.sql":      "8c5d509b55e4c55a9bd967d6448c7e0cddfe345f751fe9c14e7186780ea07213",
 	"0019_user_state_file.sql": "309a5f25d16d6a3384b402dfa9fd6bffc12a4d40cc02311f4b27a747f4c0d00f",
-	"0020_split_from.sql":      "91f108522a392e449dc55612ae2b843a46b735c26013da00d99fd3324294ef22",
+	"0020_split_from.sql":      "2bc209fc27e29f9701acf9a5f0b1e1d960ca5e4b6c74661568874cd08fdb20e0",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {

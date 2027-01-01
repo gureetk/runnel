@@ -214,6 +214,7 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 	}
 	var places []placed
 	yields, first, older := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
+	asked := map[[2]int64]bool{} // the titles that older was asked of
 	for _, p := range pairs {
 		if _, taken := at[p.y.id]; taken || stays(p.x.title, p.y.title) {
 			continue
@@ -222,8 +223,9 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		places = append(places, placed{p.x.id, p.y.id, p.y.root, p.y.rel, p.y.kind, p.y.missing, p.r})
 		if p.y.title != 0 {
 			yields[p.y.title] = true
-			if hadBefore(plays[p.y.title], plays[p.x.title]) {
-				older[p.y.title] = true
+			if k := [2]int64{p.x.title, p.y.title}; !asked[k] {
+				asked[k] = true
+				older[p.y.title] = older[p.y.title] || hadBefore(plays[p.y.title], plays[p.x.title])
 			}
 		}
 		if about[p.x.title].hand {
@@ -839,8 +841,9 @@ type print struct {
 // nothing before.
 func hadBefore(files, of []print) bool {
 	var first print
+	is := copiesOf(of)
 	for _, f := range files {
-		if copyOf([]print{f}, of) && (first.id == 0 || f.id < first.id) {
+		if is(f) && (first.id == 0 || f.id < first.id) {
 			first = f
 		}
 	}
@@ -872,18 +875,19 @@ func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]pri
 // copyOf reports whether every file of one title is a copy of a file of
 // another: it has its size, and its fingerprint or none yet.
 func copyOf(files, of []print) bool {
+	is := copiesOf(of)
+	return len(files) > 0 && !slices.ContainsFunc(files, func(p print) bool { return !is(p) })
+}
+
+// copiesOf gives what tells whether a file is a copy of one of some others.
+func copiesOf(of []print) func(print) bool {
 	have, sizes := map[print]bool{}, map[int64]bool{}
 	for _, p := range of {
-		p.id, p.seen, p.changed = 0, 0, 0
-		have[p], sizes[p.size] = true, true
+		have[print{size: p.size, fingerprint: p.fingerprint}], sizes[p.size] = true, true
 	}
-	for _, p := range files {
-		p.id, p.seen, p.changed = 0, 0, 0
-		if !have[p] && (p.fingerprint != "" || !sizes[p.size]) {
-			return false
-		}
+	return func(p print) bool {
+		return have[print{size: p.size, fingerprint: p.fingerprint}] || (p.fingerprint == "" && sizes[p.size])
 	}
-	return len(files) > 0
 }
 
 // idSet reads the ids that a query answers.

@@ -315,7 +315,7 @@ func (t *Tx) splitByCopies(ctx context.Context, from, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	if !slices.ContainsFunc(plays[id], func(f print) bool { return copyOf([]print{f}, plays[from]) }) || hadBefore(plays[id], plays[from]) {
+	if !slices.ContainsFunc(plays[id], copiesOf(plays[from])) || hadBefore(plays[id], plays[from]) {
 		return false, nil
 	}
 	// Nor is a title split from one that was split from it.

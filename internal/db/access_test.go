@@ -305,7 +305,7 @@ func TestUpgradeFrom16KeepsAllLibrariesAndCarriesOnEpoch(t *testing.T) {
 	if err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		for _, q := range []string{
 			`DROP INDEX user_state_file`,
-			`ALTER TABLE items DROP COLUMN split_from`,
+			`DROP INDEX items_split_from`, `ALTER TABLE items DROP COLUMN split_from`,
 			`DROP TABLE item_names`,
 			`DROP TABLE user_libraries`,
 			`ALTER TABLE users DROP COLUMN all_libraries`,
