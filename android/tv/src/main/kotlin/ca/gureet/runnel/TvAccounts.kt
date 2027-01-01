@@ -22,6 +22,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -32,6 +33,9 @@ internal class TvSession(val accounts: SignIns, val sync: LibrarySync, fonts: Fo
     /** What the server still has to hear of a playback does not end with its page. */
     val reports = Reports(scope)
     val fonts = fonts?.let { Fonts(it, scope) }
+
+    /** Work that is finished even when the app is left. */
+    fun finish(work: suspend () -> Unit) = scope.launch { work() }
 
     /** Nobody is signed in any more, and nothing is to be told of them. */
     fun end() = scope.cancel()

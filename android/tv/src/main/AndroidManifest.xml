@@ -21,6 +21,12 @@
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
+            <!-- From Android 13 on, the launcher may open only what is declared here (Link). -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="runnel" android:host="play" />
+            </intent-filter>
         </activity>
         <!-- The launcher reads the pictures of its row here. Their names are nobody else's to know. -->
         <provider android:name=".Pictures" android:authorities="${applicationId}.pictures" android:exported="true" />

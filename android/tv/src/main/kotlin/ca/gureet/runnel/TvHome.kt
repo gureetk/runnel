@@ -38,14 +38,15 @@ import kotlinx.coroutines.withContext
 internal data class Link(val server: String, val person: Long, val item: Long) {
     val id get() = "$server/$person/$item"
 
-    /** Names this app, so that no other is asked. */
-    fun intent(context: Context): Intent = Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("runnel").authority("play")
-        .appendPath(server).appendPath("$person").appendPath("$item").build()).setClass(context, MainActivity::class.java)
+    /** Any app can start the activity, so the link proves with [key] that it is from the row. It names this app, so that no other is asked. */
+    fun intent(context: Context, key: String): Intent = Intent(Intent.ACTION_VIEW, Uri.Builder().scheme("runnel").authority("play")
+        .appendPath(server).appendPath("$person").appendPath("$item").appendQueryParameter("key", key).build())
+        .setClass(context, MainActivity::class.java)
 
     companion object {
-        /** Any app can send one. It opens nothing that the person could not open in the app. */
-        fun of(intent: Intent?): Link? {
-            val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "runnel" && it.authority == "play" }
+        fun of(intent: Intent?, key: String): Link? {
+            val uri = intent?.data?.takeIf { intent.action == Intent.ACTION_VIEW && it.scheme == "runnel" && it.authority == "play" &&
+                it.getQueryParameter("key") == key }
             val (server, person, item) = uri?.pathSegments?.takeIf { it.size == 3 } ?: return null
             return Link(server, person.toLongOrNull() ?: return null, item.toLongOrNull() ?: return null)
         }
@@ -59,6 +60,9 @@ internal interface TvHome {
 
     /** Shows these and nothing else of Runnel, unless something was [cleared] since they were read. */
     suspend fun show(home: Home, entries: List<WatchNext>, cleared: Int) = Unit
+
+    /** Takes out what is of anyone but these [people] of the [server]. */
+    suspend fun only(server: String?, people: List<Long>) = Unit
 }
 
 /**
@@ -78,16 +82,24 @@ internal class WatchNextRow(private val context: Context,
 
         private fun store(context: Context) = context.getSharedPreferences("tv-home", Context.MODE_PRIVATE)
 
-        /** Nobody is to read here what someone watched who is signed in no more. Without a [person] it is everyone's. */
+        /** What an entry opens. The list of recent apps sends again what the app was once started with, and that is no longer an ask. */
+        fun linkIn(context: Context, intent: Intent?): Link? =
+            if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) null else Link.of(intent, secret(context))
+
+        // Nobody but the system is told of it: it is in the links and in the names of the pictures.
+        private fun secret(context: Context): String = synchronized(lock) {
+            val store = store(context)
+            store.getString("secret", null) ?: UUID.randomUUID().toString().also { store.edit().putString("secret", it).apply() }
+        }
+
+        /** Nobody is to read here what someone watched whose copy is gone. Without a [person] it is everyone's. */
         suspend fun clear(context: Context, person: Long? = null) = withContext(Dispatchers.IO) {
             lock.withLock {
                 clears++
-                val store = store(context)
-                fun theirs(id: String) = person == null || id.split('/').getOrNull(1) == "$person"
-                val rows = quietly { rows(context) }.orEmpty().filter { theirs(it.entry) }
+                val rows = quietly { rows(context) }.orEmpty().filter { person == null || it.entry.split('/').getOrNull(1) == "$person" }
                 for (row in rows) quietly { context.contentResolver.delete(row.uri, null, null) }
-                store.edit().putString(REMOVED, store.removed().filterNot(::theirs).joinToString(" ")).apply()
                 if (rows.isNotEmpty() || person == null) pictures(context).deleteRecursively()
+                if (person == null) store(context).edit().clear().apply()
             }
         }
 
@@ -128,6 +140,18 @@ internal class WatchNextRow(private val context: Context,
     }
 
     override val cleared get() = clears
+
+    // A sign-out clears the row with the copy. This is for what that missed, as when the app's data was cleared from outside.
+    override suspend fun only(server: String?, people: List<Long>) = withContext(Dispatchers.IO) {
+        lock.withLock {
+            val theirs = people.map { "$server/$it/" }
+            fun gone(entry: String) = theirs.none(entry::startsWith)
+            for (row in quietly { rows(context) }.orEmpty()) if (gone(row.entry)) quietly { context.contentResolver.delete(row.uri, null, null) }
+            val store = store(context)
+            val out = store.removed()
+            if (out.any(::gone)) store.edit().putString(REMOVED, out.filterNot(::gone).joinToString(" ")).apply()
+        }
+    }
 
     override suspend fun show(home: Home, entries: List<WatchNext>, cleared: Int) = withContext(Dispatchers.IO) {
         // A server that is away can take its time over these.
@@ -188,17 +212,11 @@ internal class WatchNextRow(private val context: Context,
         put(WatchNextPrograms.COLUMN_DURATION_MILLIS, card.runtimeMs)
         put(WatchNextPrograms.COLUMN_POSTER_ART_URI, art?.toString())
         put(WatchNextPrograms.COLUMN_POSTER_ART_ASPECT_RATIO, WatchNextPrograms.ASPECT_RATIO_16_9)
-        put(WatchNextPrograms.COLUMN_INTENT_URI, link.intent(context).toUri(Intent.URI_INTENT_SCHEME))
-    }
-
-    // Any app can ask for a picture by its name. Nobody but the system is told the names.
-    private val salt by lazy {
-        val store = store(context)
-        synchronized(lock) { store.getString("salt", null) ?: UUID.randomUUID().toString().also { store.edit().putString("salt", it).apply() } }
+        put(WatchNextPrograms.COLUMN_INTENT_URI, link.intent(context, secret(context)).toUri(Intent.URI_INTENT_SCHEME))
     }
 
     private fun fileOf(image: CardImage) =
-        if (image.key.matches(Regex("[0-9a-fA-F]{32}"))) pictures(context).resolve("$salt-${image.key}.jpg") else null
+        if (image.key.matches(Regex("[0-9a-fA-F]{32}"))) pictures(context).resolve("${secret(context)}-${image.key}.jpg") else null
 
     /** The launcher may open no plain http address, so the app hands it the picture. */
     private fun uriOf(file: File): Uri =

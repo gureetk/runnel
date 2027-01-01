@@ -257,12 +257,15 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
     LaunchedEffect(page, page.syncAttempt) {
         flow.home.ensureRefresh(page, page.syncAttempt)
     }
-    LaunchedEffect(page, page.copyRevision, page.home.rows.continuing, page.home.rows.nextUp) { flow.tellTvHome(page.home) }
+    LaunchedEffect(page) { flow.tellTvHome(page.home, opened = true) }
     DisposableEffect(page, lifecycle) {
         var stopped = false
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> stopped = true
+                Lifecycle.Event.ON_STOP -> {
+                    stopped = true
+                    if (flow.home.syncing) flow.home.left(page.home)
+                }
                 Lifecycle.Event.ON_RESUME -> if (stopped) {
                     stopped = false
                     flow.home.refreshOnResume(page)

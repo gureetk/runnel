@@ -16,8 +16,8 @@ class MainActivity : ComponentActivity() {
         val settings = TvSettings(app.getSharedPreferences("settings", MODE_PRIVATE), Chip::decodes)
         val flow = signInFlow(settings, { libMpv(app) }, WatchNextRow(app)) { TvAccounts.open(app, it) }
         // An activity that is made again has been asked already.
-        if (savedInstanceState == null) Link.of(intent)?.let(flow::play)
-        addOnNewIntentListener { intent -> Link.of(intent)?.let(flow::play) }
+        if (savedInstanceState == null) WatchNextRow.linkIn(app, intent)?.let(flow::play)
+        addOnNewIntentListener { intent -> WatchNextRow.linkIn(app, intent)?.let(flow::play) }
         setContent { AppScreen(flow) }
     }
 }

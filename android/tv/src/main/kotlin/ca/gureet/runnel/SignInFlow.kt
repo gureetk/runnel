@@ -24,6 +24,7 @@ internal class SignInFlow(
         private set
     var fonts: Fonts? = null
         private set
+    private lateinit var session: TvSession
     val hasSession get() = ::accounts.isInitialized && ::sync.isInitialized
     lateinit var server: Destination
         private set
@@ -83,12 +84,14 @@ internal class SignInFlow(
         } catch (_: Exception) {
             return Page.Storage
         }
+        this.session = session
         accounts = session.accounts
         sync = session.sync
         reports = session.reports
         fonts = session.fonts
         val saved = accounts.read()
         people = saved?.people.orEmpty().map { it.user }
+        session.finish { tvHome.only(saved?.instanceId, saved?.people.orEmpty().map { it.user.id }) }
         if (saved == null) return Page.Choose
 
         // Promptly restore a usable completed copy without waiting on /server.
@@ -97,37 +100,54 @@ internal class SignInFlow(
 
     /** Plays what was chosen on the TV's own home screen, for the person it was shown for. Without them it only opens the app. */
     fun play(link: Link) {
-        if (hasSession) viewModelScope.launch { linked(link)?.let { page = it } }
-        else page = Page.Loading("", null) {
-            val usual = begin()
-            (if (hasSession) linked(link) else null) ?: usual
+        if (!hasSession) {
+            page = Page.Loading("", null) {
+                val usual = begin()
+                (if (hasSession) linked(link) else null) ?: usual
+            }
+            return
+        }
+        // Whatever is open stays if there is nobody to play it for. Otherwise it goes at once: getting there can take a while.
+        opening?.cancel()
+        opening = kept {
+            try {
+                if (whose(link) != null) page = Page.Loading("", null) { linked(link) ?: start() }
+            } catch (_: SignInStorageUnavailable) {
+                page = Page.Storage
+            }
         }
     }
 
-    private suspend fun linked(link: Link): Page? = try {
-        val saved = accounts.read()?.takeIf { it.instanceId == link.server }
-        val person = saved?.people?.find { it.user.id == link.person }?.user
-        if (person == null || sync.state(person.id, link.server)?.completed != true) null
-        else {
-            people = saved.people.map { it.user }
-            Page.Player(dashboard(person, localHome(person.id, link.server), saved.cachedDestination()), link.item, fromStart = false)
+    private var opening: Job? = null
+
+    private suspend fun whose(link: Link) = accounts.read()?.takeIf { it.instanceId == link.server }?.people?.find { it.user.id == link.person }
+
+    private suspend fun linked(link: Link): Page? {
+        val person = whose(link) ?: return null
+        val saved = accounts.read() ?: return null
+        if (!::server.isInitialized || server.id != saved.instanceId) server = saved.cachedDestination()
+        return when (val home = openHomeOrSync(person)) {
+            is Page.Dashboard -> Page.Player(home, link.item, fromStart = false)
+            else -> home
         }
-    } catch (_: CopyStorageException) {
-        null
-    } catch (_: SignInStorageUnavailable) {
-        null
     }
 
+    // Whose Home or player was opened last. The TV's own home screen is theirs.
+    private var inApp: Long? = null
     private var telling: Job? = null
 
     /** Puts what the person can go on with on the TV's own home screen, in place of what was there. */
-    fun tellTvHome(home: Home) {
+    fun tellTvHome(home: Home, opened: Boolean = false) {
+        if (!hasSession) return
+        if (opened) inApp = home.person.id
+        if (inApp != home.person.id) return
         telling?.cancel()
-        telling = kept {
+        val (accounts, sync) = accounts to sync
+        telling = session.finish {
             val cleared = tvHome.cleared
             try {
                 val saved = accounts.read()
-                if (saved?.instanceId != home.server.id || saved.people.none { it.user.id == home.person.id }) return@kept
+                if (saved?.instanceId != home.server.id || saved.people.none { it.user.id == home.person.id }) return@finish
                 tvHome.show(home, sync.watchNext(home.person.id, home.server.id), cleared)
             } catch (_: CopyStorageException) {
                 // The next sync tells it.
@@ -346,6 +366,9 @@ internal class SignInFlow(
     /** Work that ends with the open page. */
     fun onPage(work: suspend () -> Unit) = navigation.jobs.launch { work() }
 
+    /** Work that is finished even when the app is left. */
+    fun finish(work: suspend () -> Unit) = session.finish(work)
+
     /** Work that is finished even when the page is left. */
     fun kept(work: suspend () -> Unit) = viewModelScope.launch { work() }
 
@@ -449,7 +472,9 @@ internal class SignInFlow(
 
     fun logout(person: User) = Page.Loading(if (connected) server.address else address, null) {
         val result = accounts.logout(person.id)
-        people = accounts.read()?.people.orEmpty().map { it.user }
+        val saved = accounts.read()
+        people = saved?.people.orEmpty().map { it.user }
+        session.finish { tvHome.only(saved?.instanceId, people.map { it.id }) }
         if (result == SignOut.LOCAL_ONLY) Page.Removed(person.name, start()) else resume()
     }
 

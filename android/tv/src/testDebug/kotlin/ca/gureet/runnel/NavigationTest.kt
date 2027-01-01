@@ -2645,10 +2645,12 @@ class NavigationTest : TvTest() {
         say { EngineEvent.Position(it, 660_000) }
         idle { (flow.page as Page.Player).playback!!.state.value.positionMs == 660_000L }
         // Home on the remote leaves the app. The picture waits there.
+        idle { told.isNotEmpty() }
+        told.clear()
         ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         assertEquals("pause", engine.calls.last())
         // The TV's own home screen is in front now, and hears where the person got to.
-        idle { heard.lastOrNull() == "changes" && heard.contains("paused 660000") }
+        idle { heard.lastOrNull() == "changes" && heard.contains("paused 660000") && told.isNotEmpty() }
         ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         ui.waitForIdle()
         press(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
@@ -2680,7 +2682,13 @@ class NavigationTest : TvTest() {
         val before = changesHandler
         changesHandler = { query -> if (queryLong(query, "since") == 2L) 200 to unchangedTwoLibrariesPage.replace(""""upto":2,"latest":2""", """"upto":3,"latest":3""")
             .replace(""""state":[]""", """"state":[{"item_id":101,"position_ms":0,"played":true,"play_count":1,"last_played_at":9,"seq":3}]""") else before(query) }
+        val hold = CountDownLatch(1)
+        val finished = changesHandler
+        changesHandler = { query -> hold.await(15, TimeUnit.SECONDS).let { finished(query) } }
         ui.runOnUiThread { flow.home.refresh(flow.page as Page.Dashboard) }
+        // The person leaves before the answer. Nothing is drawn any more, and the row hears of it all the same.
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        hold.countDown()
         idle { told.lastOrNull() == "Sage" }
     }
 
@@ -2700,6 +2708,10 @@ class NavigationTest : TvTest() {
         ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
         idle { engine.load == 2 }
         assertEquals("Iris", (flow.page as Page.Player).dashboard.home.person.name)
+        // What this one played is not told over what the next person is shown.
+        idle { told.lastOrNull() == "Iris Amber 600000" }
+        ui.runOnUiThread { flow.home.left((flow.page as Page.Player).dashboard.home.let { it.copy(person = it.people.first { person -> person.name == "Sage" }) }) }
+        ui.waitForIdle()
         // Somebody who is not signed in here, and another server, change nothing.
         val playing = flow.page
         ui.runOnUiThread { flow.play(Link("alpha", 3, 101)) }
@@ -2710,6 +2722,32 @@ class NavigationTest : TvTest() {
         press(android.view.KeyEvent.KEYCODE_BACK)
         awaitHome()
         idle { told.lastOrNull() == "Iris Amber 600000" }
+    }
+
+    @Test
+    fun theLastOfTwoEntriesIsTheOneThatPlays() {
+        serveAmber(CopyOnWriteArrayList())
+        startAmber()
+        // Leaving the app asks for changes, and the server takes its time.
+        val before = changesHandler
+        val hold = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        changesHandler = { query ->
+            asked.countDown()
+            hold.await(15, TimeUnit.SECONDS)
+            before(query)
+        }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        idle { asked.count == 0L }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 102)) }
+        idle { flow.page is Page.Loading }
+        assertEquals("the old one does not wait with it", "stop", engine.calls.last())
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        ui.waitForIdle()
+        hold.countDown()
+        idle { engine.load == 2 }
+        assertEquals(101L, (flow.page as Page.Player).item)
     }
 
     @Test
