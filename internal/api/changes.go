@@ -13,26 +13,28 @@ import (
 )
 
 // etag sets the ETag of what a request reads now, built from the server's
-// instance, the change feed's epoch, the change sequence and the user
-// (docs/04-api.md, section 1), and extra, for what else the response
-// depends on, and answers 304 when the request's If-None-Match holds it. It
-// reads the sequence before the response's data, so that a change made
+// instance, the change feed's epoch, where the change sequence stood at the
+// last change to the catalogue and at the last to what is the user's alone,
+// and the user (docs/04-api.md, section 1; D119), and extra, for what else
+// the response depends on, and answers 304 when the request's If-None-Match
+// holds it. The user's value was read with their token, and the catalogue's
+// is read here, both before the response's data, so that a change made
 // while the response is built moves the tag of the next request. It
 // reports whether the handler is to go on.
 //
-// The epoch is in it because the sequence can come to the same value again
+// The epoch is in it because the values can come to the same again
 // for other content, with the instance and the user the same: after a copy
 // of the database was put back, or a stop that was not clean (D60). A tag
 // from before then must not be answered 304. Every start makes an epoch
 // (D73), so no tag from before a start is: that costs each page one answer
 // in full.
 func (s *Server) etag(w http.ResponseWriter, r *http.Request, extra string) bool {
-	seq, err := s.db.Seq(r.Context())
+	catalogue, err := s.db.CatalogueSeq(r.Context())
 	if err != nil {
 		s.internal(w, r, err)
 		return false
 	}
-	tag := s.tag(seq, callerOf(r.Context()).user.ID, extra)
+	tag := s.tag(catalogue, callerOf(r.Context()), extra)
 	h := w.Header()
 	h.Set("ETag", tag)
 	h.Set("Cache-Control", "private, no-cache")
@@ -43,15 +45,15 @@ func (s *Server) etag(w http.ResponseWriter, r *http.Request, extra string) bool
 	return true
 }
 
-// tag is the weak ETag of what a user reads at a sequence value. Which
-// sequence it is built from is the caller's to say: every part that says
-// which server, and which run of its sequence, is put in here.
-func (s *Server) tag(seq, userID int64, extra string) string {
+// tag is the weak ETag of what a caller reads while the catalogue last
+// changed at a sequence value.
+func (s *Server) tag(catalogue int64, c caller, extra string) string {
 	instance := s.info.InstanceID
 	if len(instance) > 8 {
 		instance = instance[:8]
 	}
-	return `W/"` + instance + "-" + s.info.Epoch + "-" + strconv.FormatInt(seq, 10) + "-" + strconv.FormatInt(userID, 10) + extra + `"`
+	return `W/"` + instance + "-" + s.info.Epoch + "-" + strconv.FormatInt(catalogue, 10) + "-" +
+		strconv.FormatInt(c.seq, 10) + "-" + strconv.FormatInt(c.user.ID, 10) + extra + `"`
 }
 
 // feedEpoch returns a person's change-feed epoch: the server's epoch alone
