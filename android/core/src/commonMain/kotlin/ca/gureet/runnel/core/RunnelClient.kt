@@ -170,6 +170,27 @@ class RunnelClient internal constructor(
         return ids
     }
 
+    /** The answer as it came, so a later version of the app can read more of what was kept. */
+    internal suspend fun detail(server: Server, token: String, id: Long): Pair<ItemDetail, String> {
+        val reply = request(server.address, "/items/$id", token)
+        val detail = reply.decode<ItemDetail>()
+        if (detail.id != id) throw ApiError.InvalidResponse()
+        return detail to reply.text
+    }
+
+    internal suspend fun person(server: Server, token: String, id: Long): KeptPerson {
+        server.requireFeature("credits")
+        val person = call<PersonAnswer>(server.address, "/people/$id", token)
+        if (person.id != id) throw ApiError.InvalidResponse()
+        // The server's own order, which is the newest first.
+        val titles = call<PersonTitles>(server.address, "/items", token, query = {
+            parameters.append("person", id.toString())
+            parameters.append("limit", "1000")
+        })
+        return KeptPerson(id, person.name, person.department, person.image,
+            titles.items.map { KeptTitle(it.id, it.credit?.role.orEmpty(), it.credit?.episodes) })
+    }
+
     internal suspend fun change(server: Server, token: String, id: Long, change: ItemChange, value: Boolean) {
         val action = when (change) {
             ItemChange.LIST -> { server.requireFeature("list"); "list" }

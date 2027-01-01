@@ -17,6 +17,7 @@ import java.time.ZoneId
 import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
@@ -668,6 +669,147 @@ class SyncIntegrationTest {
         }
     }
 
+    @Test
+    fun detailsPeopleAndCollectionsComeFromTheLiveServerAndStayWithTheCopy() {
+        val binary = System.getenv("RUNNEL_TEST_BINARY")
+        assumeNotNull(binary)
+        runBlocking {
+            val port = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+            val temporary = Files.createTempDirectory("runnel-details").toFile()
+            val seed = temporary.resolve("seed").apply { mkdirs() }
+            val data = temporary.resolve("data").apply { mkdirs() }
+            val copies = temporary.resolve("copies").apply { mkdirs() }
+            val movies = temporary.resolve("movies")
+            val shows = temporary.resolve("shows")
+            val server = RunnelServer(binary!!, port, data)
+            val client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"))
+            try {
+                makeSeedVideo(seed, seconds = 2)
+                plant(seed, movies, movieFiles + "Paper Comets (2021)/Paper Comets (2021) - Festival cut.mkv")
+                plant(seed, shows, showFiles)
+                movies.resolve("Amber Clockwork (2020)/Amber Clockwork (2020).en.forced.srt")
+                    .writeText("1\n00:00:00,500 --> 00:00:01,000\nThe bell.\n")
+                server.start()
+                awaitReady(client, server)
+                val admin = json.decodeFromString<SignIn>(call("POST", server.address, "setup", 200,
+                    body = """{"code":"${server.setupCode()}","name":"Iris","password":"violet petals","device":{"id":"first"}}"""))
+                val films = json.decodeFromString<MadeLibrary>(call("POST", server.address, "admin/libraries", 201,
+                    token = admin.token, body = """{"name":"Films","kind":"movies","roots":["${movies.absolutePath}"]}"""))
+                call("POST", server.address, "admin/libraries", 201, token = admin.token,
+                    body = """{"name":"Shows","kind":"shows","roots":["${shows.absolutePath}"]}""")
+                awaitSettled(client, server.address, admin.token, mapOf("Films" to 3, "Shows" to 1))
+                // What a metadata provider would bring, without a key and without the network.
+                server.stopCleanly()
+                BundledSQLiteDriver().open(data.resolve("runnel.db").path).use { db ->
+                    fun run(sql: String) = db.prepare(sql).use { it.step() }
+                    run("""INSERT INTO items(id, library_id, type, title, sort_title, added_at, match_state, updated_seq)
+                        VALUES (9001, ${films.id}, 'collection', 'Night Sky Collection', 'night sky collection', 1, 'matched', 1)""")
+                    run("UPDATE items SET collection_id=9001 WHERE title IN ('Paper Comets', 'Silver Lantern', 'Amber Clockwork')")
+                    run("UPDATE items SET release_date='2023-04-01' WHERE title='Amber Clockwork'")
+                    run("""INSERT INTO people(id, provider, provider_id, name, department, image_key) VALUES
+                        (501, 'tmdb', '1', 'Maren Ostrova', 'Acting', '0123456789abcdef0123456789abcdef'),
+                        (502, 'tmdb', '2', 'Lise Varnholt', 'Directing', NULL)""")
+                    run("""INSERT INTO credits(item_id, ord, person_id, kind, role, department, episodes)
+                        SELECT id, 0, 501, 'cast', 'Ida', NULL, NULL FROM items WHERE title='Paper Comets' UNION ALL
+                        SELECT id, 1, 502, 'crew', 'Writer', 'Writing', NULL FROM items WHERE title='Paper Comets' UNION ALL
+                        SELECT id, 2, 502, 'crew', 'Director', 'Directing', NULL FROM items WHERE title='Paper Comets' UNION ALL
+                        SELECT id, 0, 501, 'cast', 'Edda', NULL, 2 FROM items WHERE title='Harbor Lantern' AND type='series'""")
+                }
+                server.start()
+                awaitReady(client, server)
+                val store = FileCopyStore(copies)
+                val accounts = SignIns.open(client, MemoryStorage(), "Details", store)
+                val sync = LibrarySync(client, accounts, store)
+                val instance = accounts.connect(server.address).info.instanceId
+                val iris = accounts.login("Iris", "violet petals").user.id
+                sync.sync(iris)
+                val all = snapshotOf(copies, iris)
+                val paper = idOf(all, "Paper Comets")
+                val harbor = idOf(all, "Harbor Lantern")
+                suspend fun page(id: Long) = assertNotNull(sync.itemPage(iris, instance, id))
+
+                assertEquals(listOf(paper), page(paper).stale)
+                sync.fetchDetail(iris, instance, paper)
+                val film = page(paper)
+                assertEquals(emptyList(), film.stale, "the detail's seq is its card's")
+                val detail = assertNotNull(film.kept?.detail)
+                val versions = detail.versions
+                assertEquals(2, versions.size)
+                assertEquals(film.item.card.play?.fileId, detail.version(null)?.files?.first()?.id)
+                assertEquals(film.item.card.play?.versions, versions.size)
+                val picture = assertNotNull(versions.first().files.single().video)
+                assertEquals(listOf<Any>("h264", 64, 64), listOf(picture.codec, picture.width, picture.height))
+                assertEquals("aac", versions.first().files.single().audio.single().codec)
+                assertTrue(assertNotNull(versions.first().files.single().durationMs) in 1_500..2_500)
+                assertEquals(listOf("Ida", "Director", "Writer"), detail.credits?.row?.map { it.role })
+                assertEquals(listOf(240, 420), detail.credits?.cast?.single()?.image?.widths)
+                sync.chooseVersion(iris, instance, paper, versions.last().files.single().id)
+
+                // The films of the collection, in the server's order.
+                val wire = json.decodeFromString<JsonObject>(call("GET", server.address, "items/9001", 200, token = admin.token))
+                val collection = page(9001)
+                assertEquals(wire.getValue("items").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.long },
+                    collection.films.map { it.card.id })
+                assertEquals("Amber Clockwork", collection.films.last().card.title)
+                assertEquals(9001L, film.collection?.card?.id)
+                assertEquals(3, film.films.size)
+
+                // A subtitle file beside the film has no index, and its own id.
+                val amber = idOf(all, "Amber Clockwork")
+                sync.fetchDetail(iris, instance, amber)
+                val beside = assertNotNull(page(amber).kept?.detail).files.single().subtitles.single()
+                assertEquals(null, beside.idx)
+                assertNotNull(beside.externalId)
+                assertEquals("eng", beside.lang)
+                assertTrue(beside.forced)
+
+                // A series' chips describe the episode that Play would start.
+                val shown = page(harbor)
+                assertEquals(listOf(harbor, assertNotNull(shown.resume).id), shown.stale)
+                for (id in shown.stale) sync.fetchDetail(iris, instance, id)
+                assertEquals(1, page(harbor).playing?.detail?.files?.size)
+                assertEquals(2, page(harbor).kept?.detail?.credits?.cast?.single()?.episodes)
+
+                sync.fetchPerson(iris, instance, 501)
+                val person = assertNotNull(sync.person(iris, instance, 501))
+                assertEquals("Maren Ostrova", person.name)
+                assertEquals("Acting", person.department)
+                assertEquals(setOf(paper to "Ida", harbor to "Edda"), person.titles.map { it.item.card.id to it.role }.toSet())
+                assertEquals(2, person.titles.single { it.item.card.id == harbor }.episodes)
+                assertEquals(404, assertFailsWith<ApiError.Http> { sync.fetchPerson(iris, instance, 777) }.status)
+                assertEquals(404, assertFailsWith<ApiError.Http> { sync.fetchDetail(iris, instance, 777) }.status)
+
+                // A file that comes moves the film, and its details with it.
+                plant(seed, movies, listOf("Silver Lantern (2022)/Silver Lantern (2022) - Long cut.mkv"))
+                val silver = idOf(all, "Silver Lantern")
+                sync.fetchDetail(iris, instance, silver)
+                call("POST", server.address, "admin/scan", 202, token = admin.token, body = """{"library_id":${films.id}}""")
+                await("the film's second version") {
+                    sync.sync(iris)
+                    page(silver).stale == listOf(silver)
+                }
+                await("its details") {
+                    sync.sync(iris)
+                    sync.fetchDetail(iris, instance, silver)
+                    page(silver).kept?.detail?.versions?.size == 2
+                }
+
+                // The server goes away. What was kept is still there, with the choice made here.
+                server.stopCleanly()
+                sync.close(iris)
+                assertNotNull(sync.state(iris, instance))
+                assertFailsWith<ApiError.NoAnswer> { sync.fetchDetail(iris, instance, harbor) }
+                val kept = assertNotNull(page(paper).kept)
+                assertEquals("Festival cut", kept.detail?.version(kept.chosen)?.label)
+                assertEquals("Maren Ostrova", sync.person(iris, instance, 501)?.name)
+            } finally {
+                client.close()
+                server.stop()
+                temporary.deleteRecursively()
+            }
+        }
+    }
+
     private suspend fun comparePage(sync: LibrarySync, instance: String, address: String,
         user: Long, token: String, id: Long): ItemPage {
         fun get(path: String) = json.decodeFromString<JsonObject>(call("GET", address, path, 200, token = token))
@@ -914,6 +1056,8 @@ class SyncIntegrationTest {
                 "item_state" to "SELECT COUNT(*) FROM item_state WHERE item_id NOT IN (SELECT id FROM items)",
                 "item_list" to "SELECT COUNT(*) FROM item_list WHERE item_id NOT IN (SELECT id FROM items)",
                 "series_prefs" to "SELECT COUNT(*) FROM series_prefs WHERE series_id NOT IN (SELECT id FROM items)",
+                "item_details" to "SELECT COUNT(*) FROM item_details WHERE item_id NOT IN (SELECT id FROM items)",
+                "version_choice" to "SELECT COUNT(*) FROM version_choice WHERE item_id NOT IN (SELECT id FROM items)",
             )
             for ((table, sql) in orphanQueries) {
                 conn.prepare(sql).use { stmt ->

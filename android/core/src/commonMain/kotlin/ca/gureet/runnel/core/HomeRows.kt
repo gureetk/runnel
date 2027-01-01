@@ -10,7 +10,12 @@ data class HomeCard(
     val listedAt: Long? = null,
     val newEpisodes: Int? = null,
     val available: Boolean = card.available,
-)
+    /** On a series: its numbered episodes outside the specials that are not played (D51). */
+    val unplayed: Int? = null,
+) {
+    val played get() = if (card.type == ItemType.SERIES) unplayed == 0 && (card.counts?.episodes ?: 0) > 0
+        else state?.played == true
+}
 
 data class HomeRows(
     val picks: List<HomeCard> = emptyList(),

@@ -322,12 +322,32 @@ class SignIns private constructor(
     internal suspend fun <T> withToken(userId: Long, call: suspend (Server, String) -> T): T =
         authenticated(userId) { server, account -> call(server, account.token) }
 
+    /**
+     * A read that runs beside a refresh. A refresh checks the server again and replaces the
+     * connection, which says nothing about this answer: ask again on the new one.
+     */
+    internal suspend fun <T> read(userId: Long, instance: String, call: suspend (Server, String) -> T): T {
+        repeat(3) {
+            // While a check is under way there is no connection to ask on. Wait for its outcome.
+            val server = connecting.withLock { connectedServer() } ?: throw ApiError.NoAnswer()
+            if (server.info.instanceId != instance) throw ApiError.InstanceChanged()
+            try {
+                return authenticated(userId, server) { _, account -> call(server, account.token) }
+            } catch (_: Superseded) {
+                currentCoroutineContext().ensureActive()
+            }
+        }
+        throw ApiError.NoAnswer()
+    }
+
+    private class Superseded : CancellationException("Sign-in changed while the request was in flight")
+
     // Do not hold the storage lock over HTTP. A late 401 must not remove a newer token,
     // and a late 200 after sign-out, disconnect or replacement login must not proceed.
-    private suspend fun <T> authenticated(userId: Long, call: suspend (Server, SignIn) -> T): T {
+    private suspend fun <T> authenticated(userId: Long, on: Server? = null, call: suspend (Server, SignIn) -> T): T {
         val (server, account) = lock.withLock {
             val account = saved.accounts.firstOrNull { it.user.id == userId } ?: throw ApiError.SignedOut()
-            checkNotNull(connected) { "Connect first" } to account
+            (on ?: checkNotNull(connected) { "Connect first" }) to account
         }
         try {
             val result = call(server, account)
@@ -335,7 +355,7 @@ class SignIns private constructor(
                 if (connected !== server ||
                     saved.accounts.none { it.user.id == account.user.id && it.token == account.token }
                 ) {
-                    throw CancellationException("Sign-in changed while the request was in flight")
+                    throw Superseded()
                 }
             }
             return result

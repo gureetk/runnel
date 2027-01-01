@@ -154,6 +154,9 @@ class LocalCopy(
             val storedUser = meta("user_id")?.toLongOrNull()
             if (version != SCHEMA_VERSION || (storedUser != null && storedUser != userId)) {
                 recreate()
+            } else {
+                // Added since version 1. An older copy gets them empty and keeps its rows.
+                for (statement in KEPT_SCHEMA) exec(statement)
             }
         } catch (e: Throwable) {
             closeConnection()
@@ -248,9 +251,96 @@ class LocalCopy(
         if (closed || meta("instance_id") != instance) return@onIo null
         val item = homeCard(id) ?: return@onIo null
         when (item.card.type) {
-            ItemType.MOVIE, ItemType.VIDEO -> ItemPage(item)
-            ItemType.SERIES -> ItemPage(item, connection.episodes(item))
+            ItemType.MOVIE -> {
+                val collection = item.card.collectionId?.let { homeCard(it) }
+                // A collection is shown while the library holds two of its films (D33).
+                val films = collection?.let { films(it) }.orEmpty().takeIf { it.size > 1 }.orEmpty()
+                ItemPage(item, collection = collection.takeIf { films.isNotEmpty() }, films = films, kept = kept(id))
+            }
+            ItemType.VIDEO -> ItemPage(item, kept = kept(id))
+            ItemType.SERIES -> {
+                val page = ItemPage(item, connection.episodes(item), kept = kept(id))
+                page.copy(keptEpisode = page.resume?.let { kept(it.id) })
+            }
+            ItemType.COLLECTION -> ItemPage(item, films = films(item))
             else -> null
+        }
+    }
+
+    // The order of the server's collection page: by date, those without one last.
+    private fun films(collection: HomeCard): List<HomeCard> = connection.prepare("""
+        SELECT i.id FROM items i WHERE i.collection_id = ? AND i.library_id = ? AND i.type = 'movie'
+        ORDER BY COALESCE(i.date, CASE WHEN i.year IS NOT NULL THEN printf('%04d', i.year) END) IS NULL,
+            COALESCE(i.date, CASE WHEN i.year IS NOT NULL THEN printf('%04d', i.year) END), i.sort_title, i.id
+    """).use {
+        it.bindLong(1, collection.card.id)
+        it.bindLong(2, collection.card.libraryId)
+        buildList { while (it.step()) homeCard(it.getLong(0))?.let(::add) }
+    }
+
+    /** What is kept of an item's details. Null when the copy no longer has the item. */
+    internal suspend fun detail(instance: String, id: Long): KeptDetail? = onIo {
+        if (closed || meta("instance_id") != instance) null else kept(id)
+    }
+
+    private fun kept(id: Long): KeptDetail? = connection.prepare("""
+        SELECT i.seq, d.seq, d.body, v.file_id,
+            EXISTS (SELECT 1 FROM library_roots r WHERE r.library_id = i.library_id AND r.available = 0) FROM items i
+        LEFT JOIN item_details d ON d.item_id = i.id LEFT JOIN version_choice v ON v.item_id = i.id
+        WHERE i.id = ?
+    """).use {
+        it.bindLong(1, id)
+        if (!it.step()) return@use null
+        val detail = nullableText(it, 2)?.let { body -> keptOrNull<ItemDetail>(body) }
+        // A disk that goes or comes back changes what the files say without moving the item's seq.
+        // While one is away, or was when this was kept, the answer is shown and asked for again.
+        KeptDetail(detail, nullableLong(it, 3), current = detail != null && it.getLong(1) >= it.getLong(0) &&
+            it.getLong(4) == 0L && detail.files.all { file -> file.available })
+    }
+
+    /** An answer for an item that has left the copy since is dropped. Returns whether it was kept. */
+    internal suspend fun saveDetail(instance: String, detail: ItemDetail, body: String): Boolean = onIo {
+        if (closed || meta("instance_id") != instance) return@onIo false
+        connection.prepare("""INSERT INTO item_details(item_id, seq, body)
+            SELECT id, ?2, ?3 FROM items WHERE id = ?1
+            ON CONFLICT(item_id) DO UPDATE SET seq = excluded.seq, body = excluded.body
+            WHERE excluded.seq >= item_details.seq""").use {
+            it.bindLong(1, detail.id)
+            it.bindLong(2, detail.seq)
+            it.bindText(3, body)
+            it.step()
+        }
+        queryLong("SELECT changes()") == 1L
+    }
+
+    /** Which file Play uses on this TV. It is not part of what the server knows of the person. */
+    internal suspend fun chooseVersion(instance: String, id: Long, fileId: Long): Unit = onIo {
+        if (closed || meta("instance_id") != instance) return@onIo
+        connection.prepare("""INSERT INTO version_choice(item_id, file_id) SELECT id, ?2 FROM items WHERE id = ?1
+            ON CONFLICT(item_id) DO UPDATE SET file_id = excluded.file_id""").use {
+            it.bindLong(1, id)
+            it.bindLong(2, fileId)
+            it.step()
+        }
+    }
+
+    internal suspend fun person(instance: String, id: Long): PersonPage? = onIo {
+        if (closed || meta("instance_id") != instance) return@onIo null
+        val body = connection.prepare("SELECT body FROM people WHERE person_id = ?").use {
+            it.bindLong(1, id)
+            if (it.step()) it.getText(0) else null
+        } ?: return@onIo null
+        val person = keptOrNull<KeptPerson>(body) ?: return@onIo null
+        PersonPage(person.id, person.name, person.department, person.image,
+            person.titles.mapNotNull { title -> homeCard(title.id)?.let { PersonTitle(it, title.role, title.episodes) } })
+    }
+
+    internal suspend fun savePerson(instance: String, person: KeptPerson): Unit = onIo {
+        if (closed || meta("instance_id") != instance) return@onIo
+        connection.prepare("INSERT OR REPLACE INTO people(person_id, body) VALUES(?, ?)").use {
+            it.bindLong(1, person.id)
+            it.bindText(2, json.encodeToString(person))
+            it.step()
         }
     }
 
@@ -346,8 +436,17 @@ class LocalCopy(
             it.bindLong(1, card.seriesId ?: card.id)
             !it.step() || it.getLong(0) == 1L
         }
+        val unplayed = if (card.type != ItemType.SERIES) null else connection.prepare("""
+            SELECT COUNT(*) FROM items e WHERE e.series_id = ? AND e.type = 'episode' AND e.season > 0
+                AND e.episode IS NOT NULL
+                AND NOT EXISTS (SELECT 1 FROM item_state s WHERE s.item_id = e.id AND s.played = 1)
+        """).use {
+            it.bindLong(1, id)
+            it.step()
+            it.getLong(0).toInt()
+        }
         return HomeCard(card, readStates(id).singleOrNull(), readListings(id).singleOrNull()?.listedAt,
-            newEpisodes, available = card.available && rootAvailable)
+            newEpisodes, available = card.available && rootAvailable, unplayed = unplayed)
     }
 
     /** Closes the underlying SQLite connection off the caller's thread. */
@@ -403,7 +502,7 @@ class LocalCopy(
     private fun recreate() {
         inTransaction {
             for (table in ALL_TABLES) exec("DROP TABLE IF EXISTS $table")
-            for (statement in SCHEMA) exec(statement)
+            for (statement in SCHEMA + KEPT_SCHEMA) exec(statement)
             setMeta("schema_version", SCHEMA_VERSION)
             setMeta("user_id", userId.toString())
             setMeta("library_ids", "")
@@ -879,6 +978,8 @@ class LocalCopy(
         for (libraryId in removed) {
             dropLibrary(libraryId)
         }
+        // A person may be known only from a library that is hidden now. Their page is asked for again.
+        if (removed.isNotEmpty()) exec("DELETE FROM people")
         setMeta("library_ids", keptEncoded)
         return removed.isNotEmpty()
     }
@@ -1010,11 +1111,17 @@ class LocalCopy(
 
         val ALL_TABLES = listOf(
             "copy_meta", "libraries", "library_roots", "items", "item_genres", "item_images",
-            "item_state", "item_list", "series_prefs",
+            "item_state", "item_list", "series_prefs", "item_details", "version_choice", "people",
         )
-        val DATA_TABLES = listOf(
-            "items", "item_genres", "item_images", "item_state", "item_list", "series_prefs",
-            "libraries", "library_roots",
+        // What is kept by id goes with the rest: another epoch may give an id to something else (5).
+        val DATA_TABLES = ALL_TABLES - "copy_meta"
+
+        // What this TV fetched or was told beside the feed. Nothing here is the feed's to compare.
+        val KEPT_SCHEMA = listOf(
+            "CREATE TABLE IF NOT EXISTS item_details(item_id INTEGER PRIMARY KEY, seq INTEGER NOT NULL, body TEXT NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS version_choice(item_id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL)",
+            "CREATE TABLE IF NOT EXISTS people(person_id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
+            "CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id) WHERE collection_id IS NOT NULL",
         )
 
         val SCHEMA = listOf(
@@ -1059,6 +1166,8 @@ class LocalCopy(
             "item_state" to "item_id",
             "item_list" to "item_id",
             "series_prefs" to "series_id",
+            "item_details" to "item_id",
+            "version_choice" to "item_id",
         )
 
         // Indexed removal for one dropped library id (items_library_type_sort and PK lookups).
@@ -1068,6 +1177,8 @@ class LocalCopy(
             "DELETE FROM item_state WHERE item_id IN (SELECT id FROM items WHERE library_id = ?)",
             "DELETE FROM item_list WHERE item_id IN (SELECT id FROM items WHERE library_id = ?)",
             "DELETE FROM series_prefs WHERE series_id IN (SELECT id FROM items WHERE library_id = ?)",
+            "DELETE FROM item_details WHERE item_id IN (SELECT id FROM items WHERE library_id = ?)",
+            "DELETE FROM version_choice WHERE item_id IN (SELECT id FROM items WHERE library_id = ?)",
             "DELETE FROM items WHERE library_id = ?",
             "DELETE FROM library_roots WHERE library_id = ?",
             "DELETE FROM libraries WHERE id = ?",
