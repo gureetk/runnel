@@ -369,7 +369,7 @@ private fun UpNext(home: Home, state: PlayerState, following: Episode?, byItself
     val heading = stringResource(R.string.up_next)
     Row(modifier.width(440.dp).background(c.surface0, DialogShape).padding(16.dp).semantics { paneTitle = heading },
         horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-        Artwork(home, episode?.thumb, 160.dp, Modifier.size(160.dp, 90.dp))
+        Artwork(home, episode?.thumb, 150.dp, Modifier.size(150.dp, 84.dp))
         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(heading, color = c.muted, style = TvType.labelMedium)
             val number = episode?.label() ?: episodeNumber(next.season, next.episode, null, null)

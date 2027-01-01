@@ -50,7 +50,7 @@ private class DesktopMpv(private val folder: File) : Mpv {
             channel.connect(UnixDomainSocketAddress.of(socket.toPath()))
             break
         } catch (e: java.io.IOException) {
-            check(process.isAlive && System.nanoTime() < deadline) { folder.resolve("mpv.log").readText() }
+            check(process.isAlive && System.nanoTime() < deadline) { "mpv ended with ${process.exitValue()}" }
             Thread.sleep(50)
         }
         thread(isDaemon = true) { read(listener) }
@@ -207,7 +207,7 @@ class PlayerIntegrationTest : LiveServerTest() {
                     await(what, 20_000) { probe(state.value) }
                 } catch (e: AssertionError) {
                     throw AssertionError("$what: ${state.value.copy(detail = null, version = null)} ${mpv.refused}\n" +
-                        temporary.resolve("mpv.log").readText().takeLast(9000), e)
+                        temporary.resolve("mpv.log").takeIf { it.exists() }?.readText()?.takeLast(9000), e)
                 }
                 fun playing(of: PlayerState) = of.phase == PlayPhase.PLAYING && of.targetMs == null
 

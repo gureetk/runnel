@@ -64,14 +64,6 @@ class MpvEngine(
     private var loads = 0
     private var running = false
 
-    init {
-        CoroutineScope(dispatcher + SupervisorJob()).launch {
-            running = mpv.start(OPTIONS + options, listener)
-            for (task in work) task()
-            mpv.close()
-        }
-    }
-
     private fun queue(task: suspend () -> Unit) {
         work.trySend { if (running) task() }
     }
@@ -210,4 +202,13 @@ class MpvEngine(
     private fun flag(on: Boolean) = if (on) "yes" else "no"
     private fun seconds(ms: Long) = "${ms / 1000}.${(ms % 1000).toString().padStart(3, '0')}"
     private fun millis(seconds: Double) = (seconds * 1000).roundToLong()
+
+    // Last, since the worker may run before the constructor has ended and needs all of the above.
+    init {
+        CoroutineScope(dispatcher + SupervisorJob()).launch {
+            running = mpv.start(OPTIONS + options, listener)
+            for (task in work) task()
+            mpv.close()
+        }
+    }
 }

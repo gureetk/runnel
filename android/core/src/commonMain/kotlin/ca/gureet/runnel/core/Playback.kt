@@ -15,6 +15,8 @@ import kotlinx.coroutines.launch
 /** What the player asks of the person's server. Each call throws [ApiError]. */
 interface PlayServer {
     suspend fun detail(id: Long): ItemDetail
+    /** A file of the version that the person chose for the item on this device. */
+    suspend fun chosen(id: Long): Long? = null
     /** The file's own bytes, or those of a track's file beside it. */
     suspend fun source(file: MediaFile, external: Long? = null): MediaSource
     /** Whether the file can be read at this moment. */
@@ -122,7 +124,7 @@ class Playback(
                 if (about != prefsOf) prefs = detail.prefs
                 prefsOf = about
                 shown.update { it.copy(detail = detail) }
-                val start = detail.start(file, fromStart, atMs)
+                val start = detail.start(file ?: server.chosen(id), fromStart, atMs)
                     ?: return@launch fail(PlayFailure(PlayProblem.GONE))
                 if (!start.version.available) return@launch fail(PlayFailure(PlayProblem.DISK))
                 reporter = Reporter(reports, Uuid.random().toString(), clock, ::report)
@@ -376,10 +378,23 @@ class Playback(
 class PersonPlayServer(
     private val signIns: SignIns, private val sync: LibrarySync, private val userId: Long, private val instance: String,
 ) : PlayServer {
-    override suspend fun detail(id: Long) = sync.fetchDetail(userId, instance, id)
-    override suspend fun source(file: MediaFile, external: Long?) = signIns.media(userId, instance,
-        if (external == null) "/files/${file.id}/raw" else "/files/${file.id}/external/$external")
-    override suspend fun available(file: MediaFile) = signIns.file(userId, instance, file.id).available
-    override suspend fun remember(series: Long, prefs: TrackPrefs) = signIns.setPrefs(userId, instance, series, prefs)
-    suspend fun report(report: ProgressReport) = signIns.progress(userId, instance, report)
+    // A refused token that could not be taken out of storage is refused all the same.
+    private suspend fun <T> ask(call: suspend () -> T): T = try {
+        call()
+    } catch (_: SignInStorageUnavailable) {
+        throw ApiError.SignedOut()
+    }
+
+    override suspend fun detail(id: Long) = ask { sync.fetchDetail(userId, instance, id, toPlay = true) }
+    override suspend fun chosen(id: Long) = try {
+        sync.detail(userId, instance, id)?.chosen
+    } catch (_: CopyStorageException) {
+        null
+    }
+    override suspend fun source(file: MediaFile, external: Long?) = ask {
+        signIns.media(userId, instance, if (external == null) "/files/${file.id}/raw" else "/files/${file.id}/external/$external")
+    }
+    override suspend fun available(file: MediaFile) = ask { signIns.file(userId, instance, file.id).available }
+    override suspend fun remember(series: Long, prefs: TrackPrefs) = ask { signIns.setPrefs(userId, instance, series, prefs) }
+    suspend fun report(report: ProgressReport) = ask { signIns.progress(userId, instance, report) }
 }

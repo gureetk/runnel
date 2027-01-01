@@ -42,12 +42,14 @@ private class FakeServer(vararg details: ItemDetail) : PlayServer {
     val details = details.associateBy { it.id }.toMutableMap()
     var failure: ApiError? = null
     var diskHere = true
+    val chosen = mutableMapOf<Long, Long>()
     val remembered = mutableListOf<Pair<Long, TrackPrefs>>()
     val reports = mutableListOf<ProgressReport>()
     var reportFailure: ApiError? = null
     override suspend fun detail(id: Long) = failure?.let { throw it } ?: details[id] ?: throw ApiError.Http(404, null)
     override suspend fun source(file: MediaFile, external: Long?) = MediaSource("${file.id}" + (external?.let { "+$it" } ?: ""))
     override suspend fun available(file: MediaFile) = failure?.let { throw it } ?: diskHere
+    override suspend fun chosen(id: Long) = chosen[id]
     override suspend fun remember(series: Long, prefs: TrackPrefs) { remembered += series to prefs }
     fun report(report: ProgressReport) { reportFailure?.let { throw it }; reports += report }
     val told get() = reports.map { "${it.itemId} ${it.seq} ${it.state} ${it.positionMs}" }
@@ -369,6 +371,26 @@ class PlaybackTest {
         runCurrent()
         assertEquals("subtitles none", it.engine.calls.last())
         assertEquals("off", it.server.remembered.last().second.subMode)
+    }
+
+    @Test
+    fun theVersionChosenOnThisDevicePlaysFromTheSavedPlace() = runTest {
+        val it = Stage(this, episode(1, files = listOf(file(10), file(11).copy(label = "720p")), at = 8 * minute))
+        it.server.chosen[1] = 11
+        it.open(1)
+        assertEquals("load 11 at 480000 audio 1/1 subtitles none", it.engine.calls.last())
+    }
+
+    @Test
+    fun aServerThatNeverAnsweredIsAskedTheSameAgain() = runTest {
+        val it = Stage(this, episode(1, at = 8 * minute))
+        it.server.failure = ApiError.NoAnswer()
+        it.open(1, fromStart = true)
+        assertEquals(PlayProblem.AWAY, it.state.failure?.problem)
+        it.server.failure = null
+        it.playback.retry()
+        runCurrent()
+        assertEquals("load 10 at 0 audio 1/1 subtitles none", it.engine.calls.last())
     }
 
     @Test

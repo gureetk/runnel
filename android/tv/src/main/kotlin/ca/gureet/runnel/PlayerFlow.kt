@@ -34,8 +34,12 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         val server = object : PlayServer by person {
             override suspend fun detail(id: Long): ItemDetail {
                 // Home may not have reached the server yet, or may have lost it since.
-                val ready = flow.ensureConnected(home.server, page.dashboard, null, person = home.person.id) == null
-                if (!ready) throw ApiError.InstanceChanged()
+                val other = try {
+                    flow.ensureConnected(home.server, page.dashboard, null, person = home.person.id)
+                } catch (_: SignInStorageUnavailable) {
+                    throw ApiError.SignedOut()
+                }
+                if (other != null) throw ApiError.InstanceChanged()
                 return person.detail(id)
             }
         }

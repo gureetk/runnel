@@ -251,12 +251,17 @@ class LibrarySync(
 
     /**
      * Asks the server for an item's details and keeps them with the copy, for the next visit
-     * and for when the server is away. It runs beside a sync, so it takes no person lock.
+     * and for when the server is away. It runs beside a sync, so it takes no person lock. With
+     * [toPlay], a copy that cannot be written is no reason to have no answer.
      */
-    suspend fun fetchDetail(userId: Long, instance: String, id: Long): ItemDetail {
+    suspend fun fetchDetail(userId: Long, instance: String, id: Long, toPlay: Boolean = false): ItemDetail {
         val (detail, body) = signIns.read(userId, instance) { server, token -> client.detail(server, token, id) }
-        val copy = openCopy(userId)
-        withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
+        try {
+            val copy = openCopy(userId)
+            withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
+        } catch (e: CopyStorageException) {
+            if (!toPlay) throw e
+        }
         return detail
     }
 
