@@ -28,9 +28,10 @@ type origin struct {
 	// that was not there; or 0.
 	from int64
 	// mixed is set where they were of titles that have nothing to do with
-	// each other, or with the one that the title was split from: it is no
-	// part of that one any more.
+	// each other.
 	mixed bool
+	// players are the other titles whose files they were.
+	players []int64
 }
 
 // parts finds, before the titles of a build are numbered and matched,
@@ -91,6 +92,7 @@ func (b *builder) partOf(typ string, root int64, key string, files []int64, want
 		return nil
 	}
 	ids := slices.Sorted(maps.Keys(players))
+	b.origins[k] = origin{players: ids}
 
 	// Of titles that were split from each other, and whose files are all
 	// here now, the first of them takes the folder before the others.
@@ -130,10 +132,10 @@ func (b *builder) partOf(typ string, root int64, key string, files []int64, want
 			if p := b.items[id]; p != nil && (p.typ == "video" || (p.rootID == root && strings.HasPrefix(key, p.key+"/"))) {
 				return nil
 			}
-			b.origins[k] = origin{from: id}
+			b.origins[k] = origin{from: id, players: ids}
 			return nil
 		}
-		b.origins[k] = origin{mixed: true}
+		b.origins[k] = origin{mixed: true, players: ids}
 		return nil
 	}
 	if e.split == 0 {
@@ -152,12 +154,8 @@ func (b *builder) partOf(typ string, root int64, key string, files []int64, want
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		// One that was split from the same title brings its files along.
-		if !slices.Contains(chain, id) && !slices.ContainsFunc(before[id], func(o int64) bool { return o == e.id || slices.Contains(chain, o) }) {
-			b.origins[k] = origin{mixed: true}
-			return nil
-		}
+	if ok, err := b.partsOfOne(e, ids); err != nil || !ok {
+		return err
 	}
 	for _, id := range slices.Backward(chain) {
 		p := players[id]
@@ -182,6 +180,31 @@ func (b *builder) partOf(typ string, root int64, key string, files []int64, want
 		return nil
 	}
 	return nil
+}
+
+// partsOfOne reports whether some titles and one that is there are all
+// parts of one: each was split from it, it from each, or both from one
+// other. Such a title brings its files along to the one that is there.
+func (b *builder) partsOfOne(e *existing, ids []int64) (bool, error) {
+	chain, err := b.before(e)
+	if err != nil {
+		return false, err
+	}
+	chain = append(chain, e.id)
+	for _, id := range ids {
+		of := []int64{id}
+		if p := b.items[id]; p != nil {
+			more, err := b.before(p)
+			if err != nil {
+				return false, err
+			}
+			of = append(of, more...)
+		}
+		if !slices.ContainsFunc(of, func(o int64) bool { return slices.Contains(chain, o) }) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 // partOfPlayer reports whether a gone title was split from the one that
@@ -232,8 +255,14 @@ func (b *builder) split(e *existing, fresh bool, id int64, typ string, root int6
 	k := keyOf(typ, root, key)
 	if had := b.byKey[k]; had != nil && had != e && b.yields[had.id] {
 		// It took the folder of one that was split from it: what was split
-		// from that one was split from it.
-		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET split_from = NULLIF(?2, id) WHERE split_from = ?1`, had.id, id); err != nil {
+		// from that one was split from it, but for what it was itself split
+		// from, where the folder is taken for another reason (follow).
+		chain, err := b.tx.chainOf(b.ctx, id)
+		if err != nil {
+			return err
+		}
+		if _, err := b.tx.tx.ExecContext(b.ctx, `UPDATE items SET split_from = ?2 WHERE split_from = ?1 AND id <> ?2
+			AND id NOT IN (SELECT value FROM json_each(?3))`, had.id, id, listOf(slices.Values(chain))); err != nil {
 			return err
 		}
 	}
@@ -245,11 +274,28 @@ func (b *builder) split(e *existing, fresh bool, id int64, typ string, root int6
 	now := was
 	switch {
 	case fresh && o.from != 0 && o.from != id:
-		now = o.from
+		// One that is taken back with a file of a title that was split from
+		// it is not split from that one.
+		chain, err := b.tx.chainOf(b.ctx, o.from)
+		if err != nil {
+			return err
+		}
+		if !slices.Contains(chain, id) {
+			now = o.from
+		}
 	case fresh && o.mixed:
 		now = 0
-	case !fresh && o.mixed && b.byKey[k] == e:
-		now = 0
+	case !fresh && was != 0:
+		// Files of a title that has nothing to do with the one it was split
+		// from came in, here or as its folder was renamed: it is no part of
+		// that one any more.
+		ok, err := b.partsOfOne(e, o.players)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			now = 0
+		}
 	}
 	if now == was {
 		return nil
@@ -278,8 +324,12 @@ func (t *Tx) splitByCopies(ctx context.Context, from, id int64) (bool, error) {
 	if len(plays[id]) == 0 || slices.ContainsFunc(plays[id], func(f print) bool { return f.seen < first }) {
 		return false, nil
 	}
+	// Nor is a title split from one that was split from it.
+	if chain, err := t.chainOf(ctx, from); err != nil || slices.Contains(chain, id) {
+		return false, err
+	}
 	r, err := t.tx.ExecContext(ctx, `UPDATE items SET split_from = ?2 WHERE id = ?1 AND split_from IS NULL AND gone_since IS NULL AND type IN ('movie', 'series')
-		AND EXISTS (SELECT 1 FROM items o WHERE o.id = ?2 AND o.type = items.type AND o.split_from IS NOT ?1)`, id, from)
+		AND EXISTS (SELECT 1 FROM items o WHERE o.id = ?2 AND o.type = items.type)`, id, from)
 	if err != nil {
 		return false, err
 	}
@@ -288,12 +338,13 @@ func (t *Tx) splitByCopies(ctx context.Context, from, id int64) (bool, error) {
 }
 
 // chainOf gives the titles that a title was split from, as before does,
-// outside a build.
+// outside a build. A title that the records say was split from itself is
+// in its own chain.
 func (t *Tx) chainOf(ctx context.Context, id int64) ([]int64, error) {
 	var out []int64
 	for next := id; ; {
 		from, err := t.splitFrom(ctx, next)
-		if err != nil || from == 0 || from == id || slices.Contains(out, from) {
+		if err != nil || from == 0 || slices.Contains(out, from) {
 			return out, err
 		}
 		out, next = append(out, from), from
@@ -301,17 +352,47 @@ func (t *Tx) chainOf(ctx context.Context, id int64) ([]int64, error) {
 }
 
 // joinSplits says of what was split from items that are about to be
-// deleted that it was split from what those were split from.
-func (t *Tx) joinSplits(ctx context.Context, items string) error {
-	for {
-		r, err := t.tx.ExecContext(ctx, `UPDATE items SET split_from = (SELECT NULLIF(o.split_from, items.id) FROM items o WHERE o.id = items.split_from)
-			WHERE split_from IN (SELECT id FROM items WHERE split_from IS NOT NULL AND id IN (SELECT value FROM json_each(?1)))
-			  AND id NOT IN (SELECT value FROM json_each(?1))`, items)
+// deleted, those that a query gives the ids of, that it was split from
+// what those were split from. What was split from nothing that stays keeps
+// the id of the first of them, which no other title ever has: two that were
+// split from it are parts of it still.
+func (t *Tx) joinSplits(ctx context.Context, items string, args ...any) error {
+	rows, err := t.tx.QueryContext(ctx, `SELECT id FROM items WHERE split_from IS NOT NULL AND id IN (`+items+`)`, args...)
+	if err != nil {
+		return err
+	}
+	going, err := idSet(rows)
+	if err != nil || len(going) == 0 {
+		return err
+	}
+	rows, err = t.tx.QueryContext(ctx, `SELECT id FROM items WHERE split_from IN (SELECT value FROM json_each(?))`, listOf(maps.Keys(going)))
+	if err != nil {
+		return err
+	}
+	parts, err := idSet(rows)
+	if err != nil {
+		return err
+	}
+	for _, id := range slices.Sorted(maps.Keys(parts)) {
+		if going[id] {
+			continue
+		}
+		chain, err := t.chainOf(ctx, id)
 		if err != nil {
 			return err
 		}
-		if n, err := r.RowsAffected(); err != nil || n == 0 {
+		// The first that stays. Every chain ends at one, but for that of a
+		// title that the records say was split from itself: it has none.
+		var from any
+		for _, of := range chain {
+			if !going[of] && of != id {
+				from = of
+				break
+			}
+		}
+		if _, err := t.tx.ExecContext(ctx, `UPDATE items SET split_from = ? WHERE id = ?`, from, id); err != nil {
 			return err
 		}
 	}
+	return nil
 }

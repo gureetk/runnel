@@ -770,7 +770,7 @@ func (d *DB) SweepGone(ctx context.Context, before int64) (int, error) {
 		if err != nil {
 			return err
 		}
-		if err := tx.joinSplits(ctx, string(list)); err != nil {
+		if err := tx.joinSplits(ctx, `SELECT value FROM json_each(?)`, string(list)); err != nil {
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid IN (SELECT value FROM json_each(?))`, string(list)); err != nil {

@@ -4,12 +4,14 @@ package library
 
 import (
 	"context"
+	"database/sql"
 	"fmt"
 	"maps"
 	"os"
 	"path/filepath"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 )
@@ -21,9 +23,43 @@ import (
 // swept lets the items that went go for good, as 30 days do.
 func (e *env) swept() {
 	e.t.Helper()
-	if _, err := e.db.SweepGone(context.Background(), 1<<62); err != nil {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := e.db.SweepGone(ctx, 1<<62); err != nil {
 		e.t.Fatal(err)
 	}
+}
+
+// origins gives the title that each title was split from, and fails where
+// one was split from itself by way of others.
+func (e *env) origins() map[int64]int64 {
+	e.t.Helper()
+	d, err := sql.Open("sqlite3", "file:"+e.path+"?mode=ro")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer d.Close()
+	rows, err := d.Query(`SELECT id, split_from FROM items WHERE split_from IS NOT NULL`)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer rows.Close()
+	out := map[int64]int64{}
+	for rows.Next() {
+		var id, from int64
+		if err := rows.Scan(&id, &from); err != nil {
+			e.t.Fatal(err)
+		}
+		out[id] = from
+	}
+	for id := range out {
+		for from, n := out[id], 0; from != 0; from, n = out[from], n+1 {
+			if from == id || n > len(out) {
+				e.t.Fatalf("title %d was split from itself: %v", id, out)
+			}
+		}
+	}
+	return out
 }
 
 // TestASeriesMovedInParts: a series that is played, on My list and matched
@@ -723,5 +759,176 @@ func TestASeasonCopiedBack(t *testing.T) {
 		if it.Type == "episode" && it.SeriesID != series {
 			t.Errorf("%+v is not the series'", it)
 		}
+	}
+}
+
+// TestNoTitleIsSplitFromItself: a title whose files are on their way to
+// another folder is taken back at the one it left, with a file that comes
+// back, while the title that was split from it is there still. It was not
+// split from that one, and the sweep of what went comes to an end.
+func TestNoTitleIsSplitFromItself(t *testing.T) {
+	e := newEnv(t, "shows")
+	_, second := e.folder()
+	_, third := e.folder()
+	dir := []string{e.root, second, third}
+	w := e.watch("Tidewater")
+	a := w.series
+	e.mv(dir[0], dir[1], tide(1))
+	b := e.in(e.lib.Roots[1].ID)
+	e.list(w.user, b, 8)
+	e.mv(dir[0], dir[1], tide(2))
+	e.mv(dir[0], dir[1], tide(3))
+	e.mv(dir[1], dir[0], tide(1))
+	if got := e.in(e.lib.Roots[0].ID); got != a {
+		t.Fatalf("the series in the first folder is %d, want %d taken back", got, a)
+	}
+	if got := e.origins(); got[b] != a || got[a] != 0 {
+		t.Fatalf("split from: %v, want %d from %d only", got, b, a)
+	}
+	e.mv(dir[1], dir[2], tide(2))
+	c := e.in(e.lib.Roots[2].ID)
+	e.list(w.user, c, 9)
+	e.mv(dir[0], dir[2], tide(1))
+	e.mv(dir[1], dir[2], tide(3))
+	if e.in(e.lib.Roots[2].ID) != c || len(e.marks(w.user)) != 3 {
+		t.Fatalf("the series is %d, played %v; want %d, which someone listed, with 3 played", e.in(e.lib.Roots[2].ID), e.marks(w.user), c)
+	}
+	e.swept()
+	e.origins()
+	e.unchanged("with what went swept")
+}
+
+// TestNoTitleIsSplitFromItselfWhenItsFolderGoes: a part that someone
+// watched takes the folder of the title that it came from by way of
+// another, since a copy of its file was put there and its own folder is
+// taken out. The one between is not split from it then.
+func TestNoTitleIsSplitFromItselfWhenItsFolderGoes(t *testing.T) {
+	e := newEnv(t, "shows")
+	_, second := e.folder()
+	third, last := e.folder()
+	keep(t, e.root)
+	for n := 1; n <= 4; n++ {
+		e.put(tide(n))
+	}
+	e.scan()
+	e.probed()
+	e.mv(e.root, second, tide(1))
+	e.mv(e.root, second, tide(2))
+	e.mv(second, last, tide(1))
+	user := e.user()
+	part := e.in(third)
+	for _, it := range e.items() {
+		if it.Type == "episode" && it.SeriesID == part {
+			if _, err := e.db.MarkPlayed(context.Background(), user, []int64{it.ID}, true, 5, db.AllAccess()); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if len(e.origins()) != 2 {
+		t.Fatalf("split from: %v, want the part from the one between, and that from the first", e.origins())
+	}
+	copyTree(t, filepath.Join(last, tide(1)), filepath.Join(e.root, tide(1)))
+	e.scan()
+	e.probed()
+	e.takeOut(third)
+	if got := e.in(e.lib.Roots[0].ID); got != part {
+		t.Fatalf("series %d has the first folder, want the part, %d", got, part)
+	}
+	e.origins()
+	e.swept()
+	e.origins()
+}
+
+// TestASeriesMovedInPartsAndMixedAsItsFolderIsRenamed: the folder that the
+// first file came to is renamed before the next scan, and another series'
+// season is put into it as well. The title in it is a part of the old one
+// no longer, so the old one does not take the folder when the rest of its
+// files come, and the other series' episodes keep their numbers.
+func TestASeriesMovedInPartsAndMixedAsItsFolderIsRenamed(t *testing.T) {
+	e := newEnv(t, "shows")
+	second, more := e.folder()
+	w := e.watch("Tidewater")
+	e.put("Harbor Lights/Season 02/Harbor Lights S02E01.mkv")
+	e.put("Harbor Lights/Season 01/Harbor Lights S01E01.mkv")
+	e.scan()
+	e.probed()
+	e.mv(e.root, more, tide(1))
+	part := e.in(second)
+	rename(t, filepath.Join(more, "Tidewater"), filepath.Join(more, "Joined"))
+	rename(t, filepath.Join(e.root, "Harbor Lights", "Season 02"), filepath.Join(more, "Joined", "Season 02"))
+	e.scan()
+	if got := e.origins(); e.in(second) != part || got[part] != 0 {
+		t.Fatalf("series %d is in the folder, split from %v; want %d, split from none", e.in(second), got, part)
+	}
+	for n := 2; n <= 3; n++ {
+		rename(t, filepath.Join(e.root, tide(n)), filepath.Join(more, "Joined", "Season 01", filepath.Base(tide(n))))
+	}
+	e.scan()
+	if got := e.in(second); got != part || got == w.series {
+		t.Errorf("series %d has the folder, want %d, which was there", got, part)
+	}
+	got := e.byNumber()
+	for _, n := range []string{"S01E01", "S01E02", "S01E03", "S02E01"} {
+		if got[n] == 0 {
+			t.Errorf("the episodes are %v, want %s as its file says", got, n)
+		}
+	}
+	e.unchanged("joined")
+}
+
+// TestASeriesMovedInPartsWhoseMiddleIsRemoved: a series is moved by way of
+// another folder, and that folder, or the library it is, is taken out with
+// the title in it while a part is on its way. What was split from that
+// one is split from what it was split from, so the series takes its last
+// folder once its last file is there.
+func TestASeriesMovedInPartsWhoseMiddleIsRemoved(t *testing.T) {
+	for _, whole := range []bool{false, true} {
+		t.Run(fmt.Sprintf("a whole library %v", whole), func(t *testing.T) {
+			e := newEnv(t, "shows")
+			last, third := e.folder()
+			between, middle, other := int64(0), "", e
+			if whole {
+				other = e.library("Other", "shows")
+				middle = other.root
+			} else {
+				between, middle = e.folder()
+			}
+			w := e.watch("Tidewater")
+			mv := func(from, to string, n int) {
+				t.Helper()
+				rename(t, filepath.Join(from, tide(n)), filepath.Join(to, tide(n)))
+				for range 2 {
+					e.scan()
+					if other != e {
+						other.scan()
+					}
+				}
+			}
+			mv(e.root, middle, 1)
+			mv(e.root, middle, 2)
+			mv(middle, third, 1)
+			if got := e.origins(); len(got) != 2 {
+				t.Fatalf("split from: %v, want the part from the one between, and that from the series", got)
+			}
+			if whole {
+				if _, err := e.db.DeleteLibrary(context.Background(), other.lib.ID); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				e.takeOut(between)
+			}
+			if got := e.origins(); len(got) != 1 || got[e.in(last)] != w.series {
+				t.Fatalf("split from: %v, want the part, %d, from the series, %d", got, e.in(last), w.series)
+			}
+			other = e
+			mv(e.root, third, 3)
+			if got := e.in(last); got != w.series || e.listed(w.user, got) != 7 {
+				t.Fatalf("series %d has the last folder, on My list since %d; want %d since 7", got, e.listed(w.user, got), w.series)
+			}
+			if got := e.byNumber(); len(got) != 2 || got["S01E11"] == 0 || got["S01E13"] == 0 || len(e.marks(w.user)) != 2 {
+				t.Errorf("the episodes are %v, played %v; want 11 and 13, both played", got, e.marks(w.user))
+			}
+			e.unchanged("moved by way of what was removed")
+		})
 	}
 }

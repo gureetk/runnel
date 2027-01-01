@@ -58,7 +58,7 @@ func (e *env) library(name, kind string) *env {
 	if err != nil {
 		e.t.Fatal(err)
 	}
-	return &env{t: e.t, db: e.db, s: e.s, root: root, lib: lib}
+	return &env{t: e.t, db: e.db, path: e.path, s: e.s, root: root, lib: lib}
 }
 
 // probed stores the fingerprint of every file of the library that is
