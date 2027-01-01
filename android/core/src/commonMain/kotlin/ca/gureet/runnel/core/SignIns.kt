@@ -225,8 +225,14 @@ class SignIns private constructor(
 
     suspend fun connect(address: String, advertisedId: String? = null): Server = connecting.withLock {
         // A failed recheck must not leave the previous connection usable.
-        lock.withLock { connected = null }
-        val server = client.check(address, advertisedId)
+        val before = lock.withLock { connected.also { connected = null } }
+        val server = try {
+            client.check(address, advertisedId)
+        } catch (e: CancellationException) {
+            // A check that was given up says nothing of the server. What else is under way goes on.
+            withContext(NonCancellable) { lock.withLock { connected = before } }
+            throw e
+        }
         var dropCopies = false
         lock.withLock {
             if (server.address != saved.address || server.info.instanceId != saved.instanceId ||
