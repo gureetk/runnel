@@ -57,6 +57,21 @@ func TestMalformedMessagesAreRefused(t *testing.T) {
 	}
 }
 
+// The longest name is 255 bytes and the zero at its end.
+func TestTheLongestNameIsRead(t *testing.T) {
+	long := strings.Repeat("\x3f"+strings.Repeat("a", 63), 3) + "\x3e" + strings.Repeat("a", 62)
+	for _, c := range []struct {
+		n  string
+		ok bool
+	}{{long + "\x00", true}, {long[:192] + "\x3f" + strings.Repeat("a", 63) + "\x00", false}} {
+		b := newBuilder(0, 0)
+		b.question(append([]byte(c.n), 0, 1, 0, 1))
+		if _, err := parse(b.b, anyName); (err == nil) != c.ok {
+			t.Errorf("a name of %d bytes: %v", len(c.n), err)
+		}
+	}
+}
+
 // A packet full of names that lead through pointers keeps little, and the
 // pointers of one name are few.
 func TestABigMessageCostsLittle(t *testing.T) {

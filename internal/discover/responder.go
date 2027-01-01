@@ -164,7 +164,7 @@ func (r *responder) build() {
 
 // service is the instance's label: the server's name, cut to the 63 bytes of
 // a label, without the control characters that RFC 6763, section 4.1.1,
-// forbids.
+// forbids, and precomposed.
 func (r *responder) service(suffix string) string {
 	s := strings.Map(func(c rune) rune {
 		if c < 0x20 || c == 0x7f {
@@ -172,7 +172,7 @@ func (r *responder) service(suffix string) string {
 		}
 		return c
 	}, strings.ToValidUTF8(r.label, ""))
-	if s = strings.TrimSpace(s); s == "" {
+	if s = precomposed(strings.TrimSpace(s)); s == "" {
 		s = "Runnel"
 	}
 	return cut(s, 63-len(suffix)) + suffix

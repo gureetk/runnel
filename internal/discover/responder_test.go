@@ -699,6 +699,9 @@ func TestNamesAreCutToWhatALabelHolds(t *testing.T) {
 		{strings.Repeat("a", 80), strings.Repeat("a", 63)},
 		{strings.Repeat("ä", 40), strings.Repeat("ä", 31)},
 		{"bad \xff utf", "bad  utf"},
+		{"Cafe\u0301 Vie\u0323\u0302t", "Café Việt"},
+		{"\u1112\u1161\u11ab\u1100\u1173\u11af", "한글"},
+		{"q\u0301 \u0301", "q\u0301 \u0301"}, // no one character exists
 	} {
 		if got := newResponder(c.name, 1, "1", larkID).service(""); got != c.want {
 			t.Errorf("%q is %q, want %q", c.name, got, c.want)

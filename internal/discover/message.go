@@ -38,11 +38,12 @@ const (
 
 const (
 	headerSize = 12
-	// maxPacket is the largest message multicast DNS allows, headers
-	// included. What is longer is cut by the read, and does not parse.
+	// maxPacket is the longest message that is read. Multicast DNS allows
+	// 9,000 bytes with the IP and UDP headers (RFC 6762, section 17).
 	maxPacket = 9000
-	// maxName is the longest name, as it is written in a message.
-	maxName = 255
+	// maxName is the longest name, as it is written in a message: 255 bytes
+	// and the zero at its end (RFC 6762, appendix C).
+	maxName = 256
 	// maxJumps bounds the compression pointers followed in one name, and so
 	// what a packet full of them costs. A name in this protocol has a handful
 	// of labels, and an honest one needs fewer pointers than labels.
@@ -298,8 +299,9 @@ func sameData(typ uint16, a, b []byte) bool {
 	return bytes.Equal(a, b)
 }
 
-// builder writes a message. Names are never compressed: what the responder
-// says fits in one packet without it, which a test checks.
+// builder writes a message. Names are not compressed, as RFC 6762, section
+// 18.14, advises: what the responder says fits in one packet without it,
+// which a test checks.
 type builder struct {
 	b []byte
 }
