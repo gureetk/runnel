@@ -345,10 +345,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 40,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "import_added", "play_failures"],
-    "revision": 41,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "play_failures", "hdr_facts", "dolby_vision"],
+    "revision": 43,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "import_added", "play_failures", "server_log", "hdr_facts", "dolby_vision"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -405,6 +403,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `home_pick`: `GET /home/pick`, one per-person daily pick of a visible film or series for the top of Home (4.2; D103).
   - `import_added`: `added`, `listed` and `favorites_left_out` in the report of `GET /admin/import/jellyfin`: the days that items were added there, and the favourites that went onto My list (8.5; D115).
   - `play_failures`: `outcome`, `reason`, `error` and `tried` in `GET /admin/playlog`, which also has a row for a start that failed, a `503 busy`, a fall down the ladder and a stream that died (8.7; D116).
+  - `server_log`: `GET /admin/log`, the server's last log lines (8.7).
   - `hdr_facts`: `transfer`, `dv_profile`, `dv_compat` and `hdr10plus` on `files[].video` (2.2).
   - `dolby_vision`: `reason` `"dolby_vision"` in a `409 unsupported`, for a Dolby Vision video that the server cannot map and does not re-encode (7.3; D117).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
@@ -1296,6 +1295,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | `GET /admin/encoders` | What the server found it can encode, and when it checked, and the rungs of the ladder that failed lately. |
 | `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds, and two minutes at most. `503` with code `busy` while a transcode is running. |
 | `GET /admin/stats` | Memory, the database, counts and limits. |
+| `GET /admin/log` | The server's last log lines. |
 | `GET /admin/playlog` | The playback log, which is also called the start-time log: how long each playback took to start, and what went wrong, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 starts (P7), and beside them the last 200 failures (D116). |
 
 `GET /admin/sessions`:
@@ -1395,6 +1395,15 @@ A row is a snapshot: it keeps the person's and the device's names and the title 
 - A failure's `mode` is `transcode`, or `remux` for a stream that copies the video or carries the sound (7.9). Its item is found from the file. Its times are null, so that nothing that reads them takes a failure for a start.
 - **A client that asks again and again makes one row.** A failure is logged once in ten minutes for a device, a file, a `mode`, an `outcome` and a `reason`, and at most 200 are logged in ten minutes in all. So a player that retries a `503` every 5 seconds is one row, and no number of failures takes the place of a start. A restart of the server forgets what it logged lately.
 - A `prepare` that fails or is refused is not logged, nor is a request that a newer one of its device replaced, a client that went before the first output, a `409`, or a stream that ended for any other reason: an admin's stop, a seek, or a stalled stream that gave way.
+
+`GET /admin/log`:
+
+```json
+{"lines": ["time=2026-12-28T10:42:07.120Z level=INFO msg=listening addr=[::]:8610 version=v0.4.0 data=/var/lib/runnel schema=17",
+  "time=2026-12-28T10:42:31.004Z level=INFO msg=request id=5f0c2a9b1d3e method=GET path=/api/v1/home status=200 ms=12"]}
+```
+
+What the server wrote to its log, as it wrote it, at the level in force (`RUNNEL_LOG`), the newest last: the last 500 lines since it started, 128 KiB at most, a line longer than 2 KiB cut. They are in memory only. The server logs no token, no key and no request's query. What can stand in its log and is no admin's business is taken out of these lines: the first run's setup code, and a pairing code in the path of its lookup (3.3). So is anything that looks like a token or a key, should one reach a line. Paths of files are in them: that is why they are for admins.
 
 `GET /healthz`, outside `/api/v1`, answers `200` with no authentication, with `ok` as plain text. It reads nothing: it says that the server is up and answering, for a supervisor or a container's health check. A check that passes is logged at debug level only (`02-architecture.md`, section 9).
 

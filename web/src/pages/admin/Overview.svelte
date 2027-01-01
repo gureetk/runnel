@@ -2,7 +2,8 @@
 <!-- Overview: what the server is doing now. A scan whose changes are held
      for an admin, a nightly copy of the database that failed, four numbers, what is playing, and the background work,
      read again every 5 s while the page is open; rows keep their places
-     (docs/04-api.md, sections 8.2, 8.3 and 8.7). -->
+     (docs/04-api.md, sections 8.2, 8.3 and 8.7). The server's last log
+     lines are at the end, read when they are asked for. -->
 <script lang="ts">
   import Button from '../../components/Button.svelte'
   import Banner from '../../components/Banner.svelte'
@@ -16,7 +17,7 @@
   import { heldLine } from '../../lib/libraryadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
   import HowToUpdate from './HowToUpdate.svelte'
-  import { ago, encoders, full, how, mb, n, position, progress, taskLine, taskName, taskState, type Session, type Task } from '../../lib/admin.ts'
+  import { ago, encoders, full, how, mb, n, position, progress, speed, taskLine, taskName, taskState, type Session, type Task } from '../../lib/admin.ts'
   import { session as signedIn } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
   import { refresh } from '../../lib/icons.ts'
@@ -55,6 +56,22 @@
   $effect(() => {
     if (token) api.update(token).then((u) => (update = u), () => {})
   })
+
+  // The server's last log lines, read when they are asked for.
+  let log = $state<string[] | null>(null)
+  let logFailed = $state(false)
+  let reading = $state(false)
+  async function readLog() {
+    reading = true
+    try {
+      log = (await api.serverLog(token)).lines
+      logFailed = false
+    } catch {
+      logFailed = true
+    } finally {
+      reading = false
+    }
+  }
 
   const libraryName = (id: number) => libraries.find((l) => l.id === id)?.name
 
@@ -112,6 +129,14 @@
       stopping = null
       load()
     }
+  }
+
+  // toEnd shows the newest lines, which are the last, each time the log is
+  // read.
+  function toEnd(el: HTMLElement, _lines: string[]) {
+    const down = () => (el.scrollTop = el.scrollHeight)
+    down()
+    return { update: down }
   }
 
   const playColumns = [
@@ -205,7 +230,7 @@
           <span class="two"><span>{s.item?.title ?? 'Something no longer in the library'}</span>{#if s.position_ms !== null}<span class="sub tnum">At {position(s.position_ms)}{s.state === 'paused' ? ' · paused' : ''}</span>{/if}</span>
         {:else if key === 'how'}
           {@const h = how(s)}
-          <Status kind={h.tone}>{h.label}</Status>
+          <span class="two"><Status kind={h.tone}>{h.label}</Status>{#if speed(s)}<span class="sub tnum">{speed(s)}</span>{/if}</span>
         {:else if key === 'started'}
           <span class="tnum">{s.started_in_ms === null ? '–' : `${n(s.started_in_ms)} ms`}</span>
         {:else if s.transcode}
@@ -257,6 +282,19 @@
   {:else if work}
     <p class="t-body-m none">Nothing to do.</p>
   {/if}
+</section>
+
+<section aria-labelledby="log-h">
+  <div class="top">
+    <h2 class="t-title-m" id="log-h">Server log</h2>
+    <Button variant="text" busy={reading} onclick={readLog}><Icon shape={refresh} size={20} />{log ? 'Read again' : 'Read it'}</Button>
+  </div>
+  {#if logFailed}<Banner>The server's log could not be read. Try again.</Banner>{/if}
+  {#if log}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex -- it scrolls, and the keyboard has to reach it -->
+    <pre class="log" tabindex="0" role="region" aria-labelledby="log-h" use:toEnd={log}>{log.join('\n')}</pre>
+  {/if}
+  <p class="t-body-m none">The last lines the server wrote since it started, the newest at the end: 500 at most.</p>
 </section>
 
 <Dialog open={stopping !== null} title="Stop {stopping?.user.name ?? ''}'s playback?" onclose={() => (stopping = null)}>
@@ -312,6 +350,7 @@
   .two {
     display: flex;
     flex-direction: column;
+    align-items: flex-start;
   }
   .sub {
     color: var(--ink-2);
@@ -327,6 +366,31 @@
   }
   .none {
     color: var(--ink-2);
+  }
+  .top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+  }
+  .log {
+    box-sizing: border-box;
+    max-width: 100%;
+    max-height: 420px;
+    margin: 0;
+    padding: var(--space-4);
+    overflow: auto;
+    border-radius: var(--radius-s);
+    background: var(--surface-2);
+    color: var(--ink);
+    font-family: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+    font-size: 13px;
+    line-height: 18px;
+  }
+  .log:focus-visible {
+    outline: var(--focus-web) solid var(--focus);
+    outline-offset: var(--focus-web-gap);
   }
   .link {
     color: inherit;

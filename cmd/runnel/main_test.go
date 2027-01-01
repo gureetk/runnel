@@ -25,6 +25,7 @@ import (
 
 	"github.com/gureetk/runnel/internal/config"
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/logtail"
 	"github.com/gureetk/runnel/internal/meta/jellyfin/standin"
 	tm "github.com/gureetk/runnel/internal/testmedia"
 )
@@ -104,11 +105,12 @@ func startServerIn(t *testing.T, data string, change ...func(*config.Config)) *r
 		c(&cfg)
 	}
 	logs := &logBuffer{}
-	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	last := &logtail.Ring{}
+	log := slog.New(slog.NewTextHandler(io.MultiWriter(last, logs), &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runServer(ctx, cfg, log) }()
+	go func() { done <- runServer(ctx, cfg, log, last) }()
 
 	addr := ""
 	re := regexp.MustCompile(`msg=listening addr=(\S+)`)
