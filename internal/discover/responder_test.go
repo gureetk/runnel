@@ -720,7 +720,7 @@ func TestEveryMessageFitsInAPacket(t *testing.T) {
 	l := newLAN(t)
 	h := l.add(strings.Repeat("ä", 40), "192.0.2.10", strings.Repeat("f", 300))
 	h.version = strings.Repeat("9", 300)
-	h.n = 1000
+	h.n, h.hostN = 1000, 1000
 	h.build()
 	var addrs []netip.Prefix
 	for i := range maxAddrs {
@@ -841,17 +841,43 @@ func TestEveryAddressHasToBeKnown(t *testing.T) {
 	}
 }
 
-// Where only the host's name is another's, the service's old name ends on
-// that network too (section 8.4).
-func TestATakenHostNameEndsTheServicesToo(t *testing.T) {
+// Where only the host's name is another's, the service keeps its own, and
+// nothing that may be the other host's is taken back.
+func TestATakenHostNameLeavesTheServicesAlone(t *testing.T) {
 	l, h := settled(t)
 	h.restart(l.now, 0)
 	l.run(200 * time.Millisecond) // the first probe is out
 	claim := newBuilder(0, flagResponse|flagAuthority)
 	claim.record(1, larkHost, typeA, classIN|topBit, 120, []byte{192, 0, 2, 30})
 	l.ask("192.0.2.30:5353", claim.b)
-	if got := l.run(0); !strings.Contains(show(got), "_runnel._tcp.local 0 PTR Larkspur._runnel") {
-		t.Errorf("sent\n%s", show(got))
+	got := l.run(time.Minute)
+	if strings.Contains(show(got), " 0 ") || h.n != 1 || h.host != newName("runnel-5d2f8c1a90b3-2", "local") {
+		t.Errorf("as %q at %q, sent\n%s", dots(h.instance), dots(h.host), show(got))
+	}
+	if !strings.Contains(got[len(got)-1].show(), "SRV 8610 runnel-5d2f8c1a90b3-2.local") {
+		t.Errorf("announced\n%s", got[len(got)-1].show())
+	}
+}
+
+// What may not go to one host any more, since another has used that up, goes
+// to all.
+func TestOneHostCannotUseUpTheAnswersOfAnother(t *testing.T) {
+	l, _ := settled(t)
+	answered := 0
+	for range 20 {
+		for range 50 {
+			l.ask("192.0.2.66:5353", query(larkspur, typeSRV, classIN|topBit).b)
+		}
+		l.ask("192.0.2.50:5353", query(larkspur, typeTXT, classIN|topBit).b)
+		for _, p := range l.run(time.Second) {
+			if (p.to == group || p.to.Addr() == netip.MustParseAddr("192.0.2.50")) && strings.Contains(p.show(), "TXT") {
+				answered++
+				break
+			}
+		}
+	}
+	if answered < 19 {
+		t.Errorf("%d of 20 questions answered within a second", answered)
 	}
 }
 
@@ -871,6 +897,16 @@ func TestAProbeAfterAnAnswerIsToldAll(t *testing.T) {
 	}
 	if d := got[len(got)-1].at.Sub(asked); d > 250*time.Millisecond {
 		t.Errorf("after %v", d)
+	}
+
+	// Also where the two were last told at different times.
+	l.ask("192.0.2.50:5353", query(larkspur, typeTXT, classIN).b)
+	l.run(200 * time.Millisecond)
+	l.ask("192.0.2.50:5353", query(larkspur, typeSRV, classIN).b)
+	l.run(10 * time.Millisecond)
+	l.ask("192.0.2.30:5353", probe.b)
+	if s := show(l.run(250 * time.Millisecond)); !strings.Contains(s, "SRV 8610") || !strings.Contains(s, "TXT") {
+		t.Errorf("sent\n%s", s)
 	}
 }
 

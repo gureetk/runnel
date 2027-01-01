@@ -136,7 +136,7 @@ type responder struct {
 	version string
 	id      string
 
-	n         int // above 1, added to both names, since others have the plain ones
+	n, hostN  int // above 1, added to the service's and the host's name, since others have the plain ones
 	instance  name
 	host      name
 	keys      [4]name // as compared: the service types, the service, the instance, the host
@@ -150,17 +150,20 @@ type responder struct {
 }
 
 func newResponder(label string, port uint16, version, id string) *responder {
-	r := &responder{port: port, label: label, version: version, id: id, n: 1, tokens: unicastBurst}
+	r := &responder{port: port, label: label, version: version, id: id, n: 1, hostN: 1, tokens: unicastBurst}
 	r.build()
 	return r
 }
 
 // build makes the names and the text record.
 func (r *responder) build() {
-	oldHost := r.host
+	oldInstance, oldHost := r.instance, r.host
 	suffix, hostSuffix := "", ""
 	if r.n > 1 {
-		suffix, hostSuffix = " ("+strconv.Itoa(r.n)+")", "-"+strconv.Itoa(r.n)
+		suffix = " (" + strconv.Itoa(r.n) + ")"
+	}
+	if r.hostN > 1 {
+		hostSuffix = "-" + strconv.Itoa(r.hostN)
 	}
 	r.instance = newName(r.service(suffix), "_runnel", "_tcp", "local")
 	// A host name of its own, and not the machine's, which another responder
@@ -174,10 +177,11 @@ func (r *responder) build() {
 	r.host = newName("runnel-"+id[:min(len(id), 12)]+hostSuffix, "local")
 	for _, s := range r.links {
 		// What was sent under the old names says nothing of the new ones.
-		old := s.sent
-		s.sent = [recCount]time.Time{recType: old[recType]}
-		if r.host == oldHost {
-			s.sent[recAddr], s.sent[recNoHost] = old[recAddr], old[recNoHost]
+		if r.instance != oldInstance {
+			s.sent[recPTR], s.sent[recSRV], s.sent[recTXT], s.sent[recNoInst] = time.Time{}, time.Time{}, time.Time{}, time.Time{}
+		}
+		if r.host != oldHost {
+			s.sent[recSRV], s.sent[recAddr], s.sent[recNoHost] = time.Time{}, time.Time{}, time.Time{}
 		}
 	}
 	r.keys = [4]name{newName("_services", "_dns-sd", "_udp", "local"), newName("_runnel", "_tcp", "local"), r.instance.key(), r.host.key()}
@@ -231,7 +235,7 @@ func (r *responder) setName(now time.Time, label string) {
 		return
 	}
 	r.goodbye(ofName, nil)
-	r.label, r.n = label, 1
+	r.label, r.n, r.hostN = label, 1, 1
 	r.build()
 	r.restart(now, 0)
 }
@@ -337,22 +341,25 @@ func (r *responder) tick(now time.Time) time.Time {
 
 // flush sends the answers whose delay is over, those for one link together.
 func (r *responder) flush(now time.Time) {
-	groups := make(map[int]set)
+	groups, defends := make(map[int]set), make(map[int]set)
 	r.pending = slices.DeleteFunc(r.pending, func(p pending) bool {
 		if now.Before(p.at) {
 			return false
 		}
-		if p.to.IsValid() {
-			r.unicast(now, p.link, p.to, p.recs)
-		} else if s := r.link(p.link); p.defend {
-			if s != nil && s.claimed {
-				r.multicast(now, s, p.recs, 0, defendGap)
-			}
-		} else {
+		switch {
+		case p.defend:
+			defends[p.link] |= p.recs
+		case p.to.IsValid() && r.unicast(now, p.link, p.to, p.recs):
+		default: // also what may not go to one host any more now
 			groups[p.link] |= p.recs
 		}
 		return true
 	})
+	for index, recs := range defends {
+		if s := r.link(index); s != nil && s.claimed {
+			r.defend(now, s, recs)
+		}
+	}
 	for index, recs := range groups {
 		s := r.link(index)
 		if s == nil || !s.claimed {
@@ -370,6 +377,23 @@ func (r *responder) flush(now time.Time) {
 		recs &^= late
 		r.multicast(now, s, recs, additional(recs), multicastGap)
 	}
+}
+
+// defend tells a whole link of records, as soon as each was last told a
+// quarter of a second ago.
+func (r *responder) defend(now time.Time, s *linkState, recs set) {
+	var late set
+	var at time.Time
+	for rec := range recCount {
+		if again := s.sent[rec].Add(defendGap); recs.has(rec) && now.Before(again) {
+			late |= 1 << rec
+			if at.Before(again) {
+				at = again
+			}
+		}
+	}
+	r.wait(pending{link: s.index, at: at, recs: late, defend: true})
+	r.multicast(now, s, recs&^late, 0, defendGap)
 }
 
 // wait adds an answer that waits. What goes to a whole link waits together.
@@ -472,14 +496,7 @@ func (r *responder) query(now time.Time, s *linkState, from netip.AddrPort, near
 		if uni != 0 {
 			r.unicast(now, s.index, from, uni)
 		}
-		recs := (uni | multi) &^ shared
-		for rec := range recCount {
-			if at := s.sent[rec].Add(defendGap); recs.has(rec) && now.Before(at) {
-				recs &^= 1 << rec
-				r.wait(pending{link: s.index, at: at, recs: 1 << rec, defend: true})
-			}
-		}
-		r.multicast(now, s, recs, 0, defendGap)
+		r.defend(now, s, (uni|multi)&^shared)
 		return
 	}
 	// What was not multicast lately is multicast, so that every cache on the
@@ -532,16 +549,10 @@ func (r *responder) response(now time.Time, s *linkState, m message) {
 			if s.steps == 0 {
 				return // from before the first probe (section 8.1)
 			}
-			// Where only the host's name is taken, the service's is still this
-			// server's to end, here too.
-			but := s
-			if a.name == r.keys[3] {
-				but = nil
-			}
-			r.conflicted(now, but, true)
+			r.conflicted(now, s, a.name)
 			return
 		case rec >= 0:
-			r.conflicted(now, s, false)
+			r.conflicted(now, s, "")
 			return
 		}
 	}
@@ -585,15 +596,21 @@ func (r *responder) find(s *linkState, a record) (rec int, same bool) {
 
 // conflicted deals with another host that has one of the names. While
 // probing, this server takes others. Later it first probes again, since the
-// other host may do so too (section 9). on is the link where the service's
-// name is the other host's.
-func (r *responder) conflicted(now time.Time, on *linkState, probing bool) {
+// other host may do so too (section 9). taken is the name to give up, or "".
+func (r *responder) conflicted(now time.Time, on *linkState, taken name) {
 	if now.Sub(r.conflict) > conflictsPast {
 		r.conflicts = 0
 	}
 	r.conflict = now
 	r.conflicts++
-	if probing {
+	switch taken {
+	case "":
+	case r.keys[3]:
+		// The service keeps its name. If the other host has that too, the
+		// probing that follows finds it.
+		r.hostN++
+		r.build()
+	default:
 		// The networks that knew the old name are told that it goes, but for
 		// this one, where it is the other host's.
 		r.goodbye(ofName, on)
@@ -837,16 +854,18 @@ func (r *responder) multicast(now time.Time, s *linkState, recs, add set, gap ti
 	r.send(s.index, group, b.b)
 }
 
-// unicast sends records to one host that asked for them so.
-func (r *responder) unicast(now time.Time, index int, to netip.AddrPort, recs set) {
+// unicast sends records to one host that asked for them so, and reports
+// whether it did.
+func (r *responder) unicast(now time.Time, index int, to netip.AddrPort, recs set) bool {
 	s := r.link(index)
 	if s == nil || recs == 0 || !r.spend(now) {
-		return
+		return false
 	}
 	b := newBuilder(0, flagResponse|flagAuthority)
 	r.put(b, s, 1, recs, true, r.ttl)
 	r.put(b, s, 3, additional(recs), true, r.ttl)
 	r.send(index, to, b.b)
+	return true
 }
 
 // legacy answers a plain DNS resolver (section 6.7): with the query's id and
