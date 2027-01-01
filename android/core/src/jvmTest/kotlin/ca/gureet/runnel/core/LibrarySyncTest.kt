@@ -342,6 +342,77 @@ class LibrarySyncTest {
     }
 
     @Test
+    fun detailsAskedForBesideARefreshAreAskedForAgainOnItsConnection() = runTest {
+        val first = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var asked = 0
+        var status = HttpStatusCode.OK
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> respond(json.encodeToString(
+                    page(upto = 3, libraries = listOf(library(1)), items = listOf(movie(3)))))
+                "/api/v1/items/3" -> {
+                    assertEquals("Bearer rn_secret_token_do_not_store", request.headers["Authorization"])
+                    if (asked++ == 0) {
+                        first.complete(Unit)
+                        release.await()
+                    }
+                    respond("""{"id":3,"seq":3,"files":[{"id":70}]}""", status)
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, Memory(), tempDir())
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            sync.sync(1)
+            val fetch = async { sync.fetchDetail(1, "alpha", 3) }
+            first.await()
+            // A refresh checks the server again while the answer is on its way.
+            accounts.connect(ADDRESS)
+            release.complete(Unit)
+            fetch.await()
+            assertEquals(2, asked)
+            assertEquals(70L, sync.detail(1, "alpha", 3)?.detail?.files?.single()?.id)
+            assertFailsWith<ApiError.InstanceChanged> { sync.fetchDetail(1, "beta", 3) }
+
+            status = HttpStatusCode.Unauthorized
+            assertFailsWith<ApiError.SignedOut> { sync.fetchDetail(1, "alpha", 3) }
+            assertNull(sync.state(1), "a revoked sign-in takes its copy, as any call's does")
+        }
+    }
+
+    @Test
+    fun detailsNeedAConnectionAndNeverMakeOne() = runTest {
+        var down = false
+        val paths = mutableListOf<String>()
+        fake { request ->
+            paths += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> if (down) respond("", HttpStatusCode.BadGateway) else respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> respond(json.encodeToString(
+                    page(upto = 3, libraries = listOf(library(1)), items = listOf(movie(3)))))
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, Memory(), tempDir())
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            sync.sync(1)
+            down = true
+            assertFailsWith<ApiError> { accounts.connect(ADDRESS) }
+            paths.clear()
+            assertFailsWith<ApiError.NoAnswer> { sync.fetchDetail(1, "alpha", 3) }
+            assertFailsWith<ApiError.NoAnswer> { sync.fetchPerson(1, "alpha", 5) }
+            assertEquals(emptyList(), paths)
+            assertEquals(KeptDetail(null, null, false), sync.detail(1, "alpha", 3))
+        }
+    }
+
+    @Test
     fun aResetStartsTheCopyOverAndOneAtZeroIsRefused() = runTest {
         val directory = tempDir()
         val storage = Memory()

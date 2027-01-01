@@ -93,7 +93,7 @@ private val LibrarySort.label get() = when (this) {
 internal fun LibraryContent(
     home: Home, library: LocalLibrary, grid: GridState, above: FocusRequester,
     requester: (String) -> FocusRequester, focused: (String) -> Unit,
-    restore: (String) -> Unit, open: (HomeCard) -> Unit,
+    restore: (String) -> Unit, options: (HomeCard) -> Unit, open: (HomeCard) -> Unit,
 ) {
     val c = LocalColors.current
     val page = grid.page ?: return
@@ -160,7 +160,7 @@ internal fun LibraryContent(
             }
         }
     } else {
-        PosterRows(home, grid, requester, focused, open)
+        PosterRows(home, grid, requester, focused, options, open)
     }
     if (grid.panel != null) GridPanel(grid) {
         grid.panel = null
@@ -170,7 +170,7 @@ internal fun LibraryContent(
 
 @Composable
 private fun PosterRows(home: Home, grid: GridState, requester: (String) -> FocusRequester,
-    focused: (String) -> Unit, open: (HomeCard) -> Unit) {
+    focused: (String) -> Unit, options: (HomeCard) -> Unit, open: (HomeCard) -> Unit) {
     val page = grid.page ?: return
     val row = grid.row
     val shift = remember { Animatable(0f) }
@@ -220,7 +220,7 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
                         // A recycled slot can still hold focus when the next row replaces it.
                         // Give the new poster its own focus event and restoration key.
                         androidx.compose.runtime.key(key) {
-                            HomeTile(home, entry, HomeRow.Recent, modifier) { open(entry) }
+                            HomeTile(home, entry, HomeRow.Recent, modifier, { options(entry) }) { open(entry) }
                         }
                     }
                 }
@@ -262,7 +262,12 @@ private fun GridPanel(grid: GridState, dismiss: () -> Unit) {
         if (panel == GENRE && grid.opener == SORT) grid.panel = SORT else dismiss()
     }
     Dialog(back, DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(back), contentAlignment = Alignment.CenterEnd) {
+        val title = stringResource(when (panel) {
+            LETTERS -> R.string.jump_letter
+            GENRE -> R.string.genre
+            else -> R.string.sort_filter
+        })
+        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(back).semantics { paneTitle = title }, contentAlignment = Alignment.CenterEnd) {
             Column(Modifier.width(if (letters) 372.dp else 400.dp).fillMaxHeight().background(c.surface2)
                 .padding(if (letters) PaddingValues(start = 24.dp, end = 48.dp, top = 32.dp, bottom = 32.dp) else SafeArea)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {

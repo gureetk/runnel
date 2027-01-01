@@ -2,6 +2,7 @@
 package ca.gureet.runnel
 
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import ca.gureet.runnel.core.Episode
 import ca.gureet.runnel.core.ItemPage
@@ -65,15 +66,42 @@ internal fun Episode.meta(): String = listOfNotNull(
     runtimeMs?.takeIf { positionMs > 0 }?.let { remaining(it, positionMs) },
 ).joinToString(" · ")
 
-internal val ItemPage.playable get() = if (item.card.type == ItemType.SERIES) resume?.available == true else item.available
+// What the main button starts: an episode, a film of the collection, or the item itself.
+private val ItemPage.first get() = nextFilm ?: films.firstOrNull()
+
+internal val ItemPage.playable get() = when (item.card.type) {
+    ItemType.SERIES -> resume?.available == true
+    ItemType.COLLECTION -> first?.available == true
+    else -> item.available
+}
+
+/** The line under the title, without the rating. */
+@Composable
+internal fun ItemPage.meta(): List<String> {
+    val card = item.card
+    if (card.type == ItemType.COLLECTION) {
+        val years = films.mapNotNull { it.card.year }
+        val started = films.count { !it.played && (it.state?.positionMs ?: 0) > 0 }
+        return listOfNotNull(pluralStringResource(R.plurals.film_count, films.size, films.size),
+            years.minOrNull()?.let { from -> years.max().let { to -> if (from == to) "$from" else "$from–$to" } },
+            if (started == 0) null else stringResource(R.string.in_progress, started))
+    }
+    return listOfNotNull(card.year?.toString(), card.runtimeMs?.takeUnless { card.type == ItemType.SERIES }?.let { duration(it) },
+        card.counts?.seasons?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.season_count, it, it) },
+        card.counts?.episodes?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.episode_count, it, it) },
+        card.contentRating)
+}
 
 @Composable
 internal fun ItemPage.actionLabel(): String {
     if (!playable) return stringResource(R.string.not_available)
+    val film = if (item.card.type == ItemType.COLLECTION) first else null
     val episode = resume
-    val position = episode?.positionMs ?: item.state?.positionMs ?: 0L
-    val runtime = if (episode != null) episode.runtimeMs else item.card.runtimeMs
+    val position = episode?.positionMs ?: (film ?: item).state?.positionMs ?: 0L
+    val runtime = if (episode != null) episode.runtimeMs else (film ?: item).card.runtimeMs
     val label = when {
+        film != null -> if (film.played) return stringResource(R.string.play_start)
+            else stringResource(if (position > 0) R.string.resume_film else R.string.play_episode, film.card.title)
         episode == null -> stringResource(if (position > 0) R.string.resume else R.string.play)
         position == 0L && episode.played -> stringResource(R.string.play_start)
         else -> stringResource(R.string.play_episode, episode.label() ?: episode.title)

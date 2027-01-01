@@ -72,6 +72,9 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     private var loading: Job? = null
     private var firstSyncJob: Job? = null
     private var firstSyncTarget: Page.FirstSync? = null
+    // Holds every refresh and change of the open page. Each change waits for the one before it,
+    // so cancelling only the newest would leave the others running after the page is left.
+    private var refreshes = pageScope()
     private var refreshJob: Job? = null
     private var refreshTarget: Page.Dashboard? = null
     private var refreshAttemptSeen: Int = -1
@@ -88,7 +91,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             firstSyncJob?.cancel()
             firstSyncJob = null
             firstSyncTarget = null
-            refreshJob?.cancel()
+            refreshes.cancel()
+            refreshes = pageScope()
             refreshJob = null
             refreshTarget = null
             refreshAttemptSeen = -1
@@ -412,6 +416,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         refresh(page)
     }
 
+    private fun pageScope() = with(viewModelScope.coroutineContext) { CoroutineScope(this + SupervisorJob(this[Job])) }
+
     fun refreshOnResume(page: Page.Dashboard) = refresh(page)
 
     fun refresh(page: Page.Dashboard, change: PageChange? = null) {
@@ -422,7 +428,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         if (!page.changing) previous?.cancel()
         refreshTarget = page
         if (change != null) page.pendingChanges++
-        refreshJob = viewModelScope.launch {
+        refreshJob = refreshes.launch {
             try {
                 previous?.join()
                 if (this@SignInFlow.page === page) refreshDashboard(page, change)
@@ -445,6 +451,39 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
 
     suspend fun itemPage(page: Page.Dashboard, id: Long): ItemPage? =
         readCopy(page) { sync.itemPage(it.person.id, it.server.id, id) }
+
+    fun details(page: Page.Dashboard) = object : Details {
+        override suspend fun of(id: Long) = readCopy(page) { sync.detail(it.person.id, it.server.id, id) }
+        override suspend fun person(id: Long) = readCopy(page) { sync.person(it.person.id, it.server.id, id) }
+        override suspend fun fetch(id: Long) = ask(page) { sync.fetchDetail(it.person.id, it.server.id, id) }
+        override suspend fun fetchPerson(id: Long) = ask(page) { sync.fetchPerson(it.person.id, it.server.id, id) }
+        override suspend fun choose(id: Long, fileId: Long) {
+            // A sync can hold the copy for a moment. Closing the panel meanwhile keeps the choice.
+            viewModelScope.launch {
+                readCopy(page) { sync.chooseVersion(it.person.id, it.server.id, id, fileId) }
+                page.copyRevision++
+            }.join()
+        }
+    }
+
+    // What the server does not answer is asked for again after the next sync. The page stays as it is.
+    private suspend fun ask(page: Page.Dashboard, call: suspend (Home) -> Unit): Boolean {
+        if (!hasSession || page.home.serverAway) return false
+        return try {
+            readCopy(page, call) != null
+        } catch (e: ApiError) {
+            when {
+                // The refresh finds the same and leaves the page, as it does for every other call.
+                e is ApiError.SignedOut || e is ApiError.InstanceChanged -> refresh(page)
+                e is ApiError.Http && e.status == 404 -> refreshOnOpen(page)
+            }
+            false
+        } catch (_: SignInStorageUnavailable) {
+            // The token was refused, and its removal could not be written.
+            if (this.page === page) this.page = Page.Storage
+            false
+        }
+    }
 
     private suspend fun <T> readCopy(page: Page.Dashboard, read: suspend (Home) -> T): T? {
         val home = page.home

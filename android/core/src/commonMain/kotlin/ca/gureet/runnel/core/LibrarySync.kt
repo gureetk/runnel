@@ -243,6 +243,39 @@ class LibrarySync(
         return withContext(ioDispatcher) { copy.itemPage(instance, id) }
     }
 
+    /** What the copy keeps of an item's details, or null when it has no such item. */
+    suspend fun detail(userId: Long, instance: String, id: Long): KeptDetail? {
+        val copy = openCopy(userId)
+        return withContext(ioDispatcher) { copy.detail(instance, id) }
+    }
+
+    /**
+     * Asks the server for an item's details and keeps them with the copy, for the next visit
+     * and for when the server is away. It runs beside a sync, so it takes no person lock.
+     */
+    suspend fun fetchDetail(userId: Long, instance: String, id: Long) {
+        val (detail, body) = signIns.read(userId, instance) { server, token -> client.detail(server, token, id) }
+        val copy = openCopy(userId)
+        withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
+    }
+
+    suspend fun chooseVersion(userId: Long, instance: String, id: Long, fileId: Long) {
+        val copy = openCopy(userId)
+        withContext(ioDispatcher) { copy.chooseVersion(instance, id, fileId) }
+    }
+
+    /** A cast or crew member's page as it was last fetched, with today's cards, or null. */
+    suspend fun person(userId: Long, instance: String, id: Long): PersonPage? {
+        val copy = openCopy(userId)
+        return withContext(ioDispatcher) { copy.person(instance, id) }
+    }
+
+    suspend fun fetchPerson(userId: Long, instance: String, id: Long) {
+        val person = signIns.read(userId, instance) { server, token -> client.person(server, token, id) }
+        val copy = openCopy(userId)
+        withContext(ioDispatcher) { copy.savePerson(instance, person) }
+    }
+
     private suspend fun openCopy(userId: Long): LocalCopy =
         guard.withLock { copies[userId]?.takeUnless { userId in pendingDeletes } }
             ?: throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
