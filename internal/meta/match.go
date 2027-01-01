@@ -342,11 +342,11 @@ func (m *Matcher) Known(ctx context.Context, typ, tmdbID string) (bool, error) {
 }
 
 // SeasonCounts reads how many episodes each season of a TMDB series holds,
-// specials left out, from the cache while younger than 30 days: what the
+// specials left out, from the cache while younger than age: what the
 // preview of a series' match maps by. found is false for an id TMDB does
 // not have.
-func (m *Matcher) SeasonCounts(ctx context.Context, tmdbID string) (counts db.SeasonCounts, found bool, err error) {
-	ans, err := m.provider.Get(ctx, tmdb.SeriesPath(tmdbID), m.Locale.Of(tmdb.SeriesQuery()), Every)
+func (m *Matcher) SeasonCounts(ctx context.Context, tmdbID string, age time.Duration) (counts db.SeasonCounts, found bool, err error) {
+	ans, err := m.provider.Get(ctx, tmdb.SeriesPath(tmdbID), m.Locale.Of(tmdb.SeriesQuery()), age)
 	if err != nil || ans.Status == http.StatusNotFound {
 		return nil, false, err
 	}
@@ -359,9 +359,9 @@ func (m *Matcher) SeasonCounts(ctx context.Context, tmdbID string) (counts db.Se
 
 // EpisodeTitles reads the titles of a TMDB series' season's episodes, by
 // number, keeping the first title for a duplicate number, from the cache
-// while younger than 30 days.
-func (m *Matcher) EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error) {
-	ans, err := m.provider.Get(ctx, tmdb.SeasonPath(tmdbID, season), m.Locale.Of(tmdb.SeasonQuery()), Every)
+// while younger than age.
+func (m *Matcher) EpisodeTitles(ctx context.Context, tmdbID string, season int, age time.Duration) (map[int]string, error) {
+	ans, err := m.provider.Get(ctx, tmdb.SeasonPath(tmdbID, season), m.Locale.Of(tmdb.SeasonQuery()), age)
 	if err != nil || ans.Status != http.StatusOK {
 		return nil, err
 	}
@@ -369,7 +369,7 @@ func (m *Matcher) EpisodeTitles(ctx context.Context, tmdbID string, season int) 
 	if err := json.Unmarshal(ans.Body, &se); err != nil {
 		return nil, fmt.Errorf("match: TMDB's season %d of series %s: %w", season, tmdbID, err)
 	}
-	if err := fillSeason(ctx, m.provider, m.Locale, tmdbID, season, &se, Every); err != nil {
+	if err := fillSeason(ctx, m.provider, m.Locale, tmdbID, season, &se, age); err != nil {
 		return nil, err
 	}
 	out := map[int]string{}

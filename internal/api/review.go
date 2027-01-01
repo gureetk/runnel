@@ -25,8 +25,8 @@ import (
 // seasons for the preview of its match (section 6.7 there).
 type Matches interface {
 	Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]meta.Candidate, error)
-	SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error)
-	EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error)
+	SeasonCounts(ctx context.Context, tmdbID string, age time.Duration) (db.SeasonCounts, bool, error)
+	EpisodeTitles(ctx context.Context, tmdbID string, season int, age time.Duration) (map[int]string, error)
 	// Known reports whether TMDB has a film, or a series, of an id.
 	Known(ctx context.Context, typ, tmdbID string) (bool, error)
 	// QueueAnime queues a search, the anime files first, for everything
@@ -69,6 +69,9 @@ func why(it db.ReviewItem) json.RawMessage {
 	if it.Type == "episode" {
 		return json.RawMessage(`{"reason":"unnumbered"}`)
 	}
+	if it.Matched {
+		it.Note = unlistedNote(it)
+	}
 	var n map[string]any
 	if it.Note == "" || json.Unmarshal([]byte(it.Note), &n) != nil || n == nil {
 		n = map[string]any{"reason": "not_searched"}
@@ -97,6 +100,24 @@ func why(it db.ReviewItem) json.RawMessage {
 	}
 	b, _ := json.Marshal(n)
 	return b
+}
+
+// unlistedNote is the note of a matched series with episodes that the
+// provider does not list (docs/06-library-and-metadata.md, section 6.8):
+// how many, without those an admin has left as they are. Files of one
+// running count, and only those, are unmapped, as the build's own note
+// says before the series is fetched. It is empty for a series that is on
+// the list for its folder alone.
+func unlistedNote(it db.ReviewItem) string {
+	switch {
+	case it.Unlisted > it.Running:
+		return `{"reason":"unlisted","episodes":` + strconv.Itoa(it.Unlisted) + `}`
+	case it.Unlisted > 0:
+		return `{"reason":"unmapped","files":` + strconv.Itoa(it.Unlisted) + `}`
+	case it.Left > 0:
+		return ""
+	}
+	return it.Note
 }
 
 // handleReview is GET /admin/review (docs/04-api.md, section 8.4).
@@ -357,6 +378,97 @@ func (s *Server) handleMatchNow(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, b)
 }
 
+type unlistedBody struct {
+	ID         int64  `json:"id"`
+	Season     int    `json:"season"`
+	Episode    int    `json:"episode"`
+	EpisodeEnd *int   `json:"episode_end"`
+	Absolute   *int   `json:"absolute"`
+	Title      string `json:"title"`
+	Path       string `json:"path"`
+	Left       bool   `json:"left"`
+}
+
+// seriesOf reads the series a path names, and answers for it where there
+// is none or it is no series.
+func (s *Server) seriesOf(w http.ResponseWriter, r *http.Request) (int64, bool) {
+	id, ok := s.pathID(w, r, "item")
+	if !ok {
+		return 0, false
+	}
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
+	case err != nil:
+		s.internal(w, r, err)
+	case c.Type != "series":
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "only a series has episodes that the provider may not list")
+	default:
+		return id, true
+	}
+	return 0, false
+}
+
+// handleUnlisted is GET /admin/items/{id}/unlisted (docs/04-api.md,
+// section 8.4): the episodes of a matched series that the provider does
+// not list, each with its file.
+func (s *Server) handleUnlisted(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.seriesOf(w, r)
+	if !ok {
+		return
+	}
+	eps, err := s.db.Unlisted(r.Context(), id)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	body := struct {
+		Episodes []unlistedBody `json:"episodes"`
+	}{[]unlistedBody{}}
+	for _, e := range eps {
+		b := unlistedBody{ID: e.ID, Season: e.Season, Episode: e.Episode, Title: e.Title, Path: e.Path, Left: e.Left}
+		if e.End > 0 {
+			b.EpisodeEnd = &e.End
+		}
+		if e.Absolute > 0 {
+			b.Absolute = &e.Absolute
+		}
+		body.Episodes = append(body.Episodes, b)
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// handleLeaveUnlisted is PUT /admin/items/{id}/unlisted (docs/04-api.md,
+// section 8.4): episodes that the provider does not list are left as they
+// are, or are put back on the review list. The answer names those that it
+// changed, so that an Undo puts back those and no others.
+func (s *Server) handleLeaveUnlisted(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.seriesOf(w, r)
+	if !ok {
+		return
+	}
+	var req struct {
+		Left     *bool   `json:"left"`
+		Episodes []int64 `json:"episodes"`
+	}
+	if !s.decode(w, r, &req) {
+		return
+	}
+	if req.Left == nil {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "left is true or false")
+		return
+	}
+	ids, err := s.db.LeaveUnlisted(r.Context(), id, req.Episodes, *req.Left)
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		Episodes []int64 `json:"episodes"`
+	}{ids})
+}
+
 // matchJSON is a match as an item's detail has it.
 func matchJSON(m db.Match) matchBody {
 	b := matchBody{State: m.State}
@@ -439,12 +551,13 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "dry_run is true or false")
 		return
 	case dry:
-		if now.Same(o) && now.Anime.Numbering != "" {
+		same := now.Same(o)
+		if same && now.Anime.Numbering != "" {
 			// Nothing would change, so Anime-Lists goes on numbering it.
 			o = now.Anime
 			o.Provider, o.Value = req.Provider, req.Value
 		}
-		s.preview(w, r, c, o)
+		s.preview(w, r, c, o, !same)
 		return
 	}
 	if now.Same(o) && c.Type != "episode" {
@@ -563,8 +676,11 @@ type previewSample struct {
 // section 8.4; docs/06-library-and-metadata.md, section 6.7): how the
 // series' files would map with the match given, writing nothing. It waits
 // for the provider, as the search for candidates does: for the series'
-// details and the seasons its samples fall in, which go into the cache.
-func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db.Override) {
+// details and the seasons its files fall in, which go into the cache. With
+// again, an answer that lacks a file's episode and is more than a day old
+// is asked for again, as the fetch does after the match is saved; a match
+// that the series has already is not fetched for, and shows what is known.
+func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db.Override, again bool) {
 	if c.Type != "series" || o.Provider != "tmdb" {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "a preview is of a series' match to a TMDB id")
 		return
@@ -593,7 +709,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 	// One bound over all the preview asks the provider for.
 	ctx, cancel := s.providerContext(r.Context())
 	defer cancel()
-	counts, found, err := s.matches.SeasonCounts(ctx, o.Value)
+	counts, found, err := s.matches.SeasonCounts(ctx, o.Value, meta.Every)
 	if err != nil {
 		s.providerFailed(w, r, err)
 		return
@@ -602,13 +718,28 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "TMDB has no series of that id")
 		return
 	}
-	mapped := named
-	mapped.Episodes = slices.Clone(named.Episodes)
-	db.NumberSeries(&mapped, o, counts)
-	held := map[int]int{}
-	for _, c := range counts {
-		held[c[0]] = c[1]
+	number := func() db.DesiredSeries {
+		out := named
+		out.Episodes = slices.Clone(named.Episodes)
+		db.NumberSeries(&out, o, counts)
+		return out
 	}
+	mapped := number()
+	// All that is asked for again has a sixth of a JSON route's time
+	// together, and what is read to count the files a third after it: a
+	// provider that hangs then leaves the time to read what is at hand.
+	asking, stop := context.WithTimeout(ctx, s.deadline/6)
+	defer stop()
+	if again && countsLack(mapped, o, counts) {
+		if fresh, ok, err := s.matches.SeasonCounts(asking, o.Value, meta.Recheck); err == nil && ok {
+			counts = fresh
+			mapped = number()
+		}
+	}
+	seasons := seasonTitles{matches: s.matches, tmdbID: o.Value, again: again, asking: asking, read: map[int]map[int]string{}, asked: map[int]bool{}}
+	counting, done := context.WithTimeout(ctx, s.deadline/3)
+	defer done()
+	listed := seasons.listed(counting, mapped, counts)
 
 	type row struct {
 		n, season, episode int
@@ -631,7 +762,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 			// One whose number an offset would take below 1 is left where
 			// it was, and is no episode of the provider's.
 			stays := o.Numbering != "counted" && (was.Season+o.SeasonOffset < 1 || was.Episode+o.EpisodeOffset < 1)
-			rw.mapped = !stays && held[ep.Season] >= max(ep.Episode, ep.EpisodeEnd) && ep.Episode >= 1
+			rw.mapped = !stays && listed(ep.Season, ep.Episode, ep.EpisodeEnd)
 		}
 		rows = append(rows, rw)
 	}
@@ -665,8 +796,6 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 	if len(picked) > previewSamples {
 		picked = append(picked[:previewSamples-1], picked[len(picked)-1])
 	}
-	titles := map[int]map[int]string{}
-	order := map[int][]int{}
 	for _, i := range picked {
 		rw := rows[i]
 		sample := previewSample{N: rw.n, File: rw.file}
@@ -676,29 +805,105 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		if rw.mapped {
 			season, episode := rw.season, rw.episode
 			sample.Season, sample.Episode = &season, &episode
-			if _, ok := titles[season]; !ok {
-				t, err := s.matches.EpisodeTitles(ctx, o.Value, season)
-				if err != nil {
-					s.providerFailed(w, r, err)
-					return
+			// A running count takes the episode at its place in the season.
+			at := func(t map[int]string) (string, bool) {
+				if rw.n == 0 {
+					title, ok := t[episode]
+					return title, ok
 				}
-				titles[season] = t
-				order[season] = slices.Sorted(maps.Keys(t))
-			}
-			key := episode
-			if rw.n > 0 {
-				nums := order[season]
-				if episode >= 1 && episode <= len(nums) {
-					key = nums[episode-1]
-				} else {
-					key = -1
+				if nums := slices.Sorted(maps.Keys(t)); episode >= 1 && episode <= len(nums) {
+					return t[nums[episode-1]], true
 				}
+				return "", false
 			}
-			if t, ok := titles[season][key]; ok && t != "" {
-				sample.Title = &t
+			t, err := seasons.of(ctx, season, func(t map[int]string) bool { _, ok := at(t); return ok })
+			if err != nil {
+				s.providerFailed(w, r, err)
+				return
+			}
+			if title, _ := at(t); title != "" {
+				sample.Title = &title
 			}
 		}
 		body.Samples = append(body.Samples, sample)
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// countsLack reports whether a series' files have an episode that the
+// provider's counts have no place for: one of a running count past its
+// last, or one in a season that they do not name.
+func countsLack(series db.DesiredSeries, o db.Override, counts db.SeasonCounts) bool {
+	return slices.ContainsFunc(series.Episodes, func(ep db.DesiredEpisode) bool {
+		if ep.Absolute > 0 {
+			_, _, ok := db.MapRunning(counts, ep.Absolute, o.SeasonOffset, o.EpisodeOffset)
+			return !ok
+		}
+		return !ep.Unnumbered && ep.Season >= 1 && !slices.ContainsFunc(counts, func(c [2]int) bool { return c[0] == ep.Season })
+	})
+}
+
+// seasonTitles are the seasons of a TMDB series that a preview has read:
+// the titles of each one's episodes, by number.
+type seasonTitles struct {
+	matches Matches
+	tmdbID  string
+	again   bool            // whether one that lacks an episode is asked for again
+	asking  context.Context // bounds what is asked for again
+	read    map[int]map[int]string
+	asked   map[int]bool // those asked for again
+}
+
+// of gives a season's titles, from the cache while younger than 30 days.
+// One without what has looks for is asked for again once, where the answer
+// is more than a day old; where that fails, the one at hand does.
+func (t *seasonTitles) of(ctx context.Context, season int, has func(map[int]string) bool) (map[int]string, error) {
+	if _, ok := t.read[season]; !ok {
+		titles, err := t.matches.EpisodeTitles(ctx, t.tmdbID, season, meta.Every)
+		if err != nil {
+			return nil, err
+		}
+		t.read[season] = titles
+	}
+	if t.again && !t.asked[season] && !has(t.read[season]) {
+		t.asked[season] = true
+		if fresh, err := t.matches.EpisodeTitles(t.asking, t.tmdbID, season, meta.Recheck); err == nil {
+			t.read[season] = fresh
+		}
+	}
+	return t.read[season], nil
+}
+
+// listed returns whether TMDB lists an episode of a season, or any of
+// those a file holds, as a fetch finds it (db.ApplySeason): by the
+// season's own numbers, which may run on from the season before. The
+// seasons that the files numbered by season fall in are read for it; where
+// they cannot be, a season's numbers are taken to run from 1 to its count.
+func (t *seasonTitles) listed(ctx context.Context, series db.DesiredSeries, counts db.SeasonCounts) func(season, first, end int) bool {
+	held := map[int]int{}
+	for _, c := range counts {
+		held[c[0]] = c[1]
+	}
+	in := func(of map[int]string, first, end int) bool {
+		for n := first; n <= max(first, end); n++ {
+			if _, ok := of[n]; ok {
+				return true
+			}
+		}
+		return false
+	}
+	for _, ep := range series.Episodes {
+		if ep.Absolute > 0 || ep.Unnumbered || ep.Season < 1 || held[ep.Season] == 0 {
+			continue
+		}
+		if _, err := t.of(ctx, ep.Season, func(of map[int]string) bool { return in(of, ep.Episode, ep.EpisodeEnd) }); err != nil {
+			break
+		}
+	}
+	return func(season, first, end int) bool {
+		if of, known := t.read[season]; known {
+			return in(of, first, end)
+		}
+		return first <= held[season] && max(first, end) >= 1
+	}
 }

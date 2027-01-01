@@ -1514,9 +1514,9 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	// provider's (docs/06-library-and-metadata.md, section 5), unless an
 	// episode now has another number: what the provider said of the old
 	// one goes, and its name titles it until its season is read again.
+	renumbered := e.typ == "episode" && (e.season != f.season || e.episode != f.episode || e.end != f.end ||
+		e.absolute != f.absolute || e.unnumbered != f.unnumbered)
 	if e.refreshed {
-		renumbered := e.typ == "episode" && (e.season != f.season || e.episode != f.episode || e.end != f.end ||
-			e.absolute != f.absolute || e.unnumbered != f.unnumbered)
 		if !renumbered {
 			f.title, f.sort, f.year = e.title, e.sort, e.year
 		} else if err := b.forgetEpisode(e.id); err != nil {
@@ -1544,10 +1544,11 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	if _, err := b.tx.tx.ExecContext(b.ctx,
 		`UPDATE items SET library_id = ?, root_id = ?, path_key = ?, parent_id = ?, series_id = ?, season_number = ?, episode_number = ?,
 		   episode_number_end = ?, absolute_number = ?, numbering = ?, title = ?, sort_title = ?, year = ?,
-		   added_at = ?, updated_seq = ?, episode_order = ?, gone_since = NULL WHERE id = ?`,
+		   added_at = ?, updated_seq = ?, episode_order = ?, gone_since = NULL,
+		   listed = CASE WHEN ? OR (gone_since IS NOT NULL AND listed = 0) THEN NULL ELSE listed END WHERE id = ?`,
 		b.lib, nullInt(f.rootID), nullString(f.key), nullInt(f.parentID), nullInt(f.seriesID), seasonOf(f), episodeOf(f),
 		nullInt(int64(f.end)), nullInt(int64(f.absolute)), nullString(f.numbering), f.title, f.sort,
-		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), e.id); err != nil {
+		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), renumbered || e.seriesID != f.seriesID, e.id); err != nil {
 		return 0, err
 	}
 	if e.libraryID != 0 && e.libraryID != b.lib {

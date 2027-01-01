@@ -53,6 +53,11 @@ func forgetTitle(ctx context.Context, tx *Tx, id int64) error {
 	if err := dropProvided(ctx, tx, id); err != nil {
 		return err
 	}
+	// What the provider does not list of it, and what an admin left so,
+	// was said of the old title.
+	if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET listed = NULL WHERE series_id = ? AND listed IS NOT NULL`, id); err != nil {
+		return err
+	}
 	return forgetImages(ctx, tx, id)
 }
 

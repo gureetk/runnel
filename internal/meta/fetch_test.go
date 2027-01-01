@@ -40,28 +40,38 @@ type fetchEnv struct {
 	client *tmdb.Client
 	key    string
 	built  int
+	path   string // the database's file
 }
 
 func newFetchEnv(t *testing.T, kind string) *fetchEnv {
 	t.Helper()
-	ctx := context.Background()
-	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "runnel.db"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { d.Close() })
 	root := filepath.Join(t.TempDir(), "media")
 	os.MkdirAll(root, 0o755)
-	lib, err := d.CreateLibrary(ctx, "Test", kind, "default", []string{root}, 1)
+	e := &fetchEnv{t: t, root: root, tmdb: &standin.Server{APIKey: inventedKey, Pages: map[string]string{}}, key: inventedKey,
+		path: filepath.Join(t.TempDir(), "runnel.db")}
+	e.open(e.tmdb.Start(t).URL)
+	lib, err := e.db.CreateLibrary(context.Background(), "Test", kind, "default", []string{root}, 1)
 	if err != nil {
 		t.Fatal(err)
 	}
+	e.lib = lib
+	return e
+}
+
+// open opens the database, and makes what works on it as a start of the
+// server does, with the stand-in at base.
+func (e *fetchEnv) open(base string) {
+	e.t.Helper()
+	d, err := db.Open(context.Background(), e.path)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.t.Cleanup(func() { d.Close() })
+	e.db = d
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
-	e := &fetchEnv{t: t, db: d, root: root, lib: lib, tmdb: &standin.Server{APIKey: inventedKey, Pages: map[string]string{}}, key: inventedKey}
-	ts := e.tmdb.Start(t)
 	keys := func(context.Context) (string, error) { return e.key, nil }
 	client := tmdb.New(d, keys, "test", log)
-	client.SetBase(ts.URL + "/3")
+	client.SetBase(base + "/3")
 	e.client = client
 	e.f = NewFetcher(d, client, keys, log)
 	e.gate = tasks.NewGate()
@@ -77,7 +87,6 @@ func newFetchEnv(t *testing.T, kind string) *fetchEnv {
 		e.built++
 		return e.f.Built(ctx, id)
 	}
-	return e
 }
 
 func (e *fetchEnv) put(rel string) {

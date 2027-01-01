@@ -140,6 +140,7 @@ export interface ReviewItem {
     best?: number
     second?: number
     files?: number
+    episodes?: number
     stray?: boolean
     same_as?: { id: number; title: string; path: string }
   }
@@ -181,6 +182,19 @@ export interface MatchNow {
   episode_offset: number
   numbering: 'seasons' | 'absolute' | null
   anime_lists: { season_offset: number; episode_offset: number } | null
+}
+
+// UnlistedEpisode is an episode of a matched series that TMDB does not
+// list (section 8.4). left: an admin has left it as it is.
+export interface UnlistedEpisode {
+  id: number
+  season: number
+  episode: number
+  episode_end: number | null
+  absolute: number | null
+  title: string
+  path: string
+  left: boolean
 }
 
 // MatchPreview is how a series' files would map (section 8.4, dry_run).
@@ -863,6 +877,10 @@ export const api = {
   match: (token: string, id: number, m: MatchChoice) => call<{ changed?: boolean }>('PUT', `/admin/items/${id}/match`, { token, body: m }),
   previewMatch: (token: string, id: number, m: MatchChoice) => call<MatchPreview>('PUT', `/admin/items/${id}/match?dry_run=true`, { token, body: m }),
   forgetMatch: (token: string, id: number) => call<void>('DELETE', `/admin/items/${id}/match`, { token }),
+  unlisted: (token: string, id: number) => call<{ episodes: UnlistedEpisode[] }>('GET', `/admin/items/${id}/unlisted`, { token }),
+  // The answer is the ids that it changed.
+  leaveUnlisted: (token: string, id: number, left: boolean, episodes: number[]) =>
+    call<{ episodes: number[] }>('PUT', `/admin/items/${id}/unlisted`, { token, body: { left, episodes } }),
   jellyfinUsers: (token: string, url: string, key: string) =>
     call<{ version: string; users: { id: string; name: string }[] }>('POST', '/admin/import/jellyfin/users', { token, body: { url, api_key: key } }),
   startImport: (token: string, r: ImportRequest) => call<object>('POST', '/admin/import/jellyfin', { token, body: r }),

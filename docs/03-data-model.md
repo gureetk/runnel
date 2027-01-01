@@ -661,6 +661,18 @@ CREATE TABLE library_prefs (
 ) WITHOUT ROWID;
 ```
 
+Migration `0020_listed.sql`, for the episodes that the metadata provider does not list (`06-library-and-metadata.md`, section 6.8; section 4 below). The column is added in place and nothing is rebuilt. An episode that was fetched and took something of the provider's is listed. One that took nothing and is titled by its number still may not be, and stays NULL, so its series alone is read again at the next start (section 6.8 there):
+
+```sql
+ALTER TABLE items ADD COLUMN listed INTEGER;  -- an episode's: 1 the provider lists it, 0 it does not, -1 it does not and an admin left it so; NULL not looked for yet
+
+UPDATE items SET listed = 1
+WHERE type = 'episode' AND episode_number IS NOT NULL AND refreshed_at IS NOT NULL
+  AND NOT (overview IS NULL AND release_date IS NULL AND runtime_ms IS NULL AND rating IS NULL
+    AND title IN ('Episode ' || episode_number, 'Episode ' || COALESCE(absolute_number, episode_number),
+      'Episodes ' || episode_number || '–' || COALESCE(episode_number_end, episode_number)));
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -761,6 +773,15 @@ CREATE TABLE library_prefs (
 - `season_counts` on a series holds, as JSON `[[season, episodes], …]`, how many episodes each of its seasons 1 and up has at the provider, from its details. It is written by the fetch. When the counts change, the fetch builds the series again if it is numbered in one running count, or if one of its episodes runs past its season's count, since a series without season folders is then one running count (`06-library-and-metadata.md`, section 5). D53's drop clears it.
 - A build maps each episode of a running count by counting (`06-library-and-metadata.md`, section 6.5), with the offsets of its folder's `overrides` row, or without one, in a library with the anime profile, those of the `anime_map` row in use for the series' `anidb` id that names its `tmdb` id: `season_number` and `episode_number` are the provider's, `absolute_number` stays the key. An episode that does not map keeps its season folder's season, or 1, and its running number. A matched series with episodes that do not map has `match_note` `{"reason": "unmapped", "files": N}`, written and cleared by builds, and is on the review list.
 - A season's metadata goes onto a running count's episode only where its running number maps to that season and number.
+
+**Episodes that the provider does not list**
+
+- `items.listed` is written on a numbered episode when its season is fetched: 1 where the provider lists one of its numbers, and 0 where it lists none, or where its running number maps to none of the provider's episodes (`06-library-and-metadata.md`, section 6.8). It is NULL until then, and for what is no numbered episode. An admin who leaves one as it is writes -1, which a fetch keeps until the provider lists the episode.
+- A matched series with an episode outside the specials that has 0 is on the review list. Nothing is written on the series for it, so the entry goes with the last such episode, and a gone episode does not count.
+- An episode that gets another number, or another series, has NULL again, and so has one that had 0 when it went and is back. So have all of a series whose match is changed to another title, or forgotten. A match by hand that keeps the title makes every 0 NULL, and leaves -1 on an episode that keeps its number.
+- D53's drop makes it NULL, unless it is -1.
+- A series with a numbered episode outside the specials whose `listed` is NULL is fetched as one with an episode that was never fetched is: that is how a library from before `listed` learns it.
+- No change of it takes a sequence value: only the review list reads it.
 
 **The anime profile's files**
 

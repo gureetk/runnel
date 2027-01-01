@@ -333,17 +333,17 @@ func (b *builder) noteUnmapped(id int64, unmapped int) error {
 // runningOf reads what maps a series' running count: its season counts
 // and its manual match's offsets, or else Anime-Lists'; counts is nil for
 // a series numbered by season, or not fetched.
-func runningOf(ctx context.Context, tx *Tx, seriesID int64) (counts SeasonCounts, seasonOffset, episodeOffset int, err error) {
+func runningOf(ctx context.Context, q rowQuerier, seriesID int64) (counts SeasonCounts, seasonOffset, episodeOffset int, err error) {
 	var numbering, raw sql.NullString
 	var so, eo sql.NullInt64
-	err = tx.tx.QueryRowContext(ctx, `SELECT i.numbering, i.season_counts, o.season_offset, o.episode_offset FROM items i
+	err = q.QueryRowContext(ctx, `SELECT i.numbering, i.season_counts, o.season_offset, o.episode_offset FROM items i
 		LEFT JOIN overrides o ON o.root_id = i.root_id AND o.path_key = i.path_key WHERE i.id = ?`, seriesID).
 		Scan(&numbering, &raw, &so, &eo)
 	if err != nil || numbering.String != "absolute" {
 		return nil, 0, 0, err
 	}
 	if !so.Valid {
-		o, err := animeOffsets(ctx, tx.tx, seriesID)
+		o, err := animeOffsets(ctx, q, seriesID)
 		if err != nil {
 			return nil, 0, 0, err
 		}
