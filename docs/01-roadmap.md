@@ -352,7 +352,7 @@ Build:
 6. Resident memory at rest stays within budget (`02-architecture.md`, section 8).
 7. The player and the Languages page work in a real browser, at desktop width and at 360 px.
 
-State on 1 January 2027: all but the last pass. The last is due: the sandbox had no browser to run. What it had is the built pages in a simulated page (jsdom 31.3) against a real server, where the player started on the right tracks and the Languages page set, reset and put back every choice. That says nothing of how they look, of their width or of a picture that plays.
+State on 1 January 2027: all but the last pass. The last is due: the sandbox had no browser to run. What it had is the built pages in a simulated page (jsdom 31.3) against a real server, where the player started on the right tracks and the Languages page set, reset and put back every choice. That says nothing of how they look, of their width or of a picture that plays. The TV app's side passes its own tests, one of them against a real server with a desktop's mpv, and has not run on a TV.
 
 ## 8. Stage 6: the Android TV app
 
