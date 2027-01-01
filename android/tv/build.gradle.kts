@@ -12,6 +12,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+/**
+ * What Android orders versions by, from a release's tag: v1.2.3-rc.4 is 1020304, and v1.2.3, which
+ * comes after its candidates, is 1020399. A tag that has no place in that order is refused.
+ */
+fun versionCodeOf(tag: String): Int {
+    val (major, minor, patch, candidate) = Regex("""v(\d{1,3})\.(\d{1,2})\.(\d{1,2})(?:-rc\.([1-9]|[1-8]\d|9[0-8]))?""")
+        .matchEntire(tag)?.destructured ?: error("The TV app takes a tag such as v1.2.3, or v1.2.3-rc.1 to -rc.98, not $tag")
+    return listOf(major, minor, patch, candidate.ifEmpty { "99" }).fold(0) { code, part -> code * 100 + part.toInt() }
+}
+
+// The release workflow names its tag. Every other build is 0.1.0.
+val releaseTag = providers.gradleProperty("runnel.version").orNull
+
 android {
     namespace = "ca.gureet.runnel"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
@@ -20,12 +33,12 @@ android {
         applicationId = "ca.gureet.runnel"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = releaseTag?.let(::versionCodeOf) ?: 1
+        versionName = releaseTag?.removePrefix("v") ?: "0.1.0"
         ndk.abiFilters += setOf("arm64-v8a", "armeabi-v7a")
     }
     buildTypes {
-        // It stays unsigned: no release key is configured, and a stand-in must not look like one.
+        // It stays unsigned here. The release workflow signs it, where no other code sees the key (D125).
         release {
             isMinifyEnabled = true
             isShrinkResources = true

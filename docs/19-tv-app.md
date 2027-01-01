@@ -14,9 +14,9 @@ Use JDK 21, set `ANDROID_HOME` to an SDK with platform 37.2 and build tools 36.0
 
 The TV tests use Robolectric on the JVM. They drive focus with key presses and compare the screens against 1920 × 1080 images at xhdpi. Review both palettes when changing the UI. Production keeps each local copy with `androidx.sqlite:sqlite-bundled`, while `:tv` unit tests use `androidx.sqlite:sqlite-framework` under Robolectric (D107). The navigation tests also use a loopback HTTP server, an encrypted file with a temporary key, activity recreation and a fresh view model to simulate losing process memory. These checks cannot establish how the remote, keyboard or native libraries behave on a TV.
 
-The debug APK is `tv/build/outputs/apk/debug/tv-debug.apk`. Android's build tools sign it with the local debug key. CI restores the debug keystore from `ANDROID_DEBUG_KEYSTORE_BASE64` when available and otherwise uses the generated key. Keep keys out of Git. Download and unzip the Android workflow's APK artifact and run `adb install -r tv-debug.apk` with the TV connected. Updating in place requires the same signing key. Uninstalling first removes the app's data. No release key is configured.
+The debug APK is `tv/build/outputs/apk/debug/tv-debug.apk`. Android's build tools sign it with the local debug key. CI restores the debug keystore from `ANDROID_DEBUG_KEYSTORE_BASE64` when available and otherwise uses the generated key. Keep keys out of Git. Download and unzip the Android workflow's APK artifact and run `adb install -r tv-debug.apk` with the TV connected. Updating in place requires the same signing key. Uninstalling first removes the app's data.
 
-The release APK is `tv/build/outputs/apk/release/tv-release-unsigned.apk`, with the code and the resources that nothing uses left out. The rules for that come with the libraries, libmpv's among them, and the app adds none. It is not signed, so no TV installs it as it is. It has never been started: a fault that only shrinking makes shows on a TV alone.
+The release APK is `tv/build/outputs/apk/release/tv-release-unsigned.apk`, with the code and the resources that nothing uses left out. The rules for that come with the libraries, libmpv's among them, and the app adds none. It is not signed, so no TV installs it as it is: the release workflow signs it ([Releases](#releases)). It has never been started: a fault that only shrinking makes shows on a TV alone.
 
 To include the live-server sign-in and sync tests against this checkout, start at the repository root with the Go toolchain, a C compiler and `ffmpeg` on `PATH` (required by `SyncIntegrationTest` to generate tiny test videos):
 
@@ -27,6 +27,45 @@ RUNNEL_TEST_BINARY="$PWD/../runnel" ./gradlew :core:jvmTest
 ```
 
 The Android workflow supplies the binary. Without it the JVM suite skips `RunnelIntegrationTest` and `SyncIntegrationTest`. `RunnelIntegrationTest` starts a separate server on loopback with fresh data, makes the first person through setup and uses another device to approve the TV. Polling the spent code exercises the server's expiry response without waiting ten minutes. `SyncIntegrationTest` exercises first sync in small pages, updates, deletions, a clean restart, a killed server, restoring an older backup, two people on one device and changing an existing person's library access.
+
+## Releases
+
+Pushing a tag such as `v0.5.0-rc.2` or `v0.5.0` releases the app together with the server (D125; `02-architecture.md`, section 12). From a checkout of the commit to release:
+
+```
+git tag v0.5.0-rc.2
+git push origin v0.5.0-rc.2
+```
+
+Push the tag with git. A release made on GitHub's own page has the tag's name already, and the workflow then cannot make its own.
+
+`.github/workflows/release.yml` builds the release APK, signs it, and attaches it to the release as `runnel-tv.apk`. Its version is the tag's. The number that Android orders versions by comes from the tag too: `v0.5.0-rc.2` is 50002 and `v0.5.0` is 50099, so a release follows its candidates. A tag of any other form, such as `v0.5.0-beta.1`, fails the run before anything is published. The minor and the patch number have at most two digits, and candidates go up to `-rc.98`. The app's tests are not run again there: look that the Android workflow has passed on the commit.
+
+`android/sign-release.sh` signs, in a job of its own, and then checks the signature, the alignment, the app's id and its version, and that it is neither a debug build nor signed with a debug key. It prints the certificate's SHA-256, which is public and is the same for every release. A pull request that changes the workflow signs with a key made for that run, and keeps no signed app.
+
+Install it with `adb install -r runnel-tv.apk`. A debug build has another key, so it has to be uninstalled first, and what it kept goes with it. Google is bringing in a check that an app's developer is registered, on certified devices, and in all countries from 2027. Apps installed with `adb` are exempt [checked: Android Developers' questions and answers on developer verification, 1 January 2027]. What a TV does with an APK opened on the TV itself is untested.
+
+### The key
+
+The key is made once and kept for as long as the app exists. Android takes an update only when it is signed with the key of the app that is installed.
+
+1. Make it, with a JDK's `keytool`, on a computer of your own and outside any checkout. It asks for a password; take a long one from a password manager.
+
+   ```
+   keytool -genkeypair -keystore runnel-release.p12 -storetype PKCS12 -alias runnel -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Runnel"
+   ```
+
+2. Keep `runnel-release.p12` and its password in two places that do not fail together, outside the repository. GitHub does not show a secret again, so it is no backup.
+3. On GitHub, in the repository's **Settings**, **Environments**, make an environment named `release`, or open it if a tag's run has made it already, without any rule. Under **Deployment branches and tags** choose **Selected branches and tags**, and add one rule: ref type **Tag**, pattern `v*`. That rule is what keeps the key from a pull request, so set it before the secrets. Set **Required reviewers** to yourself as well. The rule looks only at a tag's name, so without this, anyone or anything that can push to the repository could tag a changed workflow and read the key. With it, each release waits until you approve it on its run's page.
+4. In that environment, not under the repository's own secrets, add two environment secrets. `ANDROID_RELEASE_KEYSTORE_PASSWORD` is the password. `ANDROID_RELEASE_KEYSTORE_BASE64` is the whole text that this prints:
+
+   ```
+   base64 < runnel-release.p12
+   ```
+
+Without the two secrets a release holds the server alone, and the run carries a warning. With one of them, or a password that does not open the key, the run fails and nothing is published.
+
+**If the key is lost**, no installed app can be updated. A new key works, but each TV has to uninstall the app and install the new one: its sign-ins and its copy of the library go with the old one. What was watched is on the server and stays. **If it is stolen**, someone else can make an app that a TV takes as an update, so treat it as lost and say so in the release's notes.
 
 ## Connecting
 
@@ -308,7 +347,7 @@ The server first: run the checks that section 7a of `01-roadmap.md` still owes, 
 
 **7. The release build**
 
-33. Sign `tv-release-unsigned.apk` with a key of your own. Uninstall the debug build, which has another key, and with it everything it kept. Install this one and go through steps 3, 9, 13, 16, 22 and 29 once more. It does not show mpv's version; a picture in step 13 says as much. A fault that only shrinking makes shows here.
+33. Take `runnel-tv.apk` from a release ([Releases](#releases)). Uninstall the debug build, which has another key, and with it everything it kept. Install this one and go through steps 3, 9, 13, 16, 22 and 29 once more. It does not show mpv's version; a picture in step 13 says as much. A fault that only shrinking makes shows here.
 
 Each criterion is met when its steps are: 1 by parts 2 to 4, 2 by step 20, 3 by 22, 4 by 17, 5 by 11, 6 by 21 to 24, 7 by 2, 8 by 26, 9 by 27, 10 by 23, 11 by 11, 30 and 31, 12 by 17 and 20, and 13 by 18. Criterion 14 is met. Stage 6 is done when all fourteen are, and the checks of section 7a that the server still owes have run (D70, D104). Then `01-roadmap.md` and `00-start-here.md` say so.
 

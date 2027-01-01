@@ -11,11 +11,12 @@
 /internal/web/dist/*
 !/internal/web/dist/README.md
 
-# Local data: never commit a database, a token or a media file
+# Local data: never commit a database, a token, a signing key or a media file
 *.db
 *.db-wal
 *.db-shm
 *.token
+*.p12
 server.lock
 /data/
 
