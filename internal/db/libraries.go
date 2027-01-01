@@ -174,11 +174,16 @@ func overlaps(a, b string) bool {
 
 // Libraries lists the libraries visible under acc, with their roots, in id order.
 func (d *DB) Libraries(ctx context.Context, acc Access) ([]model.Library, error) {
+	return libraries(ctx, d.r, acc)
+}
+
+// libraries is Libraries, read from q: a reader, or a write transaction.
+func libraries(ctx context.Context, q querier, acc Access) ([]model.Library, error) {
 	where := ""
 	if w := acc.where("l.id"); w != "" {
 		where = " WHERE " + w
 	}
-	rows, err := d.r.QueryContext(ctx,
+	rows, err := q.QueryContext(ctx,
 		`SELECT l.id, l.name, l.kind, l.profile, l.new_on_home, l.updated_seq, r.id, r.path, r.available
 		 FROM libraries l LEFT JOIN roots r ON r.library_id = l.id`+where+`
 		 ORDER BY l.id, r.id`)
@@ -211,7 +216,12 @@ func (d *DB) Library(ctx context.Context, id int64, acc Access) (model.Library, 
 	if !acc.Allows(id) {
 		return model.Library{}, ErrNotFound
 	}
-	all, err := d.Libraries(ctx, acc)
+	return library(ctx, d.r, id, acc)
+}
+
+// library is Library, read from q.
+func library(ctx context.Context, q querier, id int64, acc Access) (model.Library, error) {
+	all, err := libraries(ctx, q, acc)
 	if err != nil {
 		return model.Library{}, err
 	}

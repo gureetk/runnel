@@ -436,7 +436,7 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 	// call's time is for that, so that there is time left for the change,
 	// or to say that there was none.
 	find := func(ctx context.Context, d *db.DB, files []db.Orphan, leaving []int64, moved map[int64]string) ([]db.Reunion, error) {
-		ctx, cancel := context.WithTimeout(ctx, s.deadline/2)
+		ctx, cancel := context.WithTimeout(ctx, s.changing/2)
 		defer cancel()
 		return scan.FindCopies(ctx, d, files, leaving, moved)
 	}
@@ -471,7 +471,7 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusConflict, "conflict",
 			"files of this folder were moved to where they are not read as the titles they were: several as one, as when a video lies beside their folders, or as none, as episodes in no folder of their own. Nothing was changed. Put that right, scan, and take the folder out after. If several are one title, put any file into the folder that goes and scan first")
 		return
-	case errors.Is(err, context.DeadlineExceeded) && len(c.RemoveRoots) > 0:
+	case err != nil && len(c.RemoveRoots) > 0 && (errors.Is(err, context.DeadlineExceeded) || errors.Is(r.Context().Err(), context.DeadlineExceeded)):
 		w.Header().Set("Retry-After", "60")
 		s.fail(w, r, http.StatusServiceUnavailable, "busy",
 			"the files that were moved out of this folder are still being read, or a library is still being built: nothing was changed. Try again in a few minutes")
@@ -512,7 +512,10 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if profile && lib.Profile == "anime" {
-		s.searchAnime(r.Context(), id)
+		// The change is made, however little of the call's time is left.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), changeAnswer/2)
+		defer cancel()
+		s.searchAnime(ctx, id)
 	}
 	writeJSON(w, http.StatusOK, adminLibraryJSON(lib))
 }

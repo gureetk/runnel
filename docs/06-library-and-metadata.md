@@ -61,12 +61,14 @@ What goes for good cannot wait, so this takes more than a scan does:
 
 - **Each file goes by itself,** and not a title as a whole. A film of which one version was moved and one was not follows the one that was. A series of which one season was moved is the series with that season, and its other episodes go, kept for 30 days with what was watched of them, as those of a series that loses files are.
 - **The watched title takes the folder of the one its copies made,** with its id, its place on My list and its match, also where that one has more files by now: a new episode, a better version, or a season that was on that disk before. Its other episodes join the watched series.
-- **What someone did with the copies is joined to it.** When a folder was emptied into another, people see its titles twice and may have gone on with the new ones. Everyone keeps what they did with either. Of one person's two watch states the later holds, with the plays of both counted, as when they watch a title again: one who was part-way through the new one goes on from there. Of two places on My list or two track choices, the later holds too.
+- **What someone did with the copies is joined to it.** When a folder was emptied into another, people see its titles twice and may have gone on with the new ones. Everyone keeps what they did with either. Of one person's two watch states the later holds, with the plays of both counted, as when they watch a title again: one who was part-way through the new one goes on from there. Of two places on My list or two track choices, what they did last holds too, also where that was to take the title off My list or to reset the choice; a title that is on the list by both keeps the newer date.
 - **The title that is there stays** where its own match was made or refused by hand, which is the later word; where it is of another type; where the other was left unmatched by hand and another library has matched its own; and where nobody did anything with the one in the folder, if anyone did with this one or it has other files. What people did with the one that goes is given to it in the same way.
 - **Of identical files,** one that someone watched or listed comes first, and a file goes to the copy at its own path, or of its own name, before another that the same scan found. Of more than are left elsewhere, those that get none give what was done with them to the title that plays the one that is left.
 - **A file that is known elsewhere and cannot be seen now counts,** as one of a folder that is away, or one that was moved on since the last scan, or that the last scan did not find any more. One that was never read there is known by its size and its name. Its item follows it to where it was last, and the next scan goes on from there.
 
-Files that a scan has found where they are now, while their titles are in the folder still, count the same: the build that lets them follow was held, or has not run yet, and it is done here.
+Files that a scan has found where they are now, while their titles are in the folder still, count the same: the build that lets them follow was held, or has not run yet, and it is done here. So do those that a later scan did not find there any more: their titles go to that folder, and are kept with their missing files as they would be after a build.
+
+No build of the folder's own library, or of one that the titles follow into, runs meanwhile: the change waits for one that does. Where nothing follows, it waits for none.
 
 Where a build is held (section 5) over a folder that the files were moved to, the titles cannot follow them. The folder is then not taken out, nothing is changed, and the answer says so. What goes of the titles of the folder, or of those that their copies made, is not counted towards that.
 
@@ -83,7 +85,14 @@ What it does not reach, and what goes with the folder as it always did:
 - What hangs on a title itself, when it was moved there in parts and only its missing files are left in the folder (section 5, "A title moved in parts").
 - A library that is removed whole (`DELETE /admin/libraries/{id}`): its titles do not follow files that were moved to another library. Its folders can be taken out first, but for the last one, which a library keeps.
 
-`TestAFolderEmptiedIntoAnother` (`internal/library/moves_test.go`) and the tests of `internal/library/change_test.go` hold this. Before (issue #213), removing the folder deleted the watched titles at once, and the way out was to put any file into the emptied folder and scan first; that still works. Measured in a development sandbox on 1 January 2027, on generated rows: 15,000 episodes of 300 series, each watched, whose files were all found in another folder of the library, were taken out with their folder in 3.9 s, the files being of one size or nearly, which is the slow case. Untested: a library on spinning disks, where reading the fingerprints of many files that are not probed yet may take longer than the call has; it then changes nothing and says to try again.
+`TestAFolderEmptiedIntoAnother` (`internal/library/moves_test.go`) and the tests of `internal/library/change_test.go` hold this. Before (issue #213), removing the folder deleted the watched titles at once, and the way out was to put any file into the emptied folder and scan first; that still works. Measured in a development sandbox on 1 January 2027, on generated rows: 15,000 episodes of 300 series, each watched, whose files were all found in another folder of the library, were taken out with their folder in 3.9 s, the files being of one size or nearly, which is the slow case. With files of different sizes, and the process held to a share of one processor by a control group to stand in for a slow machine:
+
+| Files | All 4 processors | A quarter of one | An eighth of one |
+|---|---|---|---|
+| 15,000 | 3.5 s | 15.9 s | not run |
+| 50,000 | 10.5 s | 54 s | 110 s |
+
+The time grows with the files. So the call has 4 minutes, half of it for reading files that are not probed yet, and not the 15 seconds of other calls, in which a folder of 15,000 files could never be taken out on a slow machine. What else is written waits for as long, as it does while a library of that size is built: a player's progress may fail meanwhile, and is saved with its next report. Untested: a library on spinning disks, where reading the fingerprints of many files that are not probed yet may take longer than the call has; it then changes nothing and says to try again.
 
 **What this does not reach.**
 

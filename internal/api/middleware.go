@@ -106,11 +106,18 @@ func (s *Server) refuseOldClient(w http.ResponseWriter, r *http.Request) bool {
 // json wraps a handler that answers in JSON: it has jsonDeadline to
 // respond, after which its context ends and its writes fail.
 func (s *Server) json(h http.HandlerFunc) http.Handler {
+	return s.jsonWithin(func() time.Duration { return s.deadline }, 0, h)
+}
+
+// jsonWithin is json for a handler with a time of its own. Its context
+// ends after that, and its writes fail only once answer has passed as
+// well, so that what ran out of time can still be said.
+func (s *Server) jsonWithin(work func() time.Duration, answer time.Duration, h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Not every ResponseWriter can take a deadline (a test recorder
 		// cannot); without one the context still ends.
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.deadline))
-		ctx, cancel := context.WithTimeout(r.Context(), s.deadline)
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(work() + answer))
+		ctx, cancel := context.WithTimeout(r.Context(), work())
 		defer cancel()
 		gzipJSON(h).ServeHTTP(w, r.WithContext(ctx))
 	})

@@ -246,7 +246,7 @@ The goal is one figure: under 30 MB resident at rest, which is a real library lo
 ## 9. HTTP
 
 - Read header timeout 5 s. Idle timeout 2 minutes.
-- JSON routes: 15 s to respond.
+- JSON routes: 15 s to respond. A change to a library (`PATCH /admin/libraries/{id}`) has 4 minutes, and 15 s after that to say that there was no time (`04-api.md`, section 8.2).
 - `/files/…/raw`, `/files/…/sidecar.mkv`, `/files/…/transcode.mkv`, `/files/…/video.mp4`, `/files/…/audio.mp4`: no write deadline. They last as long as the player keeps them. A transcode's connection gives up a client that leaves what it was sent unacknowledged for 30 seconds (`TCP_USER_TIMEOUT`), and the limit is lifted while the client is paused and answers (`05-playback.md`, section 5).
 - The API is under `/api/v1`. The web interface is served from `/`, as files compressed at build time, with names that change when their content does.
 - Middleware, in order: recover, request id, log (method, path, status, time; never the query string), the client check (an official client below `api.min_client` is refused, `04-api.md`, section 1; it reads one header and keeps nothing between requests), authenticate, gzip for JSON. A `GET /healthz` that answers `200` is logged at debug level, so that a health check every few seconds does not fill the log. Gzip runs at its fastest level, with writers kept between requests: a writer at the default level holds much more memory.

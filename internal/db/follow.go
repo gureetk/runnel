@@ -3,6 +3,7 @@
 package db
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -55,6 +56,20 @@ type Follow struct {
 	// Plan and SortTitle are what BuildItems is given by a build.
 	Plan      Planner
 	SortTitle func(string) string
+	// Locked are the libraries whose build locks the caller holds.
+	Locked []int64
+}
+
+// NotLocked is the error for folders whose titles follow their files while
+// the caller does not hold the build locks of every library that this
+// writes to: the one that loses the folders, and those that the files are
+// in now. It lists them all. A build of one of them that read its files
+// before the change would write after it what they made then. Nothing is
+// changed.
+type NotLocked struct{ Libraries []int64 }
+
+func (n NotLocked) Error() string {
+	return fmt.Sprintf("db: titles follow their files while the build locks of libraries %v are not all held", n.Libraries)
 }
 
 // Followed is what came of it.
@@ -75,9 +90,10 @@ func (d *DB) PlayedIn(ctx context.Context, roots []int64) ([]Orphan, error) {
 // awaiting is the SQL for the files that are outside some folders, given
 // as JSON, and that titles of those folders play: a scan found them where
 // they were moved to, and no build has let their titles follow yet, since
-// it is held, or is still to come.
+// it is held, or is still to come. One that a later scan did not find there
+// is among them: its title is kept with it, as a build would keep it.
 const awaiting = `SELECT l.file_id FROM items i JOIN item_files l ON l.item_id = i.id JOIN files f ON f.id = l.file_id
-	WHERE i.gone_since IS NULL AND f.missing_since IS NULL
+	WHERE i.gone_since IS NULL
 	  AND (i.root_id IN (SELECT value FROM json_each(?1))
 	    OR i.series_id IN (SELECT id FROM items WHERE type = 'series' AND root_id IN (SELECT value FROM json_each(?1))))
 	  AND f.root_id NOT IN (SELECT value FROM json_each(?1))`
@@ -240,6 +256,14 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 	for file := range moved {
 		where.Add(files[file].root, Top(files[file].rel))
 		libraries[files[file].library] = true
+	}
+
+	need := maps.Clone(libraries)
+	need[id] = true
+	for l := range need {
+		if !slices.Contains(f.Locked, l) {
+			return res, NotLocked{slices.Sorted(maps.Keys(need))}
+		}
 	}
 
 	before, err := t.playersAt(ctx, maps.Keys(at))
@@ -487,54 +511,100 @@ func (t *Tx) inheritStates(ctx context.Context, to map[int64]int64, after map[in
 }
 
 // inheritTitles gives the places on My list and the track choices of each
-// title to another. Of one person's two, the later holds.
+// title to another. Of what one person did with several, the last holds,
+// also where that was to take the title off My list, or to reset their
+// choice. Of several places on the list the title keeps the newest.
 func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64) error {
-	holds := func(query string) (map[int64]bool, error) {
-		rows, err := t.tx.QueryContext(ctx, query, listOf(maps.Keys(to)))
+	ids := map[int64]bool{}
+	for from, title := range to {
+		ids[from], ids[title] = true, true
+	}
+	type row struct {
+		user, item, seq int64
+		at              sql.NullInt64 // on My list since, or not
+	}
+	// last gives the row that holds for each person and title that is kept,
+	// and whether it is another title's.
+	type key struct{ title, user int64 }
+	last := func(query string) (map[key]row, error) {
+		rows, err := t.tx.QueryContext(ctx, query, listOf(maps.Keys(ids)))
 		if err != nil {
 			return nil, err
 		}
-		return idSet(rows)
+		defer rows.Close()
+		out := map[key]row{}
+		for rows.Next() {
+			var r row
+			if err := rows.Scan(&r.user, &r.item, &r.seq, &r.at); err != nil {
+				return nil, err
+			}
+			k := key{r.item, r.user}
+			if title, ok := to[r.item]; ok {
+				k.title = title
+			}
+			was, ok := out[k]
+			if ok && was.seq > r.seq {
+				was, r = r, was
+			}
+			if ok && r.at.Valid && was.at.Valid {
+				r.at.Int64 = max(r.at.Int64, was.at.Int64)
+			}
+			out[k] = r
+		}
+		return out, rows.Err()
 	}
-	listed, err := holds(`SELECT DISTINCT item_id FROM user_list WHERE listed_at IS NOT NULL AND item_id IN (SELECT value FROM json_each(?))`)
+	inOrder := func(m map[key]row) []key {
+		return slices.SortedFunc(maps.Keys(m), func(a, b key) int {
+			return cmp.Or(cmp.Compare(a.title, b.title), cmp.Compare(a.user, b.user))
+		})
+	}
+
+	listed, err := last(`SELECT user_id, item_id, updated_seq, listed_at FROM user_list WHERE item_id IN (SELECT value FROM json_each(?))`)
 	if err != nil {
 		return err
 	}
-	chosen, err := holds(`SELECT DISTINCT series_id FROM series_prefs WHERE sub_mode IS NOT NULL AND series_id IN (SELECT value FROM json_each(?))`)
-	if err != nil {
-		return err
-	}
-	for _, from := range slices.Sorted(maps.Keys(to)) {
-		if !listed[from] && !chosen[from] {
-			continue
-		}
-		var typ string
-		if err := t.tx.QueryRowContext(ctx, `SELECT type FROM items WHERE id = ? AND gone_since IS NULL`, to[from]).Scan(&typ); err != nil {
-			return err
-		}
-		// A row of each person, so one sequence value for all of them.
+	for _, k := range inOrder(listed) {
+		r := listed[k]
 		seq, err := t.Seq(ctx)
 		if err != nil {
 			return err
 		}
-		if listed[from] {
-			if _, err := t.tx.ExecContext(ctx, `INSERT INTO user_list (user_id, item_id, listed_at, updated_seq)
-				SELECT user_id, ?2, listed_at, ?3 FROM user_list WHERE item_id = ?1 AND listed_at IS NOT NULL
-				ON CONFLICT (user_id, item_id) DO UPDATE SET listed_at = MAX(COALESCE(user_list.listed_at, 0), excluded.listed_at),
-				  updated_seq = excluded.updated_seq`, from, to[from], seq); err != nil {
-				return err
-			}
+		// What the title has already is not written again, nor is that
+		// someone took another off who never listed this one.
+		if _, err := t.tx.ExecContext(ctx, `INSERT INTO user_list (user_id, item_id, listed_at, updated_seq)
+			SELECT ?1, ?2, ?3, ?4 WHERE ?3 IS NOT NULL OR EXISTS (SELECT 1 FROM user_list WHERE user_id = ?1 AND item_id = ?2)
+			ON CONFLICT (user_id, item_id) DO UPDATE SET listed_at = excluded.listed_at, updated_seq = excluded.updated_seq
+			  WHERE user_list.listed_at IS NOT excluded.listed_at`, k.user, k.title, r.at, seq); err != nil {
+			return err
 		}
-		if chosen[from] && typ == "series" {
-			if _, err := t.tx.ExecContext(ctx, `DELETE FROM series_prefs AS p WHERE p.series_id = ?2 AND EXISTS (SELECT 1 FROM series_prefs o
-				WHERE o.user_id = p.user_id AND o.series_id = ?1 AND o.sub_mode IS NOT NULL AND (o.updated_seq > p.updated_seq OR p.sub_mode IS NULL))`,
-				from, to[from]); err != nil {
-				return err
-			}
-			if _, err := t.tx.ExecContext(ctx, `UPDATE OR IGNORE series_prefs SET series_id = ?2, updated_seq = ?3
-				WHERE series_id = ?1 AND sub_mode IS NOT NULL`, from, to[from], seq); err != nil {
-				return err
-			}
+	}
+
+	chosen, err := last(`SELECT user_id, series_id, updated_seq, NULL FROM series_prefs WHERE series_id IN (SELECT value FROM json_each(?))`)
+	if err != nil {
+		return err
+	}
+	for _, k := range inOrder(chosen) {
+		r := chosen[k]
+		if r.item == k.title {
+			continue
+		}
+		var series bool
+		if err := t.tx.QueryRowContext(ctx, `SELECT type = 'series' FROM items WHERE id = ? AND gone_since IS NULL`, k.title).Scan(&series); err != nil {
+			return err
+		}
+		if !series {
+			continue
+		}
+		seq, err := t.Seq(ctx)
+		if err != nil {
+			return err
+		}
+		if _, err := t.tx.ExecContext(ctx, `DELETE FROM series_prefs WHERE user_id = ? AND series_id = ?`, k.user, k.title); err != nil {
+			return err
+		}
+		if _, err := t.tx.ExecContext(ctx, `UPDATE series_prefs SET series_id = ?, updated_seq = ? WHERE user_id = ? AND series_id = ?`,
+			k.title, seq, k.user, r.item); err != nil {
+			return err
 		}
 	}
 	return nil
