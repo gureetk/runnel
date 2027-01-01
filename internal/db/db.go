@@ -13,10 +13,13 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
+	"github.com/gureetk/runnel/internal/away"
 	"github.com/gureetk/runnel/internal/contain"
 
 	_ "github.com/mattn/go-sqlite3" // registers "sqlite3"; built with -tags sqlite_fts5
@@ -47,6 +50,15 @@ type DB struct {
 	// database. The zero value follows no link out of its folder. The
 	// functions here that hand back a path to open apply it.
 	Links contain.Policy
+
+	// Away is the work on folders that may never answer: the links that
+	// folderLinks follows, and what the API opens and lists. One for both, so
+	// that one bound holds for the server.
+	Away *away.Folders
+	// followLinks is filepath.EvalSymlinks and linksLimit LinksLimit: others
+	// in tests.
+	followLinks func(string) (string, error)
+	linksLimit  time.Duration
 
 	// Backup is the copy of the database that opening it made in backup/
 	// before the migrations it applied, or "" when none was made.
@@ -100,7 +112,8 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	w.SetConnMaxLifetime(0)
 	w.SetConnMaxIdleTime(0)
 
-	d := &DB{w: w, lock: make(chan struct{}, 1), path: path, Loose: loose}
+	d := &DB{w: w, lock: make(chan struct{}, 1), path: path, Loose: loose,
+		Away: away.New(), followLinks: filepath.EvalSymlinks, linksLimit: LinksLimit}
 
 	if err := checkFTS5(ctx, w); err != nil {
 		w.Close()

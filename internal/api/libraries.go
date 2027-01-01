@@ -16,6 +16,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gureetk/runnel/internal/away"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -187,13 +188,9 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 // is gone may never answer.
 const folderLimit = 30 * time.Second
 
-// foldersOpening is how many folders are opened at once, over every call.
-// An open that hangs on a dead mount cannot be ended, and holds a thread
-// until the mount answers: this is how many it can hold.
-const foldersOpening = 4
-
 // validFolders answers 400 and reports false unless every path is an
-// absolute path to a folder that the server can read.
+// absolute path to a folder that the server can read, and 503 when it had no
+// room to look.
 func (s *Server) validFolders(w http.ResponseWriter, r *http.Request, paths []string) bool {
 	ctx, cancel := context.WithTimeout(r.Context(), s.folderLimit)
 	defer cancel()
@@ -202,7 +199,11 @@ func (s *Server) validFolders(w http.ResponseWriter, r *http.Request, paths []st
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "a folder is an absolute path: "+p)
 			return false
 		}
-		if err := s.opens(ctx, p); errors.Is(err, context.DeadlineExceeded) {
+		_, err := away.Do(ctx, s.away, "open "+p, func(context.Context) (struct{}, error) { return struct{}{}, s.openFolder(p) })
+		if errors.Is(err, away.ErrFull) {
+			s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the server still waits for other folders that do not open, as when a disk or a network mount is away, and could not look at this one: "+p)
+			return false
+		} else if errors.Is(err, context.DeadlineExceeded) {
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "the folder did not open in time, as when its disk or its network mount is away: "+p)
 			return false
 		} else if err != nil {
@@ -211,26 +212,6 @@ func (s *Server) validFolders(w http.ResponseWriter, r *http.Request, paths []st
 		}
 	}
 	return true
-}
-
-// opens is openFolder, for as long as ctx lasts.
-func (s *Server) opens(ctx context.Context, p string) error {
-	select {
-	case s.opening <- struct{}{}:
-	case <-ctx.Done():
-		return ctx.Err()
-	}
-	opened := make(chan error, 1)
-	go func() {
-		defer func() { <-s.opening }()
-		opened <- s.openFolder(p)
-	}()
-	select {
-	case err := <-opened:
-		return err
-	case <-ctx.Done():
-		return ctx.Err()
-	}
 }
 
 // openFolder reads one name from the folder at p, and nothing of what it
@@ -593,9 +574,22 @@ type fsFolderBody struct {
 	Readable bool   `json:"readable"`
 }
 
+// fsFolders is a folder on the server with the folders inside it.
+type fsFolders struct {
+	Path      string         `json:"path"`
+	Parent    *string        `json:"parent"`
+	Truncated bool           `json:"truncated"`
+	Folders   []fsFolderBody `json:"folders"`
+}
+
+var (
+	errNoFolder   = errors.New("not a folder on the server")
+	errUnreadable = errors.New("the server cannot read this folder")
+)
+
 // handleFS is GET /admin/fs: the folders inside a folder on the server,
 // by name, for choosing a library's folders (docs/04-api.md, section
-// 8.2). It reads the folder and each folder in it, and nothing deeper.
+// 8.2).
 func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
 	for k := range q {
@@ -613,25 +607,30 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p = filepath.Clean(p)
+	body, err := away.Do(r.Context(), s.away, "list "+p, func(ctx context.Context) (fsFolders, error) { return s.listFolder(ctx, p) })
+	switch {
+	case errors.Is(err, away.ErrFull):
+		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the server still waits for other folders that do not open, as when a disk or a network mount is away, and could not look at this one")
+	case s.outOfTime(w, r): // and a client that went is not answered
+	case err != nil:
+		s.fail(w, r, http.StatusNotFound, "not_found", err.Error())
+	default:
+		writeJSON(w, http.StatusOK, body)
+	}
+}
+
+// listFolder reads the folder at p, a cleaned path, and each folder in it,
+// and nothing deeper, until ctx ends.
+func listFolder(ctx context.Context, p string) (fsFolders, error) {
+	body := fsFolders{Path: p, Folders: []fsFolderBody{}}
 	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
-		s.fail(w, r, http.StatusNotFound, "not_found", "not a folder on the server")
-		return
+		return body, errNoFolder
 	}
-	names, err := folderNames(r.Context(), p)
-	if s.outOfTime(w, r) {
-		return
-	}
+	names, err := folderNames(ctx, p)
 	if err != nil {
-		s.fail(w, r, http.StatusNotFound, "not_found", "the server cannot read this folder")
-		return
+		return body, errUnreadable
 	}
 	slices.Sort(names)
-	body := struct {
-		Path      string         `json:"path"`
-		Parent    *string        `json:"parent"`
-		Truncated bool           `json:"truncated"`
-		Folders   []fsFolderBody `json:"folders"`
-	}{Path: p, Folders: []fsFolderBody{}}
 	if p != "/" {
 		parent := filepath.Dir(p)
 		body.Parent = &parent
@@ -640,20 +639,17 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 		names, body.Truncated = names[:fsMaxFolders], true
 	}
 	for _, name := range names {
-		if s.outOfTime(w, r) {
-			return // the request is over: nobody reads the rest
+		if err := ctx.Err(); err != nil {
+			return body, err // the request is over: nobody reads the rest
 		}
 		child := filepath.Join(p, name)
 		f := fsFolderBody{Name: name, Path: child}
-		if n, err := countEntries(r.Context(), child, fsCountCap); err == nil {
+		if n, err := countEntries(ctx, child, fsCountCap); err == nil {
 			f.Entries, f.Readable = &n, true
 		}
 		body.Folders = append(body.Folders, f)
 	}
-	if s.outOfTime(w, r) {
-		return
-	}
-	writeJSON(w, http.StatusOK, body)
+	return body, nil
 }
 
 // outOfTime reports whether a request is over before its folders were

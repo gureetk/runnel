@@ -13,10 +13,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/gureetk/runnel/internal/away"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/meta/jellyfin/standin"
 	"github.com/gureetk/runnel/internal/play"
@@ -131,49 +133,70 @@ func TestACheckOfTheEncodersFitsItsLimit(t *testing.T) {
 
 // TestAFolderThatDoesNotOpen: a library's folder is opened and read, not
 // only looked at, and one that never answers, as on a network mount whose
-// server is gone, is given up. However many calls meet such a mount, only
-// so many opens are left waiting for it.
+// server is gone, is given up. However often it is tried, one open is left
+// waiting for it, and the folders beside it still open.
 func TestAFolderThatDoesNotOpen(t *testing.T) {
 	ts := newTestServer(t)
-	ts.folderLimit = 50 * time.Millisecond
-	root := t.TempDir()
-	add := func(name string) (int, apiError) {
+	var dead sync.Map // the folders that do not answer
+	var waiting atomic.Int32
+	back := make(chan struct{})
+	ts.openFolder = func(p string) error {
+		if _, is := dead.Load(p); is {
+			waiting.Add(1)
+			<-back
+		}
+		return openFolder(p)
+	}
+	add := func(name, root string) (int, apiError) {
 		var e apiError
 		rec := ts.call(t, "POST", "/api/v1/admin/libraries", ts.adminToken, local,
 			map[string]any{"name": name, "kind": "movies", "roots": []string{root}}, &e)
 		return rec.Code, e
 	}
 
-	ts.openFolder = func(string) error { return os.ErrPermission }
-	if code, e := add("Films"); code != 400 || e.Error.Message != "not a folder this server can open: "+root {
+	closed := filepath.Join(t.TempDir(), "none")
+	if code, e := add("Films", closed); code != 400 || e.Error.Message != "not a folder this server can open: "+closed {
 		t.Errorf("a folder that cannot be read: %d %+v", code, e)
 	}
 
-	var waiting atomic.Int32
-	back := make(chan struct{})
-	ts.openFolder = func(string) error {
-		waiting.Add(1)
-		<-back
-		return nil
-	}
-	for i := 0; i < foldersOpening+2; i++ {
-		start := time.Now()
-		code, e := add("Films")
-		if code != 400 || !strings.Contains(e.Error.Message, "did not open in time") {
+	root := t.TempDir()
+	dead.Store(root, true)
+	ts.folderLimit = 50 * time.Millisecond
+	for range 6 {
+		if code, e := add("Films", root); code != 400 || !strings.Contains(e.Error.Message, "did not open in time") {
 			t.Errorf("a folder that never answers: %d %+v", code, e)
 		}
-		if took := time.Since(start); took > 5*time.Second {
-			t.Errorf("answered after %v", took)
+	}
+	if n := waiting.Load(); n != 1 {
+		t.Errorf("%d opens are waiting for one folder", n)
+	}
+	// As many dead folders as a library can have, and a good one.
+	die := func(most int32) {
+		ts.folderLimit = 5 * time.Millisecond
+		for waiting.Load() < most {
+			p := t.TempDir()
+			dead.Store(p, true)
+			add("Films", p)
 		}
 	}
-	if n := waiting.Load(); n != foldersOpening {
-		t.Errorf("%d opens are waiting, want %d", n, foldersOpening)
+	die(db.MaxRoots)
+	ts.folderLimit = folderLimit
+	if code, e := add("Shows", t.TempDir()); code != 201 {
+		t.Errorf("a good folder beside dead ones: %d %+v", code, e)
 	}
-	// The mount is back: what waited is done, and the folder is taken.
+	// Once no more may wait, it is said that the folder was not looked at.
+	die(away.Most)
+	good := t.TempDir()
+	if code, e := add("Anime", good); code != 503 || e.Error.Code != "unavailable" || !strings.HasSuffix(e.Error.Message, "could not look at this one: "+good) {
+		t.Errorf("with no room left: %d %+v", code, e)
+	}
+	// The mounts are back: what waited is done, and the folders are taken.
 	close(back)
-	ts.openFolder, ts.folderLimit = openFolder, folderLimit
-	if code, e := add("Films"); code != 201 {
-		t.Errorf("once it answers: %d %+v", code, e)
+	ts.folderLimit = folderLimit
+	for name, p := range map[string]string{"Films": root, "Anime": good} {
+		if code, e := add(name, p); code != 201 {
+			t.Errorf("%s, once the mounts answer: %d %+v", name, code, e)
+		}
 	}
 }
 
@@ -238,15 +261,40 @@ func TestOpenFolder(t *testing.T) {
 	}
 }
 
-// TestFoldersThatRunOut: the folder browser says so when its time is over,
-// in place of an answer with nothing in it.
+// TestFoldersThatRunOut: the folder browser says so when a folder never
+// answers, and however often it is asked, one listing is left waiting. Another
+// folder is listed meanwhile.
 func TestFoldersThatRunOut(t *testing.T) {
 	ts := newTestServer(t)
-	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
-	defer cancel()
-	rec := httptest.NewRecorder()
-	ts.handleFS(rec, httptest.NewRequest("GET", "/api/v1/admin/fs?path="+t.TempDir(), nil).WithContext(ctx))
-	if rec.Code != 503 || !strings.Contains(rec.Body.String(), `"unavailable"`) {
-		t.Errorf("%d %s", rec.Code, rec.Body)
+	dead, back := t.TempDir(), make(chan struct{})
+	defer close(back)
+	var waiting atomic.Int32
+	ts.listFolder = func(ctx context.Context, p string) (fsFolders, error) {
+		if p == dead {
+			waiting.Add(1)
+			<-back
+		}
+		return listFolder(ctx, p)
+	}
+	list := func(p string) *httptest.ResponseRecorder {
+		ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+		if p != dead {
+			ctx, cancel = context.WithCancel(context.Background())
+		}
+		defer cancel()
+		rec := httptest.NewRecorder()
+		ts.handleFS(rec, httptest.NewRequest("GET", "/api/v1/admin/fs?path="+p, nil).WithContext(ctx))
+		return rec
+	}
+	for range 6 {
+		if rec := list(dead); rec.Code != 503 || !strings.Contains(rec.Body.String(), "did not open in time") {
+			t.Errorf("%d %s", rec.Code, rec.Body)
+		}
+	}
+	if n := waiting.Load(); n != 1 {
+		t.Errorf("%d listings are waiting for one folder", n)
+	}
+	if rec := list(t.TempDir()); rec.Code != 200 {
+		t.Errorf("another folder: %d %s", rec.Code, rec.Body)
 	}
 }

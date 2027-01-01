@@ -6,6 +6,7 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"time"
 
 	"github.com/gureetk/runnel/internal/auth"
+	"github.com/gureetk/runnel/internal/away"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/meta/tmdb"
 	"github.com/gureetk/runnel/internal/web"
@@ -41,7 +43,7 @@ const (
 	EncodersLimit = 2 * time.Minute
 	// LibraryLimit is for what may delete every item of a folder or a
 	// library, with what hangs on them, or open folders on disks that are
-	// asleep (folderLimit).
+	// asleep (folderLimit) and follow the links of others (db.LinksLimit).
 	LibraryLimit = 2 * time.Minute
 	// ReportLimit is for the parse report, which reads and plans a library
 	// as a build does.
@@ -189,11 +191,14 @@ type Server struct {
 	prepareHold   time.Duration    // prepareHold, shorter in tests
 	warmLife      time.Duration    // warmLife, shorter in tests
 
-	logins      *auth.Limiter      // wrong passwords, by address
-	names       *auth.Limiter      // wrong passwords, by the name or the person they were for (D112)
-	opening     chan struct{}      // the library folders being opened, each to be read for a call
+	logins *auth.Limiter // wrong passwords, by address
+	names  *auth.Limiter // wrong passwords, by the name or the person they were for (D112)
+
+	away        *away.Folders      // the folders being opened and listed, and those whose links the database follows
 	openFolder  func(string) error // openFolder, another in tests
 	folderLimit time.Duration      // folderLimit, shorter in tests
+	// listFolder is listFolder, another in tests.
+	listFolder func(context.Context, string) (fsFolders, error)
 
 	pairStarts  *auth.Limiter // pairings started, by address
 	pairLookups *auth.Limiter // pairing codes looked up or approved, by token
@@ -262,8 +267,9 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		firstByteHold: firstByteHold,
 		prepareHold:   prepareHold,
 		warmLife:      warmLife,
-		opening:       make(chan struct{}, foldersOpening),
+		away:          d.Away,
 		openFolder:    openFolder,
+		listFolder:    listFolder,
 		folderLimit:   folderLimit,
 		logins:        auth.NewLimiter(loginTries, time.Minute, now),
 		names:         auth.NewLimiter(nameTries, nameWindow, now),
