@@ -9,17 +9,24 @@ import ca.gureet.runnel.core.ClientIdentity
 import ca.gureet.runnel.core.FileCopyStore
 import ca.gureet.runnel.core.LibrarySync
 import ca.gureet.runnel.core.LocalCopyStore
+import ca.gureet.runnel.core.Reports
 import ca.gureet.runnel.core.RunnelClient
 import ca.gureet.runnel.core.SignIns
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal class TvSession(val accounts: SignIns, val sync: LibrarySync)
+/** What one process has of the server. It outlives the activity. */
+internal class TvSession(val accounts: SignIns, val sync: LibrarySync) {
+    /** What the server still has to hear of a playback does not end with its page. */
+    val reports = Reports(CoroutineScope(SupervisorJob() + Dispatchers.Default))
+}
 
 /** A person's artwork goes with their copy. A reset empties the copy in place and keeps the images. */
 private class ArtworkClearingStore(private val context: Context, private val copies: LocalCopyStore) :

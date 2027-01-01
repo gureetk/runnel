@@ -8,7 +8,7 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
 import ca.gureet.runnel.core.*
 
-/** What a page reads beyond the copy's cards: kept answers, and the server's when they are old. */
+/** What a page needs beyond the copy's cards: kept answers, the server's when they are old, and the player. */
 internal interface Details {
     suspend fun of(id: Long): KeptDetail? = null
     suspend fun person(id: Long): PersonPage? = null
@@ -16,6 +16,7 @@ internal interface Details {
     suspend fun fetch(id: Long): Boolean = false
     suspend fun fetchPerson(id: Long): Boolean = false
     suspend fun choose(id: Long, fileId: Long) = Unit
+    fun play(id: Long, fromStart: Boolean) = Unit
 }
 
 internal object NoDetails : Details
@@ -42,12 +43,10 @@ internal class CardActions(
         else submit(card.card.id, ItemChange.PLAYED, played)
     }
 
-    fun play(available: Boolean, missing: Int = R.string.episode_away) {
-        notice = when {
-            !available -> missing
-            away() -> R.string.server_away
-            else -> R.string.play_later
-        }
+    fun play(id: Long, available: Boolean = true, fromStart: Boolean = false) {
+        if (!available) notice = R.string.episode_away
+        else if (away()) notice = R.string.server_away
+        else details.play(id, fromStart)
     }
 }
 
@@ -95,14 +94,18 @@ private fun CardMenu(entry: HomeCard, actions: CardActions, dismiss: () -> Unit)
     val detail = (about + listOfNotNull(card.runtimeMs?.let { duration(it) })).joinToString(" · ")
     SidePanel(card.title, dismiss, toEdge = true, header = { PanelTitle(card.title, detail) }) { first ->
         fun choose(act: () -> Unit) = { dismiss(); act() }
-        if (!episode) {
+        if (episode) {
+            TvListItem(stringResource(R.string.play), R.drawable.ic_play, Modifier.focusRequester(first), trail = null,
+                onClick = choose { actions.play(card.id, entry.available) })
+            if ((entry.state?.positionMs ?: 0) > 0) TvListItem(stringResource(R.string.play_beginning), R.drawable.ic_restart, trail = null,
+                onClick = choose { actions.play(card.id, entry.available, fromStart = true) })
+        } else {
             val listed = entry.listedAt != null
             TvListItem(stringResource(if (listed) R.string.remove_list else R.string.add_list),
                 if (listed) R.drawable.ic_list_on else R.drawable.ic_list_add, Modifier.focusRequester(first),
                 onClick = choose { actions.submit(card.id, ItemChange.LIST, !listed) })
         }
         TvListItem(stringResource(card.type.markLabel(!entry.played)), R.drawable.ic_check,
-            if (episode) Modifier.focusRequester(first) else Modifier,
             onClick = choose { actions.mark(entry, !entry.played) })
         val series = actions.openSeries
         if (episode && series != null) TvListItem(stringResource(R.string.go_series), R.drawable.ic_shows,

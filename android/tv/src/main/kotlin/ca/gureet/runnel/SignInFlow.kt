@@ -10,11 +10,16 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Only a Loading page runs its operation. Leaving the page cancels the operation. */
-internal class SignInFlow(val settings: TvSettings = TvSettings(), private val open: suspend (Boolean) -> TvSession) :
-    ViewModel() {
+internal class SignInFlow(
+    val settings: TvSettings = TvSettings(),
+    makePlayer: () -> TvPlayer = { error("Nothing to play with") },
+    private val open: suspend (Boolean) -> TvSession,
+) : ViewModel() {
     lateinit var accounts: SignIns
         private set
     lateinit var sync: LibrarySync
+        private set
+    lateinit var reports: Reports
         private set
     val hasSession get() = ::accounts.isInitialized && ::sync.isInitialized
     lateinit var server: Destination
@@ -24,6 +29,9 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
     var prompt by navigation::prompt
     var toast by navigation::toast
     val home = HomeFlow(this)
+    val player = PlayerFlow(this, makePlayer)
+
+    override fun onCleared() = player.release()
 
     fun load(origin: Page.Loading) = navigation.attend(origin) {
         perform(origin, origin, origin.address, copyUser = origin.copyUser, operation = origin.run)
@@ -72,6 +80,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         }
         accounts = session.accounts
         sync = session.sync
+        reports = session.reports
         val saved = accounts.read()
         people = saved?.people.orEmpty().map { it.user }
         if (saved == null) return@Loading Page.Choose

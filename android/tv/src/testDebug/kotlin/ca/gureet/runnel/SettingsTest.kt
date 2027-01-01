@@ -18,6 +18,7 @@ class SettingsTest : TvTest() {
     private val page = Page.Settings(dashboard)
     private var colorway by mutableStateOf(Colorway.Paper)
     private val did = mutableListOf<String>()
+    private var watching by mutableStateOf(Watching())
     private val actions = object : SettingsActions {
         override fun switchPerson() { did.add("switch") }
         override fun addPerson() { did.add("add") }
@@ -27,6 +28,7 @@ class SettingsTest : TvTest() {
             page.prefs = change(page.prefs!!).also { did.add("${it.audio} ${it.subMode} ${it.subtitles}") }
         }
         override fun choose(colorway: Colorway) { this@SettingsTest.colorway = colorway }
+        override fun choose(watching: Watching) { this@SettingsTest.watching = watching }
         override fun letIn() { did.add("let in") }
         override fun getAgain() { did.add("again") }
         override fun otherServer() { did.add("other") }
@@ -36,7 +38,7 @@ class SettingsTest : TvTest() {
     private fun start(theme: Colorway = Colorway.Paper) {
         colorway = theme
         ui.setContent { RunnelTheme(colorway) { Frame(true) {
-            SettingsScreen(page, home, colorway, 3.25, "mpv 0.42.0", actions)
+            SettingsScreen(page, home, colorway, 3.25, "mpv 0.42.0", actions, watching)
         } } }
         ui.waitForIdle()
     }
@@ -189,7 +191,7 @@ class SettingsTest : TvTest() {
     @Test
     fun theThemeAppliesAtOnceAndKeepsTheFocus() {
         start()
-        down(2)
+        down(4)
         right()
         focused("Paper")
         down()
@@ -204,6 +206,45 @@ class SettingsTest : TvTest() {
     }
 
     @Test
+    fun subtitlesChangeWhereTheyStandAndOnlyTheBoxLeavesWithLeft() {
+        start()
+        down(2)
+        focused("Subtitle appearance")
+        right()
+        focused("Default")
+        right()
+        focused("Larger")
+        // Held, it takes one step. Past the last value it stays.
+        repeat(9) { sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, it) }
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_RIGHT)
+        ui.waitForIdle()
+        focused("Largest")
+        right()
+        focused("Largest")
+        ok()
+        focused("Smaller")
+        left()
+        focused("Smaller")
+        down()
+        right(2)
+        focused("Higher")
+        down()
+        ui.onNode(isFocused()).assertTextContains("Background box").assertIsOff()
+        ok()
+        ui.onNode(isFocused()).assertIsOn()
+        assertEquals(Watching(SubtitleSize.Smaller, SubtitlePosition.Highest, box = true), watching)
+        left()
+        focused("Subtitle appearance")
+        down()
+        right()
+        ui.onNode(isFocused()).assertTextContains("Play the next episode").assertIsOn()
+        ok()
+        assertEquals(false, watching.nextByItself)
+        left()
+        focused("Playback")
+    }
+
+    @Test
     fun everyEntryDoesWhatItSays() {
         start()
         right()
@@ -215,7 +256,7 @@ class SettingsTest : TvTest() {
         focused("Sign Iris out of this TV")
         ok()
         back()
-        down(3)
+        down(5)
         focused("Let a device sign in")
         right()
         focused("Enter a code")
@@ -252,7 +293,7 @@ class SettingsTest : TvTest() {
     @Test
     fun theScreenReaderHearsWhatIsChosen() {
         start()
-        down(2)
+        down(4)
         right()
         ui.onAllNodes(isFocused()).onLast().assertIsSelected()
             .assert(SemanticsMatcher.expectValue(androidx.compose.ui.semantics.SemanticsProperties.Role, androidx.compose.ui.semantics.Role.RadioButton))
@@ -272,6 +313,15 @@ class SettingsTest : TvTest() {
         ok()
         shoot(theme, "language")
         back(); back()
+        down()
+        right()
+        right()
+        shoot(theme, "subtitles")
+        back()
+        down()
+        right()
+        shoot(theme, "playback")
+        back()
         down()
         right()
         shoot(theme, "theme")

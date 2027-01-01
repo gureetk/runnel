@@ -218,6 +218,23 @@ class RunnelClient internal constructor(
         if (reply.status != 204) throw ApiError.InvalidResponse()
     }
 
+    internal suspend fun setPrefs(server: Server, token: String, series: Long, prefs: TrackPrefs) {
+        val reply = request(server.address, "/items/$series/prefs", token,
+            body = json.encodeToJsonElement(prefs).jsonObject, method = HttpMethod.Put)
+        if (reply.status != 204) throw ApiError.InvalidResponse()
+    }
+
+    internal suspend fun progress(server: Server, token: String, report: ProgressReport) {
+        request(server.address, "/progress", token, body = json.encodeToJsonElement(report).jsonObject)
+    }
+
+    internal suspend fun file(server: Server, token: String, id: Long): MediaFile =
+        call(server.address, "/files/$id", token)
+
+    /** An address under the API for a player that fetches by itself, with the headers a request here has. */
+    internal fun media(server: Server, token: String, path: String) = MediaSource("${server.address}/api/v1$path",
+        mapOf("X-Runnel-Client" to identity.header, HttpHeaders.Authorization to "Bearer $token"))
+
     /** The device that shows [code], or [ApiError.Expired] when none waits with it any more. */
     internal suspend fun waiting(server: Server, token: String, code: String): WaitingDevice {
         server.requireFeature("pairing")

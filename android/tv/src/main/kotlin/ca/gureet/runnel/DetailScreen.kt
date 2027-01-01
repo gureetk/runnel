@@ -132,7 +132,7 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?,
             }, mark = { actions.submit(season.id, ItemChange.PLAYED, season.unplayed > 0) })
         }
         if (area == Area.Episodes && target != null || area == Area.Seasons && target != null) {
-            EpisodeRows(home, rows, target, row, showChips, play = { actions.play(it.available) },
+            EpisodeRows(home, rows, target, row, showChips, play = { actions.play(it.id, it.available) },
                 hold = { actions.menu = it.asCard(page.item) })
         }
         // The cast waits at the foot of a film's page. The rows come up when they take the focus.
@@ -234,7 +234,12 @@ private fun DetailHeader(home: Home, page: ItemPage, actions: CardActions, facts
             TvButton(page.actionLabel(), focusable.focusRequester(main).widthIn(max = 440.dp).then(disabled)
                 .semantics { contentDescription = spoken },
                 if (page.playable) ButtonKind.Primary else ButtonKind.Tonal, R.drawable.ic_play) {
-                if (page.playable) actions.play(true)
+                if (page.playable) page.playTarget?.let { (id, fromStart) -> actions.play(id, fromStart = fromStart) }
+            }
+            if (!series && !collection && page.playable && (page.item.state?.positionMs ?: 0) > 0) {
+                RoundAction(stringResource(R.string.play_beginning), R.drawable.ic_restart, false, focusable) {
+                    actions.play(card.id, fromStart = true)
+                }
             }
             if (!collection) {
                 val listed = page.item.listedAt != null
@@ -245,6 +250,13 @@ private fun DetailHeader(home: Home, page: ItemPage, actions: CardActions, facts
             }
             RoundAction(stringResource(card.type.markLabel(!page.played)), R.drawable.ic_check, page.played, focusable) {
                 actions.mark(page.item, !page.played)
+            }
+            val start = page.episodes.firstOrNull { it.season > 0 } ?: page.episodes.firstOrNull()
+            // Not where the main button does the same.
+            if (series && start != null && (start != page.resume || start.positionMs > 0)) {
+                RoundAction(stringResource(R.string.play_first), R.drawable.ic_restart, false, focusable) {
+                    actions.play(start.id, start.available, fromStart = true)
+                }
             }
             if (!series && page.playable && (page.kept?.detail?.versions?.size ?: 0) > 1) {
                 RoundAction(stringResource(R.string.versions), R.drawable.ic_versions, false, focusable) {

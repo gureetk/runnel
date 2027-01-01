@@ -85,6 +85,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
         override suspend fun person(id: Long) = readCopy(page) { flow.sync.person(it.person.id, it.server.id, id) }
         override suspend fun fetch(id: Long) = ask(page) { flow.sync.fetchDetail(it.person.id, it.server.id, id) } != null
         override suspend fun fetchPerson(id: Long) = ask(page) { flow.sync.fetchPerson(it.person.id, it.server.id, id) } != null
+        override fun play(id: Long, fromStart: Boolean) = flow.player.play(page, id, fromStart)
         override suspend fun choose(id: Long, fileId: Long) {
             // A sync can hold the copy for a moment. Closing the panel meanwhile keeps the choice.
             flow.kept {
@@ -136,6 +137,8 @@ internal class HomeFlow(private val flow: SignInFlow) {
                 page.home.server.id == expectedServerId
 
         try {
+            // What was just watched shows once the server knows of it.
+            flow.player.settled(page.home)
             // Verify server identity before sending saved credentials during foreground refresh.
             val checked = flow.check(targetAddress)
             if (checked.info.instanceId != expectedServerId) {

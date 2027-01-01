@@ -115,11 +115,12 @@ internal fun SettingsRoute(flow: SignInFlow, page: Page.Settings, change: () -> 
         override fun retry() { flow.loadPrefs(page) }
         override fun choose(change: (TrackPrefs) -> TrackPrefs) = flow.choose(page, change)
         override fun choose(colorway: Colorway) = flow.settings.choose(colorway)
+        override fun choose(watching: Watching) = flow.settings.choose(home, watching)
         override fun letIn() { flow.page = Page.Approve(page, page.dashboard) }
         override fun getAgain() { flow.prompt = Confirmation.GetAgain(page) }
         override fun otherServer() = change()
         override fun licences(heading: String?) { flow.page = Page.Licences(page, heading) }
-    })
+    }, flow.settings.watching(home))
 }
 
 private fun ApiError.onCode() = when (this) {

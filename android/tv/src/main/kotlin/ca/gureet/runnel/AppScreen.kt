@@ -314,7 +314,8 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
         if (page !is Page.Password || !page.busy) page.back?.let { flow.page = it }
     }
     key(page) {
-        Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync || page is Page.Settings ||
+        if (page is Page.Player) PlayerRoute(flow, page)
+        else Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync || page is Page.Settings ||
             page is Page.Approve || page is Page.Licences) {
             when (page) {
                 Page.Choose -> Discovery(flow, permission, settings)
@@ -384,6 +385,7 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                 is Page.Settings -> SettingsRoute(flow, page, change)
                 is Page.Licences -> LicencesScreen(page.heading)
                 is Page.Approve -> ApproveRoute(flow, page)
+                is Page.Player -> Unit
             }
         }
     }

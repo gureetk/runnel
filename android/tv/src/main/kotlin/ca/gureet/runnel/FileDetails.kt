@@ -62,7 +62,7 @@ private fun VideoTrack.resolution() = when {
 private fun VideoTrack.range() = if (hdr == null) "SDR" else RANGES[hdr] ?: hdr!!.uppercase()
 
 @Composable
-private fun channels(count: Int?, layout: String?): String? = when (count) {
+internal fun channels(count: Int?, layout: String?): String? = when (count) {
     null, 0 -> null
     1 -> stringResource(R.string.mono)
     2 -> stringResource(R.string.stereo)
@@ -164,9 +164,9 @@ internal fun clock(ms: Long): String {
     return if (seconds >= 3600) "${seconds / 3600}:$rest" else rest.removePrefix("0")
 }
 
-/** Everything known about an item's files. Choosing a version sets what Play uses on this TV. */
+/** Everything known about an item's files. Choosing a version sets what Play uses on this TV. [playing] is one that plays now. */
 @Composable
-internal fun FileDetails(id: Long, details: Details, dismiss: () -> Unit) {
+internal fun FileDetails(id: Long, details: Details, playing: Long? = null, dismiss: () -> Unit) {
     var kept by remember { mutableStateOf<KeptDetail?>(null) }
     var asked by remember { mutableStateOf(false) }
     var choice by remember { mutableStateOf<Long?>(null) }
@@ -179,7 +179,7 @@ internal fun FileDetails(id: Long, details: Details, dismiss: () -> Unit) {
     SidePanel(stringResource(R.string.file_details), dismiss, toEdge = true,
         header = { PanelTitle(stringResource(R.string.file_details)) }) { first ->
         val detail = kept?.detail
-        val version = detail?.version(choice ?: kept?.chosen)
+        val version = detail?.version(choice ?: playing ?: kept?.chosen)
         if (detail == null || version == null) {
             FactBlock(Modifier.focusRequester(first)) {
                 Text(stringResource(if (asked) R.string.no_facts else R.string.getting_facts),

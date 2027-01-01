@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -57,6 +58,23 @@ class NavigationTest : TvTest() {
     @Volatile private var copyDriver: androidx.sqlite.SQLiteDriver = AndroidSQLiteDriver()
     @Volatile private var blockCopyDelete: ((Long) -> Boolean)? = null
     private lateinit var flow: SignInFlow
+    private val engine = object : PlayerEngine {
+        override val events = Channel<EngineEvent>(Channel.UNLIMITED)
+        val calls = CopyOnWriteArrayList<String>()
+        @Volatile var load = 0
+        override fun load(source: MediaSource, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?, subtitles: EngineTrack?): Int {
+            calls += "load ${source.url.substringAfter("/v1/")} at $atMs"
+            return ++load
+        }
+        override fun pause(paused: Boolean) { calls += if (paused) "pause" else "play" }
+        override fun seek(ms: Long, exact: Boolean) { calls += "seek $ms" }
+        override fun audio(track: EngineTrack?) = Unit
+        override fun subtitles(track: EngineTrack?) = Unit
+        override fun look(look: SubtitleLook) = Unit
+        override fun stats() = CompletableDeferred(EngineStats())
+        override fun stop() { calls += "stop" }
+        override fun release() { calls += "release" }
+    }
     private var theme = Colorway.Paper
     private val logins = AtomicInteger()
     @Volatile private var logoutStatus = 401
@@ -188,7 +206,7 @@ class NavigationTest : TvTest() {
 
     private fun attach() {
         ui.activityRule.scenario.onActivity { activity ->
-            flow = activity.signInFlow { open() }
+            flow = activity.signInFlow(makePlayer = { TvPlayer(engine) }) { open() }
             activity.setContent { RunnelTheme(theme) { Routes(flow, true, {}) } }
         }
     }
@@ -784,7 +802,7 @@ class NavigationTest : TvTest() {
         awaitText("Always")
         // Both are still on their way when the library is asked for again.
         press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
-        press(down, 3)
+        press(down, 5)
         press(ok)
         press(ok)
         press(down)
@@ -1030,7 +1048,7 @@ class NavigationTest : TvTest() {
         seedCompletedCopies("Iris")
         attach()
         openSettings()
-        press(down, 4)
+        press(down, 6)
         press(right)
         ui.onNodeWithText("Get the library again").assertIsFocused()
         server.stop(0)
@@ -2509,5 +2527,154 @@ class NavigationTest : TvTest() {
         ui.waitForIdle()
         assertFalse("Back must not return to old Home", flow.page is Page.Dashboard)
         ui.onNodeWithText("Films").assertDoesNotExist()
+    }
+
+    /** Amber, seen for ten of its twenty minutes, in every row of Home that it can be in. What the server hears goes to [heard]. */
+    private fun serveAmber(heard: MutableList<String>, detail: () -> Int = { 200 }) {
+        changesHandler = { query ->
+            heard += "changes"
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage.replace(""""state":[]""",
+                """"state":[{"item_id":101,"position_ms":600000,"played":false,"play_count":0,"last_played_at":5,"seq":2}]""")
+                .replace(""""title":"Amber",""", """"title":"Amber","runtime_ms":1200000,""") else unchangedTwoLibrariesPage
+        }
+        settingsHandler = { method, path, _, body ->
+            when {
+                path == "items/101" -> detail() to """{"id":101,"seq":2,"type":"movie","title":"Amber","files":[{"id":70,"available":true,
+                    "duration_ms":1200000,"audio":[{"idx":1,"lang":"eng"}],"subtitles":[]}],
+                    "state":{"position_ms":600000,"played":false,"file_id":70}}"""
+                method == "POST" && path == "progress" -> {
+                    val (state, at) = Regex(""""state":"(\w+)"""").find(body)!!.groupValues[1] to Regex(""""position_ms":(\d+)""").find(body)!!.groupValues[1]
+                    heard += "$state $at"
+                    204 to ""
+                }
+                else -> null
+            }
+        }
+    }
+
+    private fun say(event: (Int) -> EngineEvent) {
+        engine.events.trySend(event(engine.load))
+        ui.waitForIdle()
+    }
+
+    private fun startAmber() {
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null }
+        // Continue watching plays at once.
+        ui.onNode(isFocused()).assertTextContains("Amber")
+        press(ok)
+        idle { engine.load == 1 }
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+    }
+
+    @Test
+    fun whatWasWatchedIsWithTheServerBeforeHomeAsksForChanges() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        startAmber()
+        assertEquals("load files/70/raw at 600000", engine.calls.single { it.startsWith("load") })
+        // A new activity finds the same playback, not a second one.
+        recreate()
+        ui.waitForIdle()
+        assertEquals(1, engine.load)
+        assertFalse("pause" in engine.calls)
+        say { EngineEvent.Position(it, 660_000) }
+        idle { (flow.page as Page.Player).playback!!.state.value.positionMs == 660_000L }
+        // Home on the remote leaves the app. The picture waits there.
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        assertEquals("pause", engine.calls.last())
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.waitForIdle()
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
+        assertEquals("play", engine.calls.last())
+        idle { heard.lastOrNull() == "playing 660000" }
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        idle { heard.lastOrNull() == "changes" }
+        assertEquals(listOf("playing 600000", "paused 660000", "playing 660000", "stopped 660000", "changes"), heard.dropWhile { it == "changes" })
+        assertEquals("stop", engine.calls.last())
+        // The player leaves the film's own page behind, on its main button.
+        awaitText("Resume")
+        ui.onNodeWithText("Resume", substring = true).assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        ui.onNode(isFocused()).assertTextContains("Amber")
+    }
+
+    @Test
+    fun soundThatIsGivenBackOnlyStartsWhatItStopped() {
+        serveAmber(CopyOnWriteArrayList())
+        startAmber()
+        val asked = org.robolectric.Shadows.shadowOf(ui.activity.getSystemService(android.media.AudioManager::class.java))
+            .lastAudioFocusRequest.audioFocusRequest
+        val listener = asked.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(asked) as android.media.AudioManager.OnAudioFocusChangeListener
+        fun change(to: Int) {
+            ui.runOnUiThread { listener.onAudioFocusChange(to) }
+            ui.waitForIdle()
+        }
+        val lost = android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        val back = android.media.AudioManager.AUDIOFOCUS_GAIN
+        change(lost)
+        assertEquals("pause", engine.calls.last())
+        change(back)
+        assertEquals("play", engine.calls.last())
+        // What the person paused stays paused.
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+        change(lost)
+        change(back)
+        assertEquals("pause", engine.calls.last())
+        // So does what is behind another app, whenever the sound was taken.
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
+        change(lost)
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        change(back)
+        change(lost)
+        change(back)
+        assertEquals("pause", engine.calls.last())
+    }
+
+    @Test
+    fun aFilmThatEndsClosesThePlayer() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        startAmber()
+        say { EngineEvent.Position(it, 1_199_500) }
+        say { EngineEvent.Ended(it, false) }
+        idle { flow.page is Page.Dashboard }
+        idle { "stopped 1200000" in heard }
+    }
+
+    @Test
+    fun aSignInRevokedAtPlayIsNoticedThere() {
+        var status = 200
+        serveAmber(CopyOnWriteArrayList()) { status }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null }
+        status = 401
+        meHandler = { 401 to "{}" }
+        press(ok)
+        idle { ui.onAllNodesWithText("Enter this code", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, engine.load)
+        assertTrue(savedNames().isEmpty())
+    }
+
+    @Test
+    fun aServerThatGoesAwaySaysSoAndPlaysOnTryAgain() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null }
+        server.stop(0)
+        press(ok)
+        idle { ui.onAllNodesWithText("The server does not answer.").fetchSemanticsNodes().isNotEmpty() }
+        startServer(port)
+        press(ok)
+        idle { engine.load == 1 }
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
     }
 }

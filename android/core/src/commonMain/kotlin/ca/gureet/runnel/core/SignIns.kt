@@ -296,6 +296,19 @@ class SignIns private constructor(
     suspend fun setPrefs(userId: Long, instance: String, prefs: TrackPrefs) =
         write(userId, instance) { server, token -> client.setPrefs(server, token, prefs) }
 
+    suspend fun setPrefs(userId: Long, instance: String, series: Long, prefs: TrackPrefs) =
+        write(userId, instance) { server, token -> client.setPrefs(server, token, series, prefs) }
+
+    /** What is told of a playback. The number in it keeps one that is sent twice from counting twice. */
+    suspend fun progress(userId: Long, instance: String, report: ProgressReport) =
+        write(userId, instance) { server, token -> client.progress(server, token, report) }
+
+    internal suspend fun file(userId: Long, instance: String, id: Long): MediaFile =
+        read(userId, instance) { server, token -> client.file(server, token, id) }
+
+    internal suspend fun media(userId: Long, instance: String, path: String): MediaSource =
+        read(userId, instance) { server, token -> client.media(server, token, path) }
+
     suspend fun waiting(userId: Long, instance: String, code: String): WaitingDevice =
         read(userId, instance) { server, token -> client.waiting(server, token, code) }
 
