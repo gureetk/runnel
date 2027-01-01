@@ -1466,11 +1466,11 @@ class NavigationTest : TvTest() {
         awaitHome()
         val page = ui.runOnIdle { flow.page as Page.Dashboard }
         try {
-            ui.runOnIdle { flow.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
+            ui.runOnIdle { flow.home.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
             ui.waitUntil(15_000) { ui.runOnIdle { calls.isNotEmpty() } }
             ui.runOnIdle {
-                flow.refresh(page, PageChange(201, ItemChange.PLAYED, true))
-                flow.refreshOnResume(page)
+                flow.home.refresh(page, PageChange(201, ItemChange.PLAYED, true))
+                flow.home.refreshOnResume(page)
             }
             assertEquals(listOf("PUT items/101/played"), calls)
             releaseFirst.countDown()
@@ -1629,10 +1629,10 @@ class NavigationTest : TvTest() {
         awaitHome()
         val page = ui.runOnIdle { flow.page as Page.Dashboard }
         try {
-            ui.runOnIdle { flow.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
+            ui.runOnIdle { flow.home.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
             ui.waitUntil(15_000) { ui.runOnIdle { calls.isNotEmpty() } }
             ui.runOnIdle {
-                flow.refresh(page, PageChange(201, ItemChange.PLAYED, true))
+                flow.home.refresh(page, PageChange(201, ItemChange.PLAYED, true))
                 flow.page = Page.Watching(page.home.people, page.home.person.id)
             }
         } finally {

@@ -10,6 +10,45 @@ import kotlinx.coroutines.sync.withLock
 
 private val saving = Mutex()
 
+/**
+ * A call as [dashboard]'s person from a page above it. Null means that the page is being left:
+ * what ended the sign-in or changed the server is found again, and handled, by Home's own refresh.
+ */
+private suspend fun <T : Any> SignInFlow.askFrom(origin: Page, dashboard: Page.Dashboard, call: suspend (User, String) -> T): T? {
+    val home = dashboard.home
+    val next = try {
+        ensureConnected(home.server, connect(home.server.address, back = null), null, person = home.person.id)
+            ?: return call(home.person, home.server.id)
+    } catch (_: ApiError.SignedOut) {
+        dashboard
+    } catch (_: ApiError.InstanceChanged) {
+        dashboard
+    } catch (_: SignInStorageUnavailable) {
+        Page.Storage
+    } catch (e: ApiError.AppTooOld) {
+        Page.Update(e.minimum)
+    }
+    if (page === origin) {
+        page = next
+        if (next === dashboard) dashboard.syncAttempt++
+    }
+    return null
+}
+
+/** Nothing is dropped until the server has answered, so that a server that is away costs nobody their library. */
+internal fun SignInFlow.getAgain(settings: Page.Settings): Page.Loading {
+    val home = settings.dashboard.home
+    return Page.Loading(home.server.address, settings, copyUser = home.person) {
+        ensureConnected(home.server, getAgain(settings), settings, again = true)?.let { return@Loading it }
+        val person = accounts.select(home.person.id)
+        // From here the copy is going, and there is nothing to go back to.
+        Page.Loading(home.server.address, null, copyUser = home.person) {
+            sync.rebuild(person.user.id)
+            openHomeOrSync(person)
+        }
+    }
+}
+
 private fun SignInFlow.loadPrefs(page: Page.Settings) {
     if (page.loading) return
     page.loading = true
