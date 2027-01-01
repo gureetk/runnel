@@ -2,7 +2,7 @@
 
 package db
 
-// The titles as they are sorted and searched: folded (package fold; D120).
+// The titles as they are sorted and searched: folded (package fold; D119).
 // items.title and original_title hold them as they are shown.
 
 import (

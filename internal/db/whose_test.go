@@ -34,7 +34,7 @@ func tagsNow(t *testing.T, d *DB) whoseTags {
 // TestWhoseAChangeIs: what is one person's alone moves that person's half
 // of the ETags and no other, a change of several people's moves each of
 // theirs, and everything else moves the catalogue's, which is in every
-// person's tag (D119).
+// person's tag (D118).
 func TestWhoseAChangeIs(t *testing.T) {
 	d := watchFixture(t)
 	ctx := context.Background()

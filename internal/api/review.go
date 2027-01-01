@@ -91,7 +91,7 @@ func why(it db.ReviewItem) json.RawMessage {
 		}
 	}
 	// The other series of its library that shares a provider's id with it
-	// (D122): the two often have one title, so its folder is told too.
+	// (D121): the two often have one title, so its folder is told too.
 	if it.SameID != 0 {
 		n["same_as"] = map[string]any{"id": it.SameID, "title": it.SameTitle, "path": it.SamePath}
 	}

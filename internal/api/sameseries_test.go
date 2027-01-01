@@ -17,7 +17,7 @@ import (
 // each named as the same as the other, until an admin has matched them by
 // hand; a third one comes on by itself. Series of two libraries, and
 // different entries of the anime files that TMDB has as one series, are
-// not the same (docs/04-api.md, section 8.4; D122).
+// not the same (docs/04-api.md, section 8.4; D121).
 func TestTheSameSeriesTwice(t *testing.T) {
 	ctx := context.Background()
 	ts := newTestServer(t)

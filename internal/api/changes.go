@@ -15,7 +15,7 @@ import (
 // etag sets the ETag of what a request reads now, built from the server's
 // instance, the change feed's epoch, where the change sequence stood at the
 // last change to the catalogue and at the last to what is the user's alone,
-// and the user (docs/04-api.md, section 1; D119), and extra, for what else
+// and the user (docs/04-api.md, section 1; D118), and extra, for what else
 // the response depends on, and answers 304 when the request's If-None-Match
 // holds it. The user's value was read with their token, and the catalogue's
 // is read here, both before the response's data, so that a change made

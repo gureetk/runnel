@@ -45,7 +45,7 @@ type caller struct {
 	tokenID int64       // the token the user signed in with
 	scope   model.Scope // what that token may do (D62); the local admin token has none
 	access  db.Access   // which libraries the caller may see (D99)
-	seq     int64       // the last change to what is theirs alone, for the ETags (D119)
+	seq     int64       // the last change to what is theirs alone, for the ETags (D118)
 	local   bool
 }
 

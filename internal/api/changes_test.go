@@ -583,7 +583,7 @@ func etagged(film cardBody) []string {
 // TestETagsOfTwoPeople: what is one person's alone, such as their progress
 // every ten seconds while they watch, leaves what another person's browser
 // kept as it was, and moves their own. A change to the catalogue, a start of
-// the server among them, moves both (D119).
+// the server among them, moves both (D118).
 func TestETagsOfTwoPeople(t *testing.T) {
 	b := newBrowse(t)
 	b.start(t)

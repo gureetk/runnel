@@ -3,7 +3,7 @@
 package meta
 
 // What the provider has no text for in the language the server is set to
-// (docs/06-library-and-metadata.md, section 6.3; D121): TMDB falls back to
+// (docs/06-library-and-metadata.md, section 6.3; D120): TMDB falls back to
 // no other language itself, so the English text is asked for and taken
 // where the set language has none.
 

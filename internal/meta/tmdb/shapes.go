@@ -19,7 +19,7 @@ const Language = "en-US"
 // Locale is the language and the country that the server's metadata is in,
 // such as de-DE: a language of ISO 639-1 and a country of ISO 3166-1, as
 // TMDB takes them (docs/06-library-and-metadata.md, sections 6.3 and 6.4;
-// D121). Empty is Language.
+// D120). Empty is Language.
 type Locale string
 
 // Default reports whether it is the language of the queries as they are.

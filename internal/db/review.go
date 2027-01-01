@@ -33,7 +33,7 @@ type ReviewItem struct {
 	Stray bool
 	// SameID is another series of the library that shares a provider's id
 	// with this one, 0 for none (sameSeries), with its title and its
-	// folder (D122).
+	// folder (D121).
 	SameID              int64
 	SameTitle, SamePath string
 }

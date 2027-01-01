@@ -120,7 +120,7 @@ func (t *Tx) Seq(ctx context.Context) (int64, error) {
 
 // SeqOf is Seq for a change that only the answers to this person show:
 // their play state, their list, their track choices, or which libraries
-// they see. It moves the person's ETags and nobody else's (D119). The value
+// they see. It moves the person's ETags and nobody else's (D118). The value
 // is of the one sequence that Seq's are of, and /changes knows no
 // difference.
 func (t *Tx) SeqOf(ctx context.Context, userID int64) (int64, error) {

@@ -2,7 +2,7 @@
 
 // Package fold is how titles are written for sorting, for searching and
 // for comparing: in lower case, with Latin letters as the plain letters
-// they are typed as (docs/08-decisions.md, D120). The titles themselves
+// they are typed as (docs/08-decisions.md, D119). The titles themselves
 // are kept and shown as they are.
 package fold
 

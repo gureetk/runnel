@@ -17,7 +17,7 @@ import (
 // A library of 20,000 items whose titles a server before the folding kept,
 // all of them with an accent: the folding stamps them, a client's copy
 // from before takes them with its next sync and is then the one made from
-// zero, and a search answers in little time (docs/08-decisions.md, D120).
+// zero, and a search answers in little time (docs/08-decisions.md, D119).
 func TestFoldingTwentyThousandTitles(t *testing.T) {
 	if testing.Short() {
 		t.Skip("builds 20,000 items")

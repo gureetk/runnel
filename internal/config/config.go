@@ -33,7 +33,7 @@ type Config struct {
 	TMDBKey string
 	// Language is the language of titles and descriptions and the country
 	// of age ratings, as the provider is asked for them, such as "de-DE"
-	// (D121).
+	// (D120).
 	Language string
 	// FFprobe and FFmpeg are the paths of ffprobe and ffmpeg. Empty means
 	// the ones found on PATH.

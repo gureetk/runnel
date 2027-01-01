@@ -238,13 +238,13 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 	queue.Register(matcher.Kind())
 	fetcher.Match = matcher
 	// The language of titles and details, and the country of age ratings
-	// (section 6.3 there; D121). Where it changed, everything fetched is
+	// (section 6.3 there; D120). Where it changed, everything fetched is
 	// due again.
 	fetcher.Locale = tmdb.Locale(cfg.Language)
 	matcher.Locale = fetcher.Locale
 	// The titles kept as they are sorted and searched, by a release that
 	// folded them otherwise or not at all, are folded before anything
-	// reads or builds them, once (D120).
+	// reads or builds them, once (D119).
 	folding := time.Now()
 	folded, err := database.FoldTitles(ctx, fetcher.AliasesKept, fetcher.Stale())
 	if err != nil {
