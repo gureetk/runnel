@@ -121,7 +121,7 @@ func newGoneLibraries(t *testing.T) *goneLibraries {
 		}
 	}
 	for _, title := range []string{"Stays Show", "Zebra Show"} {
-		if err := ts.db.SetSeriesPrefs(ctx, g.user.ID, g.ids[title], db.Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}, db.AllAccess()); err != nil {
+		if err := ts.db.SetItemPrefs(ctx, g.user.ID, g.ids[title], db.Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}, db.AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 	}

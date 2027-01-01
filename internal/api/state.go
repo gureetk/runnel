@@ -871,31 +871,64 @@ func (s *Server) readPrefs(w http.ResponseWriter, r *http.Request) (db.Prefs, bo
 	return p, true
 }
 
-// handleSeriesPrefs is PUT /items/{id}/prefs, for an id that is a series,
-// and with reset DELETE.
-func (s *Server) handleSeriesPrefs(reset bool) http.HandlerFunc {
+// levelPrefsBody is a track choice and the level it was made at: "season",
+// "series", "library" or "general" (docs/04-api.md, section 2.2).
+type levelPrefsBody struct {
+	Level string `json:"level"`
+	prefsBody
+}
+
+// handleItemPrefs is PUT /items/{id}/prefs, for an id that is a series or
+// a season, and with reset DELETE (docs/04-api.md, section 7.8; D110).
+func (s *Server) handleItemPrefs(reset bool) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		var p db.Prefs
+		set, what := s.db.SetItemPrefs, "no such series or season"
 		if !reset {
-			var ok bool
-			if p, ok = s.readPrefs(w, r); !ok {
+			switch v := r.URL.Query()["season_only"]; {
+			case len(v) == 0, len(v) == 1 && v[0] == "false":
+			case len(v) == 1 && v[0] == "true":
+				set, what = s.db.SetSeasonOnlyPrefs, "no such season"
+			default:
+				s.fail(w, r, http.StatusBadRequest, "bad_request", "season_only is true or false")
 				return
 			}
 		}
-		id, perr := strconv.ParseInt(r.PathValue("id"), 10, 64)
-		err := db.ErrNotFound
-		if perr == nil {
-			c := callerOf(r.Context())
-			err = s.db.SetSeriesPrefs(r.Context(), c.user.ID, id, p, c.access)
+		s.writePrefs(w, r, reset, set, what)
+	}
+}
+
+// handleLibraryPrefs is PUT /libraries/{id}/prefs, the user's default for
+// a library, and with reset DELETE.
+func (s *Server) handleLibraryPrefs(reset bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		s.writePrefs(w, r, reset, s.db.SetLibraryPrefs, "no such library")
+	}
+}
+
+// writePrefs writes the track choice of a request's body with set, or an
+// empty one for a reset, for the thing the path names.
+func (s *Server) writePrefs(w http.ResponseWriter, r *http.Request, reset bool,
+	set func(ctx context.Context, userID, id int64, p db.Prefs, acc db.Access) error, missing string) {
+	var p db.Prefs
+	if !reset {
+		var ok bool
+		if p, ok = s.readPrefs(w, r); !ok {
+			return
 		}
-		switch {
-		case err == nil:
-			w.WriteHeader(http.StatusNoContent)
-		case errors.Is(err, db.ErrNotFound):
-			s.fail(w, r, http.StatusNotFound, "not_found", "no such series")
-		default:
-			s.internal(w, r, err)
-		}
+	}
+	id, perr := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	err := db.ErrNotFound
+	if perr == nil {
+		c := callerOf(r.Context())
+		err = set(r.Context(), c.user.ID, id, p, c.access)
+	}
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, db.ErrNotFound):
+		s.fail(w, r, http.StatusNotFound, "not_found", missing)
+	default:
+		s.internal(w, r, err)
 	}
 }
 
@@ -918,18 +951,47 @@ type seriesPrefsBody struct {
 	prefsBody
 }
 
-// handleMyPrefs is GET /auth/me/prefs: the defaults, and every visible series
-// with a choice of its own.
+type seasonPrefsBody struct {
+	SeasonID    int64  `json:"season_id"`
+	SeriesID    int64  `json:"series_id"`
+	SeriesTitle string `json:"series_title"`
+	Season      int    `json:"season"`
+	Title       string `json:"title"`
+	prefsBody
+}
+
+type libraryPrefsBody struct {
+	LibraryID int64  `json:"library_id"`
+	Name      string `json:"name"`
+	prefsBody
+}
+
+type myPrefsBody struct {
+	Defaults  prefsBody          `json:"defaults"`
+	Libraries []libraryPrefsBody `json:"libraries"`
+	Series    []seriesPrefsBody  `json:"series"`
+	Seasons   []seasonPrefsBody  `json:"seasons"`
+}
+
+// handleMyPrefs is GET /auth/me/prefs: the defaults, and every visible
+// library, series and season with a choice of its own.
 func (s *Server) handleMyPrefs(w http.ResponseWriter, r *http.Request) {
 	c := callerOf(r.Context())
-	defaults, series, err := s.db.AllPrefs(r.Context(), c.user.ID, c.access)
+	all, err := s.db.AllPrefs(r.Context(), c.user.ID, c.access)
 	if err != nil {
 		s.internal(w, r, err)
 		return
 	}
-	out := make([]seriesPrefsBody, 0, len(series))
-	for _, p := range series {
-		out = append(out, seriesPrefsBody{SeriesID: p.SeriesID, Title: p.Title, prefsBody: prefsJSON(p.Prefs)})
+	out := myPrefsBody{Defaults: prefsJSON(all.Defaults), Libraries: []libraryPrefsBody{}, Series: []seriesPrefsBody{}, Seasons: []seasonPrefsBody{}}
+	for _, p := range all.Libraries {
+		out.Libraries = append(out.Libraries, libraryPrefsBody{LibraryID: p.LibraryID, Name: p.Name, prefsBody: prefsJSON(p.Prefs)})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"defaults": prefsJSON(defaults), "series": out})
+	for _, p := range all.Series {
+		out.Series = append(out.Series, seriesPrefsBody{SeriesID: p.SeriesID, Title: p.Title, prefsBody: prefsJSON(p.Prefs)})
+	}
+	for _, p := range all.Seasons {
+		out.Seasons = append(out.Seasons, seasonPrefsBody{SeasonID: p.SeasonID, SeriesID: p.SeriesID, SeriesTitle: p.SeriesTitle,
+			Season: p.Season, Title: p.Title, prefsBody: prefsJSON(p.Prefs)})
+	}
+	writeJSON(w, http.StatusOK, out)
 }

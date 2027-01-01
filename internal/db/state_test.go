@@ -507,16 +507,23 @@ func TestResume(t *testing.T) {
 	}
 }
 
+// choiceFor is the most specific choice a user has for a series, or for a
+// film with 0: what a detail's prefs are.
+func choiceFor(t *testing.T, d *DB, user, series int64) Prefs {
+	t.Helper()
+	levels, err := d.PrefLevels(context.Background(), user, PrefsAt{Series: series}, AllAccess())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return levels[0].Prefs
+}
+
 func TestPrefs(t *testing.T) {
 	d := watchFixture(t)
 	ctx := context.Background()
 	prefs := func(user, series int64) Prefs {
 		t.Helper()
-		p, err := d.PrefsFor(ctx, user, series, AllAccess())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
+		return choiceFor(t, d, user, series)
 	}
 	if p := prefs(1, 10); p != (Prefs{SubMode: "auto"}) {
 		t.Fatalf("a new user's defaults: %+v", p)
@@ -537,29 +544,29 @@ func TestPrefs(t *testing.T) {
 	}
 
 	own := Prefs{AudioLang: "eng", SubMode: "off"}
-	if err := d.SetSeriesPrefs(ctx, 1, 10, own, AllAccess()); err != nil {
+	if err := d.SetItemPrefs(ctx, 1, 10, own, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	stamped := seqNow(t, d)
 	if prefs(1, 10) != own || prefs(1, 0) != defaults || prefs(2, 10) != (Prefs{SubMode: "auto"}) || stamped == before {
 		t.Fatalf("a series' choice: %+v %+v %+v", prefs(1, 10), prefs(1, 0), prefs(2, 10))
 	}
-	if err := d.SetSeriesPrefs(ctx, 1, 10, own, AllAccess()); err != nil || seqNow(t, d) != stamped {
+	if err := d.SetItemPrefs(ctx, 1, 10, own, AllAccess()); err != nil || seqNow(t, d) != stamped {
 		t.Fatalf("the same choice again: %v, seq %d after %d", err, seqNow(t, d), stamped)
 	}
 	for _, id := range []int64{50, 101, 999} {
-		if err := d.SetSeriesPrefs(ctx, 1, id, own, AllAccess()); !errors.Is(err, ErrNotFound) {
+		if err := d.SetItemPrefs(ctx, 1, id, own, AllAccess()); !errors.Is(err, ErrNotFound) {
 			t.Fatalf("a choice for %d: %v", id, err)
 		}
 	}
-	def, series, err := d.AllPrefs(ctx, 1, AllAccess())
-	if err != nil || def != defaults || len(series) != 1 || series[0] != (SeriesPrefs{SeriesID: 10, Title: "Harbor Lantern", Prefs: own}) {
-		t.Fatalf("all: %+v %+v %v", def, series, err)
+	all, err := d.AllPrefs(ctx, 1, AllAccess())
+	if err != nil || all.Defaults != defaults || len(all.Series) != 1 || all.Series[0] != (SeriesPrefs{SeriesID: 10, Title: "Harbor Lantern", Prefs: own}) {
+		t.Fatalf("all: %+v %v", all, err)
 	}
 
 	// A reset keeps the row, with its three choices null, so that /changes
 	// can carry it.
-	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil {
+	if err := d.SetItemPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	var mode any
@@ -570,15 +577,15 @@ func TestPrefs(t *testing.T) {
 	if mode != nil || seq <= stamped || prefs(1, 10) != defaults {
 		t.Fatalf("reset: %v %d, %+v", mode, seq, prefs(1, 10))
 	}
-	if _, series, _ := d.AllPrefs(ctx, 1, AllAccess()); len(series) != 0 {
-		t.Fatalf("after a reset: %+v", series)
+	if all, _ := d.AllPrefs(ctx, 1, AllAccess()); len(all.Series) != 0 {
+		t.Fatalf("after a reset: %+v", all)
 	}
 	// Nothing to reset: no row is written.
 	reset := seqNow(t, d)
-	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil || seqNow(t, d) != reset {
+	if err := d.SetItemPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil || seqNow(t, d) != reset {
 		t.Fatalf("a second reset: %v", err)
 	}
-	if err := d.SetSeriesPrefs(ctx, 2, 10, Prefs{}, AllAccess()); err != nil || seqNow(t, d) != reset {
+	if err := d.SetItemPrefs(ctx, 2, 10, Prefs{}, AllAccess()); err != nil || seqNow(t, d) != reset {
 		t.Fatalf("a reset without a choice: %v", err)
 	}
 }
@@ -593,11 +600,7 @@ func TestPrefsKeepTheTracksChosen(t *testing.T) {
 	ctx := context.Background()
 	prefs := func(user, series int64) Prefs {
 		t.Helper()
-		p, err := d.PrefsFor(ctx, user, series, AllAccess())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return p
+		return choiceFor(t, d, user, series)
 	}
 	flag := func(b bool) sql.NullBool { return sql.NullBool{Bool: b, Valid: true} }
 
@@ -631,31 +634,31 @@ func TestPrefsKeepTheTracksChosen(t *testing.T) {
 
 	// A series' own choice: the second of two English subtitle tracks.
 	second := Prefs{AudioLang: "jpn", AudioTitle: "FLAC 2.0", AudioChannels: 2, SubLang: "eng", SubTitle: "Signs & Songs", SubForced: flag(false), SubMode: "on"}
-	if err := d.SetSeriesPrefs(ctx, 1, 10, second, AllAccess()); err != nil {
+	if err := d.SetItemPrefs(ctx, 1, 10, second, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	stamped := seqNow(t, d)
 	if prefs(1, 10) != second || prefs(1, 0) == second || prefs(2, 10) != (Prefs{SubMode: "auto"}) {
 		t.Fatalf("a series' choice: %+v, defaults %+v, another person's %+v", prefs(1, 10), prefs(1, 0), prefs(2, 10))
 	}
-	if err := d.SetSeriesPrefs(ctx, 1, 10, second, AllAccess()); err != nil || seqNow(t, d) != stamped {
+	if err := d.SetItemPrefs(ctx, 1, 10, second, AllAccess()); err != nil || seqNow(t, d) != stamped {
 		t.Fatalf("the same choice again: %v, seq %d after %d", err, seqNow(t, d), stamped)
 	}
 	// Another title of the same language is a change: it is what tells two tracks apart.
 	first := second
 	first.SubTitle = "Full"
-	if err := d.SetSeriesPrefs(ctx, 1, 10, first, AllAccess()); err != nil || prefs(1, 10) != first || seqNow(t, d) <= stamped {
+	if err := d.SetItemPrefs(ctx, 1, 10, first, AllAccess()); err != nil || prefs(1, 10) != first || seqNow(t, d) <= stamped {
 		t.Fatalf("another title: %v %+v, seq %d after %d", err, prefs(1, 10), seqNow(t, d), stamped)
 	}
 	forced := first
 	forced.SubForced = flag(true)
 	forcedSeq := seqNow(t, d)
-	if err := d.SetSeriesPrefs(ctx, 1, 10, forced, AllAccess()); err != nil || prefs(1, 10) != forced || seqNow(t, d) <= forcedSeq {
+	if err := d.SetItemPrefs(ctx, 1, 10, forced, AllAccess()); err != nil || prefs(1, 10) != forced || seqNow(t, d) <= forcedSeq {
 		t.Fatalf("another flag: %v %+v", err, prefs(1, 10))
 	}
-	def, series, err := d.AllPrefs(ctx, 1, AllAccess())
-	if err != nil || def != prefs(1, 0) || len(series) != 1 || series[0] != (SeriesPrefs{SeriesID: 10, Title: "Harbor Lantern", Prefs: forced}) {
-		t.Fatalf("all: %+v %+v %v", def, series, err)
+	all, err := d.AllPrefs(ctx, 1, AllAccess())
+	if err != nil || all.Defaults != prefs(1, 0) || len(all.Series) != 1 || all.Series[0] != (SeriesPrefs{SeriesID: 10, Title: "Harbor Lantern", Prefs: forced}) {
+		t.Fatalf("all: %+v %v", all, err)
 	}
 
 	// The feed carries the same, with the sequence value of the write.
@@ -668,12 +671,12 @@ func TestPrefsKeepTheTracksChosen(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.Close()
-	if len(fed) != 1 || fed[0].SeriesID != 10 || fed[0].Prefs != forced || fed[0].Seq != seqNow(t, d) {
+	if len(fed) != 1 || fed[0].ID != 10 || fed[0].Prefs != forced || fed[0].Seq != seqNow(t, d) {
 		t.Fatalf("the feed: %+v, want %+v at %d", fed, forced, seqNow(t, d))
 	}
 
 	// A reset clears every choice, the new four with the rest, and the series follows the defaults.
-	if err := d.SetSeriesPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil {
+	if err := d.SetItemPrefs(ctx, 1, 10, Prefs{}, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	var cleared int
@@ -701,21 +704,19 @@ func TestChoicesMadeBeforeTheTracksWereKept(t *testing.T) {
 	if v, _ := d.schemaVersion(ctx); v != SchemaVersion() {
 		t.Fatalf("schema version %d", v)
 	}
-	own, err := d.PrefsFor(ctx, 1, 20, AllAccess())
-	if err != nil || own != (Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}) {
-		t.Fatalf("a series' choice from before: %+v (%v)", own, err)
+	if own := choiceFor(t, d, 1, 20); own != (Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}) {
+		t.Fatalf("a series' choice from before: %+v", own)
 	}
-	defaults, err := d.PrefsFor(ctx, 1, 0, AllAccess())
-	if err != nil || defaults != (Prefs{AudioLang: "jpn", SubMode: "auto"}) {
-		t.Fatalf("defaults from before: %+v (%v)", defaults, err)
+	if defaults := choiceFor(t, d, 1, 0); defaults != (Prefs{AudioLang: "jpn", SubMode: "auto"}) {
+		t.Fatalf("defaults from before: %+v", defaults)
 	}
 	// A choice made now keeps the tracks.
 	chosen := Prefs{AudioLang: "jpn", AudioChannels: 6, SubLang: "eng", SubTitle: "Signs & Songs", SubMode: "on"}
-	if err := d.SetSeriesPrefs(ctx, 1, 20, chosen, AllAccess()); err != nil {
+	if err := d.SetItemPrefs(ctx, 1, 20, chosen, AllAccess()); err != nil {
 		t.Fatal(err)
 	}
-	if p, err := d.PrefsFor(ctx, 1, 20, AllAccess()); err != nil || p != chosen {
-		t.Fatalf("a choice made after: %+v (%v)", p, err)
+	if p := choiceFor(t, d, 1, 20); p != chosen {
+		t.Fatalf("a choice made after: %+v", p)
 	}
 }
 
@@ -832,5 +833,36 @@ func TestAKeyThatAPersonsPhotoHasIsInUse(t *testing.T) {
 	set(shared)
 	if gone := set(other); len(gone) != 1 || gone[0] != shared {
 		t.Fatalf("a key that nothing has: %v, want it to go", gone)
+	}
+}
+
+// TestAChoiceForTheSpecialsKeepsACopysSeries: a choice made in the specials
+// is not the series', and still says that a person used the series, so a
+// file is not taken from it as from a copy that nobody touched
+// (docs/06-library-and-metadata.md, section 2.1).
+func TestAChoiceForTheSpecialsKeepsACopysSeries(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	untouched := func() (free bool) {
+		t.Helper()
+		if err := d.Write(ctx, func(ctx context.Context, tx *Tx) (err error) {
+			free, err = tx.untouched(ctx, 1101, 10)
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		return free
+	}
+	if !untouched() {
+		t.Fatal("a series that nobody used is not free")
+	}
+	if err := d.SetItemPrefs(ctx, 1, 13, Prefs{AudioLang: "jpn", SubMode: "off"}, AllAccess()); err != nil {
+		t.Fatal(err)
+	}
+	if n := count(t, d, `SELECT count(*) FROM series_prefs`); n != 0 {
+		t.Fatalf("%d choices of series after one for the specials", n)
+	}
+	if untouched() {
+		t.Error("a series whose specials have a choice is taken for one that nobody used")
 	}
 }

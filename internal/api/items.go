@@ -630,17 +630,22 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 		body.Match.Confidence = &m.Confidence
 	}
 	if c.Type == "movie" || c.Type == "episode" || c.Type == "series" || c.Type == "video" {
-		series := c.SeriesID
+		at := db.PrefsAt{Season: c.ParentID, Series: c.SeriesID, Library: c.LibraryID}
 		if c.Type == "series" {
-			series = c.ID
+			at.Series = c.ID
 		}
-		p, err := s.db.PrefsFor(r.Context(), user, series, acc)
+		levels, err := s.db.PrefLevels(r.Context(), user, at, acc)
 		if err != nil {
 			s.internal(w, r, err)
 			return
 		}
-		pb := prefsJSON(p)
+		pb := prefsJSON(levels[0].Prefs)
 		body.Prefs = &pb
+		rest := []levelPrefsBody{}
+		for _, l := range levels[1:] {
+			rest = append(rest, levelPrefsBody{Level: l.Level, prefsBody: prefsJSON(l.Prefs)})
+		}
+		body.PrefsFallback = &rest
 	}
 	if c.CollectionID != 0 {
 		coll, err := s.db.Item(r.Context(), c.CollectionID, acc)
@@ -709,7 +714,7 @@ func (s *Server) handleItem(w http.ResponseWriter, r *http.Request) {
 
 // detailBody is an item's detail (docs/04-api.md, section 2.2): the card,
 // with the original title; for a film, an episode or a series the
-// track choice to start with; for a film or an episode its files; for an
+// track choice to start with, and those of the levels behind it; for a film or an episode its files; for an
 // episode its neighbours; for a series its numbering, its seasons and
 // where its Play button starts.
 type detailBody struct {
@@ -718,6 +723,7 @@ type detailBody struct {
 	ExternalIDs   map[string]string `json:"external_ids"`
 	Match         matchBody         `json:"match"`
 	Prefs         *prefsBody        `json:"prefs,omitempty"`
+	PrefsFallback *[]levelPrefsBody `json:"prefs_fallback,omitempty"`
 	Numbering     string            `json:"numbering,omitempty"`
 	Seasons       *[]seasonBody     `json:"seasons,omitempty"`
 	Resume        *resumeBody       `json:"resume,omitempty"`

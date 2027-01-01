@@ -66,6 +66,7 @@ var features = []string{
 	"browser_streams", // video.mp4, audio.mp4 and /external/{id}.ass for a page, mp4_codecs, and container and extract in prepare
 	"library_access",  // per-person library access on GET/POST/PATCH /admin/users, enforced on every route and /changes (D99)
 	"home_pick",       // GET /home/pick: one per-person daily pick of a visible film or series for the top of Home (D103)
+	"prefs_levels",    // a track choice for a season and a default for a library: prefs_fallback in a detail, PUT and DELETE /libraries/{id}/prefs, a season's id in /items/{id}/prefs, season_prefs and library_prefs in /changes (D110)
 }
 
 // revision is api.revision: it rises by one with each name in features, so

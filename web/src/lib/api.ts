@@ -191,8 +191,8 @@ export interface ImportReport {
   error: string | null
 }
 
-// Prefs are a choice of tracks: the person's defaults, or one series' own
-// (section 7.8). The title, the channels and the forced flag are what the
+// Prefs are a choice of tracks: a season's own, a series', the person's
+// default for a library or their general one (section 7.8; D110). The title, the channels and the forced flag are what the
 // chosen tracks looked like (`track_flags`): a server without the name
 // sends none of them, and a choice made of languages has them null.
 export interface Prefs {
@@ -207,6 +207,25 @@ export interface Prefs {
 export interface SeriesPrefs extends Prefs {
   series_id: number
   title: string
+}
+export interface SeasonPrefs extends Prefs {
+  season_id: number
+  series_id: number
+  series_title: string
+  season: number
+  title: string
+}
+export interface LibraryPrefs extends Prefs {
+  library_id: number
+  name: string
+}
+// MyPrefs are the general default and every library, series and season with
+// a choice of its own.
+export interface MyPrefs {
+  defaults: Prefs
+  libraries: LibraryPrefs[]
+  series: SeriesPrefs[]
+  seasons: SeasonPrefs[]
 }
 
 // SignedIn is what a sign-in answers. The page signs in with a password or
@@ -513,6 +532,8 @@ export interface Detail extends Card {
   prev?: { id: number } | null
   next?: { id: number; title: string; season: number; episode: number | null } | null
   prefs?: Prefs
+  // prefs_fallback are the levels behind prefs, in order (`prefs_levels`).
+  prefs_fallback?: (Prefs & { level: string })[]
 }
 
 // Progress is one report of a playback (section 7.6).
@@ -800,10 +821,16 @@ export const api = {
   // browser stays signed in (section 3.5).
   changePassword: (token: string, current: string, next: string, signOutOthers: boolean) =>
     call<void>('PUT', '/auth/me/password', { token, body: { current, new: next, sign_out_others: signOutOthers } }),
-  prefs: (token: string) => call<{ defaults: Prefs; series: SeriesPrefs[] }>('GET', '/auth/me/prefs', { token }),
+  prefs: (token: string) => call<MyPrefs>('GET', '/auth/me/prefs', { token }),
   setPrefs: (token: string, p: Prefs) => call<void>('PUT', '/auth/me/prefs', { token, body: p }),
-  setSeriesPrefs: (token: string, id: number, p: Prefs) => call<void>('PUT', `/items/${id}/prefs`, { token, body: p }),
-  resetSeriesPrefs: (token: string, id: number) => call<void>('DELETE', `/items/${id}/prefs`, { token }),
+  // setItemPrefs saves a choice for a series, which forgets its seasons', or
+  // for a season, which is the series' choice too (section 7.8).
+  setItemPrefs: (token: string, id: number, p: Prefs) => call<void>('PUT', `/items/${id}/prefs`, { token, body: p }),
+  // putSeasonPrefs puts back a season's choice and leaves the series'.
+  putSeasonPrefs: (token: string, id: number, p: Prefs) => call<void>('PUT', `/items/${id}/prefs`, { token, body: p, query: { season_only: true } }),
+  resetItemPrefs: (token: string, id: number) => call<void>('DELETE', `/items/${id}/prefs`, { token }),
+  setLibraryPrefs: (token: string, id: number, p: Prefs) => call<void>('PUT', `/libraries/${id}/prefs`, { token, body: p }),
+  resetLibraryPrefs: (token: string, id: number) => call<void>('DELETE', `/libraries/${id}/prefs`, { token }),
   libraries: (token: string) => call<{ libraries: Library[] }>('GET', '/libraries', { token }),
   setup: (code: string, name: string, password: string, device: Device) =>
     call<SignedIn>('POST', '/setup', { body: { code, name, password, device } }),

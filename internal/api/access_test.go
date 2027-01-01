@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"sort"
 	"strconv"
@@ -403,7 +404,7 @@ func newAccessFixture(t *testing.T) *accessFixture {
 			}
 		}
 
-		// Noor's watch state, My list, and series prefs on BOTH visible and hidden items
+		// Noor's watch state, My list, and track choices of every level on BOTH visible and hidden items
 		// so that unfiltered /home, /items?list=true, /auth/me/prefs, or /changes leak them.
 		stSeq, err := nextSeqSQL(tx)
 		if err != nil {
@@ -437,6 +438,20 @@ func newAccessFixture(t *testing.T) *accessFixture {
 			if _, err := tx.Exec(
 				`INSERT INTO series_prefs (user_id, series_id, audio_lang, sub_mode, updated_seq) VALUES (?, ?, 'eng', 'auto', ?)`,
 				f.noor.ID, seriesID, stSeq); err != nil {
+				return err
+			}
+		}
+		for _, seasonID := range []int64{f.visSeason, f.hidSeason} {
+			if _, err := tx.Exec(
+				`INSERT INTO season_prefs (user_id, season_id, audio_lang, sub_mode, updated_seq) VALUES (?, ?, 'eng', 'auto', ?)`,
+				f.noor.ID, seasonID, stSeq); err != nil {
+				return err
+			}
+		}
+		for _, libID := range []int64{f.visLib, f.hidLib} {
+			if _, err := tx.Exec(
+				`INSERT INTO library_prefs (user_id, library_id, audio_lang, sub_mode, updated_seq) VALUES (?, ?, 'eng', 'auto', ?)`,
+				f.noor.ID, libID, stSeq); err != nil {
 				return err
 			}
 		}
@@ -561,15 +576,17 @@ var routeLibraryAccess = map[string]routeLibraryPolicy{
 	"GET /files/{id}/sidecar.mkv": policyUnbuilt,
 
 	// Content write routes: hidden target refused (404) or skipped in batch.
-	"POST /progress":            policyHiddenWrite,
-	"PUT /items/{id}/played":    policyHiddenWrite,
-	"DELETE /items/{id}/played": policyHiddenWrite,
-	"PUT /items/played":         policyHiddenWrite,
-	"PUT /items/state":          policyHiddenWrite,
-	"PUT /items/{id}/list":      policyHiddenWrite,
-	"DELETE /items/{id}/list":   policyHiddenWrite,
-	"PUT /items/{id}/prefs":     policyHiddenWrite,
-	"DELETE /items/{id}/prefs":  policyHiddenWrite,
+	"POST /progress":               policyHiddenWrite,
+	"PUT /items/{id}/played":       policyHiddenWrite,
+	"DELETE /items/{id}/played":    policyHiddenWrite,
+	"PUT /items/played":            policyHiddenWrite,
+	"PUT /items/state":             policyHiddenWrite,
+	"PUT /items/{id}/list":         policyHiddenWrite,
+	"DELETE /items/{id}/list":      policyHiddenWrite,
+	"PUT /items/{id}/prefs":        policyHiddenWrite,
+	"DELETE /items/{id}/prefs":     policyHiddenWrite,
+	"PUT /libraries/{id}/prefs":    policyHiddenWrite,
+	"DELETE /libraries/{id}/prefs": policyHiddenWrite,
 }
 
 // TestLimitedPersonRoutes walks every route registered on the server as a
@@ -781,6 +798,11 @@ func (f *accessFixture) checkLimitedRoute(t *testing.T, method, short string, po
 		if !slices.Equal(out.LibraryIDs, []int64{f.visLib, f.visVideosLib}) {
 			t.Errorf("GET /changes library_ids = %v, want [%d %d]", out.LibraryIDs, f.visLib, f.visVideosLib)
 		}
+		for _, want := range []string{`"season_prefs":[{"season_id":` + s64(f.visSeason, 10) + `,`, `"library_prefs":[{"library_id":` + s64(f.visLib, 10) + `,`} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("GET /changes missing %s: %s", want, rec.Body.String())
+			}
+		}
 		// Visible items: visColl, visMovie, visSeries, visSeason, visEp1, visEp2, visVideo = 7.
 		if out.Total == nil || out.Total.Items != 7 {
 			t.Errorf("GET /changes total = %+v, want 7", out.Total)
@@ -792,8 +814,10 @@ func (f *accessFixture) checkLimitedRoute(t *testing.T, method, short string, po
 			t.Fatalf("GET /auth/me/prefs: %d %s", rec.Code, rec.Body.String())
 		}
 		f.assertNoLeak(t, name, rec)
-		if !strings.Contains(rec.Body.String(), s64(f.visSeries, 10)) {
-			t.Errorf("GET /auth/me/prefs missing visible series %d: %s", f.visSeries, rec.Body.String())
+		for _, want := range []string{`"series_id":` + s64(f.visSeries, 10), `"season_id":` + s64(f.visSeason, 10), `"library_id":` + s64(f.visLib, 10) + `,"name":"Public Shelf"`} {
+			if !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("GET /auth/me/prefs missing %s: %s", want, rec.Body.String())
+			}
 		}
 
 	// --- Hidden-404 read and media routes ---
@@ -947,10 +971,33 @@ func (f *accessFixture) checkLimitedRoute(t *testing.T, method, short string, po
 		f.assertNotFound(t, name, f.call(t, "DELETE", Prefix+"/items/"+s64(f.hidMovie, 10)+"/list", f.noorToken, "", nil, nil))
 
 	case "PUT /items/{id}/prefs":
-		f.assertNotFound(t, name, f.call(t, "PUT", Prefix+"/items/"+s64(f.hidSeries, 10)+"/prefs", f.noorToken, "", map[string]any{"audio_lang": "jpn", "sub_mode": "auto"}, nil))
+		for _, target := range []string{s64(f.hidSeries, 10) + "/prefs", s64(f.hidSeason, 10) + "/prefs", s64(f.hidSeason, 10) + "/prefs?season_only=true"} {
+			f.assertNotFound(t, name+" "+target, f.call(t, "PUT", Prefix+"/items/"+target, f.noorToken, "", map[string]any{"audio_lang": "jpn", "sub_mode": "auto"}, nil))
+		}
 
 	case "DELETE /items/{id}/prefs":
-		f.assertNotFound(t, name, f.call(t, "DELETE", Prefix+"/items/"+s64(f.hidSeries, 10)+"/prefs", f.noorToken, "", nil, nil))
+		for _, hid := range []int64{f.hidSeries, f.hidSeason} {
+			f.assertNotFound(t, name, f.call(t, "DELETE", Prefix+"/items/"+s64(hid, 10)+"/prefs", f.noorToken, "", nil, nil))
+		}
+
+	case "PUT /libraries/{id}/prefs":
+		choice := map[string]any{"audio_lang": "jpn", "sub_mode": "auto"}
+		f.assertNotFound(t, name, f.call(t, "PUT", Prefix+"/libraries/"+s64(f.hidLib, 10)+"/prefs", f.noorToken, "", choice, nil))
+		// A hidden library answers as one that is not there, and an admin reaches it.
+		hidden := f.call(t, "PUT", Prefix+"/libraries/"+s64(f.hidLib, 10)+"/prefs", f.noorToken, "", choice, nil)
+		missing := f.call(t, "PUT", Prefix+"/libraries/99/prefs", f.noorToken, "", choice, nil)
+		if hidden.Code != missing.Code || hidden.Body.String() != missing.Body.String() {
+			t.Errorf("a hidden library answers %q and a missing one %q", hidden.Body.String(), missing.Body.String())
+		}
+		if rec := f.call(t, "PUT", Prefix+"/libraries/"+s64(f.hidLib, 10)+"/prefs", f.adaToken, "", choice, nil); rec.Code != 204 {
+			t.Errorf("an admin's default for the library: %d", rec.Code)
+		}
+		if rec := f.call(t, "PUT", Prefix+"/libraries/"+s64(f.visLib, 10)+"/prefs", f.noorToken, "", choice, nil); rec.Code != 204 {
+			t.Errorf("the default for a visible library: %d", rec.Code)
+		}
+
+	case "DELETE /libraries/{id}/prefs":
+		f.assertNotFound(t, name, f.call(t, "DELETE", Prefix+"/libraries/"+s64(f.hidLib, 10)+"/prefs", f.noorToken, "", nil, nil))
 
 	default:
 		if policy != policyPublicOrAccount {
@@ -981,7 +1028,7 @@ func TestLimitedPersonWritesRefused(t *testing.T) {
 	ctx := context.Background()
 	s64 := strconv.FormatInt
 
-	// Snapshot noor's hidden watch state, list entry, and series prefs before any calls.
+	// Snapshot noor's hidden watch state, list entry, and track choices before any calls.
 	beforeStates, err := f.db.StatesOf(ctx, f.noor.ID, []int64{f.hidMovie, f.hidEp1, f.hidEp2}, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
@@ -990,7 +1037,7 @@ func TestLimitedPersonWritesRefused(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, beforePrefs, err := f.db.AllPrefs(ctx, f.noor.ID, db.AllAccess())
+	beforePrefs, err := f.db.AllPrefs(ctx, f.noor.ID, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1026,7 +1073,11 @@ func TestLimitedPersonWritesRefused(t *testing.T) {
 	// My list add/remove.
 	f.assertNotFound(t, "PUT list", f.call(t, "PUT", Prefix+"/items/"+s64(f.hidSeries, 10)+"/list", f.noorToken, "", nil, nil))
 	f.assertNotFound(t, "DELETE list", f.call(t, "DELETE", Prefix+"/items/"+s64(f.hidMovie, 10)+"/list", f.noorToken, "", nil, nil))
-	// Series prefs set/clear.
+	// Track choices set and forgotten, at every level.
+	for _, target := range []string{"/items/" + s64(f.hidSeason, 10), "/libraries/" + s64(f.hidLib, 10)} {
+		f.assertNotFound(t, "PUT prefs", f.call(t, "PUT", Prefix+target+"/prefs", f.noorToken, "", map[string]any{"audio_lang": "fra", "sub_mode": "auto"}, nil))
+		f.assertNotFound(t, "DELETE prefs", f.call(t, "DELETE", Prefix+target+"/prefs", f.noorToken, "", nil, nil))
+	}
 	f.assertNotFound(t, "PUT prefs", f.call(t, "PUT", Prefix+"/items/"+s64(f.hidSeries, 10)+"/prefs", f.noorToken, "", map[string]any{"audio_lang": "fra", "sub_mode": "auto"}, nil))
 	f.assertNotFound(t, "DELETE prefs", f.call(t, "DELETE", Prefix+"/items/"+s64(f.hidSeries, 10)+"/prefs", f.noorToken, "", nil, nil))
 
@@ -1047,12 +1098,12 @@ func TestLimitedPersonWritesRefused(t *testing.T) {
 	if beforeListed[f.hidMovie] != afterListed[f.hidMovie] {
 		t.Errorf("listed state changed: before=%v after=%v", beforeListed, afterListed)
 	}
-	_, afterPrefs, err := f.db.AllPrefs(ctx, f.noor.ID, db.AllAccess())
+	afterPrefs, err := f.db.AllPrefs(ctx, f.noor.ID, db.AllAccess())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(beforePrefs, afterPrefs) {
-		t.Errorf("series prefs changed: before=%+v after=%+v", beforePrefs, afterPrefs)
+	if !reflect.DeepEqual(beforePrefs, afterPrefs) {
+		t.Errorf("track choices changed: before=%+v after=%+v", beforePrefs, afterPrefs)
 	}
 }
 

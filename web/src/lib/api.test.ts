@@ -80,8 +80,11 @@ test('the calls go to the names of the API: prefs under the item, many marked by
   }) as unknown as typeof fetch
   const prefs = { audio_lang: 'jpn', audio_title: null, audio_channels: null, sub_lang: null, sub_title: null, sub_forced: null, sub_mode: 'off' as const }
   try {
-    await api.setSeriesPrefs('rn_x', 377, prefs)
-    await api.resetSeriesPrefs('rn_x', 377)
+    await api.setItemPrefs('rn_x', 377, prefs)
+    await api.resetItemPrefs('rn_x', 377)
+    await api.putSeasonPrefs('rn_x', 378, prefs)
+    await api.setLibraryPrefs('rn_x', 2, prefs)
+    await api.resetLibraryPrefs('rn_x', 2)
     await api.playedMany('rn_x', [4811, 4812], true)
     await api.playedMany('rn_x', [4811], false)
     await api.played('rn_x', 4812, false)
@@ -98,6 +101,9 @@ test('the calls go to the names of the API: prefs under the item, many marked by
   assert.deepEqual(seen, [
     { method: 'PUT', url: '/api/v1/items/377/prefs', body: prefs },
     { method: 'DELETE', url: '/api/v1/items/377/prefs', body: undefined },
+    { method: 'PUT', url: '/api/v1/items/378/prefs?season_only=true', body: prefs },
+    { method: 'PUT', url: '/api/v1/libraries/2/prefs', body: prefs },
+    { method: 'DELETE', url: '/api/v1/libraries/2/prefs', body: undefined },
     { method: 'PUT', url: '/api/v1/items/played?return=previous', body: { ids: [4811, 4812], played: true } },
     { method: 'PUT', url: '/api/v1/items/played?return=previous', body: { ids: [4811], played: false } },
     { method: 'DELETE', url: '/api/v1/items/4812/played?return=previous', body: undefined },

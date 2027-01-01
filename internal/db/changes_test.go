@@ -55,6 +55,8 @@ type pageOf struct {
 	itemSeqs            []int64
 	types               []string
 	states, prefs, list int
+	seasonPrefs         int
+	libraryPrefs        int
 	deleted             []int64
 	libraries, all      []int64
 }
@@ -82,6 +84,8 @@ func readAll(t *testing.T, c *Changes) pageOf {
 	}
 	c.States(ctx, func(ChangedState) error { p.states++; return nil })
 	c.Prefs(ctx, func(ChangedPrefs) error { p.prefs++; return nil })
+	c.SeasonPrefs(ctx, func(ChangedPrefs) error { p.seasonPrefs++; return nil })
+	c.LibraryPrefs(ctx, func(ChangedPrefs) error { p.libraryPrefs++; return nil })
 	c.List(ctx, func(ChangedListing) error { p.list++; return nil })
 	c.Deleted(ctx, func(id int64) error { p.deleted = append(p.deleted, id); return nil })
 	libs, all, err := c.Libraries(ctx)
@@ -176,12 +180,14 @@ func TestPrune(t *testing.T) {
 	exec(t, d, `INSERT INTO user_list (user_id, item_id, listed_at, updated_seq) VALUES (1, 1003, NULL, 6), (1, 1004, NULL, 7), (2, 1003, 5, 2)`)
 	exec(t, d, `INSERT INTO series_prefs (user_id, series_id, audio_lang, sub_lang, sub_mode, updated_seq) VALUES (2, 10, 'eng', NULL, 'on', 1)`)
 	exec(t, d, `UPDATE series_prefs SET updated_seq = 4 WHERE user_id = 1`)
+	exec(t, d, `INSERT INTO season_prefs (user_id, season_id, sub_mode, updated_seq) VALUES (1, 11, NULL, 6), (2, 11, 'on', 2)`)
+	exec(t, d, `INSERT INTO library_prefs (user_id, library_id, sub_mode, updated_seq) VALUES (1, 1, NULL, 7), (2, 1, NULL, 3)`)
 
 	p, err := d.Prune(ctx, now)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p != (Pruned{Tombstones: 3, Listings: 1, Prefs: 1, Floor: 6}) {
+	if p != (Pruned{Tombstones: 3, Listings: 1, Prefs: 3, Floor: 6}) {
 		t.Fatalf("pruned %+v", p)
 	}
 	var tombstones, listings, prefs int
@@ -191,6 +197,11 @@ func TestPrune(t *testing.T) {
 	// ones still on; the choice that was not a reset.
 	if tombstones != 1 || listings != 3 || prefs != 1 {
 		t.Fatalf("left %d tombstones, %d listings, %d prefs", tombstones, listings, prefs)
+	}
+	var seasons, libraries int
+	d.r.QueryRow(`SELECT (SELECT count(*) FROM season_prefs), (SELECT count(*) FROM library_prefs)`).Scan(&seasons, &libraries)
+	if seasons != 1 || libraries != 1 {
+		t.Fatalf("left %d choices of seasons and %d of libraries, want the one that was not a reset and the one above the floor", seasons, libraries)
 	}
 	if c := readPage(t, d, 1, 5, 100); !c.reset {
 		t.Fatal("a copy below the new floor was not reset")

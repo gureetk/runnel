@@ -28,13 +28,15 @@ type changesPage struct {
 	Total      *struct {
 		Items int `json:"items"`
 	} `json:"total"`
-	Items      []json.RawMessage `json:"items"`
-	State      []json.RawMessage `json:"state"`
-	Prefs      []json.RawMessage `json:"prefs"`
-	List       []json.RawMessage `json:"list"`
-	Deleted    []int64           `json:"deleted"`
-	Libraries  []json.RawMessage `json:"libraries"`
-	LibraryIDs []int64           `json:"library_ids"`
+	Items        []json.RawMessage `json:"items"`
+	State        []json.RawMessage `json:"state"`
+	Prefs        []json.RawMessage `json:"prefs"`
+	SeasonPrefs  []json.RawMessage `json:"season_prefs"`
+	LibraryPrefs []json.RawMessage `json:"library_prefs"`
+	List         []json.RawMessage `json:"list"`
+	Deleted      []int64           `json:"deleted"`
+	Libraries    []json.RawMessage `json:"libraries"`
+	LibraryIDs   []int64           `json:"library_ids"`
 }
 
 // row is what a test needs to know of any row of a page.
@@ -42,6 +44,7 @@ type row struct {
 	ID        int64  `json:"id"`
 	ItemID    int64  `json:"item_id"`
 	SeriesID  int64  `json:"series_id"`
+	SeasonID  int64  `json:"season_id"`
 	Type      string `json:"type"`
 	LibraryID int64  `json:"library_id"`
 	Season    *int   `json:"season"`
@@ -58,6 +61,8 @@ type localCopy struct {
 	latest                    int64
 	items, state, prefs, list map[int64]json.RawMessage
 	libraries                 map[int64]json.RawMessage
+	// The choices of tracks at the other levels (D110), by season and by library.
+	seasonPrefs, libraryPrefs map[int64]json.RawMessage
 	rows                      map[int64]row // items
 	// total is what the first page from 0 said the copy would hold.
 	total int
@@ -71,7 +76,8 @@ type localCopy struct {
 
 func newCopy() *localCopy {
 	return &localCopy{items: map[int64]json.RawMessage{}, state: map[int64]json.RawMessage{}, prefs: map[int64]json.RawMessage{},
-		list: map[int64]json.RawMessage{}, libraries: map[int64]json.RawMessage{}, rows: map[int64]row{}}
+		list: map[int64]json.RawMessage{}, libraries: map[int64]json.RawMessage{}, rows: map[int64]row{},
+		seasonPrefs: map[int64]json.RawMessage{}, libraryPrefs: map[int64]json.RawMessage{}}
 }
 
 func decodeRow(t *testing.T, raw json.RawMessage) row {
@@ -110,7 +116,7 @@ func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 			if !c.startsAgain {
 				t.Fatalf("a page from %d was reset", c.latest)
 			}
-			if len(p.Items)+len(p.State)+len(p.Prefs)+len(p.List)+len(p.Deleted)+len(p.Libraries) != 0 {
+			if len(p.Items)+len(p.State)+len(p.Prefs)+len(p.SeasonPrefs)+len(p.LibraryPrefs)+len(p.List)+len(p.Deleted)+len(p.Libraries) != 0 {
 				t.Fatalf("%s: a reset page that holds rows", target)
 			}
 			resets := c.resets + 1
@@ -162,6 +168,16 @@ func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 			count(r.Seq)
 			c.prefs[r.SeriesID] = raw
 		}
+		for _, raw := range p.SeasonPrefs {
+			r := decodeRow(t, raw)
+			count(r.Seq)
+			c.seasonPrefs[r.SeasonID] = raw
+		}
+		for _, raw := range p.LibraryPrefs {
+			r := decodeRow(t, raw)
+			count(r.Seq)
+			c.libraryPrefs[r.LibraryID] = raw
+		}
 		for _, raw := range p.List {
 			r := decodeRow(t, raw)
 			count(r.Seq)
@@ -179,6 +195,7 @@ func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 			delete(c.state, id)
 			delete(c.list, id)
 			delete(c.prefs, id)
+			delete(c.seasonPrefs, id)
 		}
 		if counted > max(limit, db.StampBatch) {
 			t.Fatalf("page %d holds %d rows, with a limit of %d", pages, counted, limit)
@@ -196,11 +213,17 @@ func (b *browse) sync(t *testing.T, token string, limit int, c *localCopy) int {
 				delete(c.state, id)
 				delete(c.list, id)
 				delete(c.prefs, id)
+				delete(c.seasonPrefs, id)
 			}
 		}
 		for id := range c.libraries {
 			if !live[id] {
 				delete(c.libraries, id)
+			}
+		}
+		for id := range c.libraryPrefs {
+			if !live[id] {
+				delete(c.libraryPrefs, id)
 			}
 		}
 		// Applied on its own, the copy has every episode's season and
@@ -249,6 +272,8 @@ func (c *localCopy) diff(o *localCopy) string {
 		{"state", on(c.state, ""), on(o.state, "")},
 		{"list", on(c.list, "listed_at"), on(o.list, "listed_at")},
 		{"prefs", on(c.prefs, "sub_mode"), on(o.prefs, "sub_mode")},
+		{"season_prefs", on(c.seasonPrefs, "sub_mode"), on(o.seasonPrefs, "sub_mode")},
+		{"library_prefs", on(c.libraryPrefs, "sub_mode"), on(o.libraryPrefs, "sub_mode")},
 		{"libraries", on(c.libraries, ""), on(o.libraries, "")},
 	} {
 		if !maps.Equal(part.a, part.b) {
@@ -447,7 +472,7 @@ func TestChangesEpoch(t *testing.T) {
 	wantReset := func(query string, p changesPage, since, latest int64) {
 		t.Helper()
 		if !p.Reset || p.Since != since || p.Upto != since || p.Latest != latest || len(p.LibraryIDs) != 2 ||
-			len(p.Items)+len(p.State)+len(p.Prefs)+len(p.List)+len(p.Deleted)+len(p.Libraries) != 0 {
+			len(p.Items)+len(p.State)+len(p.Prefs)+len(p.SeasonPrefs)+len(p.LibraryPrefs)+len(p.List)+len(p.Deleted)+len(p.Libraries) != 0 {
 			t.Errorf("%s: %+v, want a reset page", query, p)
 		}
 	}
