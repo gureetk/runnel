@@ -27,6 +27,12 @@ data class HomeRows(
     val listed: List<HomeCard> = emptyList(),
 )
 
+/** What a search found. [more] says that the server may have left some out, [missing] that the copy lacks some. */
+data class SearchResults(val cards: List<HomeCard>, val more: Boolean = false, val missing: Boolean = false)
+
+/** The most that one search asks for, which is the most the server gives. */
+internal const val SEARCH_LIMIT = 100
+
 @Serializable
 internal data class PickAnswer(val day: String, val count: Int, val pick: PickEntry?)
 

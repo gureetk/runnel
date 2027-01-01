@@ -47,6 +47,42 @@ class LocalCopyTest {
     }
 
     @Test
+    fun myListIsAGridOfEveryLibrary() = runBlocking {
+        newStore().open(7).use { copy ->
+            copy.applyPage(page(upto = 9, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                items = listOf(movie(1, title = "Quay"), movie(2, title = "Amber"), movie(3), seriesItem(4),
+                    episode(5, 4, 1, 1), video(6)),
+                list = listOf(ChangedListing(1, 100, 1), ChangedListing(4, 300, 2), ChangedListing(2, 200, 3),
+                    ChangedListing(6, 200, 4), ChangedListing(3, null, 5), ChangedListing(99, 400, 6))))
+            val list = GridQuery(listed = true, sort = LibrarySort.LISTED)
+            suspend fun ids(query: GridQuery) = copy.grid("instance-one", query, 0, null).cards.map { it.card.id }
+            assertEquals(listOf(4L, 2L, 6L, 1L), ids(list), "the newest first, and then by title")
+            assertEquals(listOf(2L, 1L), ids(list.copy(type = ItemType.MOVIE)))
+            assertEquals(listOf(4L), ids(list.copy(type = ItemType.SERIES)))
+            val titles = copy.grid("instance-one", list.copy(sort = LibrarySort.TITLE), 0, 6)
+            assertEquals(listOf(2L, 1L, 4L, 6L), titles.cards.map { it.card.id })
+            assertEquals(3, titles.index)
+            // A library that is taken away takes its entries with it.
+            copy.applyPage(page(since = 9, upto = 10, libraryIds = listOf(1)))
+            assertEquals(listOf(2L, 6L, 1L), ids(list))
+            assertEquals(GridPage(), copy.grid("other", list, 0, null).copy(genres = emptyMap()))
+        }
+    }
+
+    @Test
+    fun genresCountEveryLibraryAndCardsKeepTheirOrder() = runBlocking {
+        newStore().open(7).use { copy ->
+            copy.applyPage(page(upto = 9, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                items = listOf(movie(1, genres = listOf("Drama", "Comedy")), movie(2, genres = listOf("Mystery")),
+                    seriesItem(4).copy(genres = listOf("Drama")), episode(5, 4, 1, 1))))
+            assertEquals(listOf(Genre("Drama", 2, listOf(1, 2)), Genre("Comedy", 1, listOf(1)), Genre("Mystery", 1, listOf(1))),
+                copy.genres("instance-one"))
+            assertEquals(emptyList(), copy.genres("other"))
+            assertEquals(listOf(4L, 1L), copy.cards("instance-one", listOf(4, 77, 1)).map { it.card.id })
+        }
+    }
+
+    @Test
     fun homeLimitsRowsAndPrunesPicksAcrossDeletionAndReset() = runBlocking {
         val store = newStore()
         store.open(7).use { copy ->

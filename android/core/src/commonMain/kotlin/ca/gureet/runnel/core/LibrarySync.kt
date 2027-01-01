@@ -288,6 +288,19 @@ class LibrarySync(
         return withContext(ioDispatcher) { copy.grid(instance, query, index, anchor) }
     }
 
+    suspend fun genres(userId: Long, instance: String): List<Genre> {
+        val copy = openCopy(userId)
+        return withContext(ioDispatcher) { copy.genres(instance) }
+    }
+
+    /** Asks the server, which also knows other titles than the copy, and draws from the copy. */
+    suspend fun search(userId: Long, instance: String, text: String): SearchResults {
+        val ids = signIns.read(userId, instance) { server, token -> client.search(server, token, text) }
+        val copy = openCopy(userId)
+        val cards = withContext(ioDispatcher) { copy.cards(instance, ids) }
+        return SearchResults(cards, more = ids.size >= SEARCH_LIMIT, missing = cards.size < ids.size)
+    }
+
     /** Read Home only from this person's matching copy. */
     suspend fun homeRows(userId: Long, expectedInstanceId: String, recentSince: Long): HomeRows =
         withPersonLock(userId) {

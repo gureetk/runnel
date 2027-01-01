@@ -350,6 +350,15 @@ class LocalCopy(
         else connection.grid(query, index, anchor) { homeCard(it) }
     }
 
+    internal suspend fun genres(instance: String): List<Genre> = onIo {
+        if (closed || meta("instance_id") != instance) emptyList() else connection.genres()
+    }
+
+    /** Today's cards of these items, in this order, without those the copy does not have. */
+    internal suspend fun cards(instance: String, ids: List<Long>): List<HomeCard> = onIo {
+        if (closed || meta("instance_id") != instance) emptyList() else ids.mapNotNull { homeCard(it) }
+    }
+
     /** Bounded Home rows. [recentSince] is the start of the day 30 days ago, in milliseconds. */
     suspend fun homeRows(recentSince: Long): HomeRows = onIo {
         HomeRows(

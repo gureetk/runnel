@@ -178,12 +178,19 @@ class RunnelClient internal constructor(
         return detail to reply.text
     }
 
+    /** The ids of what matches, in the server's order. */
+    internal suspend fun search(server: Server, token: String, text: String): List<Long> =
+        call<TitlesAnswer>(server.address, "/search", token, query = {
+            parameters.append("q", text)
+            parameters.append("limit", SEARCH_LIMIT.toString())
+        }).items.map { it.id }
+
     internal suspend fun person(server: Server, token: String, id: Long): KeptPerson {
         server.requireFeature("credits")
         val person = call<PersonAnswer>(server.address, "/people/$id", token)
         if (person.id != id) throw ApiError.InvalidResponse()
         // The server's own order, which is the newest first.
-        val titles = call<PersonTitles>(server.address, "/items", token, query = {
+        val titles = call<TitlesAnswer>(server.address, "/items", token, query = {
             parameters.append("person", id.toString())
             parameters.append("limit", "1000")
         })
