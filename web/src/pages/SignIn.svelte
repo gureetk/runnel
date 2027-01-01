@@ -10,6 +10,7 @@
   import { session } from '../lib/session.svelte.ts'
   import { here } from '../lib/location.svelte.ts'
   import { after } from '../lib/router.ts'
+  import { tooMany } from '../lib/words.ts'
   import lockupLagoon from '../brand/runnel-lockup-lagoon.svg'
   import lockupPaper from '../brand/runnel-lockup-paper.svg'
 
@@ -59,7 +60,7 @@
         wrong = true
         passwordInput?.focus()
       } else if (err instanceof ApiError && err.code === 'too_many') {
-        message = 'Too many tries. Wait a minute and try again.'
+        message = tooMany(err.retryAfter)
       } else if (err instanceof ApiError && err.status === 0) {
         message = "Can't reach the server. Check that it is running, then try again."
       } else {

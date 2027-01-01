@@ -1,8 +1,8 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Playback, for admins: what the server can encode, with a way to check
-     again; the limits it started with; and how long playback took to start,
-     from the start-time log, each row with its detail (docs/04-api.md,
-     section 8.7). -->
+     again; the limits it started with; and how long playback took to start
+     and what went wrong, from the playback log, each row with its detail
+     (docs/04-api.md, section 8.7). -->
 <script lang="ts">
   import Banner from '../../components/Banner.svelte'
   import Block from '../../components/Block.svelte'
@@ -14,7 +14,7 @@
   import Status from '../../components/Status.svelte'
   import { api, ApiError, type Encoders, type PlayRow, type Stats } from '../../lib/api.ts'
   import { n } from '../../lib/admin.ts'
-  import { codecName, encoderHow, howPlayed, limits, medians, ms, who } from '../../lib/serveradmin.ts'
+  import { codecName, encoderHow, howPlayed, limits, medians, ms, said, who, wrong } from '../../lib/serveradmin.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { refresh } from '../../lib/icons.ts'
   import { clock, day } from '../../lib/words.ts'
@@ -116,7 +116,7 @@
 
 <div class="head">
   <h1 class="t-headline" tabindex="-1">Playback</h1>
-  <p class="t-body-l ink2">What the server can re-encode, the limits it started with, and how long playback took to start.</p>
+  <p class="t-body-l ink2">What the server can re-encode, the limits it started with, and how long playback took to start, or why it did not.</p>
 </div>
 
 <section aria-labelledby="enc-h">
@@ -173,7 +173,10 @@
           {#if k === 'when'}<span class="tnum">{day(r.at)}, {clock(r.at)}</span>
           {:else if k === 'who'}{who(r)}
           {:else if k === 'what'}<button class="open" type="button" onclick={() => open(r)}>{r.title ?? 'An item since removed'}</button>
-          {:else if k === 'how'}{howPlayed(r)}
+          {:else if k === 'how'}
+            {@const w = wrong(r)}
+            {#if w?.label}<Status kind={w.tone}>{w.label}</Status>{:else}{howPlayed(r)}{/if}
+            {#if w?.why}<span class="why">{w.why}</span>{/if}
           {:else if k === 'server'}<span class="tnum">{ms(r.server_first_byte_ms)}</span>
           {:else if k === 'player'}<span class="tnum">{ms(player(r))}</span>
           {:else}<span class="tnum">{ms(r.client_playing_ms)}</span>
@@ -181,9 +184,9 @@
         {/snippet}
       </DataTable>
       {#if next}<div><Button variant="text" busy={more} onclick={showMore}>Show more</Button></div>{/if}
-      <p class="t-body-m ink2">The server keeps the last {n(1000)} starts.</p>
+      <p class="t-body-m ink2">The server keeps the last {n(1000)} starts, and the last {n(200)} times something went wrong, which the medians leave out.</p>
     {:else}
-      <p class="t-body-m ink2">Nothing has been played yet. Each start is logged once its player reports how long it took.</p>
+      <p class="t-body-m ink2">Nothing has been played yet. Each start is logged once its player reports how long it took, and what goes wrong as it happens.</p>
     {/if}
   {:else if !logProblem}
     <p class="t-body-m ink2">Asking the server…</p>
@@ -192,16 +195,21 @@
 
 <Dialog bind:open={detail} title={chosen?.title ?? 'An item since removed'}>
   {#if chosen}
+    {@const w = wrong(chosen)}
     <dl class="detail">
       <dt>When</dt><dd>{day(chosen.at)}, {clock(chosen.at)}</dd>
       <dt>Who and on what</dt><dd>{who(chosen)}{chosen.client && chosen.device ? ` (${chosen.client})` : ''}</dd>
-      <dt>How</dt><dd>{howPlayed(chosen)}{chosen.encoder ? `, with ${chosen.encoder}` : ''}</dd>
-      <dt>Warm-up used</dt><dd>{chosen.mode === 'direct' || chosen.mode === 'remux' ? 'None for this way of playing' : chosen.warmed ? 'Yes' : 'No'}</dd>
-      <dt>Server's first byte</dt><dd class="tnum">{ms(chosen.server_first_byte_ms)}</dd>
-      <dt>Loaded in the player</dt><dd class="tnum">{ms(chosen.client_loaded_ms)}</dd>
-      <dt>First picture</dt><dd class="tnum">{ms(chosen.client_playing_ms)}</dd>
-      <dt>Decoder</dt><dd>{decoder(chosen)}</dd>
-      <dt>Frames dropped</dt><dd class="tnum">{chosen.dropped_frames === null ? 'Not said by the player' : n(chosen.dropped_frames)}</dd>
+      <dt>How</dt><dd>{chosen.outcome === 'start_failed' || chosen.outcome === 'busy' ? 'It did not play' : howPlayed(chosen)}{chosen.encoder ? `, with ${chosen.encoder}` : ''}</dd>
+      {#if w}<dt>What went wrong</dt><dd>{[w.label, w.why].filter(Boolean).join(': ')}</dd>{/if}
+      {#each said(chosen) as s, i (i)}<dt>{s.title}</dt><dd class="said">{s.text}</dd>{/each}
+      {#if chosen.outcome === 'played'}
+        <dt>Warm-up used</dt><dd>{chosen.mode === 'direct' || chosen.mode === 'remux' ? 'None for this way of playing' : chosen.warmed ? 'Yes' : 'No'}</dd>
+        <dt>Server's first byte</dt><dd class="tnum">{ms(chosen.server_first_byte_ms)}</dd>
+        <dt>Loaded in the player</dt><dd class="tnum">{ms(chosen.client_loaded_ms)}</dd>
+        <dt>First picture</dt><dd class="tnum">{ms(chosen.client_playing_ms)}</dd>
+        <dt>Decoder</dt><dd>{decoder(chosen)}</dd>
+        <dt>Frames dropped</dt><dd class="tnum">{chosen.dropped_frames === null ? 'Not said by the player' : n(chosen.dropped_frames)}</dd>
+      {/if}
     </dl>
   {/if}
   {#snippet actions()}<Button variant="text" onclick={() => (detail = false)}>Close</Button>{/snippet}
@@ -270,5 +278,10 @@
   dd {
     margin: 0;
     overflow-wrap: anywhere;
+  }
+  .said {
+    white-space: pre-line;
+    font-size: 13px;
+    line-height: 18px;
   }
 </style>

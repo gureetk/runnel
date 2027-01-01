@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gureetk/runnel/internal/fold"
 )
 
 // LibraryFile is a video file of a library, as item building reads it.
@@ -951,6 +953,13 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	free := func(o *existing) bool {
 		return !wantedEpisode[strconv.FormatInt(o.seriesID, 10)+"|"+keyOfExisting(o)]
 	}
+	// How many items of a series that are there have one key.
+	alike := map[string]int{}
+	for _, e := range b.items {
+		if e.typ == "episode" && !e.gone {
+			alike[strconv.FormatInt(e.seriesID, 10)+"|"+keyOfExisting(e)]++
+		}
+	}
 	episodeItems := make([][]*existing, len(series))
 	for i, s := range series {
 		episodeItems[i] = make([]*existing, len(s.Episodes))
@@ -959,7 +968,8 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		// gives most of them one that another file had. So its episodes go
 		// with their files first, and what was watched with them. So do,
 		// at every build, two that an offset gives one number, which does
-		// not tell them apart.
+		// not tell them apart, and the one that is left when the file of
+		// the other has gone.
 		si := seriesItems[i]
 		if si == nil {
 			continue
@@ -969,7 +979,8 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			numbered[keyOfDesired(ep)]++
 		}
 		for j, ep := range s.Episodes {
-			if !si.awaits && numbered[keyOfDesired(ep)] < 2 {
+			k := keyOfDesired(ep)
+			if !si.awaits && numbered[k] < 2 && alike[strconv.FormatInt(si.id, 10)+"|"+k] < 2 {
 				continue
 			}
 			if e := b.successor("episode", idsOf(ep.Files), func(o *existing) bool { return o.seriesID == si.id }); e != nil {
@@ -1707,11 +1718,9 @@ func (b *builder) index(typ string, id int64, title string, replace bool) error 
 		return nil
 	}
 	if replace {
-		if _, err := b.tx.tx.ExecContext(b.ctx, `DELETE FROM items_fts WHERE rowid = ?`, id); err != nil {
-			return err
-		}
+		return reindex(b.ctx, b.tx, id, title, "", nil)
 	}
-	_, err := b.tx.tx.ExecContext(b.ctx, `INSERT INTO items_fts (rowid, title) VALUES (?, ?)`, id, title)
+	_, err := b.tx.tx.ExecContext(b.ctx, `INSERT INTO items_fts (rowid, title) VALUES (?, ?)`, id, fold.Text(title))
 	return err
 }
 
@@ -1938,7 +1947,7 @@ func (d *DB) TombstonesSince(ctx context.Context, since int64, limit int) ([]Tom
 func (d *DB) SearchTitles(ctx context.Context, q string) ([]int64, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT f.rowid FROM items_fts f JOIN items i ON i.id = f.rowid
 		WHERE items_fts MATCH ? AND i.gone_since IS NULL ORDER BY f.rowid`,
-		`"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
+		`"`+strings.ReplaceAll(fold.Text(q), `"`, `""`)+`"`)
 	if err != nil {
 		return nil, fmt.Errorf("db: search: %w", err)
 	}

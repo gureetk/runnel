@@ -56,6 +56,8 @@ type Fetcher struct {
 	key      tmdb.KeySource
 	log      *slog.Logger
 	now      func() time.Time
+	// Locale is the language and the country that metadata is fetched in.
+	Locale tmdb.Locale
 	// Queued, when set, is called after fetches were queued; Resume ends
 	// a pause of the fetches, after a new key was set.
 	Queued, Resume func()
@@ -247,7 +249,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if target.Type == "series" {
 		path, query = tmdb.SeriesPath(tmdbID), tmdb.SeriesQuery()
 	}
-	ans, err := f.provider.Get(ctx, path, query, age)
+	ans, err := f.provider.Get(ctx, path, f.Locale.Of(query), age)
 	if err != nil {
 		return err
 	}
@@ -261,13 +263,16 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if err := json.Unmarshal(ans.Body, &m); err != nil {
 			return fmt.Errorf("fetch: TMDB's details of film %s: %w", tmdbID, err)
 		}
-		if err := f.db.ApplyMetadata(ctx, id, filmMetadata(m), now, of); err != nil {
+		if err := f.fillMovie(ctx, tmdbID, &m, age); err != nil {
+			return err
+		}
+		if err := f.db.ApplyMetadata(ctx, id, filmMetadata(m, f.Locale.Country()), now, of); err != nil {
 			return err
 		}
 		if err := f.applyCredits(ctx, id, filmCredits(m.Credits), of); err != nil {
 			return err
 		}
-		if err := f.wantAll(ctx, target.LibraryID, id, m.PosterPath, m.BackdropPath, m.Images.Logo(), of); err != nil {
+		if err := f.wantAll(ctx, target.LibraryID, id, m.PosterPath, m.BackdropPath, m.Images.Logo(f.Locale.Language()), of); err != nil {
 			return err
 		}
 		// Only the collections the film named before and names now
@@ -289,34 +294,51 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err := json.Unmarshal(ans.Body, &s); err != nil {
 		return fmt.Errorf("fetch: TMDB's details of series %s: %w", tmdbID, err)
 	}
-	// old is whether an answer may be older than an episode that it lacks.
-	old := func(ans db.Cached) bool { return f.now().UnixMilli()-ans.FetchedAt > Recheck.Milliseconds() }
-	if old(ans) {
-		lacks, err := f.db.SeriesLacks(ctx, id, s.Counts())
-		if err != nil {
+	// A file often comes because its episode did, so an answer that lacks an
+	// episode not asked about yet, and that may be older than it, is asked
+	// for again (section 6.8 there). Where that fails, the one at hand is
+	// written all the same, and what it lacks is left to be asked about
+	// later: the run is tried again, as for a season that fails.
+	var failed error
+	recheck := func(fetched int64, lacks func() (bool, error), again func() error) (stale bool, err error) {
+		if f.now().UnixMilli()-fetched <= Recheck.Milliseconds() {
+			return false, nil
+		}
+		if lacking, err := lacks(); err != nil || !lacking {
+			return false, err
+		}
+		if failed == nil {
+			failed = again()
+		}
+		return failed != nil, ctx.Err()
+	}
+	oldDetails, err := recheck(ans.FetchedAt, func() (bool, error) { return f.db.SeriesLacks(ctx, id, s.Counts()) }, func() error {
+		ans, err := f.provider.Get(ctx, path, f.Locale.Of(query), Recheck)
+		if err != nil || ans.Status != http.StatusOK {
 			return err
 		}
-		if lacks {
-			if ans, err = f.provider.Get(ctx, path, query, Recheck); err != nil {
-				return err
-			}
-			if ans.Status == http.StatusOK {
-				s = tmdb.Series{}
-				if err := json.Unmarshal(ans.Body, &s); err != nil {
-					return fmt.Errorf("fetch: TMDB's details of series %s: %w", tmdbID, err)
-				}
-			}
+		var fresh tmdb.Series
+		if err := json.Unmarshal(ans.Body, &fresh); err != nil {
+			return &tmdb.UpstreamError{Msg: fmt.Sprintf("details of series %s: %v", tmdbID, err)}
 		}
+		s = fresh
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	if err := f.fillSeries(ctx, tmdbID, &s, age); err != nil {
+		return err
 	}
 	// The ids that the answer gives are written with it: the guard is the
 	// TMDB id, which they never change.
-	if err := f.db.ApplyMetadata(ctx, id, seriesMetadata(s), now, of); err != nil {
+	if err := f.db.ApplyMetadata(ctx, id, seriesMetadata(s, f.Locale.Country()), now, of); err != nil {
 		return err
 	}
 	credits := s.AggregateCredits
 	if credits == nil {
 		// An answer without them: they are asked by themselves.
-		ans, err := f.provider.Get(ctx, tmdb.AggregateCreditsPath(tmdbID), tmdb.AggregateCreditsQuery(), age)
+		ans, err := f.provider.Get(ctx, tmdb.AggregateCreditsPath(tmdbID), f.Locale.Of(tmdb.AggregateCreditsQuery()), age)
 		if err != nil {
 			return err
 		}
@@ -330,7 +352,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err := f.applyCredits(ctx, id, seriesCredits(s, *credits), of); err != nil {
 		return err
 	}
-	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo(), of); err != nil {
+	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo(f.Locale.Language()), of); err != nil {
 		return err
 	}
 	// A running count is mapped to the provider's seasons by counting
@@ -360,19 +382,23 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		}
 	}
 	read := map[int]db.SeasonMetadata{} // the seasons read, by number
+	missed := map[int]error{}           // and those that TMDB failed on
 	decimals, err := f.db.Decimals(ctx, id)
 	if err != nil {
 		return err
 	}
+
 	last := 0
 	if s.LastEpisode != nil {
 		last = s.LastEpisode.Season
 	}
+	// A season that TMDB fails on holds none of the others up. When TMDB
+	// cannot be reached, the rest is not tried.
 	for _, n := range target.Seasons {
 		if !s.HasSeason(n) {
 			// The provider lists no such season: the season and its
 			// episodes keep their titles until the series' next refresh.
-			if _, err := f.db.ApplySeason(ctx, id, db.SeasonMetadata{Number: n}, parse.SortTitle, now, of); err != nil {
+			if _, err := f.db.ApplySeason(ctx, id, db.SeasonMetadata{Number: n, Old: oldDetails}, parse.SortTitle, now, of); err != nil {
 				return err
 			}
 			continue
@@ -384,23 +410,27 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if force {
 			seasonAge = 0
 		}
-		se, ans, err := f.season(ctx, tmdbID, n, seasonAge)
+		se, fetched, err := f.season(ctx, tmdbID, n, seasonAge)
+		if down := (*tmdb.UpstreamError)(nil); errors.As(err, &down) && !down.Away {
+			failed, missed[n] = errors.Join(failed, err), err
+			continue
+		} else if err != nil {
+			return errors.Join(err, failed)
+		}
+		m := seasonMetadata(n, se)
+		oldSeason, err := recheck(fetched, func() (bool, error) { return f.db.SeasonLacks(ctx, id, n, m.Episodes) }, func() error {
+			fresh, _, err := f.season(ctx, tmdbID, n, Recheck)
+			if err == nil {
+				se, m = fresh, seasonMetadata(n, fresh)
+			}
+			return err
+		})
 		if err != nil {
 			return err
 		}
-		if old(ans) {
-			lacks, err := f.db.SeasonLacks(ctx, id, n, seasonMetadata(n, se).Episodes)
-			if err != nil {
-				return err
-			}
-			if lacks {
-				if se, _, err = f.season(ctx, tmdbID, n, Recheck); err != nil {
-					return err
-				}
-			}
-		}
-		read[n] = seasonMetadata(n, se)
-		written, err := f.db.ApplySeason(ctx, id, read[n], parse.SortTitle, now, of)
+		m.Old = oldDetails || oldSeason
+		read[n] = m
+		written, err := f.db.ApplySeason(ctx, id, m, parse.SortTitle, now, of)
 		if err != nil {
 			return err
 		}
@@ -414,9 +444,12 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		}
 	}
 	if len(decimals) == 0 {
-		return nil
+		return failed
 	}
 	rebuild, err := f.decimals(ctx, target.LibraryID, decimals, func(n int) (db.SeasonMetadata, error) {
+		if err := missed[n]; err != nil {
+			return db.SeasonMetadata{}, err
+		}
 		m, ok := read[n]
 		if ok || !s.HasSeason(n) {
 			return m, nil
@@ -437,21 +470,23 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err == nil && rebuild && f.Remap != nil {
 		err = f.Remap(ctx, target.LibraryID, id)
 	}
-	return err
+	if err != nil && !errors.Is(failed, err) {
+		failed = errors.Join(failed, err)
+	}
+	return failed
 }
 
-// season reads a season's details, or nothing where the provider has none,
-// from the cache while younger than age.
-func (f *Fetcher) season(ctx context.Context, tmdbID string, n int, age time.Duration) (se tmdb.Season, ans db.Cached, err error) {
-	if ans, err = f.provider.Get(ctx, tmdb.SeasonPath(tmdbID, n), tmdb.SeasonQuery(), age); err != nil {
-		return se, ans, err
+// season asks for a season of a series, and says when the provider gave it;
+// one that the provider does not have is empty.
+func (f *Fetcher) season(ctx context.Context, tmdbID string, n int, age time.Duration) (se tmdb.Season, fetched int64, err error) {
+	ans, err := f.provider.Get(ctx, tmdb.SeasonPath(tmdbID, n), f.Locale.Of(tmdb.SeasonQuery()), age)
+	if err != nil || ans.Status != http.StatusOK {
+		return se, ans.FetchedAt, err
 	}
-	if ans.Status == http.StatusOK {
-		if err := json.Unmarshal(ans.Body, &se); err != nil {
-			return se, ans, fmt.Errorf("fetch: TMDB's season %d of series %s: %w", n, tmdbID, err)
-		}
+	if err := json.Unmarshal(ans.Body, &se); err != nil {
+		return se, ans.FetchedAt, &tmdb.UpstreamError{Msg: fmt.Sprintf("season %d of series %s: %v", n, tmdbID, err)}
 	}
-	return se, ans, nil
+	return se, ans.FetchedAt, fillSeason(ctx, f.provider, f.Locale, tmdbID, n, &se, age)
 }
 
 // Collections makes a library's collections what its films say
@@ -505,7 +540,7 @@ func (f *Fetcher) fetchCollection(ctx context.Context, target db.FetchTarget, fo
 	if force {
 		age = 0
 	}
-	ans, err := f.provider.Get(ctx, tmdb.CollectionPath(ref), tmdb.CollectionQuery(), age)
+	ans, err := f.provider.Get(ctx, tmdb.CollectionPath(ref), f.Locale.Of(tmdb.CollectionQuery()), age)
 	if err != nil {
 		return err
 	}
@@ -516,6 +551,9 @@ func (f *Fetcher) fetchCollection(ctx context.Context, target db.FetchTarget, fo
 	var c tmdb.Collection
 	if err := json.Unmarshal(ans.Body, &c); err != nil {
 		return fmt.Errorf("fetch: TMDB's details of collection %s: %w", ref, err)
+	}
+	if err := f.fillCollection(ctx, ref, &c, age); err != nil {
+		return err
 	}
 	title := strings.TrimSpace(c.Name)
 	if err := f.db.ApplyMetadata(ctx, target.ID, db.Metadata{Title: title, SortTitle: parse.SortTitle(title), Overview: c.Overview}, now); err != nil {
@@ -621,7 +659,7 @@ func names(ns []tmdb.Named) []string {
 	return out
 }
 
-func filmMetadata(m tmdb.Movie) db.Metadata {
+func filmMetadata(m tmdb.Movie, country string) db.Metadata {
 	ids := map[string]string{}
 	if v := cmp.Or(m.ExternalIDs.ImdbID, m.ImdbID); v != "" {
 		ids["imdb"] = v
@@ -634,10 +672,10 @@ func filmMetadata(m tmdb.Movie) db.Metadata {
 	return db.Metadata{Title: strings.TrimSpace(m.Title), SortTitle: parse.SortTitle(strings.TrimSpace(m.Title)),
 		OriginalTitle: m.OriginalTitle, Overview: m.Overview, Date: m.ReleaseDate,
 		RuntimeMS: int64(m.Runtime) * 60000, Rating: rating(m.VoteAverage, m.VoteCount),
-		ContentRating: m.Certification(), Genres: names(m.Genres), IDs: ids}
+		ContentRating: m.Certification(country), Genres: names(m.Genres), IDs: ids}
 }
 
-func seriesMetadata(s tmdb.Series) db.Metadata {
+func seriesMetadata(s tmdb.Series, country string) db.Metadata {
 	ids := map[string]string{}
 	if s.ExternalIDs.ImdbID != "" {
 		ids["imdb"] = s.ExternalIDs.ImdbID
@@ -649,16 +687,20 @@ func seriesMetadata(s tmdb.Series) db.Metadata {
 	if len(s.EpisodeRunTime) > 0 {
 		runtime = int64(s.EpisodeRunTime[0]) * 60000
 	}
-	var aliases []string
-	for _, a := range s.AlternativeTitles.Results {
-		if a.Title != "" {
-			aliases = append(aliases, a.Title)
-		}
-	}
 	title := strings.TrimSpace(s.Name)
 	return db.Metadata{Title: title, SortTitle: parse.SortTitle(title), OriginalTitle: s.OriginalName, Overview: s.Overview,
 		Date: s.FirstAirDate, RuntimeMS: runtime, Rating: rating(s.VoteAverage, s.VoteCount),
-		ContentRating: s.Certification(), Genres: names(s.Genres), Aliases: aliases, IDs: ids, Airing: s.Airing()}
+		ContentRating: s.Certification(country), Genres: names(s.Genres), Aliases: aliasesOf(s), IDs: ids, Airing: s.Airing()}
+}
+
+func aliasesOf(s tmdb.Series) []string {
+	var out []string
+	for _, a := range s.AlternativeTitles.Results {
+		if a.Title != "" {
+			out = append(out, a.Title)
+		}
+	}
+	return out
 }
 
 func seasonMetadata(n int, s tmdb.Season) db.SeasonMetadata {

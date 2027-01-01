@@ -49,4 +49,14 @@ export function statesLine(states: Record<string, number>): string {
   return e.map(([who, c]) => `${who} ${n(c)}`).join(' · ')
 }
 
+// leftOut says how many favourites did not go onto a My list, since only
+// films, series and home videos do, or nothing when none was left out.
+// Null is a count that Jellyfin failed to give; a report from before there
+// was one has none, and says nothing.
+export function leftOut(count: number | null | undefined): string {
+  if (count === null) return 'Jellyfin could not count the favourites that were left out: My list holds films, series and home videos, and not episodes, seasons, collections or people.'
+  if (!count) return ''
+  return `${n(count)} ${count === 1 ? 'favourite was' : 'favourites were'} left out: My list holds films, series and home videos, and not episodes, seasons, collections or people.`
+}
+
 export const typeName = (t: string): string => ({ movie: 'Film', series: 'Series', episode: 'Episode', video: 'Video' })[t] ?? t

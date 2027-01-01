@@ -84,7 +84,7 @@ const saltRoad = "Salt Road (2010) [tmdbid-700]/"
 // overview, the date and the still of the one special first shown between
 // episodes 8 and 9. It keeps its id, its place and what was watched of it,
 // and is not on the review list, whether a special is found or not
-// (D110; 06 §6.9).
+// (D122; 06 §6.9).
 func TestDecimalEpisode(t *testing.T) {
 	ctx := context.Background()
 	e := newFetchEnv(t, "shows")

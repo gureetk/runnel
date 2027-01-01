@@ -3,6 +3,7 @@
 package meta
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -31,6 +32,9 @@ type Matcher struct {
 	key      tmdb.KeySource
 	log      *slog.Logger
 	now      func() time.Time
+	// Locale is the language that candidates are named in. Titles are
+	// compared in it and in English.
+	Locale tmdb.Locale
 	// Queued, when set, is called after searches were queued.
 	Queued func()
 	// Matched, when set, is told of an item that a search matched, whose
@@ -136,6 +140,7 @@ type Candidate struct {
 	Year          int     `json:"year"`
 	PosterPath    string  `json:"-"`
 	Score         float64 `json:"score"`
+	language      string  // the original title's
 }
 
 // match searches for one item and writes what it found.
@@ -256,9 +261,39 @@ func (m *Matcher) Search(ctx context.Context, typ, title string, year int, age t
 	return cands, nil
 }
 
-// ask makes one search and scores what it answers, best first, the
-// provider's order kept among equal scores.
+// ask makes one search in the language that is set, and in English too
+// where that is another, and scores what they answer, best first. A search
+// answers each title in the language it asks for, beside its original one,
+// and a folder is often named in English whatever the language: a title is
+// scored by the best of its names, and shown by the one in the language.
 func (m *Matcher) ask(ctx context.Context, path string, q url.Values, title string, year int, age time.Duration) ([]Candidate, error) {
+	cands, err := m.askIn(ctx, path, m.Locale.Of(q), title, year, age)
+	if err != nil || m.Locale.Default() {
+		return cands, err
+	}
+	en, err := m.askIn(ctx, path, q, title, year, age)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range en {
+		i := slices.IndexFunc(cands, func(c Candidate) bool { return c.ID == e.ID })
+		if i < 0 {
+			cands = append(cands, e)
+			continue
+		}
+		c := &cands[i]
+		c.Score = max(c.Score, e.Score)
+		if untranslated(m.Locale, c.Title, c.OriginalTitle, c.language) {
+			c.Title = cmp.Or(e.Title, c.Title)
+		}
+	}
+	slices.SortStableFunc(cands, func(a, b Candidate) int { return cmp.Compare(b.Score, a.Score) })
+	return cands, nil
+}
+
+// askIn makes one search and scores what it answers, best first, the
+// provider's order kept among equal scores.
+func (m *Matcher) askIn(ctx context.Context, path string, q url.Values, title string, year int, age time.Duration) ([]Candidate, error) {
 	ans, err := m.provider.Get(ctx, path, q, age)
 	if err != nil {
 		return nil, err
@@ -277,7 +312,7 @@ func (m *Matcher) ask(ctx context.Context, path string, q url.Values, title stri
 		}
 		name, original := r.Names()
 		cands = append(cands, Candidate{Provider: "tmdb", ID: strconv.Itoa(r.ID), Title: name, OriginalTitle: original,
-			Year: r.Year(), PosterPath: r.PosterPath, Score: round3(Score(title, year, name, original, r.Year()))})
+			Year: r.Year(), PosterPath: r.PosterPath, language: r.OriginalLang, Score: round3(Score(title, year, name, original, r.Year()))})
 	}
 	slices.SortStableFunc(cands, func(a, b Candidate) int {
 		switch {
@@ -299,7 +334,7 @@ func (m *Matcher) Known(ctx context.Context, typ, tmdbID string) (bool, error) {
 	if typ == "series" {
 		path, query = tmdb.SeriesPath, tmdb.SeriesQuery
 	}
-	ans, err := m.provider.Get(ctx, path(tmdbID), query(), Every)
+	ans, err := m.provider.Get(ctx, path(tmdbID), m.Locale.Of(query()), Every)
 	if err != nil {
 		return false, err
 	}
@@ -307,11 +342,11 @@ func (m *Matcher) Known(ctx context.Context, typ, tmdbID string) (bool, error) {
 }
 
 // SeasonCounts reads how many episodes each season of a TMDB series holds,
-// specials left out, from the cache while younger than 30 days: what the
+// specials left out, from the cache while younger than age: what the
 // preview of a series' match maps by. found is false for an id TMDB does
 // not have.
-func (m *Matcher) SeasonCounts(ctx context.Context, tmdbID string) (counts db.SeasonCounts, found bool, err error) {
-	ans, err := m.provider.Get(ctx, tmdb.SeriesPath(tmdbID), tmdb.SeriesQuery(), Every)
+func (m *Matcher) SeasonCounts(ctx context.Context, tmdbID string, age time.Duration) (counts db.SeasonCounts, found bool, err error) {
+	ans, err := m.provider.Get(ctx, tmdb.SeriesPath(tmdbID), m.Locale.Of(tmdb.SeriesQuery()), age)
 	if err != nil || ans.Status == http.StatusNotFound {
 		return nil, false, err
 	}
@@ -324,15 +359,18 @@ func (m *Matcher) SeasonCounts(ctx context.Context, tmdbID string) (counts db.Se
 
 // EpisodeTitles reads the titles of a TMDB series' season's episodes, by
 // number, keeping the first title for a duplicate number, from the cache
-// while younger than 30 days.
-func (m *Matcher) EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error) {
-	ans, err := m.provider.Get(ctx, tmdb.SeasonPath(tmdbID, season), tmdb.SeasonQuery(), Every)
+// while younger than age.
+func (m *Matcher) EpisodeTitles(ctx context.Context, tmdbID string, season int, age time.Duration) (map[int]string, error) {
+	ans, err := m.provider.Get(ctx, tmdb.SeasonPath(tmdbID, season), m.Locale.Of(tmdb.SeasonQuery()), age)
 	if err != nil || ans.Status != http.StatusOK {
 		return nil, err
 	}
 	var se tmdb.Season
 	if err := json.Unmarshal(ans.Body, &se); err != nil {
 		return nil, fmt.Errorf("match: TMDB's season %d of series %s: %w", season, tmdbID, err)
+	}
+	if err := fillSeason(ctx, m.provider, m.Locale, tmdbID, season, &se, age); err != nil {
+		return nil, err
 	}
 	out := map[int]string{}
 	for _, e := range se.Episodes {

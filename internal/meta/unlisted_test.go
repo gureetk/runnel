@@ -215,7 +215,7 @@ func TestRunningCountLeft(t *testing.T) {
 	}
 }
 
-// TestNotListedInAnExistingLibrary: a library from before 0018 learns
+// TestNotListedInAnExistingLibrary: a library from before `listed` learns
 // which episodes the provider does not list at the next start, without a
 // step by hand. Only the series that may have one are read again, from the
 // answers kept, so nothing is asked of the provider (docs/03-data-model.md,
@@ -233,7 +233,7 @@ func TestNotListedInAnExistingLibrary(t *testing.T) {
 	id, whole := e.itemIn("Salt Road (2010) [tmdbid-700]").ID, e.itemIn("Ferry Signal (2012) [tmdbid-701]").ID
 	e.db.Close()
 	e.exec(`ALTER TABLE items DROP COLUMN listed`)
-	e.exec(`UPDATE meta SET value = '17' WHERE key = 'schema_version'`)
+	e.exec(`UPDATE meta SET value = '18' WHERE key = 'schema_version'`)
 
 	before := e.requests()
 	e.open("http://127.0.0.1:1") // nobody answers there
@@ -360,5 +360,95 @@ func TestRunningCountListedBeforeItsBuild(t *testing.T) {
 	}
 	if n, err := e.f.Queue(ctx, 0, false); err != nil || n != 0 {
 		t.Errorf("queued %d fetches again (%v)", n, err)
+	}
+}
+
+// aged makes every answer kept three days old.
+func (e *fetchEnv) aged() {
+	e.t.Helper()
+	e.exec(`UPDATE provider_cache SET fetched_at = fetched_at - ?`, (3 * 24 * time.Hour).Milliseconds())
+}
+
+// TestRunningCountNotReadFromAnOldAnswer: a new episode of a running count
+// that the provider's counts have a place for, and the season kept does
+// not, has that season asked for again too.
+func TestRunningCountNotReadFromAnOldAnswer(t *testing.T) {
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	file := func(n int) string { return fmt.Sprintf("Salt Road (2010) [tmdbid-700]/[Grp] Salt Road - %03d.mkv", n) }
+	for _, n := range []int{1, 13, 24} {
+		e.put(file(n))
+	}
+	e.running(700, 12, 12)
+	e.scan()
+	id := e.itemIn("Salt Road (2010) [tmdbid-700]").ID
+	e.aged()
+	e.running(700, 12, 13)
+	e.put(file(25))
+	before := e.requests()
+	e.scan()
+	if got := e.requests() - before; got != 2 {
+		t.Errorf("%d requests, want the details and the one season", got)
+	}
+	e.wantUnlisted("added since", id, 0)
+	if ep := e.episodes()[25]; ep.Title != "Invented S2E13" {
+		t.Errorf("the new episode: %+v", ep)
+	}
+}
+
+// TestAFailedRecheckKeepsTheAnswerAtHand: while the provider fails, a
+// fetch writes what the answers kept hold, and says nothing of an episode
+// that they lack, which is asked about later. So for a season's answer, and
+// for the series' details.
+func TestAFailedRecheckKeepsTheAnswerAtHand(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct{ name, file, title, grown string }{
+		{"a season", "Season 01/Salt Road - S01E13", "Episode 13", "Invented S1E13"},
+		{"the details", "Season 02/Salt Road - S02E01", "Episode 1", "Invented S2E1"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newFetchEnv(t, "shows")
+			e.withRemap()
+			const dir = "Salt Road (2010) [tmdbid-700]/"
+			e.put(dir + "Season 01/Salt Road - S01E11.mkv")
+			e.running(700, 12)
+			e.scan()
+			id := e.itemIn("Salt Road (2010) [tmdbid-700]").ID
+			e.aged()
+			e.put(dir + "Season 01/Salt Road - S01E12.mkv")
+			e.put(dir + c.file + ".mkv")
+			e.tmdb.Fail = 500
+			e.scan()
+			e.wantUnlisted("while TMDB fails", id, 0)
+			titles := func() (out []string) {
+				items, err := e.db.LibraryItems(ctx, e.lib.ID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, it := range items {
+					if it.Type == "episode" {
+						out = append(out, it.Title)
+					}
+				}
+				slices.Sort(out)
+				return out
+			}
+			want := []string{c.title, "Invented S1E11", "Invented S1E12"}
+			if got := titles(); !slices.Equal(got, want) {
+				t.Errorf("while TMDB fails: %v, want %v", got, want)
+			}
+
+			e.tmdb.Fail = 0
+			e.running(700, 13, 6)
+			if n, err := e.f.Queue(ctx, 0, true); err != nil || n != 1 {
+				t.Errorf("queued %d fetches (%v), want the one that failed", n, err)
+			}
+			e.exec(`UPDATE tasks SET run_after = 0`)
+			e.drain()
+			e.wantUnlisted("asked again", id, 0)
+			if got := titles(); !slices.Contains(got, c.grown) {
+				t.Errorf("asked again: %v, want %s", got, c.grown)
+			}
+		})
 	}
 }

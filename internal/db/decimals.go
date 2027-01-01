@@ -4,7 +4,7 @@ package db
 
 // Episodes without a number that a decimal places, such as 08.5, which
 // take the details of the provider's special that was shown where they are
-// (D110; docs/06-library-and-metadata.md, section 6.9).
+// (D122; docs/06-library-and-metadata.md, section 6.9).
 
 import (
 	"context"

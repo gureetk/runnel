@@ -824,6 +824,11 @@ func TestAFileThatMovedTakesTheNearestCopy(t *testing.T) {
 		t.Run(to, func(t *testing.T) {
 			films := newEnv(t, "movies")
 			kids := films.library("Kids", "movies")
+			// Kids' copy is found by a later scan than its first, so it
+			// was first seen then, and the copy in a folder never scanned
+			// before when the file was last changed (D114): that one is
+			// older by its date, and still the one found last.
+			kids.scan()
 			keep(t, films.root)
 			films.put("Salt Road (2005)/Salt Road (2005).mkv")
 			films.scan()

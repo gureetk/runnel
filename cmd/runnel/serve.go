@@ -23,7 +23,9 @@ import (
 	"github.com/gureetk/runnel/internal/config"
 	"github.com/gureetk/runnel/internal/contain"
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/discover"
 	"github.com/gureetk/runnel/internal/library"
+	"github.com/gureetk/runnel/internal/logtail"
 	"github.com/gureetk/runnel/internal/meta"
 	"github.com/gureetk/runnel/internal/meta/jellyfin"
 	"github.com/gureetk/runnel/internal/meta/tmdb"
@@ -50,11 +52,14 @@ func serve(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "runnel: %v\n", err)
 		return 1
 	}
-	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	// What goes to standard error is also kept, its last lines, for an
+	// admin to read in the web interface.
+	last := &logtail.Ring{}
+	log := slog.New(last.Handler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	if err := runServer(ctx, cfg, log); err != nil {
+	if err := runServer(ctx, cfg, log, last); err != nil {
 		log.Error("stopped", "err", err)
 		return 1
 	}
@@ -64,7 +69,7 @@ func serve(args []string, stderr io.Writer) int {
 // runServer runs the server until ctx ends, then shuts it down in order:
 // stop taking requests, cut what is still open, close the database once
 // its writer is done.
-func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *logtail.Ring) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("data directory: %w", err)
 	}
@@ -95,6 +100,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	database.Links = contain.New(cfg.FollowLinks, cfg.DataDir)
 	if cfg.FollowLinks {
 		log.Info("links that lead out of a library folder are followed", "setting", "RUNNEL_FOLLOW_LINKS")
+	}
+	if len(cfg.TrustedProxies) > 0 {
+		log.Info("a client's address is taken from X-Forwarded-For on requests from these proxies", "proxies", cfg.TrustedProxies, "setting", "RUNNEL_TRUSTED_PROXIES")
 	}
 	if database.Backup != "" {
 		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
@@ -196,6 +204,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	importer := jellyfin.NewImporter(database, cfg.DataDir, gate, log)
 	importer.Queued = queue.Wake
 	queue.Register(importer.Kind())
+	if err := importer.Recover(ctx); err != nil {
+		log.Error("cannot end the Jellyfin import that the last stop cut short", "err", err)
+	}
 
 	// The metadata provider's client, with the environment's key or the
 	// one an admin set (docs/06-library-and-metadata.md, section 6.4), and
@@ -227,6 +238,25 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	matcher.Matched = fetcher.Fetch
 	queue.Register(matcher.Kind())
 	fetcher.Match = matcher
+	// The language of titles and details, and the country of age ratings
+	// (section 6.3 there; D120). Where it changed, everything fetched is
+	// due again.
+	fetcher.Locale = tmdb.Locale(cfg.Language)
+	matcher.Locale = fetcher.Locale
+	// The titles kept as they are sorted and searched, by a release that
+	// folded them otherwise or not at all, are folded before anything
+	// reads or builds them, once (D119).
+	folding := time.Now()
+	folded, err := database.FoldTitles(ctx, fetcher.AliasesKept, fetcher.Stale())
+	if err != nil {
+		return err
+	}
+	if folded.Resorted > 0 {
+		log.Info("titles are sorted and searched without accents now", "items", folded.Items, "resorted", folded.Resorted, "took", time.Since(folding).Round(time.Millisecond))
+	}
+	if err := fetcher.SetLanguage(ctx); err != nil {
+		return err
+	}
 	// A running count whose seasons' counts changed is built again, which
 	// maps it to the provider's seasons (section 6.5 there).
 	fetcher.Remap = func(ctx context.Context, libraryID, seriesID int64) error {
@@ -296,22 +326,17 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// At start and each night, first the database is copied, so that the
 	// copy holds what the rest of this is about to delete (D65). Then the
 	// delete markers older than 90 days go, with what only they could tell
-	// (docs/03-data-model.md, section 5), and so do the files of images
-	// whose items went, and the provider's answers and what was read from
-	// them onto items, when not fetched again for 180 days (section 4
-	// there; D53). The walk that follows titles those items from their
-	// names again.
+	// (docs/03-data-model.md, section 5), and so do the provider's answers
+	// and what was read from them onto items, when not fetched again for
+	// 180 days (section 4 there; D53), and last the files of images that
+	// nothing names any more. The walk that follows titles those items from
+	// their names again.
 	scanner.Nightly = func(ctx context.Context) {
 		nightlyCopy(ctx, database, gate, cfg.NightlyBackup, log)
 		if p, err := database.Prune(ctx, time.Now().UnixMilli()); err != nil {
 			log.Error("pruning failed", "err", err)
 		} else if p.Tombstones+p.Listings+p.Prefs > 0 {
 			log.Info("pruned", "tombstones", p.Tombstones, "listings", p.Listings, "prefs", p.Prefs, "floor", p.Floor)
-		}
-		if n, err := artwork.Sweep(ctx); err != nil && ctx.Err() == nil {
-			log.Error("cannot delete unused image files", "err", err)
-		} else if n > 0 {
-			log.Info("deleted unused image files", "files", n)
 		}
 		if n, err := database.PruneCache(ctx, time.Now().Add(-tmdb.Kept).UnixMilli()); err != nil && ctx.Err() == nil {
 			log.Error("cannot prune the provider cache", "err", err)
@@ -332,6 +357,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			log.Error("cannot drop people without credits", "err", err)
 		} else if n > 0 {
 			log.Info("dropped people without credits", "people", n)
+		}
+		// After what may leave a file that nothing names.
+		if n, err := artwork.Sweep(ctx); err != nil && ctx.Err() == nil {
+			log.Error("cannot delete unused image files", "err", err)
+		} else if n > 0 {
+			log.Info("deleted unused image files", "files", n)
 		}
 		if _, err := anime.Queue(ctx); err != nil && ctx.Err() == nil {
 			log.Error("cannot queue the anime files' download", "err", err)
@@ -427,6 +458,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		}()
 	}
 
+	// The announcement on the local network, which needs the server's name
+	// and so is made once the API can say it (P6).
+	var announcer *discover.Announcer
 	server := api.New(database, log, api.Config{
 		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID, Epoch: epoch.ID, CarriesOn: epoch.CarriesOn()},
 		AdminTokenHash: adminHash,
@@ -444,14 +478,22 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Extracts:       extracts,
 		Metadata:       metadata,
 		TMDBKey:        cfg.TMDBKey,
+		Language:       cfg.Language,
 		Fetches:        fetcher,
 		Matches:        matcher,
 		Anime:          anime,
+		LogLines:       last.Lines,
 		StartedAt:      started,
 		Web:            pages,
 		ProviderImages: standin.images,
 		Updates:        updates,
 		Install:        cfg.Install,
+		Named: func(name string) {
+			if announcer != nil {
+				announcer.Rename(name)
+			}
+		},
+		Proxies: cfg.TrustedProxies,
 	})
 	// A playback that sends no report for five minutes is closed as if it
 	// had stopped (D64).
@@ -473,6 +515,27 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	log.Info("listening", "addr", ln.Addr().String(), "version", version,
 		"data", cfg.DataDir, "schema", db.SchemaVersion())
+
+	// announcing ends when the local network has been told that the server
+	// goes, which is done as soon as it is asked to stop. Nil when it is not
+	// announced.
+	var announcing chan struct{}
+	announce, stopAnnouncing := context.WithCancel(ctx)
+	defer stopAnnouncing()
+	if cfg.Discovery {
+		if set, err := server.Name(ctx); err == nil {
+			name = set
+		} else if ctx.Err() == nil {
+			log.Error("cannot read the server's name: it is announced by the machine's", "err", err)
+		}
+		announcer = discover.New(discover.Config{Name: name, Version: version, ID: instanceID,
+			Listen: ln.Addr().(*net.TCPAddr).AddrPort(), Log: log})
+		announcing = make(chan struct{})
+		go func() {
+			defer close(announcing)
+			announcer.Run(announce)
+		}()
+	}
 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -508,6 +571,11 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		<-checking
 	}
 	<-closing
+	if announcing != nil {
+		<-announcing
+	}
+	// The rows of the playback log that waited for the scan's writes.
+	server.FinishFailures()
 	log.Debug("background work stopped", "ms", time.Since(start).Milliseconds())
 	if err := database.Close(); err != nil {
 		return err

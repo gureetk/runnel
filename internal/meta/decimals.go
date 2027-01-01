@@ -14,7 +14,7 @@ import (
 
 // decimals gives the episodes that a decimal places, such as 08.5, the
 // details of the provider's special that was shown where they are, where
-// one alone was (D110; docs/06-library-and-metadata.md, section 6.9).
+// one alone was (D122; docs/06-library-and-metadata.md, section 6.9).
 // season reads one of the series' seasons as the provider lists it, or an
 // empty one. It reports whether a build
 // has to title one from its name again.

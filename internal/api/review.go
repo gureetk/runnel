@@ -25,8 +25,8 @@ import (
 // seasons for the preview of its match (section 6.7 there).
 type Matches interface {
 	Search(ctx context.Context, typ, title string, year int, age time.Duration) ([]meta.Candidate, error)
-	SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error)
-	EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error)
+	SeasonCounts(ctx context.Context, tmdbID string, age time.Duration) (db.SeasonCounts, bool, error)
+	EpisodeTitles(ctx context.Context, tmdbID string, season int, age time.Duration) (map[int]string, error)
 	// Known reports whether TMDB has a film, or a series, of an id.
 	Known(ctx context.Context, typ, tmdbID string) (bool, error)
 	// QueueAnime queues a search, the anime files first, for everything
@@ -75,7 +75,10 @@ func why(it db.ReviewItem) json.RawMessage {
 	var n map[string]any
 	if it.Note == "" || json.Unmarshal([]byte(it.Note), &n) != nil || n == nil {
 		n = map[string]any{"reason": "not_searched"}
-		if it.Stray {
+		switch {
+		case it.SameID != 0:
+			n["reason"] = "same_series"
+		case it.Stray:
 			n["reason"] = "stray"
 		}
 	}
@@ -89,6 +92,11 @@ func why(it db.ReviewItem) json.RawMessage {
 		if _, ok := n["reason"]; !ok {
 			n["reason"] = "stray"
 		}
+	}
+	// The other series of its library that shares a provider's id with it
+	// (D121): the two often have one title, so its folder is told too.
+	if it.SameID != 0 {
+		n["same_as"] = map[string]any{"id": it.SameID, "title": it.SameTitle, "path": it.SamePath}
 	}
 	b, _ := json.Marshal(n)
 	return b
@@ -543,12 +551,13 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "dry_run is true or false")
 		return
 	case dry:
-		if now.Same(o) && now.Anime.Numbering != "" {
+		same := now.Same(o)
+		if same && now.Anime.Numbering != "" {
 			// Nothing would change, so Anime-Lists goes on numbering it.
 			o = now.Anime
 			o.Provider, o.Value = req.Provider, req.Value
 		}
-		s.preview(w, r, c, o)
+		s.preview(w, r, c, o, !same)
 		return
 	}
 	if now.Same(o) && c.Type != "episode" {
@@ -667,8 +676,11 @@ type previewSample struct {
 // section 8.4; docs/06-library-and-metadata.md, section 6.7): how the
 // series' files would map with the match given, writing nothing. It waits
 // for the provider, as the search for candidates does: for the series'
-// details and the seasons its samples fall in, which go into the cache.
-func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db.Override) {
+// details and the seasons its files fall in, which go into the cache. With
+// again, an answer that lacks a file's episode and is more than a day old
+// is asked for again, as the fetch does after the match is saved; a match
+// that the series has already is not fetched for, and shows what is known.
+func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db.Override, again bool) {
 	if c.Type != "series" || o.Provider != "tmdb" {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "a preview is of a series' match to a TMDB id")
 		return
@@ -697,7 +709,7 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 	// One bound over all the preview asks the provider for.
 	ctx, cancel := s.providerContext(r.Context())
 	defer cancel()
-	counts, found, err := s.matches.SeasonCounts(ctx, o.Value)
+	counts, found, err := s.matches.SeasonCounts(ctx, o.Value, meta.Every)
 	if err != nil {
 		s.providerFailed(w, r, err)
 		return
@@ -706,10 +718,25 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "TMDB has no series of that id")
 		return
 	}
-	mapped := named
-	mapped.Episodes = slices.Clone(named.Episodes)
-	db.NumberSeries(&mapped, o, counts)
-	listed := s.listedIn(ctx, o.Value, mapped, counts)
+	number := func() db.DesiredSeries {
+		out := named
+		out.Episodes = slices.Clone(named.Episodes)
+		db.NumberSeries(&out, o, counts)
+		return out
+	}
+	mapped := number()
+	// What is asked for to count the files, and asked for again, has a
+	// third of a JSON route's time: without it the answers at hand do.
+	counting, stop := context.WithTimeout(ctx, s.deadline/3)
+	defer stop()
+	if again && countsLack(mapped, o, counts) {
+		if fresh, ok, err := s.matches.SeasonCounts(counting, o.Value, meta.Recheck); err == nil && ok {
+			counts = fresh
+			mapped = number()
+		}
+	}
+	seasons := seasonTitles{matches: s.matches, tmdbID: o.Value, again: again, read: map[int]map[int]string{}, asked: map[int]bool{}}
+	listed := seasons.listed(counting, mapped, counts)
 
 	type row struct {
 		n, season, episode int
@@ -766,8 +793,6 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 	if len(picked) > previewSamples {
 		picked = append(picked[:previewSamples-1], picked[len(picked)-1])
 	}
-	titles := map[int]map[int]string{}
-	order := map[int][]int{}
 	for _, i := range picked {
 		rw := rows[i]
 		sample := previewSample{N: rw.n, File: rw.file}
@@ -777,26 +802,24 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		if rw.mapped {
 			season, episode := rw.season, rw.episode
 			sample.Season, sample.Episode = &season, &episode
-			if _, ok := titles[season]; !ok {
-				t, err := s.matches.EpisodeTitles(ctx, o.Value, season)
-				if err != nil {
-					s.providerFailed(w, r, err)
-					return
+			// A running count takes the episode at its place in the season.
+			at := func(t map[int]string) (string, bool) {
+				if rw.n == 0 {
+					title, ok := t[episode]
+					return title, ok
 				}
-				titles[season] = t
-				order[season] = slices.Sorted(maps.Keys(t))
-			}
-			key := episode
-			if rw.n > 0 {
-				nums := order[season]
-				if episode >= 1 && episode <= len(nums) {
-					key = nums[episode-1]
-				} else {
-					key = -1
+				if nums := slices.Sorted(maps.Keys(t)); episode >= 1 && episode <= len(nums) {
+					return t[nums[episode-1]], true
 				}
+				return "", false
 			}
-			if t, ok := titles[season][key]; ok && t != "" {
-				sample.Title = &t
+			t, err := seasons.of(ctx, season, func(t map[int]string) bool { _, ok := at(t); return ok })
+			if err != nil {
+				s.providerFailed(w, r, err)
+				return
+			}
+			if title, _ := at(t); title != "" {
+				sample.Title = &title
 			}
 		}
 		body.Samples = append(body.Samples, sample)
@@ -804,37 +827,79 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 	writeJSON(w, http.StatusOK, body)
 }
 
-// listedIn returns whether TMDB lists an episode of a season, or any of
+// countsLack reports whether a series' files have an episode that the
+// provider's counts have no place for: one of a running count past its
+// last, or one in a season that they do not name.
+func countsLack(series db.DesiredSeries, o db.Override, counts db.SeasonCounts) bool {
+	return slices.ContainsFunc(series.Episodes, func(ep db.DesiredEpisode) bool {
+		if ep.Absolute > 0 {
+			_, _, ok := db.MapRunning(counts, ep.Absolute, o.SeasonOffset, o.EpisodeOffset)
+			return !ok
+		}
+		return !ep.Unnumbered && ep.Season >= 1 && !slices.ContainsFunc(counts, func(c [2]int) bool { return c[0] == ep.Season })
+	})
+}
+
+// seasonTitles are the seasons of a TMDB series that a preview has read:
+// the titles of each one's episodes, by number.
+type seasonTitles struct {
+	matches Matches
+	tmdbID  string
+	again   bool // whether one that lacks an episode is asked for again
+	read    map[int]map[int]string
+	asked   map[int]bool // those asked for again
+}
+
+// of gives a season's titles, from the cache while younger than 30 days.
+// One without what has looks for is asked for again once, where the answer
+// is more than a day old; where that fails, the one at hand does.
+func (t *seasonTitles) of(ctx context.Context, season int, has func(map[int]string) bool) (map[int]string, error) {
+	if _, ok := t.read[season]; !ok {
+		titles, err := t.matches.EpisodeTitles(ctx, t.tmdbID, season, meta.Every)
+		if err != nil {
+			return nil, err
+		}
+		t.read[season] = titles
+	}
+	if t.again && !t.asked[season] && !has(t.read[season]) {
+		t.asked[season] = true
+		if fresh, err := t.matches.EpisodeTitles(ctx, t.tmdbID, season, meta.Recheck); err == nil {
+			t.read[season] = fresh
+		}
+	}
+	return t.read[season], nil
+}
+
+// listed returns whether TMDB lists an episode of a season, or any of
 // those a file holds, as a fetch finds it (db.ApplySeason): by the
 // season's own numbers, which may run on from the season before. The
-// seasons that the files numbered by season fall in are read for it, in a
-// third of a JSON route's time at most; where they cannot be, a season's
-// numbers are taken to run from 1 to its count.
-func (s *Server) listedIn(ctx context.Context, tmdbID string, series db.DesiredSeries, counts db.SeasonCounts) func(season, first, end int) bool {
+// seasons that the files numbered by season fall in are read for it; where
+// they cannot be, a season's numbers are taken to run from 1 to its count.
+func (t *seasonTitles) listed(ctx context.Context, series db.DesiredSeries, counts db.SeasonCounts) func(season, first, end int) bool {
 	held := map[int]int{}
 	for _, c := range counts {
 		held[c[0]] = c[1]
 	}
-	ctx, cancel := context.WithTimeout(ctx, s.deadline/3)
-	defer cancel()
-	numbers := map[int]map[int]string{}
-	for _, ep := range series.Episodes {
-		if _, ok := numbers[ep.Season]; ok || ep.Absolute > 0 || ep.Unnumbered || ep.Season < 1 || held[ep.Season] == 0 {
-			continue
-		}
-		t, err := s.matches.EpisodeTitles(ctx, tmdbID, ep.Season)
-		if err != nil {
-			break
-		}
-		numbers[ep.Season] = t
-	}
-	return func(season, first, end int) bool {
-		of, known := numbers[season]
+	in := func(of map[int]string, first, end int) bool {
 		for n := first; n <= max(first, end); n++ {
-			if _, ok := of[n]; ok || (!known && n >= 1 && n <= held[season]) {
+			if _, ok := of[n]; ok {
 				return true
 			}
 		}
 		return false
+	}
+	for _, ep := range series.Episodes {
+		if ep.Absolute > 0 || ep.Unnumbered || ep.Season < 1 || held[ep.Season] == 0 {
+			continue
+		}
+		if _, err := t.of(ctx, ep.Season, func(of map[int]string) bool { return in(of, ep.Episode, ep.EpisodeEnd) }); err != nil {
+			break
+		}
+	}
+	return func(season, first, end int) bool {
+		if of, known := t.read[season]; known {
+			return in(of, first, end)
+		}
+		return first <= held[season] && max(first, end) >= 1
 	}
 }

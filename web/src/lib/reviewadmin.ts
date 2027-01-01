@@ -12,10 +12,13 @@ export const score = (x: number): string => x.toFixed(2)
 const stray = 'Its folder has no year and no season folder, so it was read as a title of its own'
 
 // why is the line under an item in the list (docs/04-api.md, section 8.4):
-// the matcher's reason, and that its folder fits no rule when it does not.
+// the matcher's reason, then that it is the same series as another, and
+// that its folder fits no rule when it does not.
 export function why(w: ReviewItem['why']): string {
-  if (w.reason === 'stray') return stray
-  return w.stray ? `${reason(w)}. ${stray}` : reason(w)
+  const lines = w.reason === 'stray' || w.reason === 'same_series' ? [] : [reason(w)]
+  if (w.same_as) lines.push(`Matched as the same series as ${w.same_as.title}`)
+  if (w.stray) lines.push(stray)
+  return lines.join('. ') || reason(w)
 }
 
 function reason(w: ReviewItem['why']): string {

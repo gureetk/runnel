@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
+import android.content.Context
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
@@ -22,6 +23,8 @@ import coil3.memory.MemoryCache
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.CachePolicy
 import coil3.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okio.Path.Companion.toOkioPath
 import java.util.concurrent.TimeUnit
@@ -39,6 +42,40 @@ private fun artworkColor(value: String?, fallback: Color): Color =
         Color(0xff000000 or value.substring(1).toLong(16))
     } else fallback
 
+/** The one loader. Clearing its caches needs it even when no image was loaded in this process. */
+internal fun artworkLoader(context: Context): ImageLoader {
+    SingletonImageLoader.setSafe {
+        ImageLoader.Builder(context)
+            .diskCache {
+                DiskCache.Builder().directory(context.cacheDir.resolve("artwork").toOkioPath())
+                    .maxSizeBytes(64L * 1024 * 1024).build()
+            }
+            .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.10).build() }
+            .components {
+                add(OkHttpNetworkFetcherFactory(callFactory = {
+                    OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+                        .callTimeout(15, TimeUnit.SECONDS)
+                        .addInterceptor { chain ->
+                            chain.proceed(chain.request().newBuilder()
+                                .header("X-Runnel-Client", "runnel-androidtv/${BuildConfig.VERSION_NAME} (android-tv)")
+                                .build())
+                        }.build()
+                }))
+            }.build()
+    }
+    return SingletonImageLoader.get(context)
+}
+
+/** Artwork shows what a person's libraries hold. A cache that cannot be cleared never stops a sign-out. */
+internal suspend fun clearArtwork(context: Context) = withContext(Dispatchers.IO) {
+    try {
+        val loader = artworkLoader(context)
+        loader.memoryCache?.clear()
+        loader.diskCache?.clear()
+    } catch (_: Exception) {
+    }
+}
+
 @Composable
 internal fun Artwork(home: Home, image: CardImage?, width: Dp, modifier: Modifier = Modifier) {
     val context = LocalContext.current.applicationContext
@@ -46,28 +83,7 @@ internal fun Artwork(home: Home, image: CardImage?, width: Dp, modifier: Modifie
     val url = remember(home.server.address, image, pixels) { image?.let { artworkUrl(home.server.address, it, pixels) } }
     Box(modifier.clip(ControlShape).background(artworkColor(image?.color, LocalColors.current.surface4))) {
         if (url != null) {
-            val loader = remember(context) {
-                SingletonImageLoader.setSafe {
-                    ImageLoader.Builder(context)
-                        .diskCache {
-                            DiskCache.Builder().directory(context.cacheDir.resolve("artwork").toOkioPath())
-                                .maxSizeBytes(64L * 1024 * 1024).build()
-                        }
-                        .memoryCache { MemoryCache.Builder().maxSizePercent(context, 0.10).build() }
-                        .components {
-                            add(OkHttpNetworkFetcherFactory(callFactory = {
-                                OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
-                                    .callTimeout(15, TimeUnit.SECONDS)
-                                    .addInterceptor { chain ->
-                                        chain.proceed(chain.request().newBuilder()
-                                            .header("X-Runnel-Client", "runnel-androidtv/${BuildConfig.VERSION_NAME} (android-tv)")
-                                            .build())
-                                    }.build()
-                            }))
-                        }.build()
-                }
-                SingletonImageLoader.get(context)
-            }
+            val loader = remember(context) { artworkLoader(context) }
             val request = remember(url, home.server.id, home.serverAway) {
                 ImageRequest.Builder(context).data(url)
                     .diskCacheKey("${home.server.id}:$url")

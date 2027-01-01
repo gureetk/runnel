@@ -125,6 +125,17 @@ type DolbyVision struct {
 	Compat int
 }
 
+// Unmapped reports a Dolby Vision video whose base layer is no picture
+// without Dolby Vision: its colours are in a system of Dolby's own
+// (IPTPQc2), and only the metadata beside it makes a picture of them. That
+// is profile 5, and a profile from 10 on, as AV1's, that says it is
+// compatible with none. A record of an older profile can lack the field,
+// which then reads as 0 too, and its base layer is a picture all the same
+// (docs/05-playback.md, section 4.1; D117).
+func (d *DolbyVision) Unmapped() bool {
+	return d != nil && (d.Profile == 5 || d.Profile >= 10 && d.Compat == 0)
+}
+
 // Chapter is one chapter of a file.
 type Chapter struct {
 	Index   int

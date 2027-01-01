@@ -70,8 +70,9 @@ class DetailTest : TvTest() {
         ui.setContent { RunnelTheme { Frame(true) {
             DetailScreen(home, series, 31L) { changes.add(it) }
         } } }
-        hold("2. A Silver Thread", "Mark as played")
+        hold("2. A Silver Thread", "Play")
         assertEquals(emptyList<PageChange>(), changes)
+        repeat(2) { ui.onAllNodes(isFocused()).onLast().performKeyInput { pressKey(Key.DirectionDown) } }
         ui.onNodeWithText("Mark as played").assertIsFocused()
         val start = SystemClock.uptimeMillis()
         sendOk(KeyEvent.ACTION_DOWN, start)
@@ -88,17 +89,19 @@ class DetailTest : TvTest() {
         var current by mutableStateOf(film)
         var away by mutableStateOf(false)
         val requests = mutableListOf<PageChange>()
+        val plays = mutableListOf<Pair<Long, Boolean>>()
+        val details = object : Details { override fun play(id: Long, fromStart: Boolean) { plays.add(id to fromStart) } }
         ui.setContent { RunnelTheme(theme) { Frame(true) {
-            key(current.item.card.id) { DetailScreen(home.copy(serverAway = away), current, null) { requests.add(it) } }
+            key(current.item.card.id) { DetailScreen(home.copy(serverAway = away), current, null, details = details) { requests.add(it) } }
         } } }
         fun shot(name: String) = screenshot("${theme.name.lowercase()}-detail-$name").recycle()
         focused("Resume · 1 h 11 min left")
         shot("film")
         ok()
-        ui.onNodeWithText("Playing comes in a later version.").assertIsDisplayed()
-        shot("player")
-        dismiss("OK")
-        focused("Resume · 1 h 11 min left")
+        right()
+        ui.onNodeWithContentDescription("Play from the beginning").assertIsFocused()
+        ok()
+        assertEquals(listOf(1L to false, 1L to true), plays)
         right()
         ui.onNodeWithContentDescription("Add to My list").assertIsFocused()
         ok()
@@ -117,8 +120,11 @@ class DetailTest : TvTest() {
         shot("offline")
         dismiss("OK")
         ui.onNodeWithContentDescription("Mark as played").assertIsFocused()
-        press(Key.DirectionLeft)
-        press(Key.DirectionLeft)
+        repeat(3) { press(Key.DirectionLeft) }
+        ok()
+        ui.onNodeWithText("The server is away. You can browse; playing needs the server.").assertIsDisplayed()
+        dismiss("OK")
+        assertEquals(2, plays.size)
         ui.runOnIdle { away = false; current = film.copy(item = film.item.copy(available = false)) }
         focused("Not available").assertIsNotEnabled()
         shot("unavailable")
@@ -137,17 +143,26 @@ class DetailTest : TvTest() {
         ui.onNode(hasText("Mark the series as played") and isFocused())
             .performKeyInput { pressKey(Key.DirectionCenter) }
         assertEquals(PageChange(2, ItemChange.PLAYED, true), requests.last())
+        right()
+        ui.onNodeWithContentDescription("Play from the first episode").assertIsFocused()
+        ok()
+        assertEquals(30L to true, plays.last())
         down()
         focused("Season 1 · 2 unwatched")
         down()
         focused("2. A Silver Thread")
         shot("episodes")
-        hold("2. A Silver Thread", "Mark as played")
-        ui.onNodeWithText("Mark as played").assertIsFocused()
+        ok()
+        assertEquals(31L to false, plays.last())
+        hold("2. A Silver Thread", "Play")
         shot("options")
-        dismiss("Mark as played")
+        dismiss("Play")
         focused("2. A Silver Thread")
-        hold("2. A Silver Thread", "Mark as played")
+        hold("2. A Silver Thread", "Play")
+        ui.onNodeWithText("Play").performKeyInput { pressKey(Key.DirectionDown); pressKey(Key.DirectionCenter) }
+        assertEquals(31L to true, plays.last())
+        hold("2. A Silver Thread", "Play")
+        ui.onNodeWithText("Play").performKeyInput { repeat(2) { pressKey(Key.DirectionDown) } }
         ui.onNodeWithText("Mark as played").performKeyInput { pressKey(Key.DirectionCenter) }
         assertEquals(PageChange(31, ItemChange.PLAYED, true), requests.last())
         // Simulate a committed update that inserts an episode before the focused one.
@@ -191,10 +206,10 @@ class DetailTest : TvTest() {
         focused("Season 1")
         down()
         focused("1. The Breakwater")
-        hold("1. The Breakwater", "Mark as unplayed")
-        ui.onNodeWithText("Mark as unplayed").assertIsFocused()
+        hold("1. The Breakwater", "Play")
+        ui.onNodeWithText("Mark as unplayed").assertIsDisplayed()
         shot("played-options")
-        dismiss("Mark as unplayed")
+        dismiss("Play")
         up()
         up()
         ui.runOnIdle { current = series.copy(episodes = episodes.map { it.copy(positionMs = 0) }) }
@@ -270,21 +285,28 @@ class DetailTest : TvTest() {
     }
 
     @Test
-    fun bothEpisodeShelvesOpenOnTheirOwnEpisodeAndLoseItWithTheLibrary() {
+    fun bothEpisodeShelvesPlayAndLoseTheirPageWithTheLibrary() {
         fun card(episode: Episode) = HomeCard(ItemCard(episode.id, ItemType.EPISODE, 1,
             title = episode.title, season = episode.season, episode = episode.number,
             seriesTitle = series.item.card.title, seriesId = 2, seq = 1))
         var state by mutableStateOf(home.copy(rows = HomeRows(
             continuing = listOf(card(episodes[1])), nextUp = listOf(card(episodes[3])))))
+        val plays = mutableListOf<Long>()
+        val details = object : Details { override fun play(id: Long, fromStart: Boolean) { plays.add(id) } }
         ui.setContent { RunnelTheme { Frame(true) {
-            HomeScreen(state, open = {}, loadPage = { series })
+            HomeScreen(state, open = {}, loadPage = { series }, details = details)
         } } }
+        // They play at once. The series' page is what the player leaves behind.
         ok()
-        focused("2. A Silver Thread")
+        assertEquals(listOf(31L), plays)
+        focused("Play S1 E2 · 16 min left")
         ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         focused("Blue Meridian")
         down()
+        ui.runOnIdle { state = state.copy(rows = state.rows.copy(nextUp = state.rows.nextUp.map { it.copy(available = false) })) }
         ok()
+        // One that cannot play says so on its page.
+        assertEquals(listOf(31L), plays)
         focused("1–2. On the Water")
         ui.runOnIdle { state = home.copy(libraries = emptyList()) }
         ui.onNodeWithText("Blue Meridian").assertDoesNotExist()

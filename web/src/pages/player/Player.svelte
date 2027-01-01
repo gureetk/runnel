@@ -254,6 +254,7 @@
     }
     if (e.code === 'unavailable') return 'The disk holding this file is away.'
     if (e.code === 'not_found') return 'This file is no longer on the server.'
+    if (e.reason === 'dolby_vision') return "This browser can't play this video as it is, and the server can't convert it: it is in a kind of Dolby Vision with colours of its own."
     if (e.code === 'unsupported') return "The server can't convert this video for this browser."
     if (e.code === 'encode_failed') return "The server couldn't convert this video."
     if (e.code === 'unreachable') return "Can't reach the server."

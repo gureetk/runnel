@@ -46,6 +46,8 @@ class Palette(private val lagoon: Boolean) {
     val warningContainer = tone(0xff4a3510, 0xffffe3a8)
     val onWarningContainer = tone(0xffffe3a8, 0xff2b1c00)
     val scrim = Color(0xd90c1a1d)
+    val inverse = tone(0xffeaf4f4, 0xff1d2f33)
+    val onInverse = tone(0xff0b2b34, 0xffeaf4f4)
 }
 
 private val paper = Palette(false)

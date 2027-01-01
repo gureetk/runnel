@@ -284,7 +284,6 @@ func (s *Server) serveExtracted(w http.ResponseWriter, r *http.Request, path, me
 	h := w.Header()
 	h.Set("Content-Type", mediaType)
 	h.Set("Cache-Control", extractedCache)
-	h.Set("X-Content-Type-Options", "nosniff")
 	http.ServeContent(w, r, "", fi.ModTime(), f)
 }
 
@@ -321,7 +320,6 @@ func (s *Server) handleExternalASS(w http.ResponseWriter, r *http.Request, id, t
 	h := w.Header()
 	h.Set("Content-Type", "text/x-ssa; charset=utf-8")
 	h.Set("Cache-Control", "private, no-cache")
-	h.Set("X-Content-Type-Options", "nosniff")
 	etag := `"` + strconv.FormatInt(fi.ModTime().UnixNano(), 36) + "-" + strconv.FormatInt(fi.Size(), 36) + `"`
 	h.Set("ETag", etag)
 	if format == "" {

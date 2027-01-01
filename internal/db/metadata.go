@@ -36,6 +36,9 @@ type SeasonMetadata struct {
 	Title, Overview string
 	Date            string
 	Episodes        []EpisodeMetadata
+	// Old says that the provider may list more by now, and could not be
+	// asked: an episode that is not there is not said to be unlisted.
+	Old bool
 }
 
 // EpisodeMetadata is what a provider says of one episode.
@@ -243,17 +246,6 @@ func sameShown(a, b shown) bool {
 		a.rating == b.rating && slices.Equal(a.genres, b.genres) && maps.Equal(a.ids, b.ids)
 }
 
-// reindex writes an item's row of the search table again
-// (docs/03-data-model.md, section 4, Search index).
-func reindex(ctx context.Context, tx *Tx, id int64, title, original string, aliases []string) error {
-	if _, err := tx.tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid = ?`, id); err != nil {
-		return err
-	}
-	_, err := tx.tx.ExecContext(ctx, `INSERT INTO items_fts (rowid, title, original_title, aliases) VALUES (?, ?, ?, ?)`,
-		id, title, nullString(original), nullString(strings.Join(aliases, "\n")))
-	return err
-}
-
 // ApplySeason writes what a provider says of a season onto the season of
 // a series that has that number, and onto its numbered episodes: each
 // takes the title, overview, date, runtime and rating of the provider's
@@ -302,9 +294,7 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 				byNumber[e.Number] = e
 			}
 		}
-		ordered := slices.Clone(m.Episodes)
-		slices.SortStableFunc(ordered, func(a, b EpisodeMetadata) int { return cmp.Compare(a.Number, b.Number) })
-		ordered = slices.CompactFunc(ordered, func(a, b EpisodeMetadata) bool { return a.Number == b.Number })
+		ordered := inOrder(m.Episodes)
 		type ep struct {
 			id         int64
 			first, end int
@@ -399,6 +389,9 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 				stamp = append(stamp, e.id)
 			}
 		}
+		if m.Old {
+			unlisted = nil
+		}
 		if err := markListed(ctx, tx, listed, unlisted); err != nil {
 			return err
 		}
@@ -458,16 +451,33 @@ func (d *DB) SeriesLacks(ctx context.Context, seriesID int64, counts SeasonCount
 }
 
 // SeasonLacks reports whether a season's details lack an episode of which
-// it is not known whether the provider lists it.
+// it is not known whether the provider lists it: its number, or in a
+// running count the place that its count maps to, as ApplySeason finds it.
 func (d *DB) SeasonLacks(ctx context.Context, seriesID int64, season int, has []EpisodeMetadata) (bool, error) {
 	eps, err := d.unknown(ctx, seriesID)
+	if err != nil || len(eps) == 0 {
+		return false, err
+	}
+	counts, seasonOffset, episodeOffset, err := runningOf(ctx, d.r, seriesID)
 	if err != nil {
 		return false, err
 	}
 	return slices.ContainsFunc(eps, func(e unknownEpisode) bool {
-		return e.absolute == 0 && e.season == season &&
+		if e.absolute > 0 {
+			in, place, ok := MapRunning(counts, e.absolute, seasonOffset, episodeOffset)
+			return ok && in == season && place > len(inOrder(has))
+		}
+		return e.season == season &&
 			!slices.ContainsFunc(has, func(h EpisodeMetadata) bool { return h.Number >= e.first && h.Number <= max(e.first, e.end) })
 	}), nil
+}
+
+// inOrder is a season's episodes by number, the first of each: the places
+// that a running count maps to.
+func inOrder(eps []EpisodeMetadata) []EpisodeMetadata {
+	eps = slices.Clone(eps)
+	slices.SortStableFunc(eps, func(a, b EpisodeMetadata) int { return cmp.Compare(a.Number, b.Number) })
+	return slices.CompactFunc(eps, func(a, b EpisodeMetadata) bool { return a.Number == b.Number })
 }
 
 type unknownEpisode struct{ season, first, end, absolute int }
@@ -527,14 +537,18 @@ func writeShown(ctx context.Context, tx *Tx, id int64, title string, sortTitle f
 // whose files the sweep deletes, and the time it was refreshed. Titles and
 // years go back to what the names say at the next build, which the nightly
 // walk after it runs; a collection, which has no name, is titled
-// "Collection" until it is fetched again. The providers' ids stay, since
-// they are the match. It returns how many items it dropped, each stamped.
+// "Collection" until it is fetched again. One that was never fetched has
+// the name that its films' details gave as it was made, which is dropped
+// by the same age, once: it is then left alone until a fetch names it.
+// The providers' ids stay, since they are the match. It returns how many
+// items it dropped, each stamped.
 // An item that is gone is dropped as any other: what a provider gave is
 // kept no longer for it.
 func (d *DB) DropStale(ctx context.Context, before int64) (int, error) {
 	var n int
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		rows, err := tx.tx.QueryContext(ctx, `SELECT id, type, title FROM items WHERE refreshed_at < ? ORDER BY id`, before)
+		rows, err := tx.tx.QueryContext(ctx, `SELECT id, type, title FROM items WHERE refreshed_at < ?1
+			OR (type = 'collection' AND refreshed_at IS NULL AND added_at < ?1 AND title <> ?2) ORDER BY id`, before, unnamedCollection)
 		if err != nil {
 			return err
 		}
@@ -573,7 +587,7 @@ func dropStaleItems(ctx context.Context, tx *Tx, all []staleItem) error {
 		ids[i] = s.id
 		if s.typ == "collection" {
 			// A collection has no name of its own to fall back to.
-			s.title = "Collection"
+			s.title = unnamedCollection
 			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET title = ?, sort_title = ? WHERE id = ?`,
 				s.title, strings.ToLower(s.title), s.id); err != nil {
 				return err

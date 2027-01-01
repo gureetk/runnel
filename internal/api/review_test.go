@@ -5,6 +5,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http/httptest"
 	"slices"
 	"strings"
@@ -65,7 +66,7 @@ func (f *fakeMatches) Search(ctx context.Context, typ, title string, year int, a
 
 // SeasonCounts: series 700 has four seasons of 26, 26, 30 and 30
 // episodes; every other id is unknown.
-func (f *fakeMatches) SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error) {
+func (f *fakeMatches) SeasonCounts(ctx context.Context, tmdbID string, age time.Duration) (db.SeasonCounts, bool, error) {
 	f.asked = append(f.asked, "counts "+tmdbID)
 	if err := f.wait(ctx); err != nil {
 		return nil, false, err
@@ -76,7 +77,7 @@ func (f *fakeMatches) SeasonCounts(ctx context.Context, tmdbID string) (db.Seaso
 	return db.SeasonCounts{{1, 26}, {2, 26}, {3, 30}, {4, 30}}, true, nil
 }
 
-func (f *fakeMatches) EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error) {
+func (f *fakeMatches) EpisodeTitles(ctx context.Context, tmdbID string, season int, age time.Duration) (map[int]string, error) {
 	f.asked = append(f.asked, "season "+idStr(int64(season)))
 	out := map[int]string{}
 	for e := 1; e <= 30; e++ {
@@ -421,14 +422,14 @@ func TestMatchPreviewContinuedNumbers(t *testing.T) {
 
 type continuedMatches struct{ fakeMatches }
 
-func (f *continuedMatches) SeasonCounts(ctx context.Context, tmdbID string) (db.SeasonCounts, bool, error) {
+func (f *continuedMatches) SeasonCounts(ctx context.Context, tmdbID string, age time.Duration) (db.SeasonCounts, bool, error) {
 	if tmdbID != "710" {
 		return nil, false, nil
 	}
 	return db.SeasonCounts{{1, 61}, {2, 26}}, true, nil
 }
 
-func (f *continuedMatches) EpisodeTitles(ctx context.Context, tmdbID string, season int) (map[int]string, error) {
+func (f *continuedMatches) EpisodeTitles(ctx context.Context, tmdbID string, season int, age time.Duration) (map[int]string, error) {
 	out := map[int]string{}
 	start, count := 1, 61
 	if season == 2 {
@@ -439,6 +440,125 @@ func (f *continuedMatches) EpisodeTitles(ctx context.Context, tmdbID string, sea
 		out[num] = "Invented S" + idStr(int64(season)) + "E" + idStr(int64(num))
 	}
 	return out, nil
+}
+
+// grownMatches are a series whose kept answers are days old, and lack an
+// episode that the provider has by now: season 2's thirteenth, of 12 and
+// 12, or its season 3.
+type grownMatches struct {
+	fakeMatches
+	season3, down bool
+	again         []string
+}
+
+func (f *grownMatches) now(what string, age time.Duration) (bool, error) {
+	if age == meta.Every {
+		return false, nil
+	}
+	if f.again = append(f.again, what); f.down {
+		return false, &tmdb.UpstreamError{Msg: "down"}
+	}
+	return true, nil
+}
+
+func (f *grownMatches) SeasonCounts(ctx context.Context, tmdbID string, age time.Duration) (db.SeasonCounts, bool, error) {
+	fresh, err := f.now("counts", age)
+	switch {
+	case fresh && f.season3:
+		return db.SeasonCounts{{1, 12}, {2, 12}, {3, 1}}, true, err
+	case fresh:
+		return db.SeasonCounts{{1, 12}, {2, 13}}, true, err
+	}
+	return db.SeasonCounts{{1, 12}, {2, 12}}, err == nil, err
+}
+
+func (f *grownMatches) EpisodeTitles(ctx context.Context, tmdbID string, season int, age time.Duration) (map[int]string, error) {
+	fresh, err := f.now("season "+idStr(int64(season)), age)
+	if err != nil {
+		return nil, err
+	}
+	n := 12
+	if season == 2 && fresh && !f.season3 {
+		n = 13
+	}
+	out := map[int]string{}
+	for e := 1; e <= n; e++ {
+		out[e] = "Invented S" + idStr(int64(season)) + "E" + idStr(int64(e))
+	}
+	return out, nil
+}
+
+// TestMatchPreviewAsksAgain: the preview of another match asks again for an
+// old answer that lacks an episode of the files, as the fetch does once the
+// match is saved, so it does not warn of files that saving would map. Where
+// it cannot ask, or the match is the one the series has, it goes by what it
+// has (docs/04-api.md, section 8.4).
+func TestMatchPreviewAsksAgain(t *testing.T) {
+	season := func(n ...[2]int) (out []string) {
+		for _, e := range n {
+			out = append(out, fmt.Sprintf("Salt Road (2010)/Season %02d/Salt Road - S%02dE%02d.mkv", e[0], e[0], e[1]))
+		}
+		return out
+	}
+	count := func(n ...int) (out []string) {
+		for _, e := range n {
+			out = append(out, fmt.Sprintf("Salt Road (2010)/[Grp] Salt Road - %03d.mkv", e))
+		}
+		return out
+	}
+	for _, c := range []struct {
+		name     string
+		files    []string
+		m        grownMatches
+		saved    bool
+		unmapped int
+		title    string
+		again    []string
+	}{
+		{"by season", season([2]int{1, 1}, [2]int{2, 13}), grownMatches{}, false, 0, "Invented S2E13", []string{"season 2"}},
+		{"a season of its own", season([2]int{1, 1}, [2]int{3, 1}), grownMatches{season3: true}, false, 0, "Invented S3E1", []string{"counts"}},
+		{"a running count", count(1, 25), grownMatches{}, false, 0, "Invented S2E13", []string{"counts", "season 2"}},
+		{"nothing missing", season([2]int{1, 1}, [2]int{2, 12}), grownMatches{}, false, 0, "Invented S2E12", nil},
+		{"while the provider is down", season([2]int{1, 1}, [2]int{2, 13}), grownMatches{down: true}, false, 1, "", []string{"season 2"}},
+		{"a count while it is down", count(1, 25), grownMatches{down: true}, false, 1, "", []string{"counts"}},
+		{"the match it has", season([2]int{1, 1}, [2]int{2, 13}), grownMatches{}, true, 1, "", nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			b := newBrowseWith(t, c.files...)
+			b.fetches, b.matches = &fakeFetches{}, &c.m
+			key := "0000invented0000key0000"
+			if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+				t.Fatal(err)
+			}
+			path := "/api/v1/admin/items/" + idStr(b.series(t).ID) + "/match"
+			match := json.RawMessage(`{"provider":"tmdb","value":"720"}`)
+			if c.saved {
+				if rec := b.call(t, "PUT", path, b.token, "", match, nil); rec.Code != 200 {
+					t.Fatalf("the match: %d %s", rec.Code, rec.Body.String())
+				}
+			}
+			var got struct {
+				Files, Unmapped int
+				Samples         []struct{ Title *string }
+			}
+			if rec := b.call(t, "PUT", path+"?dry_run=true", b.token, "", match, &got); rec.Code != 200 {
+				t.Fatalf("the preview: %d %s", rec.Code, rec.Body.String())
+			}
+			if got.Files != 2 || got.Unmapped != c.unmapped || len(got.Samples) != 2 {
+				t.Fatalf("the preview: %+v, want %d unmapped of 2", got, c.unmapped)
+			}
+			title := ""
+			if last := got.Samples[1].Title; last != nil {
+				title = *last
+			}
+			if title != c.title {
+				t.Errorf("the last file's title: %q, want %q", title, c.title)
+			}
+			if !slices.Equal(c.m.again, c.again) {
+				t.Errorf("asked again for %v, want %v", c.m.again, c.again)
+			}
+		})
+	}
 }
 
 // claimed takes every task of a kind that may run off the queue, as done,

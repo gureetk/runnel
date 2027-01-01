@@ -2,20 +2,22 @@
 <!-- One item of Review and match: what was read from its name, the
      candidates TMDB offers, a search of one's own, a match by TMDB id, and
      leaving it unmatched; for an episode without a number, leaving it as it
-     is (docs/04-api.md, section 8.4). A series that waits though it is
-     matched begins from the match it has, and from its episodes that TMDB
-     does not list where it waits for those. -->
+     is (docs/04-api.md, section 8.4). Nothing can be done about a film or
+     a series until the match it has is read: one that waits though it is
+     matched begins from it, and from its episodes that TMDB does not list
+     where it waits for those, and Undo puts it back. -->
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import Banner from '../../components/Banner.svelte'
   import Button from '../../components/Button.svelte'
   import Status from '../../components/Status.svelte'
   import FindMatch from './FindMatch.svelte'
   import MatchDialog from './MatchDialog.svelte'
   import Unlisted from './Unlisted.svelte'
-  import { api, ApiError, type MatchChoice, type MatchNow, type ReviewItem } from '../../lib/api.ts'
+  import { api, ApiError, type MatchChoice, type ReviewItem } from '../../lib/api.ts'
   import { choiceOf, handMade, kindName, matchProblem, notListed, pill, why, type Choice } from '../../lib/reviewadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
+  import { MatchRead } from '../../lib/matchread.svelte.ts'
 
   let {
     item,
@@ -38,40 +40,27 @@
   let busy = $state(false)
   let series = $state<Choice | null>(null)
   let seriesOpen = $state(false)
-  // The match of an item that waits though it has one.
-  let current = $state<MatchNow | null>(null)
-  let asked: Promise<unknown> | undefined
+  // The pane is made anew for each item, so neither of them changes.
+  const match = untrack(() => new MatchRead(token, item.id))
+  const current = $derived(match.now)
   const unlisted = $derived(item.type === 'series' && notListed(item.why))
   // Another title is looked for only when asked, where the series waits for
   // its episodes alone.
   let finding = $state(false)
-  const find = $derived(finding || !unlisted || !!item.why.stray)
-  function askMatch() {
-    asked = api.matchNow(token, item.id).then((m) => (current = m))
-    return asked
-  }
+  const find = $derived(finding || !unlisted || !!item.why.stray || !!item.why.same_as)
   onMount(() => {
-    if (item.type !== 'episode' && (notListed(item.why) || item.why.stray)) askMatch().catch(() => {})
+    if (item.type !== 'episode') match.read()
   })
 
   // Changing how it is numbered: the dialog on the match it has.
-  async function renumber() {
-    if (busy) return
-    problem = ''
-    try {
-      await asked?.catch(() => {})
-      if (!current) await askMatch()
-      series = current && choiceOf(current)
-      seriesOpen = !!series
-      if (!series) problem = 'This series has no match to change any more.'
-    } catch (e) {
-      problem = matchProblem(e)
-    }
+  function renumber() {
+    series = current && choiceOf(current)
+    seriesOpen = !!series
+    problem = series ? '' : 'This series has no match to change any more.'
   }
 
   async function choose(c: Choice) {
     if (item.type === 'series') {
-      await asked?.catch(() => {})
       series = c
       seriesOpen = true
       return
@@ -109,6 +98,15 @@
   </div>
   <p class="t-body-m ink2">{kindName(item.type)} · {item.library} · {why(item.why)}</p>
   <p class="t-body-m path">{item.path}</p>
+  {#if item.why.same_as}
+    {@const other = item.why.same_as}
+    <p class="t-body-l same">
+      It has the id of another series of this library, <a href="/item/{other.id}">{other.title}</a>, in
+      <span class="path">{other.path}</span>. If one of the two is another series, match that one to the right one. If both are right, they can stay
+      as they are. Matching this one to the same series by hand takes it off the list; in an anime library that also ends its numbering by the anime
+      files, so look at how its files map before you confirm it.
+    </p>
+  {/if}
 
   {#if item.type === 'episode'}
     <p class="t-body-l">
@@ -120,6 +118,10 @@
       <Button {busy} onclick={leave}>Leave it as it is</Button>
       {#if item.series_id}<Button variant="text" onclick={() => here.go(`/item/${item.series_id}`)}>Open the series</Button>{/if}
     </div>
+  {:else if match.problem}
+    <Banner kind="error" action="Try again" onaction={() => match.read()}>The match it has could not be read. {match.problem}</Banner>
+  {:else if !current}
+    <p class="t-body-m ink2">Reading the match it has…</p>
   {:else}
     {#if unlisted}
       <Unlisted {item} {token} onchange={renumber} onleft={(label, ids) => onleft(item, label, ids)}>
@@ -128,11 +130,11 @@
           {#if !find}<Button variant="text" onclick={() => (finding = true)}>Match it to another title</Button>{/if}
         {/snippet}
       </Unlisted>
-      {#if find}<h3 class="t-title-m other">{item.why.stray ? 'Its match' : 'Another title'}</h3>
+      {#if find}<h3 class="t-title-m other">{item.why.stray || item.why.same_as ? 'Its match' : 'Another title'}</h3>
       {:else if problem}<Banner kind="error">{problem}</Banner>{/if}
     {/if}
     {#if find}
-      <FindMatch {item} {token} {busy} focus={finding} bind:problem current={current?.value} onchoose={choose}>
+      <FindMatch {item} {token} {busy} focus={finding} bind:problem current={current.value} onchoose={choose}>
         {#snippet more()}<Button variant="text" {busy} onclick={leave}>Leave it unmatched</Button>{/snippet}
       </FindMatch>
     {/if}
@@ -176,6 +178,13 @@
   .path {
     overflow-wrap: anywhere;
     color: var(--ink-2);
+  }
+  .same a {
+    color: var(--primary);
+  }
+  .same a:focus-visible {
+    outline: var(--focus-web) solid var(--focus);
+    outline-offset: var(--focus-web-gap);
   }
   .foot {
     display: flex;
