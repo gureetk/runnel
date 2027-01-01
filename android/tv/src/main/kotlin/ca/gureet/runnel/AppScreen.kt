@@ -295,6 +295,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         loadPage = { flow.itemPage(page, it.card.seriesId ?: it.card.id) },
         refresh = { flow.refreshOnOpen(page) },
         details = remember(page) { flow.details(page) },
+        browse = remember(page) { flow.browse(page) },
         change = { flow.refresh(page, it) },
         loadGrid = { query, index, anchor -> flow.grid(page, query, index, anchor) },
     )

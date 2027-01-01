@@ -25,6 +25,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
@@ -62,13 +63,13 @@ internal fun Modifier.card(open: () -> Unit, options: (() -> Unit)?): Modifier {
 
 @Composable
 internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modifier,
-    options: (() -> Unit)? = null, subtitle: String? = null, open: () -> Unit) {
+    options: (() -> Unit)? = null, subtitle: String? = null, posterWidth: Dp = 132.dp, open: () -> Unit) {
     val c = LocalColors.current
     val item = entry.card
     val hero = kind == HomeRow.Picks
     val wide = kind == HomeRow.Continuing || kind == HomeRow.Next
-    val width = when { hero -> 520.dp; wide -> 220.dp; else -> 132.dp }
-    val height = when { hero -> 180.dp; wide -> 124.dp; else -> 198.dp }
+    val width = when { hero -> 520.dp; wide -> 220.dp; else -> posterWidth }
+    val height = when { hero -> 180.dp; wide -> 124.dp; else -> posterWidth * 1.5f }
     val image = when {
         hero -> item.images["backdrop"]
         wide -> item.images["thumb"] ?: item.images["backdrop"]
@@ -219,7 +220,7 @@ internal fun SeeAll(modifier: Modifier, open: () -> Unit) {
 }
 
 // The focused card stays at the row's start until the row ends.
-private val RowStart = object : BringIntoViewSpec {
+internal val RowStart = object : BringIntoViewSpec {
     override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float) = offset
 }
 
@@ -239,6 +240,8 @@ internal fun <T> CardRow(heading: String, cards: List<T>, key: (Int, T) -> Strin
     SideEffect { place = index }
     val list = rememberLazyListState(index)
     var held by remember { mutableStateOf<String?>(null) }
+    // The row composes its cards late. Read at the time, this lets none of them take a focus that leaves the row.
+    val on by rememberUpdatedState(active)
     LaunchedEffect(active, current) {
         // A card out of view is not composed, so it cannot ask for the focus until the row shows it.
         if (active && current != null && current != held && list.layoutInfo.visibleItemsInfo.none { it.key == current }) list.scrollToItem(index)
@@ -254,11 +257,11 @@ internal fun <T> CardRow(heading: String, cards: List<T>, key: (Int, T) -> Strin
                     // The row composes its cards as it lays them out, so each asks for the focus itself.
                     LaunchedEffect(wanted) { if (wanted) focus.requestFocus() }
                     card(index, entry, Modifier.focusRequester(focus).focusProperties {
-                        canFocus = active
+                        canFocus = on
                         if (index == 0) left = FocusRequester.Cancel
                         if (index == cards.lastIndex) right = FocusRequester.Cancel
                     }.onFocusChanged {
-                        if (it.isFocused) {
+                        if (it.isFocused && on) {
                             held = own
                             moved(own)
                         } else if (held == own) held = null

@@ -49,9 +49,14 @@ private const val AVATAR = "avatar"
 private const val MORE = "libraries"
 private const val RETRY = "retry"
 private const val REBUILD = "rebuild"
+private const val SEARCH = "search"
+private const val LIST = "list"
+private const val BODY = "body"
+private const val ALL_LISTED = "see-all"
+private const val LIBRARY = "library:"
 
-/** A page opened from a card: an item's, or a person's. Pages stack, and each keeps its place. */
-internal class OpenPage(val card: HomeCard? = null, val credit: Credit? = null) {
+/** A page opened from a card: an item's, a person's or a genre's. Pages stack, and each keeps its place. */
+internal class OpenPage(val card: HomeCard? = null, val credit: Credit? = null, val genre: Genre? = null) {
     val place = DetailPlace(card?.card?.id?.takeIf { card.card.type == ItemType.EPISODE })
 }
 
@@ -67,10 +72,13 @@ internal fun HomeScreen(
     loadPage: suspend (HomeCard) -> ItemPage? = { ItemPage(it) },
     refresh: () -> Unit = {},
     details: Details = NoDetails,
+    browse: Browse = NoBrowse,
     change: (PageChange) -> Unit = {},
 ) {
     val colors = LocalColors.current
-    var libraryId by rememberSaveable { mutableStateOf<Long?>(null) }
+    // The tab that is shown: Home, Search, My list or a library.
+    var section by rememberSaveable { mutableStateOf(HOME) }
+    val libraryId = section.takeIf { it.startsWith(LIBRARY) }?.removePrefix(LIBRARY)?.toLongOrNull()
     var more by rememberSaveable { mutableStateOf(false) }
     val pages = remember(home.person.id, home.server.id) { mutableStateListOf<OpenPage>() }
     val browsing = pages.isEmpty()
@@ -97,13 +105,15 @@ internal fun HomeScreen(
         Shelf(HomeRow.Listed, home.rows.listed),
     ).filter { it.cards.isNotEmpty() }
     val collapsed = home.libraries.size > 6
-    fun tab(id: Long?) = if (id == null) HOME else if (collapsed) MORE else "library:$id"
-    val selected = tab(libraryId)
-    val tabs = listOf(HOME) + if (collapsed) listOf(MORE) else home.libraries.map { tab(it.id) }
+    fun tab(id: Long) = if (collapsed) MORE else LIBRARY + id
+    val selected = libraryId?.let(::tab) ?: section
+    val tabs = listOf(SEARCH, HOME) + (if (collapsed) listOf(MORE) else home.libraries.map { tab(it.id) }) + LIST
     val tabKeys = tabs + AVATAR
     val banner = home.serverAway || home.copyFailure != null
     val bannerKeys = if (banner) listOf(RETRY) + if (home.copyFailure != null) listOf(REBUILD) else emptyList() else emptyList()
-    val showing = if (libraryId == null) shelves else emptyList()
+    val showing = if (section == HOME) shelves else emptyList()
+    // A row of Home holds at most 20. The rest of My list is a press away.
+    fun overflows(shelf: Shelf) = shelf.kind == HomeRow.Listed && shelf.cards.size >= 20
     fun target(shelf: Shelf): String = last[shelf.kind]?.takeIf { key -> shelf.cards.any { shelf.key(it) == key } }
         ?: shelf.key(shelf.cards.first())
     val start = showing.firstOrNull { it.kind == HomeRow.Continuing }
@@ -122,10 +132,17 @@ internal fun HomeScreen(
     }
     val default = if (restoreAvatar) AVATAR else start?.let { target(it) } ?: selected
     val library = home.libraries.firstOrNull { it.id == libraryId }
-    val grid = remember(home.person.id, home.server.id, libraryId) { GridState(libraryId ?: 0L) }
+    var genre by remember { mutableStateOf<String?>(null) }
+    val listing = section == LIST
+    val grid = remember(home.person.id, home.server.id, section, genre) {
+        GridState(if (listing) GridQuery(listed = true, sort = LibrarySort.LISTED) else GridQuery(libraryId ?: 0L, genre = genre))
+    }
+    val search = remember(home.person.id, home.server.id) { SearchState() }
+    val searching = section == SEARCH
+    val gridded = library != null || listing
     val gridKeys = grid.keys
-    LaunchedEffect(library, revision, grid.query, grid.request) {
-        if (library == null) return@LaunchedEffect
+    LaunchedEffect(gridded, grid, revision, grid.query, grid.request) {
+        if (!gridded) return@LaunchedEffect
         val entering = grid.page == null
         val query = grid.query
         val request = grid.request
@@ -149,14 +166,15 @@ internal fun HomeScreen(
             returnTo = grid.target ?: selected
         }
     }
-    val activeKeys = tabKeys + bannerKeys + gridKeys + showing.flatMap { shelf -> shelf.cards.map { shelf.key(it) } }
+    val activeKeys = tabKeys + bannerKeys + gridKeys + (if (searching) listOf(BODY) else emptyList()) +
+        showing.flatMap { shelf -> shelf.cards.map { shelf.key(it) } + if (overflows(shelf)) listOf(ALL_LISTED) else emptyList() }
     activeKeys.forEach { requester(it) }
     fun move(key: String) { requester(key).requestFocus() }
     val columnScroll = rememberScrollState()
     val rowScrolls = HomeRow.entries.associateWith { rememberScrollState() }
     val rowTops = remember { mutableStateMapOf<HomeRow, Int>() }
     var homeTop by remember { mutableIntStateOf(0) }
-    val focusedRow = showing.firstOrNull { shelf -> shelf.cards.any { shelf.key(it) == focused } }?.kind
+    val focusedRow = showing.firstOrNull { shelf -> shelf.cards.any { shelf.key(it) == focused } || overflows(shelf) && focused == ALL_LISTED }?.kind
     // Move the focused lower shelf's heading to the top, not just the last visible pixel of its card.
     LaunchedEffect(focusedRow, browsing, more, focusedRow?.let { rowTops[it] }) {
         if (browsing && !more && focusedRow in listOf(HomeRow.Next, HomeRow.Recent, HomeRow.Listed)) {
@@ -169,17 +187,17 @@ internal fun HomeScreen(
     // Android has given the focus to something else by the time the effect below runs.
     val gone = focused != null && focused !in activeKeys
     val pendingFocus = returnTo
-    LaunchedEffect(activeKeys, browsing, more, libraryId, restoreAvatar, returnTo, grid.panel) {
+    LaunchedEffect(activeKeys, browsing, more, section, restoreAvatar, returnTo, grid.panel) {
         // A local read can finish before this effect runs. Wait for its controls to be composed.
         if (pendingFocus != returnTo || gridKeys != grid.keys) return@LaunchedEffect
         if (libraryId != null && library == null) {
-            libraryId = null
+            section = HOME
             pages.clear()
             returnTo = HOME
             return@LaunchedEffect
         }
         if (more && !collapsed) more = false
-        if (browsing && !more && grid.panel == null && (library == null || gridKeys.isNotEmpty() || grid.page?.total == 0)) {
+        if (browsing && !more && grid.panel == null && (!gridded || gridKeys.isNotEmpty() || grid.page?.total == 0)) {
             val key = returnTo?.takeIf { it in activeKeys }
                 ?: if (restoreAvatar) AVATAR
                 else if (!navigated) default else focused?.takeIf { !gone && it in activeKeys } ?: beside ?: default
@@ -189,14 +207,14 @@ internal fun HomeScreen(
         requesters.keys.retainAll(activeKeys.toSet())
     }
 
-    BackHandler(!browsing || more || focused !in tabKeys || libraryId != null) {
+    BackHandler(!browsing || more || focused !in tabKeys || section != HOME) {
         navigated = true
         when {
             !browsing -> pages.removeAt(pages.lastIndex)
             more -> more = false
             focused !in tabKeys -> move(selected)
-            libraryId != null -> {
-                libraryId = null
+            section != HOME -> {
+                section = HOME
                 returnTo = HOME
                 refresh()
             }
@@ -205,7 +223,13 @@ internal fun HomeScreen(
 
     pages.lastOrNull()?.let { top ->
         key(top) {
-            OpenedPage(home, top, revision, loadPage, details, ::show, { pages.remove(top) }, change)
+            OpenedPage(home, top, revision, loadPage, details, ::show, { pages.remove(top) }, change, loadGrid) { id, name ->
+                pages.clear()
+                genre = name
+                section = LIBRARY + id
+                returnTo = null
+                refresh()
+            }
         }
         return
     }
@@ -213,15 +237,15 @@ internal fun HomeScreen(
     Column(Modifier.fillMaxSize()
         .onPreviewKeyEvent { event -> if (event.type == KeyEventType.KeyDown) navigated = true; false }
         .onGloballyPositioned { homeTop = it.positionInRoot().y.roundToInt() }
-        .then(if (library == null) Modifier.verticalScroll(columnScroll) else Modifier),
-        verticalArrangement = Arrangement.spacedBy(if (library == null) 16.dp else 6.dp)) {
+        .then(if (section == HOME) Modifier.verticalScroll(columnScroll) else Modifier),
+        verticalArrangement = Arrangement.spacedBy(if (section == HOME) 16.dp else 6.dp)) {
         Row(Modifier.fillMaxWidth().height(44.dp), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Brand(compact = true)
             Spacer(Modifier.width(8.dp))
             fun tabModifier(key: String): Modifier {
                 val index = tabKeys.indexOf(key)
-                val down = bannerKeys.firstOrNull() ?: gridKeys.firstOrNull() ?: showing.firstOrNull()?.let { target(it) }
+                val down = bannerKeys.firstOrNull() ?: gridKeys.firstOrNull() ?: BODY.takeIf { searching } ?: showing.firstOrNull()?.let { target(it) }
                 return Modifier.focusRequester(requester(key)).focusProperties {
                     canFocus = true
                     left = tabKeys.getOrNull(index - 1)?.let { requester(it) } ?: FocusRequester.Cancel
@@ -236,14 +260,20 @@ internal fun HomeScreen(
                     val label = when (key) {
                         HOME -> stringResource(R.string.home)
                         MORE -> stringResource(R.string.libraries)
+                        SEARCH -> stringResource(R.string.search)
+                        LIST -> stringResource(R.string.my_list)
                         else -> library?.name.orEmpty()
                     }
                     HomeTab(label, key == selected, tabModifier(key).weight(1f, fill = false)) {
                         navigated = true
                         when (key) {
-                            HOME -> { libraryId = null; refresh() }
                             MORE -> { returnTo = MORE; more = true }
-                            else -> { libraryId = library?.id; refresh() }
+                            else -> {
+                                if (key == SEARCH) returnTo = BODY
+                                genre = null
+                                section = key
+                                refresh()
+                            }
                         }
                     }
                 }
@@ -269,7 +299,7 @@ internal fun HomeScreen(
                         TvButton(stringResource(if (key == RETRY) R.string.try_again else R.string.rebuild_copy),
                             Modifier.focusRequester(requester(key)).focusProperties {
                                 up = requester(selected)
-                                down = gridKeys.firstOrNull()?.let { requester(it) } ?: showing.firstOrNull()?.let { requester(target(it)) } ?: FocusRequester.Cancel
+                                down = (gridKeys.firstOrNull() ?: BODY.takeIf { searching })?.let { requester(it) } ?: showing.firstOrNull()?.let { requester(target(it)) } ?: FocusRequester.Cancel
                             }.onFocusChanged { if (it.isFocused) focused = key },
                             kind = ButtonKind.Text,
                             contentColor = if (home.copyFailure != null) colors.onErrorContainer else colors.onWarningContainer,
@@ -279,8 +309,22 @@ internal fun HomeScreen(
             }
         }
 
-        if (library != null) {
-            LibraryContent(home, library, grid, requester(bannerKeys.firstOrNull() ?: selected),
+        if (searching) {
+            SearchContent(home, search, browse, revision, requester(BODY), requester(bannerKeys.firstOrNull() ?: selected),
+                { focused = BODY }, { actions.menu = it }, refresh, { found ->
+                    returnTo = BODY
+                    found.libraries.singleOrNull()?.let { id ->
+                        genre = found.name
+                        section = LIBRARY + id
+                        returnTo = null
+                        refresh()
+                    } ?: show(OpenPage(genre = found))
+                }) { entry ->
+                    returnTo = BODY
+                    show(OpenPage(entry))
+                }
+        } else if (gridded) {
+            LibraryContent(home, library?.name ?: stringResource(R.string.my_list), grid, requester(bannerKeys.firstOrNull() ?: selected),
                 ::requester, { focused = it }, { returnTo = it }, { actions.menu = it }, { entry ->
                     returnTo = grid.target
                     show(OpenPage(entry))
@@ -322,7 +366,7 @@ internal fun HomeScreen(
                                         left = shelf.cards.getOrNull(cardIndex - 1)?.let { requester(shelf.key(it)) }
                                             ?: FocusRequester.Cancel
                                         right = shelf.cards.getOrNull(cardIndex + 1)?.let { requester(shelf.key(it)) }
-                                            ?: FocusRequester.Cancel
+                                            ?: requester(ALL_LISTED).takeIf { overflows(shelf) } ?: FocusRequester.Cancel
                                     }.onFocusChanged {
                                         if (it.isFocused) {
                                             focused = key
@@ -333,6 +377,17 @@ internal fun HomeScreen(
                                     open = { navigated = true; returnTo = key; show(OpenPage(entry)) })
                             }
                         }
+                        if (overflows(shelf)) SeeAll(Modifier.focusRequester(requester(ALL_LISTED)).focusProperties {
+                            canFocus = true
+                            up = requester(shelves.getOrNull(index - 1)?.let { target(it) } ?: bannerKeys.firstOrNull() ?: selected)
+                            down = FocusRequester.Cancel
+                            left = requester(shelf.key(shelf.cards.last()))
+                            right = FocusRequester.Cancel
+                        }.onFocusChanged { if (it.isFocused) focused = ALL_LISTED }) {
+                            navigated = true
+                            section = LIST
+                            refresh()
+                        }
                     }
                 }
             }
@@ -341,7 +396,8 @@ internal fun HomeScreen(
     CardPanels(actions)
     if (more) LibraryPanel(home.libraries, libraryId, dismiss = { more = false }, select = {
         returnTo = if (libraryId == it) grid.target else null
-        libraryId = it
+        if (libraryId != it) genre = null
+        section = LIBRARY + it
         more = false
         refresh()
     })
@@ -350,8 +406,13 @@ internal fun HomeScreen(
 /** Draws what the copy has at once, then asks the server for what is missing or out of date. */
 @Composable
 private fun OpenedPage(home: Home, top: OpenPage, revision: Int, loadPage: suspend (HomeCard) -> ItemPage?,
-    details: Details, show: (OpenPage) -> Unit, close: () -> Unit, change: (PageChange) -> Unit) {
+    details: Details, show: (OpenPage) -> Unit, close: () -> Unit, change: (PageChange) -> Unit,
+    loadGrid: suspend (GridQuery, Int, Long?) -> GridPage?, openLibrary: (Long, String) -> Unit) {
     val open = { card: HomeCard -> show(OpenPage(card)) }
+    top.genre?.let { genre ->
+        GenreScreen(home, genre, revision, top.place, details, loadGrid, open, openLibrary, change)
+        return
+    }
     top.credit?.let { credit ->
         var page by remember { mutableStateOf<PersonPage?>(null) }
         var asked by remember { mutableStateOf(false) }

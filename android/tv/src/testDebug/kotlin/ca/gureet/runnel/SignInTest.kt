@@ -208,7 +208,7 @@ class SignInTest : TvTest() {
         flow.page = Page.Dashboard(home)
         ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
         back()
-        repeat(4) { press(Key.DirectionRight) }
+        repeat(5) { press(Key.DirectionRight) }
         ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
         press(Key.DirectionCenter)
         ui.onNodeWithText("Switch person").assertIsFocused()
@@ -312,7 +312,7 @@ class SignInTest : TvTest() {
         ui.onNode(isFocused()).assertTextContains("Films")
         back()
         ui.onNodeWithText("Home").assertIsFocused()
-        repeat(4) { press(Key.DirectionRight) }
+        repeat(5) { press(Key.DirectionRight) }
         ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
         press(Key.DirectionCenter)
         assertTrue(opened)

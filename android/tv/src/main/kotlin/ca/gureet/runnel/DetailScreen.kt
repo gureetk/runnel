@@ -34,6 +34,9 @@ internal class DetailPlace(episode: Long? = null) {
     var season by mutableStateOf<Long?>(null)
     var person by mutableStateOf<String?>(null)
     var film by mutableStateOf<String?>(null)
+    /** On a genre's page: the row that has the focus, and the card last focused in each. */
+    var row by mutableIntStateOf(0)
+    val rows = mutableStateMapOf<Long, String>()
 }
 
 @Composable

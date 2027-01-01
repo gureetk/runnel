@@ -19,4 +19,23 @@
     <string name="nothing_unwatched">Nothing unwatched in %1$s</string>
     <string name="no_matches">No matches in %1$s</string>
     <string name="show_everything">Show everything</string>
+    <string name="search">Search</string>
+    <string name="search_hint">Search films and shows</string>
+    <string name="search_text">Search: %1$s</string>
+    <string name="results">Results</string>
+    <string name="or_more">%1$d or more</string>
+    <string name="browse_genre">Browse by genre</string>
+    <string name="search_none">Nothing matches “%1$s”</string>
+    <string name="search_none_help">Try fewer letters, or another part of the title.</string>
+    <string name="search_away">Search needs the server.</string>
+    <string name="series_kind">Series</string>
+    <string name="key_delete">Delete</string>
+    <string name="key_space">Space</string>
+    <string name="key_clear">Clear</string>
+    <string name="sort">Sort</string>
+    <string name="list_all">All</string>
+    <string name="list_films">Films</string>
+    <string name="list_shows">Shows</string>
+    <string name="list_empty">Nothing on your list yet</string>
+    <string name="list_help">Add films and series from their pages.</string>
 </resources>

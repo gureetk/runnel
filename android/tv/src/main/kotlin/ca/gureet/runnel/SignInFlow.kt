@@ -452,11 +452,16 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     suspend fun itemPage(page: Page.Dashboard, id: Long): ItemPage? =
         readCopy(page) { sync.itemPage(it.person.id, it.server.id, id) }
 
+    fun browse(page: Page.Dashboard) = object : Browse {
+        override suspend fun search(text: String) = ask(page) { sync.search(it.person.id, it.server.id, text) }
+        override suspend fun genres() = readCopy(page) { sync.genres(it.person.id, it.server.id) }.orEmpty()
+    }
+
     fun details(page: Page.Dashboard) = object : Details {
         override suspend fun of(id: Long) = readCopy(page) { sync.detail(it.person.id, it.server.id, id) }
         override suspend fun person(id: Long) = readCopy(page) { sync.person(it.person.id, it.server.id, id) }
-        override suspend fun fetch(id: Long) = ask(page) { sync.fetchDetail(it.person.id, it.server.id, id) }
-        override suspend fun fetchPerson(id: Long) = ask(page) { sync.fetchPerson(it.person.id, it.server.id, id) }
+        override suspend fun fetch(id: Long) = ask(page) { sync.fetchDetail(it.person.id, it.server.id, id) } != null
+        override suspend fun fetchPerson(id: Long) = ask(page) { sync.fetchPerson(it.person.id, it.server.id, id) } != null
         override suspend fun choose(id: Long, fileId: Long) {
             // A sync can hold the copy for a moment. Closing the panel meanwhile keeps the choice.
             viewModelScope.launch {
@@ -467,21 +472,21 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     }
 
     // What the server does not answer is asked for again after the next sync. The page stays as it is.
-    private suspend fun ask(page: Page.Dashboard, call: suspend (Home) -> Unit): Boolean {
-        if (!hasSession || page.home.serverAway) return false
+    private suspend fun <T : Any> ask(page: Page.Dashboard, call: suspend (Home) -> T): T? {
+        if (!hasSession || page.home.serverAway) return null
         return try {
-            readCopy(page, call) != null
+            readCopy(page, call)
         } catch (e: ApiError) {
             when {
                 // The refresh finds the same and leaves the page, as it does for every other call.
                 e is ApiError.SignedOut || e is ApiError.InstanceChanged -> refresh(page)
                 e is ApiError.Http && e.status == 404 -> refreshOnOpen(page)
             }
-            false
+            null
         } catch (_: SignInStorageUnavailable) {
             // The token was refused, and its removal could not be written.
             if (this.page === page) this.page = Page.Storage
-            false
+            null
         }
     }
 
