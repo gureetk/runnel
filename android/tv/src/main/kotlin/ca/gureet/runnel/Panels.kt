@@ -7,12 +7,17 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.focus.*
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
 import androidx.compose.ui.window.*
 import androidx.tv.material3.Text
+
+/** What a key does in every panel, over and above what the panel itself makes of it. */
+internal val LocalPanelKeys = staticCompositionLocalOf<(KeyEvent) -> Boolean> { { false } }
 
 /**
  * A panel from the right. It speaks its title as it opens, Back closes it, and the page behind
@@ -37,8 +42,9 @@ internal fun SidePanel(
     val c = LocalColors.current
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val first = remember(focus) { FocusRequester() }
+        val keys = LocalPanelKeys.current
         if (clear) (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SideEffect { it.setDimAmount(0f) } }
-        Box(Modifier.fillMaxSize().background(if (clear) Color.Transparent else c.scrim).ignoreHeldOk().dismissOnBack(dismiss)
+        Box(Modifier.fillMaxSize().background(if (clear) Color.Transparent else c.scrim).ignoreHeldOk().onPreviewKeyEvent(keys).dismissOnBack(dismiss)
             .semantics { paneTitle = title }, contentAlignment = Alignment.CenterEnd) {
             val scroll = Modifier.verticalScroll(rememberScrollState())
             Column(Modifier.width(width).fillMaxHeight().background(c.surface2)

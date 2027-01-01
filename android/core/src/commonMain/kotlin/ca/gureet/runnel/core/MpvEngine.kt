@@ -3,12 +3,17 @@ package ca.gureet.runnel.core
 
 import kotlin.math.abs
 import kotlin.math.roundToLong
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /** mpv's client API, as much of it as [MpvEngine] uses. All of it may wait for mpv. */
@@ -39,8 +44,8 @@ class MpvEngine(
     private val mpv: Mpv,
     dispatcher: CoroutineDispatcher,
     private val options: Map<String, String> = emptyMap(),
-    /** Waits until there is something to draw on. Without it mpv would play the sound alone. */
-    private val screen: suspend () -> Unit = {},
+    /** Whether there is something to draw on. Without it mpv would play the sound alone. */
+    private val screen: StateFlow<Boolean> = MutableStateFlow(true),
 ) : PlayerEngine {
     companion object {
         val OBSERVED = listOf("time-pos", "demuxer-cache-time", "paused-for-cache")
@@ -51,6 +56,8 @@ class MpvEngine(
             "osd-level" to "0", "load-scripts" to "no", "ytdl" to "no",
             // The server says what lies beside a video. mpv looks for nothing there by itself.
             "sub-auto" to "no", "audio-file-auto" to "no", "cover-art-auto" to "no",
+            // A disk that has to spin up first is waited for. A server that is gone is not, for a minute.
+            "network-timeout" to "30",
             "idle" to "yes", "keep-open" to "no",
             // A start and a long jump land on a keyframe. What has to be exact asks for it.
             "hr-seek" to "no", "cache-pause-initial" to "no",
@@ -62,6 +69,8 @@ class MpvEngine(
     override val events = Channel<EngineEvent>(Channel.UNLIMITED)
     private val work = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private var loads = 0
+    /** The load that is wanted now. A load that waits for a screen makes way for what comes after it. */
+    private val wanted = MutableStateFlow(0)
     private var running = false
 
     private fun queue(task: suspend () -> Unit) {
@@ -108,12 +117,14 @@ class MpvEngine(
     override fun load(source: MediaSource, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
         subtitles: EngineTrack?): Int {
         val load = ++loads
+        wanted.value = load
         work.trySend {
             if (!running) {
                 events.trySend(EngineEvent.Ended(load, failed = true))
                 return@trySend
             }
-            screen()
+            val current = combine(screen, wanted) { drawn, now -> if (now != load) false else if (drawn) true else null }.first { it != null }
+            if (current != true) return@trySend
             mpv.set("http-header-fields", source.headers.entries.joinToString(",") { "${it.key}: ${it.value}" })
             mpv.set("start", seconds(atMs))
             mpv.set("pause", flag(paused))
@@ -146,14 +157,20 @@ class MpvEngine(
         mpv.command("seek", seconds(ms), if (exact) "absolute+exact" else "absolute+keyframes")
     }
 
-    override fun audio(track: EngineTrack?) = queue { switch("aid", "audio", "audio-add", track) }
-    override fun subtitles(track: EngineTrack?) = queue { switch("sid", "sub", "sub-add", track) }
+    override fun audio(track: EngineTrack?) = queue {
+        started = started.copy(second = track)
+        switch("aid", "audio", "audio-add", track)
+    }
+    override fun subtitles(track: EngineTrack?) = queue {
+        started = started.copy(third = track)
+        switch("sid", "sub", "sub-add", track)
+    }
 
     private fun switch(property: String, type: String, add: String, track: EngineTrack?) {
         when (track) {
             null -> mpv.set(property, "no")
             is EngineTrack.Inside -> mpv.set(property, (number(type, track) ?: track.order).toString())
-            is EngineTrack.Beside -> mpv.command(add, track.source.url, "select", track.title.orEmpty(), track.lang.orEmpty())
+            is EngineTrack.Beside -> mpv.command(add, track.source.url, "cached", track.title.orEmpty(), track.lang.orEmpty())
         }
     }
 
@@ -193,9 +210,13 @@ class MpvEngine(
         return answer
     }
 
-    override fun stop() = queue { mpv.command("stop") }
+    override fun stop() {
+        wanted.value = 0
+        queue { mpv.command("stop") }
+    }
 
     override fun release() {
+        wanted.value = 0
         work.close()
     }
 
@@ -207,7 +228,14 @@ class MpvEngine(
     init {
         CoroutineScope(dispatcher + SupervisorJob()).launch {
             running = mpv.start(OPTIONS + options, listener)
-            for (task in work) task()
+            for (task in work) try {
+                task()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Only a load needs something that can fail. What was asked for does not come.
+                events.trySend(EngineEvent.Ended(loads, failed = true))
+            }
             mpv.close()
         }
     }

@@ -81,7 +81,7 @@ class Playback(
     private val scope: CoroutineScope,
     private val engine: PlayerEngine,
     private val server: PlayServer,
-    private val reports: Reports,
+    private val reports: PersonReports,
     /** A clock that only goes forward, in milliseconds. */
     private val clock: () -> Long,
     private val nextByItself: () -> Boolean = { true },
@@ -142,7 +142,7 @@ class Playback(
         val subtitles = if (keepTracks) now.subtitles else file.startSubtitles(prefs, audio)
         val at = start.version.partStart(start.part) + start.atMs
         shown.update { it.copy(version = start.version, part = start.part, positionMs = at, targetMs = at, bufferedMs = at,
-            audio = audio, subtitles = subtitles, forcedOnly = prefs?.subMode == "forced", waiting = false) }
+            audio = audio, subtitles = subtitles, forcedOnly = prefs?.subMode == "forced", waiting = keepTracks) }
         val source = server.source(file)
         load = engine.load(source, start.atMs, now.paused, file.video?.let(hardware) ?: true,
             engineTrack(file, audio), engineTrack(file, subtitles))
@@ -181,10 +181,12 @@ class Playback(
         // While the person is still choosing a place, this is an earlier one.
         if (steering?.isActive == true) return
         val first = reporter?.begun == false
+        // The engine also says this when it is given a new screen to draw on. Nothing has moved then.
+        val moved = now.targetMs != null
         shown.update { it.copy(phase = PlayPhase.PLAYING, positionMs = it.placeMs, targetMs = null, waiting = false,
             startedMs = it.startedMs ?: (clock() - pressedAt)) }
-        if (!first) reporter?.change(now.paused)
-        else reporter?.begin(now.paused, ProgressReport.Timings(loadedMs, now.startedMs), engine.stats())
+        if (!first && moved) reporter?.change(now.paused)
+        else if (first) reporter?.begin(now.paused, ProgressReport.Timings(loadedMs, now.startedMs), engine.stats())
     }
 
     private fun report() = ProgressReport("", 0, now.detail?.id ?: 0, now.file?.id ?: 0, now.placeMs, "", "direct",
@@ -197,8 +199,12 @@ class Playback(
         val file = now.file ?: return
         val at = now.positionMs - version.partStart(now.part)
         // The engine cannot be relied on to tell an end from a break, so the place it has reached decides.
-        val whole = file.durationMs?.let { now.phase == PlayPhase.PLAYING && now.targetMs == null && at >= it - END_MS } ?: !failed
-        if (!whole) return broke()
+        val whole = file.durationMs?.let { now.phase == PlayPhase.PLAYING && now.targetMs == null && at >= it - END_MS }
+            ?: (!failed && now.phase == PlayPhase.PLAYING)
+        // A file can be longer than its picture and its sound. Near the end, a second end at the same place is one.
+        val stuck = !failed && retriedAt?.let { abs(now.positionMs - it) < SAME_MS } == true &&
+            now.lengthMs?.let { now.positionMs >= it / 10 * 9 } == true
+        if (!whole && !stuck) return broke()
         if (now.part < version.files.lastIndex) {
             opening = scope.launch { guarded { play(PlayStart(version, now.part + 1, 0)) } }
             return
@@ -216,12 +222,14 @@ class Playback(
     // got to, and then the person is told. It never counts as watched and never starts the next one.
     private fun broke() {
         val version = now.version ?: return
-        val at = now.placeMs
+        shown.update { it.copy(waiting = true) }
         opening = scope.launch {
             guarded {
                 val file = now.file ?: return@guarded
                 if (!server.available(file)) return@guarded fail(PlayFailure(PlayProblem.DISK, "unavailable · 503"))
                 if (retriedAt != null) return@guarded fail(PlayFailure(PlayProblem.STREAM))
+                // The person can have chosen another place while the server was asked.
+                val at = now.placeMs
                 retriedAt = at
                 play(version.locate(at), keepTracks = true)
             }
@@ -298,9 +306,14 @@ class Playback(
         val version = now.version ?: return
         val from = now.positionMs
         shown.update { it.copy(targetMs = to) }
+        retriedAt = null
         val place = version.locate(to)
-        if (place.part == now.part) engine.seek(place.atMs, exact = abs(to - from) <= SHORT_MS)
-        else opening = scope.launch { guarded { play(place) } }
+        if (place.part == now.part && opening?.isActive != true) engine.seek(place.atMs, exact = abs(to - from) <= SHORT_MS)
+        else {
+            // Another part, or what is being opened again after a break.
+            opening?.cancel()
+            opening = scope.launch { guarded { play(place, keepTracks = place.part == now.part) } }
+        }
     }
 
     fun audio(track: AudioTrack) {
@@ -360,7 +373,6 @@ class Playback(
     fun close() {
         finish()
         listening.cancel()
-        reports.close()
     }
 
     private companion object {
@@ -371,6 +383,7 @@ class Playback(
         /** An end this close to the file's own is the end. */
         const val END_MS = 5_000L
         const val STEADY_MS = 30_000L
+        const val SAME_MS = 2_000L
     }
 }
 

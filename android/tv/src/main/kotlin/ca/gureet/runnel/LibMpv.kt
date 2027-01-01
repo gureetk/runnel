@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.system.Os
 import android.view.Surface
@@ -11,13 +12,14 @@ import ca.gureet.runnel.core.PlayerEngine
 import dev.jdtech.mpv.MPVLib
 import java.io.File
 import java.security.KeyStore
+import java.security.interfaces.ECPublicKey
+import java.security.interfaces.RSAPublicKey
 import java.util.Base64
 import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.first
 
 /** Where the engine draws. Called on the main thread. [detach] returns once nothing draws there any more. */
 internal interface Screen {
@@ -44,7 +46,7 @@ internal fun libMpv(context: Context): TvPlayer {
         "tls-verify" to "yes", "tls-ca-file" to mpv.certificates.path,
     )
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    return TvPlayer(MpvEngine(mpv, Dispatchers.IO.limitedParallelism(1), options, mpv::awaitScreen), mpv)
+    return TvPlayer(MpvEngine(mpv, Dispatchers.IO.limitedParallelism(1), options, mpv.drawable), mpv)
 }
 
 /** libmpv through the JNI classes of its release (D100). */
@@ -58,11 +60,7 @@ private class LibMpv(private val context: Context) : Mpv, Screen {
     @Volatile private var lib: MPVLib? = null
     @Volatile private var mpvThread: Thread? = null
     private var surface: Surface? = null
-    private val drawable = MutableStateFlow(false)
-
-    suspend fun awaitScreen() {
-        drawable.first { it }
-    }
+    val drawable = MutableStateFlow(false)
 
     override fun start(options: Map<String, String>, listener: MpvListener): Boolean = try {
         prepareFiles()
@@ -84,13 +82,15 @@ private class LibMpv(private val context: Context) : Mpv, Screen {
         }
     } catch (_: LinkageError) {
         false
-    } catch (_: RuntimeException) {
+    } catch (_: Exception) {
+        // The files that it needs can find the disk full.
         false
     }
 
     private fun prepareFiles() {
         fonts.mkdirs()
         val font = File(fonts, "figtree_600.ttf")
+        @SuppressLint("ResourceType") // A font is a file like a raw resource, and opens like one.
         if (!font.exists()) context.resources.openRawResource(R.font.figtree_600).use { from ->
             val part = File(fonts, "part")
             part.outputStream().use { from.copyTo(it) }
@@ -105,7 +105,11 @@ private class LibMpv(private val context: Context) : Mpv, Screen {
         val store = KeyStore.getInstance("AndroidCAStore").apply { load(null) }
         certificates.bufferedWriter().use { out ->
             for (alias in store.aliases()) {
-                val body = Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(store.getCertificate(alias).encoded)
+                val certificate = store.getCertificate(alias)
+                // FFmpeg refuses them all for one that its mbedTLS cannot read.
+                val key = certificate.publicKey
+                if (key !is RSAPublicKey && (key as? ECPublicKey)?.params?.order?.bitLength() !in setOf(256, 384, 521)) continue
+                val body = Base64.getMimeEncoder(64, "\n".toByteArray()).encodeToString(certificate.encoded)
                 out.write("-----BEGIN CERTIFICATE-----\n$body\n-----END CERTIFICATE-----\n")
             }
         }

@@ -31,7 +31,9 @@ fun ItemDetail.start(chosen: Long? = null, fromStart: Boolean = false, atMs: Lon
     fun holding(id: Long?) = versions.firstOrNull { version -> version.files.any { it.id == id } }
     val version = listOf(chosen, saved?.fileId, play?.fileId).firstNotNullOfOrNull { id -> holding(id)?.takeIf { it.available } }
         ?: version(null) ?: return null
-    return version.locate(atMs ?: saved?.positionMs ?: 0)
+    // Another version can be shorter than the place that it is asked to go on from.
+    val at = atMs?.let { at -> version.lengthMs?.let { minOf(at, maxOf(0, it - 1_000)) } ?: at }
+    return version.locate(at ?: saved?.positionMs ?: 0)
 }
 
 /** Chapters over the whole item, each part's after the ones before it. */

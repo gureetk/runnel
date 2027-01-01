@@ -42,13 +42,17 @@ private class FakeServer(vararg details: ItemDetail) : PlayServer {
     val details = details.associateBy { it.id }.toMutableMap()
     var failure: ApiError? = null
     var diskHere = true
+    var gate: CompletableDeferred<Unit>? = null
     val chosen = mutableMapOf<Long, Long>()
     val remembered = mutableListOf<Pair<Long, TrackPrefs>>()
     val reports = mutableListOf<ProgressReport>()
     var reportFailure: ApiError? = null
     override suspend fun detail(id: Long) = failure?.let { throw it } ?: details[id] ?: throw ApiError.Http(404, null)
     override suspend fun source(file: MediaFile, external: Long?) = MediaSource("${file.id}" + (external?.let { "+$it" } ?: ""))
-    override suspend fun available(file: MediaFile) = failure?.let { throw it } ?: diskHere
+    override suspend fun available(file: MediaFile): Boolean {
+        gate?.await()
+        return failure?.let { throw it } ?: diskHere
+    }
     override suspend fun chosen(id: Long) = chosen[id]
     override suspend fun remember(series: Long, prefs: TrackPrefs) { remembered += series to prefs }
     fun report(report: ProgressReport) { reportFailure?.let { throw it }; reports += report }
@@ -74,8 +78,8 @@ class PlaybackTest {
     private class Stage(val test: TestScope, vararg details: ItemDetail, byItself: Boolean = true) {
         val engine = FakeEngine()
         val server = FakeServer(*details)
-        val reports = Reports(test.backgroundScope) { server.report(it) }
-        val playback = Playback(test.backgroundScope, engine, server, reports, { test.currentTime }, { byItself })
+        val reports = Reports(test.backgroundScope)
+        val playback = Playback(test.backgroundScope, engine, server, PersonReports(reports) { server.report(it) }, { test.currentTime }, { byItself })
         val state get() = playback.state.value
         fun say(event: (Int) -> EngineEvent) {
             engine.events.trySend(event(engine.load))
@@ -358,6 +362,148 @@ class PlaybackTest {
         it.pass(30_000)
         it.reports.settled()
         assertEquals(listOf("1 1 playing 0", "1 3 stopped 300000"), it.server.told)
+    }
+
+    @Test
+    fun theStopOfAnEpisodeIsNotLostToTheFirstReportOfTheNext() = runTest {
+        val it = Stage(this, episode(1), episode(2))
+        it.start(1)
+        it.at(24 * minute - 500)
+        it.server.reportFailure = ApiError.NoAnswer()
+        it.end()
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.pass(3_000)
+        it.server.reportFailure = null
+        it.at(20_000)
+        it.pass(10_000)
+        it.at(30_000)
+        assertEquals(1, it.server.told.count { told -> told.startsWith("1 ") && told.endsWith("stopped 1440000") })
+    }
+
+    @Test
+    fun anOldStopNeverComesAfterSomethingNewerOfTheSameItem() = runTest {
+        val it = Stage(this, episode(1, next = null))
+        it.start(1)
+        it.at(20 * minute)
+        it.server.reportFailure = ApiError.NoAnswer()
+        it.close()
+        it.pass(60_000)
+        it.server.reportFailure = null
+        // The next visit reports before the old stop has had its turn.
+        val again = Playback(backgroundScope, it.engine, it.server, PersonReports(it.reports) { report -> it.server.report(report) },
+            { currentTime })
+        again.open(1)
+        runCurrent()
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.pass(300_000)
+        assertEquals(listOf("1 1 playing 0", "1 1 playing 0"), it.server.told)
+    }
+
+    @Test
+    fun aStopThatIsHeldGoesAtOnceWhenSomeoneWaitsForIt() = runTest {
+        val it = Stage(this, episode(1))
+        it.start(1)
+        it.at(20 * minute)
+        it.server.reportFailure = ApiError.NoAnswer()
+        it.close()
+        it.pass(60_000)
+        it.server.reportFailure = null
+        val before = currentTime
+        it.reports.settled()
+        assertEquals(before, currentTime)
+        assertEquals("1 2 stopped 1200000", it.server.told.last())
+    }
+
+    @Test
+    fun aNewScreenUnderAPausedPictureTellsNothing() = runTest {
+        val it = Stage(this, episode(1))
+        it.start(1)
+        it.at(20 * minute)
+        it.playback.pause(true)
+        runCurrent()
+        val told = it.server.told
+        it.pass(3_600_000)
+        it.say { load -> EngineEvent.Arrived(load) }
+        assertEquals(told, it.server.told)
+        // The server has closed it long ago. The person may have watched on elsewhere.
+        it.close()
+        assertEquals(told, it.server.told)
+    }
+
+    @Test
+    fun aPlaceChosenDuringABreakIsWhereItGoesOn() = runTest {
+        val it = Stage(this, episode(1))
+        it.start(1)
+        it.at(5 * minute)
+        val answer = CompletableDeferred<Unit>()
+        it.server.gate = answer
+        it.end()
+        assertTrue(it.state.waiting)
+        it.playback.steer(10 * minute)
+        it.playback.settle()
+        runCurrent()
+        assertEquals("load 10 at 900000 audio 1/1 subtitles none", it.engine.calls.last())
+        answer.complete(Unit)
+        runCurrent()
+        assertEquals("load 10 at 900000 audio 1/1 subtitles none", it.engine.calls.last())
+        assertEquals(1, it.engine.calls.count { call -> call.startsWith("load 10 at 9") })
+    }
+
+    @Test
+    fun aJumpGivesTheSecondTryBack() = runTest {
+        val it = Stage(this, episode(1))
+        it.start(1)
+        it.at(20 * minute)
+        it.end()
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.playback.steer(-18 * minute)
+        it.playback.settle()
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.at(10 * minute)
+        it.end()
+        assertEquals("load 10 at 600000 audio 1/1 subtitles none", it.engine.calls.last())
+        assertNull(it.state.failure)
+    }
+
+    @Test
+    fun aFileThatIsLongerThanItsPictureStillEnds() = runTest {
+        val it = Stage(this, episode(1), episode(2))
+        it.start(1)
+        it.at(23 * minute)
+        it.end()
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.at(23 * minute + 40)
+        it.end()
+        assertEquals(2, it.state.detail?.id)
+        // Halfway it is not taken for the end, however often it stops there.
+        val other = Stage(this, episode(1), episode(2))
+        other.start(1)
+        other.at(12 * minute)
+        other.end()
+        other.say { load -> EngineEvent.Arrived(load) }
+        other.at(12 * minute + 40)
+        other.end()
+        assertEquals(PlayProblem.STREAM, other.state.failure?.problem)
+    }
+
+    @Test
+    fun anEndBeforeTheFirstPictureIsNeverTheEnd() = runTest {
+        val it = Stage(this, episode(1, files = listOf(file(10, length = null))), episode(2))
+        it.open(1)
+        it.end()
+        it.end()
+        assertEquals(PlayProblem.STREAM, it.state.failure?.problem)
+        assertEquals(1, it.state.detail?.id)
+    }
+
+    @Test
+    fun aShorterVersionGoesOnNearItsEndAndNotAtItsStart() = runTest {
+        val it = Stage(this, episode(1, files = listOf(file(10), file(11, length = 22 * minute).copy(label = "Cut"))))
+        it.start(1)
+        it.at(23 * minute)
+        it.playback.version(11)
+        runCurrent()
+        assertEquals("load 11 at 1319000 audio 1/1 subtitles none", it.engine.calls.last())
     }
 
     @Test

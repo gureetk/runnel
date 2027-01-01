@@ -3,11 +3,14 @@ package ca.gureet.runnel.core
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.onTimeout
+import kotlinx.coroutines.selects.select
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -45,22 +48,45 @@ data class ProgressReport(
 }
 
 /**
- * Sends reports one after another, and outlives the player's page. A report that gets no
- * answer makes way for a newer one. The last one is what the saved position hangs on, so it is
- * sent again for a while, under its own number.
+ * Sends reports one after another, of every visit to the player, and outlives them all. A stop or
+ * a pause is what the saved position hangs on. One that gets no answer is held and sent again for
+ * a while, under its own number, after what gets through before it, and never after something
+ * newer about the same item.
  */
-class Reports(scope: CoroutineScope, private val send: suspend (ProgressReport) -> Unit) {
-    private class Entry(val report: ProgressReport, val stats: Deferred<EngineStats>?)
+@OptIn(ExperimentalCoroutinesApi::class)
+class Reports(scope: CoroutineScope) {
+    internal class Entry(val report: ProgressReport, val stats: Deferred<EngineStats>?, val send: suspend (ProgressReport) -> Unit)
     private val queue = Channel<Entry>(Channel.UNLIMITED)
     private val choices = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private val now = Channel<Unit>(Channel.CONFLATED)
+    private val held = LinkedHashMap<Long, Entry>()
     private val waiting = MutableStateFlow(0)
 
     init {
         scope.launch {
-            for (entry in queue) {
-                val stats = entry.stats?.let { withTimeoutOrNull(2_000) { it.await() } }
-                deliver(if (stats == null) entry.report else entry.report.copy(stats = ProgressReport.Stats(stats)))
-                waiting.update { it - 1 }
+            var tries = 0
+            while (true) {
+                val entry = select {
+                    queue.onReceive { it }
+                    now.onReceive {
+                        tries = -1
+                        null
+                    }
+                    if (held.isNotEmpty()) onTimeout(RETRY_AFTER_MS[tries]) { null }
+                }
+                if (entry != null) {
+                    tries = 0
+                    if (held.remove(entry.report.itemId) != null) waiting.update { it - 1 }
+                    val stats = entry.stats?.let { withTimeoutOrNull(2_000) { it.await() } }
+                    val report = if (stats == null) entry.report else entry.report.copy(stats = ProgressReport.Stats(stats))
+                    // A report of steady playing is made up for by the next. Ten seconds later there is one.
+                    if (deliver(Entry(report, null, entry.send), hold = report.state != PLAYING)) sendHeld()
+                } else if (sendHeld()) tries = 0
+                else if (++tries == RETRY_AFTER_MS.size) {
+                    waiting.update { it - held.size }
+                    held.clear()
+                    tries = 0
+                }
             }
         }
         scope.launch {
@@ -72,39 +98,37 @@ class Reports(scope: CoroutineScope, private val send: suspend (ProgressReport) 
         }
     }
 
-    private suspend fun deliver(report: ProgressReport) {
-        for (pause in RETRY_AFTER_MS + null) {
-            try {
-                return send(report)
-            } catch (e: ApiError) {
-                val away = e is ApiError.NoAnswer || e is ApiError.Http && e.status in 500..599
-                // A report of steady playing is made up for by the next. Ten seconds later there is one.
-                if (!away || waiting.value > 1 || report.state == PLAYING || pause == null) return
-            }
-            // A newer one does not wait behind this one.
-            if (withTimeoutOrNull(pause) { waiting.first { it > 1 } } != null) return
+    /** True when the server was there. What it refuses is not sent again. */
+    private suspend fun deliver(entry: Entry, hold: Boolean): Boolean {
+        val away = try {
+            entry.send(entry.report)
+            false
+        } catch (e: ApiError) {
+            e is ApiError.NoAnswer || e is ApiError.Http && e.status in 500..599
         }
+        if (away && hold) held[entry.report.itemId] = entry
+        else {
+            held.remove(entry.report.itemId)
+            waiting.update { it - 1 }
+        }
+        return !away
     }
 
-    internal fun add(report: ProgressReport, stats: Deferred<EngineStats>? = null) {
+    private suspend fun sendHeld(): Boolean = held.values.toList().all { deliver(it, hold = true) }
+
+    internal fun add(entry: Entry) {
         waiting.update { it + 1 }
-        queue.trySend(Entry(report, stats))
+        queue.trySend(entry)
     }
 
-    /** A choice of tracks is saved in its turn, also when the person leaves at once. */
     internal fun keep(choice: suspend () -> Unit) {
         choices.trySend(choice)
     }
 
-    /** Returns once the server has had everything, or it has been given up. */
+    /** Returns once the server has had everything, or it has been given up. What is held is tried at once. */
     suspend fun settled() {
+        now.trySend(Unit)
         waiting.first { it == 0 }
-    }
-
-    /** No more will come. What is on its way is still sent. */
-    fun close() {
-        queue.close()
-        choices.close()
     }
 
     internal companion object {
@@ -112,8 +136,17 @@ class Reports(scope: CoroutineScope, private val send: suspend (ProgressReport) 
         const val PAUSED = "paused"
         const val STOPPED = "stopped"
         // The server closes a session that says nothing for five minutes, at its last report.
-        private val RETRY_AFTER_MS = listOf<Long?>(1_000, 2_000, 5_000, 10_000, 30_000, 60_000, 120_000)
+        const val CLOSED_AFTER_MS = 300_000L
+        private val RETRY_AFTER_MS = listOf(1_000L, 2_000L, 5_000L, 10_000L, 30_000L, 60_000L, 120_000L)
     }
+}
+
+/** What one visit has to tell. [send] throws [ApiError]. */
+class PersonReports(private val reports: Reports, private val send: suspend (ProgressReport) -> Unit) {
+    internal fun add(report: ProgressReport, stats: Deferred<EngineStats>? = null) = reports.add(Reports.Entry(report, stats, send))
+
+    /** A choice of tracks is saved in its turn, also when the person leaves at once. */
+    internal fun keep(choice: suspend () -> Unit) = reports.keep(choice)
 }
 
 /**
@@ -122,16 +155,18 @@ class Reports(scope: CoroutineScope, private val send: suspend (ProgressReport) 
  * one every ten seconds while it plays.
  */
 internal class Reporter(
-    private val reports: Reports, private val session: String, private val clock: () -> Long,
+    private val reports: PersonReports, private val session: String, private val clock: () -> Long,
     private val now: () -> ProgressReport,
 ) {
     private var seq = 0
     private var last = 0L
+    private var silent = false
     private var ended = false
     val begun get() = seq > 0
 
     private fun report(state: String, timings: ProgressReport.Timings? = null, stats: Deferred<EngineStats>? = null) {
         last = clock()
+        silent = state == Reports.PAUSED
         reports.add(now().copy(session = session, seq = ++seq, state = state, timings = timings), stats)
     }
 
@@ -150,7 +185,9 @@ internal class Reporter(
     }
 
     fun stop(stats: Deferred<EngineStats>) {
-        if (begun && !ended) report(Reports.STOPPED, stats = stats)
+        // The server has closed a playback that was paused for so long, and the person may have gone
+        // on with the item elsewhere since. A stop from here would take them back.
+        if (begun && !ended && !(silent && clock() - last > Reports.CLOSED_AFTER_MS)) report(Reports.STOPPED, stats = stats)
         ended = true
     }
 

@@ -255,6 +255,98 @@ class PlayerTest : TvTest() {
     }
 
     @Test
+    fun theOfferIsStillPlayedAfterTheControlsHaveGone() {
+        start()
+        down()
+        ui.runOnIdle { state = state.copy(positionMs = 1_428_000) }
+        ui.waitForIdle()
+        ui.mainClock.advanceTimeBy(5_000)
+        ui.waitForIdle()
+        ui.onNodeWithText("Harbor Lantern").assertDoesNotExist()
+        right()
+        focused("Hide")
+        left()
+        focused("Play now")
+        ok()
+        assertEquals(listOf("next"), did)
+    }
+
+    @Test
+    fun aPanelGoesWithItsFileAndStaysAway() {
+        start()
+        down()
+        right(3)
+        ok()
+        focused("English · 5.1")
+        ui.runOnIdle { state = PlayerState(detail = detail) }
+        ui.waitForIdle()
+        ui.runOnIdle { state = playing }
+        ui.waitForIdle()
+        ui.onNodeWithText("Japanese · Stereo").assertDoesNotExist()
+        named("Audio")
+    }
+
+    @Test
+    fun nextKeepsTheFocusUntilTheLastEpisode() {
+        start()
+        down()
+        right(5)
+        named("Next episode")
+        ok()
+        ui.runOnIdle { state = PlayerState() }
+        ui.waitForIdle()
+        // A second press while the next one opens asks for nothing else.
+        named("Next episode")
+        ok()
+        assertEquals(listOf("next", "next"), did)
+        ui.runOnIdle { state = playing.copy(detail = detail.copy(next = null)) }
+        ui.waitForIdle()
+        named("Pause")
+    }
+
+    @Test
+    fun whateverPausedItTheControlsShowIt() {
+        start()
+        ui.runOnIdle { state = state.copy(paused = true) }
+        ui.waitForIdle()
+        named("Play")
+        // Back still takes them away from a paused picture.
+        back()
+        named("Player")
+        ui.onNodeWithText("Harbor Lantern").assertDoesNotExist()
+    }
+
+    @Test
+    fun theRemotesOwnKeysWorkInAPanelToo() {
+        start()
+        down()
+        right(3)
+        ok()
+        key(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
+        key(KeyEvent.KEYCODE_MEDIA_FAST_FORWARD)
+        assertEquals(listOf("pause", "30"), did)
+        focused("English · 5.1")
+        back()
+        named("Audio")
+    }
+
+    @Test
+    fun aHeldPressDoesNotTryAgain() {
+        start()
+        down()
+        sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.runOnIdle { state = state.copy(phase = PlayPhase.FAILED, failure = PlayFailure(PlayProblem.STREAM)) }
+        ui.waitForIdle()
+        for (repeat in 1..3) sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, repeat)
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.waitForIdle()
+        focused("Try again")
+        assertEquals(emptyList<String>(), did)
+        ok()
+        assertEquals(listOf("retry"), did)
+    }
+
+    @Test
     fun theOfferLeavesSomeoneWhoIsSeekingAlone() {
         start()
         right()

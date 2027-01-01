@@ -47,6 +47,8 @@ internal class PlayerPlace {
     var spot by mutableStateOf(PlayerSpot.Picture)
     var panel by mutableStateOf<PlayerPanel?>(null)
     var stats by mutableStateOf(false)
+    /** The button of the row that last had the focus, apart from play. */
+    var button by mutableIntStateOf(R.string.audio)
     /** Play goes on when the panel that paused it closes. */
     var resume = false
 }
@@ -92,14 +94,21 @@ internal fun PlayerScreen(
         place.controls = true
         place.spot = spot
     }
+    // Between two files there is nothing to choose from. The buttons stay, so that the focus does.
+    val latest = remember { arrayOf(state) }
+    if (state.file != null) latest[0] = state
+    val buttons = latest[0].buttons()
+    // By the time an effect runs, what had the focus can be gone and Android have given it to something else.
+    val before = place.spot
+    LaunchedEffect(buttons) { if (before == PlayerSpot.Button && place.button !in buttons) place.spot = PlayerSpot.Play }
+    LaunchedEffect(state.file == null) { if (state.file == null) place.panel = null }
+
     fun hide() {
         place.controls = false
         place.spot = if (offers) PlayerSpot.Offer else PlayerSpot.Picture
     }
 
-    // The offer takes the focus as it comes, but not from someone who is looking for a place. By the
-    // time the effect runs, what had the focus can be gone and Android have given it to something else.
-    val before = place.spot
+    // The offer takes the focus as it comes, but not from someone who is looking for a place.
     LaunchedEffect(offers) {
         if (offers && before != PlayerSpot.Seek) place.spot = PlayerSpot.Offer
         else if (!offers && before == PlayerSpot.Offer) place.spot = if (place.controls) PlayerSpot.Play else PlayerSpot.Picture
@@ -120,7 +129,16 @@ internal fun PlayerScreen(
             PlayerSpot.Failure -> failure
         }.requestFocus()
     }
-    LaunchedEffect(place.controls, touched, state.paused, state.phase, place.panel, reader) {
+    // Whatever paused it, a still picture says so and offers to go on.
+    LaunchedEffect(state.paused, state.phase) {
+        if (state.paused && state.phase == PlayPhase.PLAYING && !place.controls) {
+            place.controls = true
+            if (!offers) place.spot = PlayerSpot.Play
+        }
+    }
+    // With a screen reader the arrows look for something to speak of, and there has to be something.
+    LaunchedEffect(reader) { if (reader && !place.controls) show(PlayerSpot.Play) }
+    LaunchedEffect(place.controls, touched, state.paused, state.phase, place.panel, reader, offers) {
         if (place.controls && !state.paused && state.phase == PlayPhase.PLAYING && place.panel == null && !reader) {
             delay(IDLE_MS)
             hide()
@@ -128,50 +146,58 @@ internal fun PlayerScreen(
     }
     BackHandler { if (place.controls && !failed) hide() else actions.leave() }
 
+    val hidden = { !place.controls && place.spot == PlayerSpot.Picture }
+    fun steer(event: KeyEvent, by: Long) {
+        val repeat = event.nativeKeyEvent.repeatCount
+        if (event.type != KeyEventType.KeyDown || repeat % 2 != 0 || failed) return
+        if (place.panel == null && place.spot != PlayerSpot.Seek) show(PlayerSpot.Seek)
+        // Held, it goes through the whole of any length in about the same time.
+        val step = if (repeat < 10) STEP_MS else maxOf(STEP_MS, (state.lengthMs ?: 0) / 120)
+        actions.steer(if (repeat == 0) by else if (by < 0) -step else step)
+    }
+    fun toggle(event: KeyEvent, paused: Boolean) {
+        if (event.type != KeyEventType.KeyDown || event.nativeKeyEvent.repeatCount > 0 || failed) return
+        val show = hidden()
+        actions.pause(paused)
+        if (show) show(PlayerSpot.Play)
+    }
+    // The remote's own keys for playing. None is left for another app to take, also where it does nothing here.
+    fun media(event: KeyEvent): Boolean {
+        when (event.key) {
+            Key.MediaPlayPause -> toggle(event, !state.paused)
+            Key.MediaPlay -> toggle(event, false)
+            Key.MediaPause -> toggle(event, true)
+            Key.MediaRewind -> steer(event, -STEP_MS)
+            Key.MediaFastForward -> steer(event, 3 * STEP_MS)
+            Key.MediaNext -> if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) actions.next()
+            else -> return false
+        }
+        return true
+    }
     // A press of OK counts where it began. What takes the focus under a finger that is still down is not pressed.
     var pressed by remember { mutableStateOf(false) }
     fun key(event: KeyEvent): Boolean {
         val down = event.type == KeyEventType.KeyDown
-        val repeat = event.nativeKeyEvent.repeatCount
         if (down) touched++
-        if (failed) return false
-        val hidden = !place.controls && place.spot == PlayerSpot.Picture
-        fun steer(by: Long) {
-            if (!down || repeat % 2 != 0) return
-            if (place.spot != PlayerSpot.Seek) show(PlayerSpot.Seek)
-            // Held, it goes through the whole of any length in about the same time.
-            val step = if (repeat < 10) STEP_MS else maxOf(STEP_MS, (state.lengthMs ?: 0) / 120)
-            actions.steer(if (repeat == 0) by else if (by < 0) -step else step)
-        }
-        fun toggle(paused: Boolean) {
-            if (!down || repeat > 0) return
-            actions.pause(paused)
-            if (hidden) show(PlayerSpot.Play)
-        }
+        if (media(event)) return true
         when (event.key) {
             Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                 if (!down) return !pressed.also { pressed = false }
-                if (repeat > 0) return true
-                if (hidden) toggle(!state.paused)
-                else if (place.spot == PlayerSpot.Seek) { if (!actions.settle()) actions.pause(!state.paused) }
+                if (event.nativeKeyEvent.repeatCount > 0) return true
+                if (!failed && hidden()) toggle(event, !state.paused)
+                else if (!failed && place.spot == PlayerSpot.Seek) { if (!actions.settle()) actions.pause(!state.paused) }
                 else {
                     pressed = true
                     return false
                 }
             }
-            Key.DirectionLeft -> if (hidden || place.spot == PlayerSpot.Seek) steer(-STEP_MS) else return false
-            Key.DirectionRight -> if (hidden || place.spot == PlayerSpot.Seek) steer(STEP_MS) else return false
+            Key.DirectionLeft -> if (hidden() || place.spot == PlayerSpot.Seek) steer(event, -STEP_MS) else return false
+            Key.DirectionRight -> if (hidden() || place.spot == PlayerSpot.Seek) steer(event, STEP_MS) else return false
             Key.DirectionUp, Key.DirectionDown -> when {
-                hidden -> if (down) show(PlayerSpot.Play)
+                hidden() -> if (down) show(PlayerSpot.Play)
                 place.spot == PlayerSpot.Offer && !place.controls -> if (down) show(PlayerSpot.Seek)
                 else -> return false
             }
-            Key.MediaPlayPause -> toggle(!state.paused)
-            Key.MediaPlay -> toggle(false)
-            Key.MediaPause -> toggle(true)
-            Key.MediaRewind -> steer(-STEP_MS)
-            Key.MediaFastForward -> steer(3 * STEP_MS)
-            Key.MediaNext -> if (down && repeat == 0) actions.next()
             else -> return false
         }
         return true
@@ -186,11 +212,14 @@ internal fun PlayerScreen(
         val fade by animateFloatAsState(if (shown) 1f else 0f, tween(200))
         val opening = state.phase == PlayPhase.OPENING
         if (opening && fade < 1f) Title(state, now)
+        if (shown || fade > 0f) Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.48f).graphicsLayer { alpha = fade }
+            .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))))
+        // Below the controls, since the bubble over the bar can reach into it.
+        if (offers && !failed) UpNext(home, state, following, watching.nextByItself, offer, place, actions,
+            Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 165.dp))
         if (shown || fade > 0f) Box(Modifier.fillMaxSize().graphicsLayer { alpha = fade }) {
-            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.48f)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f)))))
             Title(state, now)
-            Controls(state, place, play, seek, button, offer.takeIf { offers }, actions) { place.panel = it }
+            Controls(state, buttons, place, play, seek, button, offer.takeIf { offers }, actions) { place.panel = it }
         }
         if (!failed) {
             val waiting = state.waiting && state.phase == PlayPhase.PLAYING
@@ -203,14 +232,12 @@ internal fun PlayerScreen(
                 }
             }
             if (late && !offers) Pill(stringResource(if (opening) R.string.starting else R.string.buffering),
-                Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 150.dp))
-            if (offers) UpNext(home, state, following, watching.nextByItself, offer, place, actions,
-                Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 150.dp))
+                Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 165.dp))
             if (place.stats) Stats(state, actions, Modifier.align(Alignment.TopEnd).padding(end = 48.dp, top = 75.dp))
         }
-        state.failure?.takeIf { failed }?.let { Failed(state.detail?.type, it, failure, actions) }
+        state.failure?.takeIf { failed }?.let { Failed(state.detail?.type, state.startedMs != null, it, failure, actions) }
     }
-    PlayerPanels(state, place, watching, actions, details)
+    CompositionLocalProvider(LocalPanelKeys provides ::media) { PlayerPanels(state, place, watching, actions, details) }
 }
 
 @Composable
@@ -244,45 +271,46 @@ private fun Title(state: PlayerState, now: () -> Long) {
     }
 }
 
+private fun PlayerState.buttons() = listOfNotNull(R.string.back_ten, R.string.forward_thirty,
+    R.string.audio.takeIf { (file?.audio?.size ?: 0) > 1 }, R.string.subtitles.takeIf { file != null },
+    R.string.next_episode.takeIf { next != null }, R.string.more)
+
 @Composable
-private fun BoxScope.Controls(state: PlayerState, place: PlayerPlace, play: FocusRequester, seek: FocusRequester,
+private fun BoxScope.Controls(state: PlayerState, buttons: List<Int>, place: PlayerPlace, play: FocusRequester, seek: FocusRequester,
     button: FocusRequester, offer: FocusRequester?, actions: PlayerActions, open: (PlayerPanel) -> Unit) {
-    val file = state.file
-    SeekBar(state, place, Modifier.align(Alignment.BottomCenter).padding(start = 48.dp, end = 48.dp, bottom = 100.dp)
+    SeekBar(state, place, actions, Modifier.align(Alignment.BottomCenter).padding(start = 48.dp, end = 48.dp, bottom = 115.dp)
         .focusRequester(seek).focusProperties {
             canFocus = place.controls
             down = play
             up = offer ?: FocusRequester.Cancel
         }.onFocusChanged { if (it.isFocused) place.spot = PlayerSpot.Seek })
-    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 70.dp),
+    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 85.dp),
         horizontalArrangement = Arrangement.SpaceBetween) {
         val style = TvType.bodyLarge.tabular
         Text(clock(state.placeMs), color = OnImage, style = style)
         state.leftMs?.let { Text(stringResource(R.string.time_left, clock(it)), color = OnImage, style = style) }
     }
-    // Back in the row, and after a panel, the focus is on the button that had it.
-    var last by remember { mutableIntStateOf(R.string.audio) }
     @Composable
     fun control(label: Int, icon: Int, main: Boolean = false, on: Boolean = false, press: () -> Unit) {
         val first = label == R.string.play
         PlayerButton(stringResource(if (first && !state.paused) R.string.pause else label), icon, main, on,
-            Modifier.then(if (first) Modifier.focusRequester(play) else if (last == label) Modifier.focusRequester(button) else Modifier)
+            Modifier.then(if (first) Modifier.focusRequester(play) else if (place.button == label) Modifier.focusRequester(button) else Modifier)
                 .focusProperties { canFocus = place.controls; up = seek }
                 .onFocusChanged {
                     if (!it.isFocused) return@onFocusChanged
-                    if (!first) last = label
+                    if (!first) place.button = label
                     place.spot = if (first) PlayerSpot.Play else PlayerSpot.Button
                 }, press)
     }
-    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 12.dp),
+    Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().padding(start = 48.dp, end = 48.dp, bottom = 27.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         control(R.string.play, if (state.paused) R.drawable.ic_play else R.drawable.ic_pause, main = true) { actions.pause(!state.paused) }
         control(R.string.back_ten, R.drawable.ic_rewind) { actions.steer(-STEP_MS) }
         control(R.string.forward_thirty, R.drawable.ic_forward) { actions.steer(3 * STEP_MS) }
         Spacer(Modifier.weight(1f))
-        if (file != null && file.audio.size > 1) control(R.string.audio, R.drawable.ic_audio) { open(PlayerPanel.Audio) }
-        if (file != null) control(R.string.subtitles, R.drawable.ic_subtitles, on = state.subtitles != null) { open(PlayerPanel.Subtitles) }
-        if (state.next != null) control(R.string.next_episode, R.drawable.ic_next) { actions.next() }
+        if (R.string.audio in buttons) control(R.string.audio, R.drawable.ic_audio) { open(PlayerPanel.Audio) }
+        if (R.string.subtitles in buttons) control(R.string.subtitles, R.drawable.ic_subtitles, on = state.subtitles != null) { open(PlayerPanel.Subtitles) }
+        if (R.string.next_episode in buttons) control(R.string.next_episode, R.drawable.ic_next) { actions.next() }
         control(R.string.more, R.drawable.ic_more) { open(PlayerPanel.More) }
     }
 }
@@ -302,7 +330,7 @@ private fun PlayerButton(label: String, icon: Int, main: Boolean, on: Boolean, m
 }
 
 @Composable
-private fun SeekBar(state: PlayerState, place: PlayerPlace, modifier: Modifier) {
+private fun SeekBar(state: PlayerState, place: PlayerPlace, actions: PlayerActions, modifier: Modifier) {
     val c = LocalColors.current
     val focused = place.controls && place.spot == PlayerSpot.Seek
     val length = state.lengthMs?.takeIf { it > 0 }
@@ -310,7 +338,9 @@ private fun SeekBar(state: PlayerState, place: PlayerPlace, modifier: Modifier) 
     val chapters = remember(state.version) { state.version?.chapters.orEmpty() }
     val at = share(state.placeMs)
     val label = stringResource(R.string.position)
-    val spoken = stringResource(R.string.position_spoken, clock(state.placeMs), clock(length ?: state.placeMs))
+    // While it only plays, a screen reader need not hear of every second.
+    val said = if (state.targetMs == null) state.placeMs / 10_000 * 10_000 else state.placeMs
+    val spoken = stringResource(R.string.position_spoken, clock(said), clock(length ?: state.placeMs))
     Box(modifier.fillMaxWidth()) {
         if (focused) {
             val number = chapters.indexOfLast { it.startMs <= state.placeMs }
@@ -332,6 +362,13 @@ private fun SeekBar(state: PlayerState, place: PlayerPlace, modifier: Modifier) 
         Box(Modifier.fillMaxWidth().height(6.dp).semantics {
             contentDescription = label
             stateDescription = spoken
+            if (length != null) {
+                progressBarRangeInfo = ProgressBarRangeInfo(said.toFloat(), 0f..length.toFloat())
+                setProgress { to ->
+                    actions.steer(to.toLong() - state.placeMs)
+                    true
+                }
+            }
         }.focusable().drawBehind {
             val thick = (if (focused) 6.dp else 4.dp).toPx()
             val top = (size.height - thick) / 2
@@ -412,7 +449,7 @@ private fun Stats(state: PlayerState, actions: PlayerActions, modifier: Modifier
 }
 
 @Composable
-private fun Failed(type: ItemType?, failure: PlayFailure, first: FocusRequester, actions: PlayerActions) {
+private fun Failed(type: ItemType?, started: Boolean, failure: PlayFailure, first: FocusRequester, actions: PlayerActions) {
     val c = LocalColors.current
     val title = stringResource(when (type) {
         ItemType.EPISODE -> R.string.no_episode
@@ -430,7 +467,7 @@ private fun Failed(type: ItemType?, failure: PlayFailure, first: FocusRequester,
                 PlayProblem.AWAY -> R.string.play_away
                 PlayProblem.DISK -> R.string.play_disk
                 PlayProblem.GONE -> R.string.play_gone
-                PlayProblem.STREAM -> R.string.play_stream
+                PlayProblem.STREAM -> if (started) R.string.play_stream else R.string.play_unopened
                 PlayProblem.SERVER -> R.string.play_server
             }), color = c.ink, style = TvType.bodyLarge)
             TvButton(stringResource(R.string.try_again), Modifier.fillMaxWidth().focusRequester(first), onClick = actions::retry)

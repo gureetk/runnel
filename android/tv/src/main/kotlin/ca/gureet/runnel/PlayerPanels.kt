@@ -79,7 +79,7 @@ internal fun PlayerPanels(state: PlayerState, place: PlayerPlace, watching: Watc
                 place.stats = !place.stats
             }
         }
-        PlayerPanel.Files -> state.detail?.let { FileDetails(it.id, details, ::close) }
+        PlayerPanel.Files -> state.detail?.let { FileDetails(it.id, details, file.id, ::close) }
     }
 }
 

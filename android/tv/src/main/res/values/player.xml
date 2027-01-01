@@ -45,6 +45,7 @@
     <string name="play_gone">This is no longer in your library.</string>
     <string name="play_away">The server does not answer.</string>
     <string name="play_stream">It stopped, and stopped again when it was tried once more.</string>
+    <string name="play_unopened">The file could not be opened, also not when it was tried once more.</string>
     <string name="play_server">The server could not play it.</string>
     <string name="leave_player">Back</string>
     <string name="playback">Playback</string>

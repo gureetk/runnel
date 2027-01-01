@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.viewinterop.AndroidView
@@ -25,14 +26,21 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import ca.gureet.runnel.core.*
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 
 /** The player with the picture under it, for as long as its page is open. */
 @Composable
 internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
     LaunchedEffect(page) { flow.player.start(page) }
     val playback = page.playback
-    val before = remember { MutableStateFlow(PlayerState()) }
-    val state by (playback?.state ?: before).collectAsState()
+    // The clock moves by the second, and what is buffered matters less. Drawing costs a weak TV more than that.
+    val (start, calm) = remember(playback) {
+        val exact = playback?.state ?: MutableStateFlow(PlayerState())
+        exact.value to exact.map { it.copy(positionMs = it.positionMs / 1_000 * 1_000, bufferedMs = it.bufferedMs / 10_000 * 10_000) }
+            .distinctUntilChanged()
+    }
+    val state by calm.collectAsState(start)
     val home = page.dashboard.home
     val leave = { flow.page = page.dashboard }
     LaunchedEffect(state.phase) {
@@ -48,15 +56,20 @@ internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
     }
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val activity = LocalActivity.current
+    // Set while another app has the sound for a moment, and this one goes on after it.
+    val lent = remember { mutableStateOf(false) }
     DisposableEffect(playback, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             // A new activity for the same screen finds it playing.
-            if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) playback?.pause(true)
+            if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) {
+                lent.value = false
+                playback?.pause(true)
+            }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    Sound(runs && playback != null) { playback?.pause(it) }
+    Sound(runs && playback != null, lent) { playback?.pause(it) }
 
     val following by produceState<Episode?>(null, state.next?.id) {
         val next = state.next
@@ -99,6 +112,7 @@ internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
 
 @Composable
 private fun Picture(screen: Screen, video: VideoTrack?) {
+    var width by remember { mutableIntStateOf(0) }
     AndroidView({ context ->
         SurfaceView(context).apply {
             holder.addCallback(object : SurfaceHolder.Callback {
@@ -107,10 +121,10 @@ private fun Picture(screen: Screen, video: VideoTrack?) {
                 override fun surfaceDestroyed(holder: SurfaceHolder) = screen.detach()
             })
         }
-    }, Modifier.fillMaxSize()) { view ->
+    }, Modifier.fillMaxSize().onSizeChanged { width = it.width }) { view ->
         // Android draws a TV's apps at 1080p, also on a 4K screen. A larger picture gets all of it.
         val mode = view.display?.mode
-        if (video != null && mode != null && video.width > view.width && mode.physicalWidth > view.width && view.width > 0) {
+        if (video != null && mode != null && width > 0 && video.width > width && mode.physicalWidth > width) {
             view.holder.setFixedSize(mode.physicalWidth, mode.physicalHeight)
         } else view.holder.setSizeFromLayout()
     }
@@ -118,11 +132,9 @@ private fun Picture(screen: Screen, video: VideoTrack?) {
 
 /** Other sound stops this one, and this one stops other sound. It also stops when its headphones go. */
 @Composable
-private fun Sound(runs: Boolean, pause: (Boolean) -> Unit) {
+private fun Sound(runs: Boolean, lent: MutableState<Boolean>, pause: (Boolean) -> Unit) {
     val context = LocalContext.current.applicationContext
     val act by rememberUpdatedState(pause)
-    // Set while another app has the sound for a moment, and this one goes on after it.
-    val lent = remember { mutableStateOf(false) }
     val request = remember {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -149,7 +161,10 @@ private fun Sound(runs: Boolean, pause: (Boolean) -> Unit) {
     }
     DisposableEffect(Unit) {
         val unplugged = object : BroadcastReceiver() {
-            override fun onReceive(context: Context, intent: Intent) = act(true)
+            override fun onReceive(context: Context, intent: Intent) {
+                lent.value = false
+                act(true)
+            }
         }
         context.registerReceiver(unplugged, IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY))
         onDispose {
