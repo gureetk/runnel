@@ -117,6 +117,14 @@ type transcodeStream struct {
 	// holds no slot and is no transcode.
 	page *pageKey
 	copy bool
+
+	// telling is held while the playback log is told of this stream. told
+	// is set once its start has a row, and fellRow is the row that told of
+	// its fall down the ladder before that, which the start's row replaces
+	// (playfail.go).
+	telling sync.Mutex
+	told    bool
+	fellRow int64
 }
 
 // pageKey names the streams of a page that replace one another: a token has
@@ -610,6 +618,7 @@ func (s *Server) serveTranscode(w http.ResponseWriter, r *http.Request, page boo
 		gaveUp()
 	}
 	if s.startFailed(w, r, id, t, src.Path, err) {
+		s.logNoStart(r, id, "transcode", err)
 		return
 	}
 	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: q.Get("session")}, child: child, tokenID: c.tokenID, fileID: id,
@@ -652,6 +661,9 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, st *transco
 	if !s.streams.add(st, pending, s.now().UnixMilli()) {
 		return false
 	}
+	// Last of all, when its slot is free and its client has its end.
+	var err error
+	defer func() { s.logEnd(r, st, err) }()
 	defer child.Stop()
 	// The client's going ends the stream at once, wherever it is.
 	stopWhenGone := context.AfterFunc(r.Context(), func() { child.StopFor(play.EndClient) })
@@ -675,7 +687,7 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, st *transco
 	header(h)
 	w.WriteHeader(http.StatusOK)
 	first := true
-	err := child.Relay(stallWriter{w, st, s.now}, func() error {
+	err = child.Relay(stallWriter{w, st, s.now}, func() error {
 		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return err
 		}

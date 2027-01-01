@@ -223,11 +223,15 @@ test('playback and about as an admin reads them', async () => {
   const row = (at: number, total: number | null, first: number | null) => ({
     id: 1, at, user: { id: 1, name: 'ada' }, device: 'Den TV', client: 'runnel-androidtv/1.0.0', item_id: 1, title: 'A',
     mode: 'transcode', warmed: true, server_first_byte_ms: first, client_loaded_ms: null, client_playing_ms: total,
-    decoder: null, hardware: null, dropped_frames: null, encoder: null,
+    decoder: null, hardware: null, dropped_frames: null, encoder: null, outcome: 'played', reason: null, error: null, tried: [],
   })
   const rows = [row(now - 3_600_000, 600, 100), row(now - 7_200_000, 800, 200), row(now - 86_400_000, 5000, 4000)]
   assert.equal(s.today(rows, now).length, 2)
   assert.equal(s.medians(rows, now), "Today, 2 starts. Medians: 700 ms from Play to the picture, the server's first byte in 150 ms.")
+  // What went wrong is no start: it is in neither the count nor the medians.
+  const failed = { ...row(now - 60_000, 9000, 9000), outcome: 'died', reason: 'failed' }
+  assert.equal(s.medians([failed, ...rows], now), "Today, 2 starts. Medians: 700 ms from Play to the picture, the server's first byte in 150 ms.")
+  assert.equal(s.medians([failed], now), 'Nothing started today.')
   assert.equal(s.medians([], now), 'Nothing started today.')
   assert.equal(s.who(rows[0]), 'ada · Den TV')
   assert.equal(s.who({ user: null, device: null, client: 'runnel-web/1' }), 'Someone removed · runnel-web/1')
@@ -360,4 +364,22 @@ test("today's starts, on the days the clocks change", async () => {
     if (was === undefined) delete process.env.TZ
     else process.env.TZ = was
   }
+})
+
+test('what went wrong with a playback', async () => {
+  const { wrong, said } = await import('./serveradmin.ts')
+  const vaapi = { decode: 'hardware', encoder: 'hevc_vaapi', error: 'No usable encoding profile found.' }
+  assert.equal(wrong({ outcome: 'played', reason: null, tried: [] }), null)
+  assert.deepEqual(wrong({ outcome: 'played', reason: null, tried: [vaapi] }), { label: '', tone: 'warn', why: 'After another encoder failed' })
+  assert.deepEqual(wrong({ outcome: 'fell_back', reason: null, tried: [vaapi] }), { label: '', tone: 'warn', why: 'After another encoder failed' })
+  assert.deepEqual(wrong({ outcome: 'busy', reason: 'slots', tried: [] }), { label: 'Refused', tone: 'warn', why: 'Every slot was in use' })
+  assert.equal(wrong({ outcome: 'busy', reason: 'a reason from a newer server', tried: [] })?.why, 'The server was busy')
+  assert.deepEqual(wrong({ outcome: 'start_failed', reason: 'encode_failed', tried: [vaapi] }), { label: 'Did not start', tone: 'error', why: 'ffmpeg failed' })
+  assert.equal(wrong({ outcome: 'died', reason: 'memory', tried: [] })?.why, 'ffmpeg took too much memory')
+  assert.equal(wrong({ outcome: 'an outcome from a newer server', reason: null, tried: [] })?.label, 'Something went wrong')
+  assert.deepEqual(said({ tried: [vaapi, { encoder: 'copy', error: 'x' }], error: 'signal: killed' }), [
+    { title: 'hevc_vaapi, decoding in hardware', text: 'No usable encoding profile found.' },
+    { title: 'copy', text: 'x' },
+    { title: 'What ffmpeg said', text: 'signal: killed' },
+  ])
 })
