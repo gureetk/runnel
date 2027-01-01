@@ -773,6 +773,7 @@ export const api = {
   approve: (token: string, code: string, userID?: number, full = false) =>
     call<void>('POST', '/auth/pair/approve', { token, body: approval(code, userID, full) }),
   stats: (token: string) => call<Stats>('GET', '/admin/stats', { token }),
+  serverLog: (token: string) => call<{ lines: string[] }>('GET', '/admin/log', { token }),
   sessions: (token: string) => call<{ sessions: Session[] }>('GET', '/admin/sessions', { token }),
   stopSession: (token: string, id: string) => call<void>('DELETE', `/admin/sessions/${encodeURIComponent(id)}`, { token }),
   tasks: (token: string) => call<{ work: Task[] }>('GET', '/admin/tasks', { token }),

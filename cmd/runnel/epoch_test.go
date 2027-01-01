@@ -20,6 +20,7 @@ import (
 	"testing"
 
 	"github.com/gureetk/runnel/internal/config"
+	"github.com/gureetk/runnel/internal/logtail"
 )
 
 // feedPage is what these tests read of a page of GET /changes.
@@ -312,7 +313,7 @@ func TestOneServerToADataDirectory(t *testing.T) {
 	// not have listened anyway, and once on an address of its own.
 	for _, listen := range []string{srv.addr, "127.0.0.1:0"} {
 		logs := &logBuffer{}
-		err := runServer(ctx, config.Config{Listen: listen, DataDir: data, Name: "Second", LogLevel: slog.LevelInfo}, slog.New(slog.NewTextHandler(logs, nil)))
+		err := runServer(ctx, config.Config{Listen: listen, DataDir: data, Name: "Second", LogLevel: slog.LevelInfo}, slog.New(slog.NewTextHandler(logs, nil)), &logtail.Ring{})
 		if !errors.Is(err, errServerRunning) || !strings.Contains(err.Error(), data) {
 			t.Fatalf("a second server on %s: %v, want it refused for the data directory\n%s", listen, err, logs.String())
 		}
@@ -373,7 +374,7 @@ func TestAStartThatCannotListenChangesNothing(t *testing.T) {
 	defer taken.Close()
 	logs := &logBuffer{}
 	err = runServer(ctx, config.Config{Listen: taken.Addr().String(), DataDir: data, Name: "Blocked", LogLevel: slog.LevelInfo},
-		slog.New(slog.NewTextHandler(logs, nil)))
+		slog.New(slog.NewTextHandler(logs, nil)), &logtail.Ring{})
 	if err == nil || !strings.Contains(err.Error(), "address already in use") {
 		t.Fatalf("a start on an address that is taken: %v", err)
 	}

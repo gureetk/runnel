@@ -329,7 +329,7 @@ A device that signs in by pairing (a TV) shows a code of six characters, and a Q
 
 ### Overview
 
-What the server is doing now, for admins, at `/server` (`04-api.md`, sections 8.2, 8.3 and 8.7). It reads it all again every 5 s while it is open and the tab is seen, and nothing moves: rows come in the order the server keeps them.
+What the server is doing now, for admins, at `/server` (`04-api.md`, sections 8.2, 8.3 and 8.7). It reads it all again, but for the server's log, every 5 s while it is open and the tab is seen, and nothing moves: rows come in the order the server keeps them.
 
 - **The heading,** with "Scan all libraries" (tonal) at its end, which scans every library (`POST /admin/scan`) and says so in the snackbar.
 - **A scan whose changes are held** (D59; `04-api.md`, section 8.2, `held`): a warning banner, the design system's Banner in `warn-c`, under the heading and above everything else, one for each such library: "A scan of Films would remove or merge 29 items at once. The folders they are in are left as they were." Its one action, "Look at it", opens that library's held scan on Libraries (below), where an admin decides. It is read again with the page, every 5 s, and stays until nothing is held.
@@ -340,13 +340,15 @@ What the server is doing now, for admins, at `/server` (`04-api.md`, sections 8.
   - **Encoding:** the encoding slots in use, "1 of 1 slot", with a meter that turns `warn` when all are taken, and the encoders at work, each named once with how many streams it encodes when more than one, with their ffmpeg children's memory ("hevc_vaapi · 100 MB", or "libx264 ×3 · 600 MB", examples and not measurements), or "Nothing is being re-encoded". With no number set, where the machine decides how many run (D76), how many run, "3 running", with no meter. After the encoders, why the server would refuse another now, from `in_use.full`: "No room for another", "No memory for another", "One is starting", "A stream is falling behind" or "No processor time for another". A server that cannot re-encode says "None", "This server cannot re-encode".
   - **Library:** the films, series and home videos, with the count of each and of episodes under it.
   - **Database:** its size, and the change sequence under it ("Change 18,204").
-- **Playing now:** a table, one row a playback: who and on which device; what and where they are ("At 8:38 · paused"), or "Something no longer in the library"; how, as a pill ("Played as it is", "Re-encoded · HEVC 10-bit", "Re-encoded · HEVC 10-bit · falling behind" for a stream the machine does not keep up with, in the tone of an error where every other re-encoding is a warning, or "Getting ready · HEVC 10-bit" while it warms up); "Started in", in milliseconds from the player's report; and Stop on a playback the server re-encodes. Stop asks first ("Stop Noor's playback?", what stops on which device, and that their player may start it again), then stops it at once and says so. A playback the server does not re-encode has no Stop: the player reads the file by itself, and the server cannot stop it. With nothing playing: "Nothing is playing."
+- **Playing now:** a table, one row a playback: who and on which device; what and where they are ("At 8:38 · paused"), or "Something no longer in the library"; how, as a pill ("Played as it is", "Re-encoded · HEVC 10-bit", "Re-encoded · HEVC 10-bit · falling behind" for a stream the machine does not keep up with, in the tone of an error where every other re-encoding is a warning, or "Getting ready · HEVC 10-bit" while it warms up), and under the pill, once the server knows it, how fast the re-encoding goes, "1.4× real time", over the last 10 seconds (`speed`): more than 1 while a player fills its buffer, about 1 while it plays, and less while it is paused; "Started in", in milliseconds from the player's report; and Stop on a playback the server re-encodes. Stop asks first ("Stop Noor's playback?", what stops on which device, and that their player may start it again), then stops it at once and says so. A playback the server does not re-encode has no Stop: the player reads the file by itself, and the server cannot stop it. With nothing playing: "Nothing is playing."
 - **Background work:** a table of what the server does by itself, one row a kind of work in a library: its name ("Fetch details · Films") with when it began, or why it waits ("Waiting while something plays", "Waiting: TMDB asked to slow down"); its state as a pill (Running, Queued, Paused, Failed); its progress, a bar with "1,108 of 1,790" while it runs, "212 left" while it waits, or the error in its own words; and Cancel on what has not started, Retry on what failed, each saying in the snackbar how many tasks it dropped or queued again. A scan in progress is a row too, "Scan Films", going through the folders and then reading what it found, with "214 of 1,284 files". With nothing to do: "Nothing to do."
+- **Server log:** the last lines the server wrote to its log, 500 at most, as plain text in a monospace face, the newest at the end, where the box opens (`GET /admin/log`). They are read when "Read it" is pressed, and anew with "Read again", never by themselves.
 
 | State | What the page shows |
 |---|---|
 | Loading | The heading and the tiles with "–"; the tables when they arrive |
 | What the server is doing could not be read | A warning banner with Try again, and what was on screen stays |
+| The server's log could not be read | A warning banner in its section, and the lines read before stay |
 | A playback that had ended already when Stop was pressed | The snackbar says so, and the row goes |
 | Opened by someone who is not an admin | "Only admins can see this" (section 2) |
 
@@ -481,6 +483,7 @@ Where it differs from the design, and why:
 
 - **Find its people** is a step of its own before the people are shown: the server lists Jellyfin's users from the address and the key (`04-api.md`, section 8.5), and the design leaves open how they arrive.
 - **Not joined's** second line counts the series not joined; the design gives that tile none.
+- **The server's log and the speed of a re-encoding** are not in the design: both are what an admin needs when a playback stutters or does not start.
 
 ### Playback
 

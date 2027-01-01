@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, encoders, full, how, mb, position, progress, taskLine, taskName, uptime } from './admin.ts'
+import { ago, encoders, full, how, mb, position, progress, speed, taskLine, taskName, uptime } from './admin.ts'
 
 test('uptime, memory, a position', () => {
   const now = 1_800_000_000_000
@@ -38,6 +38,9 @@ test('how a playback is played', () => {
     'error',
   )
   assert.equal(how({ transcode: { state: 'streaming', v: 'h264', depth: 8, encoder: 'libx264', memory: 1, speed: 1, behind: false } }).tone, 'warn')
+  const at = (x: number | null | undefined) => speed({ transcode: { state: 'streaming', v: 'h264', depth: 8, encoder: 'libx264', memory: 1, speed: x } })
+  assert.deepEqual([1.4, 0.96, 0, null, undefined].map(at), ['1.4× real time', '0.96× real time', '0× real time', '', ''])
+  assert.equal(speed({ transcode: null }), '')
   assert.equal(encoders(['libx264', 'hevc_vaapi', 'libx264', 'libx264']), 'libx264 ×3, hevc_vaapi')
   assert.equal(encoders(['hevc_vaapi']), 'hevc_vaapi')
   assert.equal(full(null), '')

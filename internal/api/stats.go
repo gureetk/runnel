@@ -99,6 +99,16 @@ func (s *Server) handlePlaylog(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, body)
 }
 
+// handleLog is GET /admin/log: the server's last log lines, the newest last
+// (docs/04-api.md, section 8.7).
+func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
+	lines := []string{}
+	if s.logLines != nil {
+		lines = s.logLines()
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"lines": lines})
+}
+
 // residentBytes is the process's resident memory, from /proc/self/statm,
 // or 0 where that cannot be read.
 func residentBytes() int64 {

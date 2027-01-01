@@ -24,6 +24,7 @@ import (
 	"github.com/gureetk/runnel/internal/contain"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
+	"github.com/gureetk/runnel/internal/logtail"
 	"github.com/gureetk/runnel/internal/meta"
 	"github.com/gureetk/runnel/internal/meta/jellyfin"
 	"github.com/gureetk/runnel/internal/meta/tmdb"
@@ -50,11 +51,15 @@ func serve(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "runnel: %v\n", err)
 		return 1
 	}
-	log := slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	// What goes to standard error is also kept, its last lines, for an
+	// admin to read in the web interface. They are kept first: a standard
+	// error that cannot be written to does not lose them.
+	last := &logtail.Ring{}
+	log := slog.New(slog.NewTextHandler(io.MultiWriter(last, stderr), &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()
-	if err := runServer(ctx, cfg, log); err != nil {
+	if err := runServer(ctx, cfg, log, last); err != nil {
 		log.Error("stopped", "err", err)
 		return 1
 	}
@@ -64,7 +69,7 @@ func serve(args []string, stderr io.Writer) int {
 // runServer runs the server until ctx ends, then shuts it down in order:
 // stop taking requests, cut what is still open, close the database once
 // its writer is done.
-func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *logtail.Ring) error {
 	if err := os.MkdirAll(cfg.DataDir, 0o700); err != nil {
 		return fmt.Errorf("data directory: %w", err)
 	}
@@ -454,6 +459,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		Fetches:        fetcher,
 		Matches:        matcher,
 		Anime:          anime,
+		LogLines:       last.Lines,
 		StartedAt:      started,
 		Web:            pages,
 		ProviderImages: standin.images,
