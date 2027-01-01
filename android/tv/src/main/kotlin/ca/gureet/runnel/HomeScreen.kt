@@ -108,6 +108,18 @@ internal fun HomeScreen(
         ?: shelf.key(shelf.cards.first())
     val start = showing.firstOrNull { it.kind == HomeRow.Continuing }
         ?: showing.firstOrNull { it.kind == HomeRow.Picks } ?: showing.firstOrNull()
+    // A card can leave its row, as when its own menu marks it. Stay beside where it was.
+    var spot by remember(home.person.id, home.server.id) { mutableStateOf<Pair<HomeRow, Int>?>(null) }
+    SideEffect {
+        for (shelf in showing) {
+            val index = shelf.cards.indexOfFirst { shelf.key(it) == focused }
+            if (index >= 0) spot = shelf.kind to index
+        }
+    }
+    val beside = spot?.takeIf { focused?.startsWith("${it.first.name}:") == true }?.let { (kind, index) ->
+        showing.firstOrNull { it.kind == kind }?.let { it.key(it.cards[minOf(index, it.cards.lastIndex)]) }
+            ?: (showing.firstOrNull { it.kind > kind } ?: showing.lastOrNull())?.let { target(it) }
+    }
     val default = if (restoreAvatar) AVATAR else start?.let { target(it) } ?: selected
     val library = home.libraries.firstOrNull { it.id == libraryId }
     val grid = remember(home.person.id, home.server.id, libraryId) { GridState(libraryId ?: 0L) }
@@ -168,7 +180,7 @@ internal fun HomeScreen(
         if (browsing && !more && grid.panel == null && (library == null || gridKeys.isNotEmpty() || grid.page?.total == 0)) {
             val key = returnTo?.takeIf { it in activeKeys }
                 ?: if (restoreAvatar) AVATAR
-                else if (!navigated) default else focused?.takeIf { it in activeKeys } ?: default
+                else if (!navigated) default else focused?.takeIf { it in activeKeys } ?: beside ?: default
             move(key)
             returnTo = null
         }

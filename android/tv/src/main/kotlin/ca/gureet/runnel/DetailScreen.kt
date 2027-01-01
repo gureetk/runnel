@@ -93,7 +93,18 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?,
         }
     }
 
-    Box(Modifier.fillMaxSize().onPreviewKeyEvent { event ->
+    // A control can go while it has the focus, as Versions does when one file is left.
+    var focused by remember { mutableStateOf(false) }
+    LaunchedEffect(focused, area) {
+        if (!focused) when (area) {
+            Area.Actions -> main.requestFocus()
+            Area.Chips -> chipRow.requestFocus()
+            Area.Episodes -> row.requestFocus()
+            else -> Unit
+        }
+    }
+
+    Box(Modifier.fillMaxSize().onFocusChanged { focused = it.hasFocus }.onPreviewKeyEvent { event ->
         if (event.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
         val down = event.key == Key.DirectionDown
         if (!down && event.key != Key.DirectionUp) return@onPreviewKeyEvent false
@@ -125,7 +136,10 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?,
         Column(Modifier.padding(top = if (!top) 48.dp else if (card.type == ItemType.COLLECTION) 293.dp else 413.dp)
             .wrapContentHeight(Alignment.Top, unbounded = true), verticalArrangement = Arrangement.spacedBy(24.dp)) {
             if (people.isNotEmpty() && (area == Area.People || top && !series)) {
-                CardRow(stringResource(R.string.cast_crew), people, { i, it -> "$i:${it.personId}" }, area == Area.People,
+                CardRow(stringResource(R.string.cast_crew), people, { i, it ->
+                    // Someone can be in both the cast and the crew.
+                    "${it.personId}:${people.take(i).count { other -> other.personId == it.personId }}"
+                }, area == Area.People,
                     place.person, { place.person = it }) { _, credit, modifier ->
                     PersonCard(home, credit, modifier) { openPerson(credit) }
                 }

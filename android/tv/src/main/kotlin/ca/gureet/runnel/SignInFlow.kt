@@ -458,8 +458,11 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         override suspend fun fetch(id: Long) = ask(page) { sync.fetchDetail(it.person.id, it.server.id, id) }
         override suspend fun fetchPerson(id: Long) = ask(page) { sync.fetchPerson(it.person.id, it.server.id, id) }
         override suspend fun choose(id: Long, fileId: Long) {
-            readCopy(page) { sync.chooseVersion(it.person.id, it.server.id, id, fileId) }
-            page.copyRevision++
+            // A sync can hold the copy for a moment. Closing the panel meanwhile keeps the choice.
+            viewModelScope.launch {
+                readCopy(page) { sync.chooseVersion(it.person.id, it.server.id, id, fileId) }
+                page.copyRevision++
+            }.join()
         }
     }
 
@@ -474,6 +477,10 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 e is ApiError.SignedOut || e is ApiError.InstanceChanged -> refresh(page)
                 e is ApiError.Http && e.status == 404 -> refreshOnOpen(page)
             }
+            false
+        } catch (_: SignInStorageUnavailable) {
+            // The token was refused, and its removal could not be written.
+            if (this.page === page) this.page = Page.Storage
             false
         }
     }

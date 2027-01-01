@@ -70,8 +70,10 @@ class NavigationTest : TvTest() {
     @Volatile private var approved = false
     @Volatile private var holdPoll = false
     private val finishPoll = CountDownLatch(1)
+    @Volatile private var failWrite = false
     private val storage = object : SignInStorage by file {
         override suspend fun replace(bytes: ByteArray) {
+            if (failWrite) throw java.io.IOException("No space left on device")
             if (delayWrite) {
                 writes.incrementAndGet()
                 release.await()
@@ -1182,6 +1184,27 @@ class NavigationTest : TvTest() {
         ui.waitUntil(15_000) { savedNames() == listOf("Sage") }
         assertFalse(directory.resolve("copies/user_1.db").exists())
         ui.onNodeWithText("Cast and crew").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRevokedSignInThatCannotBeRemovedSaysSoInsteadOfClosingTheApp() {
+        detailHandler = { path, _ ->
+            if (path == "items/101") {
+                failWrite = true
+                401 to "{}"
+            } else null
+        }
+        changesHandler = { query ->
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.onNodeWithText("Films").performClick()
+        ui.waitUntil(15_000) { ui.onAllNodes(hasText("Amber") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(hasText("Amber") and hasClickAction()).performClick()
+        ui.waitUntil(15_000) { ui.runOnIdle { flow.page == Page.Storage } }
+        awaitText("The TV couldn’t open your saved sign-ins.")
     }
 
     @Test

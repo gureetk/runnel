@@ -157,6 +157,94 @@ class PagesTest : TvTest() {
     }
 
     @Test
+    fun repeatsThatReachTheCardAsItsMenuOpensNeitherOpenItNorTheMenuAgain() {
+        start()
+        // The window of the panel takes the keys only once Android has made it.
+        fun toCard(action: Int, repeat: Int = 0) = ui.runOnUiThread {
+            val now = android.os.SystemClock.uptimeMillis()
+            ui.activity.window.decorView.dispatchKeyEvent(KeyEvent(now, now, action, KeyEvent.KEYCODE_DPAD_CENTER, repeat))
+        }
+        toCard(KeyEvent.ACTION_DOWN)
+        ui.mainClock.advanceTimeBy(1200)
+        panel("Paper Comets")
+        toCard(KeyEvent.ACTION_DOWN, 1)
+        toCard(KeyEvent.ACTION_UP)
+        ui.waitForIdle()
+        ui.onNodeWithText("Home").assertExists()
+        tap(KeyEvent.KEYCODE_BACK)
+        // This time the release goes to the panel, and the card hears nothing more.
+        toCard(KeyEvent.ACTION_DOWN)
+        ui.mainClock.advanceTimeBy(1200)
+        toCard(KeyEvent.ACTION_DOWN, 1)
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        tap(KeyEvent.KEYCODE_BACK)
+        ui.mainClock.advanceTimeBy(3000)
+        ui.waitForIdle()
+        ui.onNodeWithText("Add to My list").assertDoesNotExist()
+        // A fresh press works as ever.
+        tap(KeyEvent.KEYCODE_DPAD_CENTER)
+        focused("Resume · 1 h 11 min left")
+    }
+
+    @Test
+    fun aCardThatItsMenuTakesOffARowLeavesTheFocusBesideIt() {
+        val listed = (1L..4L).map { film(60 + it, "Listed $it", 2020, "#245e6c").copy(listedAt = it) }
+        home = home.copy(rows = home.rows.copy(listed = listed))
+        start()
+        repeat(3) { down() }
+        repeat(2) { right() }
+        focused("Listed 3")
+        ui.runOnIdle { home = home.copy(rows = home.rows.copy(listed = listed - listed[2])) }
+        focused("Listed 4")
+        ui.runOnIdle { home = home.copy(rows = home.rows.copy(listed = listed.take(2))) }
+        focused("Listed 2")
+        ui.runOnIdle { home = home.copy(rows = home.rows.copy(listed = emptyList())) }
+        focused("Harbor Lantern")
+        up()
+        focused("S1 E3 · Low Water")
+        ui.runOnIdle { home = home.copy(rows = home.rows.copy(nextUp = emptyList())) }
+        focused("Harbor Lantern")
+        up()
+        focused("Paper Comets")
+    }
+
+    @Test
+    fun aRowKeepsTheFocusWhenItsCardsChangeUnderIt() {
+        val many = List(20) { Credit(700L + it, "Player $it", "Role $it") }
+        details.answers[1] = ItemDetail(1, 1, listOf(media(70)), Credits(many))
+        start()
+        ok()
+        down()
+        repeat(12) { right() }
+        focused("Player 12")
+        fun answer(cast: List<Credit>) {
+            ui.runOnIdle { details.kept[1] = details.answers[1]!!.copy(credits = Credits(cast)); details.revision++ }
+            ui.waitForIdle()
+        }
+        answer(many.drop(1))
+        focused("Player 12")
+        answer(many.drop(1) - many[12])
+        focused("Player 13")
+        // Far shorter: the row has to come back into view first.
+        answer(many.take(3))
+        focused("Player 2")
+        down()
+        focused("1 · 2019")
+    }
+
+    @Test
+    fun aVersionsButtonThatGoesGivesTheFocusToTheMainButton() {
+        details.answers[1] = ItemDetail(1, 1, listOf(media(70), media(71, "Festival cut")))
+        start()
+        ok()
+        repeat(3) { right() }
+        named("Versions")
+        ui.runOnIdle { details.kept[1] = ItemDetail(1, 1, listOf(media(70))); details.revision++ }
+        ui.waitForIdle()
+        focused("Resume · 1 h 11 min left")
+    }
+
+    @Test
     fun theMenuKeyOpensTheMenuOfEveryKindOfCard() {
         home = home.copy(rows = home.rows.copy(picks = listOf(kettle)))
         start()

@@ -145,7 +145,7 @@ A title with no artwork has a plain tile in place of the backdrop, and while the
 
 ### Card menus
 
-Holding OK on a card, or the menu key, opens its menu: **Add to My list** or **Remove from My list**, **Mark as played** or **Mark as unplayed**, **Go to series** on an episode outside its series' page, and **File details**, which a series does not have. People have no menu. Marking a whole series asks first. The panel ignores the key that is still held until OK is pressed afresh, and Back returns to the card. Every side panel has a title that a screen reader speaks as it opens.
+Holding OK on a card, or the menu key, opens its menu: **Add to My list** or **Remove from My list**, **Mark as played** or **Mark as unplayed** (a series is played once its specials are too, as marking it takes them all), **Go to series** on an episode outside its series' page, and **File details**, which a series does not have. People have no menu. Marking a whole series asks first. The panel ignores the key that is still held until OK is pressed afresh, and Back returns to the card. Every side panel has a title that a screen reader speaks as it opens. When a change takes the card out of its row, the focus stays on the card beside it, or on the next row when that was the last.
 
 A poster carries one badge: away, then how many episodes are new, then how many are left to watch, then played. A film in progress has its bar. A card that is away is dimmed and says **Not available**.
 

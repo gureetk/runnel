@@ -436,17 +436,20 @@ class LocalCopy(
             it.bindLong(1, card.seriesId ?: card.id)
             !it.step() || it.getLong(0) == 1L
         }
-        val unplayed = if (card.type != ItemType.SERIES) null else connection.prepare("""
-            SELECT COUNT(*) FROM items e WHERE e.series_id = ? AND e.type = 'episode' AND e.season > 0
-                AND e.episode IS NOT NULL
+        var unplayed: Int? = null
+        var left: Int? = null
+        if (card.type == ItemType.SERIES) connection.prepare("""
+            SELECT COUNT(*) FILTER (WHERE e.season > 0 AND e.episode IS NOT NULL), COUNT(*) FROM items e
+            WHERE e.series_id = ? AND e.type = 'episode'
                 AND NOT EXISTS (SELECT 1 FROM item_state s WHERE s.item_id = e.id AND s.played = 1)
         """).use {
             it.bindLong(1, id)
             it.step()
-            it.getLong(0).toInt()
+            unplayed = it.getLong(0).toInt()
+            left = it.getLong(1).toInt()
         }
         return HomeCard(card, readStates(id).singleOrNull(), readListings(id).singleOrNull()?.listedAt,
-            newEpisodes, available = card.available && rootAvailable, unplayed = unplayed)
+            newEpisodes, available = card.available && rootAvailable, unplayed = unplayed, left = left)
     }
 
     /** Closes the underlying SQLite connection off the caller's thread. */

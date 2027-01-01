@@ -37,13 +37,22 @@ internal fun Modifier.card(open: () -> Unit, options: (() -> Unit)?): Modifier {
     if (options == null) return clickable(source, null, role = Role.Button, onClick = open)
     val manager = LocalFocusManager.current
     val self = remember { FocusRequester() }
+    // Repeats and the release can still come here while the panel's window opens. They belong to
+    // the press that opened it, and must not start another or open the card.
+    var spent by remember { mutableStateOf(false) }
     val hold = {
+        spent = true
         // The release goes to the panel. End the card's press so it can be held again after Back.
         manager.clearFocus()
         self.requestFocus()
         options()
     }
     return focusRequester(self).onPreviewKeyEvent {
+        if (it.key == Key.DirectionCenter || it.key == Key.Enter || it.key == Key.NumPadEnter) {
+            val late = spent
+            if (it.type == KeyEventType.KeyUp || it.nativeKeyEvent.repeatCount == 0) spent = false
+            return@onPreviewKeyEvent late && (it.type == KeyEventType.KeyUp || it.nativeKeyEvent.repeatCount > 0)
+        }
         if (it.key != Key.Menu) return@onPreviewKeyEvent false
         if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) options()
         true
@@ -148,7 +157,8 @@ private fun CardBadge(entry: HomeCard, kind: HomeRow, modifier: Modifier) {
         new > 0 -> TextBadge(pluralStringResource(R.plurals.new_episodes, new, new), null, modifier)
         kind == HomeRow.Picks || wide -> Unit
         left > 0 -> TextBadge(left.toString(), pluralStringResource(R.plurals.unplayed_count, left, left), modifier)
-        entry.played -> IconBadge(R.drawable.ic_check, R.string.played, modifier)
+        entry.played || entry.card.type == ItemType.SERIES && entry.unplayed == 0 && (entry.card.counts?.episodes ?: 0) > 0 ->
+            IconBadge(R.drawable.ic_check, R.string.played, modifier)
     }
 }
 
@@ -215,15 +225,23 @@ private val RowStart = object : BringIntoViewSpec {
 
 /**
  * A heading and a row of cards. Only the [active] row of a page takes the focus, at the card
- * that [at] names, or at the first when that one is gone. Left and right never leave the row.
+ * that [at] names, or at the one in its place when it is gone. Left and right never leave the row.
  */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 internal fun <T> CardRow(heading: String, cards: List<T>, key: (Int, T) -> String, active: Boolean, at: String?,
     moved: (String) -> Unit, modifier: Modifier = Modifier, card: @Composable (Int, T, Modifier) -> Unit) {
     val keys = cards.mapIndexed(key)
-    val current = at?.takeIf { it in keys } ?: keys.firstOrNull()
-    val list = rememberLazyListState(keys.indexOf(current).coerceAtLeast(0))
+    var place by remember { mutableIntStateOf(0) }
+    val found = keys.indexOf(at)
+    val index = if (found >= 0) found else place.coerceIn(0, maxOf(0, keys.lastIndex))
+    val current = keys.getOrNull(index)
+    SideEffect { place = index }
+    val list = rememberLazyListState(index)
+    LaunchedEffect(active, current) {
+        // A card out of view is not composed, so it cannot ask for the focus until the row shows it.
+        if (active && current != null && list.layoutInfo.visibleItemsInfo.none { it.key == current }) list.scrollToItem(index)
+    }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(heading, Modifier.semantics { heading() }, color = LocalColors.current.ink, style = TvType.titleMedium)
         CompositionLocalProvider(LocalBringIntoViewSpec provides RowStart) {

@@ -284,6 +284,7 @@ class LocalCopyTest {
             assertEquals(image, person.image)
             assertEquals(listOf(10L to "Edda", 3L to "Ida"), person.titles.map { it.item.card.id to it.role })
             assertEquals(1, person.titles.first().item.unplayed)
+            assertEquals(2, person.titles.first().item.left, "the special too")
             assertFalse(person.titles.first().item.played)
             assertNull(copy.person("instance-two", 5))
             copy.applyPage(page(since = 15, upto = 16, libraryIds = listOf(1)))
