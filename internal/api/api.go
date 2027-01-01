@@ -39,8 +39,9 @@ const (
 	// it, which also waits for a copy that is being made.
 	BackupLimit = 10 * time.Minute
 	// EncodersLimit is for the check of the encoders: a listing and twelve
-	// encodes of at most 3 s each, and as much for a check before it.
-	EncodersLimit = 2 * time.Minute
+	// encodes of at most 3 s each, each again when memory ran out, and as
+	// much for a check before it.
+	EncodersLimit = 4 * time.Minute
 	// LibraryLimit is for what may delete every item of a folder or a
 	// library, with what hangs on them, or open folders on disks that are
 	// asleep (folderLimit) and follow the links of others (db.LinksLimit).

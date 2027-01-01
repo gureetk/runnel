@@ -1281,7 +1281,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 |---|---|
 | `GET /admin/sessions`, `DELETE /admin/sessions/{session}` | Playbacks in progress: who, on which device, what and how far in, how (`mode`, and for a transcode its target, its encoder and the memory of its ffmpeg child), and how long it took to start. Deleting one stops it. |
 | `GET /admin/encoders` | What the server found it can encode, and when it checked, and the rungs of the ladder that failed lately. |
-| `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds, and two minutes at most. `503` with code `busy` while a transcode is running. |
+| `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds, and four minutes at most. `503` with code `busy` while a transcode is running. |
 | `GET /admin/stats` | Memory, the database, counts and limits. |
 | `GET /admin/playlog` | The start-time log, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 rows (P7). |
 

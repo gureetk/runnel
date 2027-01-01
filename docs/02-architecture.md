@@ -255,7 +255,7 @@ The goal is one figure: under 30 MB resident at rest, which is a real library lo
   | Call | Limit | Why |
   |---|---|---|
   | `POST /admin/backup` | 10 minutes | The whole database is written and read back, on a disk that may be slow, after a copy that is being made already. Other writes go on meanwhile (`03-data-model.md`, section 7). |
-  | `POST /admin/encoders/check` | 2 minutes | A listing and twelve encodes of up to 3 s each, and a second more for each that has to be killed: 52 s at most, and as much for a check before it. |
+  | `POST /admin/encoders/check` | 4 minutes | A listing and twelve encodes of up to 3 s each, each again when memory ran out, and a second more for each that has to be killed: 100 s at most, and as much for a check before it. |
   | `POST`, `PATCH` and `DELETE /admin/libraries` | 2 minutes | What a library or a folder held is deleted in one transaction. Folders are opened, on disks that may be asleep, for 30 s at most, and where they and the folders scanned already lead is followed, for 30 s at most (`04-api.md`, section 8.2). |
   | `GET /admin/parse-report` | 2 minutes | It plans the libraries as a build does. |
   | `GET /admin/fs` | 1 minute | It opens every folder inside one. |

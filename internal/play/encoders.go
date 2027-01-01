@@ -118,10 +118,11 @@ func (c Check) timeout() time.Duration {
 	return encodeTimeout
 }
 
-// LongestCheck is the longest a check can take: the listing and an encode
-// of each target, each cut at its time and waited a second for.
+// LongestCheck is the longest a check can take: the listing and two encodes
+// of each target, the first killed for memory as its time was nearly over,
+// each cut at its time and waited a second for.
 func LongestCheck() time.Duration {
-	return time.Duration(1+len(Check{}.targets())) * (encodeTimeout + killWait)
+	return time.Duration(1+2*len(Check{}.targets())) * (encodeTimeout + killWait)
 }
 
 type target struct {
@@ -201,7 +202,13 @@ func (c Check) Run(ctx context.Context) Result {
 		case slow[group]:
 			row.Error = errSlow(c.timeout()).Error()
 		default:
-			if err := c.encode(ctx, t); err != nil {
+			err := c.encode(ctx, t)
+			if errors.Is(err, errKilled) {
+				// That memory ran out says nothing of the encoder, and it is
+				// free again now.
+				err = c.encode(ctx, t)
+			}
+			if err != nil {
 				row.Error = err.Error()
 				if _, ok := err.(errSlow); ok {
 					slow[group] = true
@@ -247,6 +254,9 @@ func (e errSlow) Error() string {
 	return "the test encode took longer than " + time.Duration(e).String()
 }
 
+// errKilled is an encode whose ffmpeg the system killed.
+var errKilled = errors.New("the system killed ffmpeg, as it does when memory runs out")
+
 // encode makes one second of a 720p test pattern with a target's encoder,
 // as docs/05-playback.md, section 8, gives it.
 func (c Check) encode(ctx context.Context, t target) error {
@@ -276,6 +286,9 @@ func (c Check) encode(ctx context.Context, t target) error {
 	}
 	if ctx.Err() != nil {
 		return errSlow(c.timeout())
+	}
+	if config.Killed(err) {
+		return errKilled
 	}
 	if line, _, _ := strings.Cut(strings.TrimSpace(stderr.String()), "\n"); line != "" {
 		return errors.New(line)
