@@ -17,6 +17,7 @@ class ServerInfo(
     /** The change feed's epoch (5, 3.1). Another epoch here never drops a copy; only another instance does. */
     val epoch: String = "",
     val api: Api,
+    val transcode: Encoders = Encoders(),
 )
 
 @Serializable
@@ -147,4 +148,9 @@ data class Library(
     val kind: LibraryKind = LibraryKind.OTHER,
     val items: Int,
     val unplayed: Int,
+    /** The ways its videos are coded, the one with the most files first. */
+    val formats: List<LibraryFormat> = emptyList(),
 )
+
+@Serializable
+data class LibraryFormat(val codec: String, @SerialName("bit_depth") val bitDepth: Int = 8)

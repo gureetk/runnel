@@ -80,6 +80,7 @@ data class MediaFile(
     val audio: List<AudioTrack> = emptyList(),
     val subtitles: List<SubtitleTrack> = emptyList(),
     val chapters: List<Chapter> = emptyList(),
+    val attachments: List<Attachment> = emptyList(),
 )
 
 @Serializable
@@ -106,6 +107,8 @@ data class AudioTrack(
     val default: Boolean = false,
     /** People talking about the film over it. Never picked by itself. */
     val comment: Boolean = false,
+    /** Whether a converted stream carries it. */
+    @SerialName("in_transcode") val inStream: Boolean = true,
 )
 
 @Serializable
@@ -119,7 +122,12 @@ data class SubtitleTrack(
     val forced: Boolean = false,
     @SerialName("hearing_impaired") val hearingImpaired: Boolean = false,
     val comment: Boolean = false,
+    @SerialName("in_transcode") val inStream: Boolean = true,
 )
+
+/** A file inside the video, such as a font. */
+@Serializable
+data class Attachment(val idx: Int, val filename: String? = null, val mime: String? = null, val size: Long = 0)
 
 @Serializable
 data class Chapter(@SerialName("start_ms") val startMs: Long, val title: String? = null)

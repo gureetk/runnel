@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel.core
 
+import kotlin.uuid.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -43,7 +44,7 @@ data class ProgressReport(
         /** Whether a transcode had been started ahead of Play. */
         val warmed: Boolean = false,
     ) {
-        constructor(engine: EngineStats) : this(engine.decoder, engine.hardware, engine.dropped)
+        constructor(engine: EngineStats, warmed: Boolean) : this(engine.decoder, engine.hardware, engine.dropped, warmed)
     }
 }
 
@@ -55,7 +56,8 @@ data class ProgressReport(
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Reports(scope: CoroutineScope) {
-    internal class Entry(val person: String, val report: ProgressReport, val stats: Deferred<EngineStats>?, val send: suspend (ProgressReport) -> Unit) {
+    internal class Entry(val person: String, val report: ProgressReport, val stats: Deferred<EngineStats>?, val warmed: Boolean,
+        val send: suspend (ProgressReport) -> Unit) {
         val about get() = person to report.itemId
     }
     private val queue = Channel<Entry>(Channel.UNLIMITED)
@@ -80,9 +82,9 @@ class Reports(scope: CoroutineScope) {
                     tries = 0
                     if (held.remove(entry.about) != null) wait(entry, -1)
                     val stats = entry.stats?.let { withTimeoutOrNull(2_000) { it.await() } }
-                    val report = if (stats == null) entry.report else entry.report.copy(stats = ProgressReport.Stats(stats))
+                    val report = if (stats == null) entry.report else entry.report.copy(stats = ProgressReport.Stats(stats, entry.warmed))
                     // A report of steady playing is made up for by the next. Ten seconds later there is one.
-                    if (deliver(Entry(entry.person, report, null, entry.send), hold = report.state != PLAYING)) sendHeld()
+                    if (deliver(Entry(entry.person, report, null, entry.warmed, entry.send), hold = report.state != PLAYING)) sendHeld()
                 } else if (sendHeld()) tries = 0
                 else if (++tries == RETRY_AFTER_MS.size) {
                     held.values.forEach { wait(it, -1) }
@@ -149,7 +151,8 @@ class Reports(scope: CoroutineScope) {
 
 /** What one visit has to tell. [person] is nobody else's, on any server. [send] throws [ApiError]. */
 class PersonReports(private val reports: Reports, private val person: String, private val send: suspend (ProgressReport) -> Unit) {
-    internal fun add(report: ProgressReport, stats: Deferred<EngineStats>? = null) = reports.add(Reports.Entry(person, report, stats, send))
+    internal fun add(report: ProgressReport, stats: Deferred<EngineStats>? = null, warmed: Boolean = false) =
+        reports.add(Reports.Entry(person, report, stats, warmed, send))
 
     /** A choice of tracks is saved in its turn, also when the person leaves at once. */
     internal fun keep(choice: suspend () -> Unit) = reports.keep(choice)
@@ -161,9 +164,12 @@ class PersonReports(private val reports: Reports, private val person: String, pr
  * one every ten seconds while it plays.
  */
 internal class Reporter(
-    private val reports: PersonReports, private val session: String, private val clock: () -> Long,
+    private val reports: PersonReports, private val clock: () -> Long,
     private val now: () -> ProgressReport,
 ) {
+    /** Ties a stream to the reports of what it plays. */
+    val session = Uuid.random().toString()
+    private var warmed = false
     private var seq = 0
     private var last = 0L
     private var silent = false
@@ -173,12 +179,13 @@ internal class Reporter(
     private fun report(state: String, timings: ProgressReport.Timings? = null, stats: Deferred<EngineStats>? = null) {
         last = clock()
         silent = state == Reports.PAUSED
-        reports.add(now().copy(session = session, seq = ++seq, state = state, timings = timings), stats)
+        reports.add(now().copy(session = session, seq = ++seq, state = state, timings = timings), stats, warmed)
     }
 
     private fun steady(paused: Boolean) = if (paused) Reports.PAUSED else Reports.PLAYING
 
-    fun begin(paused: Boolean, timings: ProgressReport.Timings, stats: Deferred<EngineStats>) {
+    fun begin(paused: Boolean, timings: ProgressReport.Timings, stats: Deferred<EngineStats>, warmed: Boolean) {
+        this.warmed = warmed
         if (!begun && !ended) report(steady(paused), timings, stats)
     }
 

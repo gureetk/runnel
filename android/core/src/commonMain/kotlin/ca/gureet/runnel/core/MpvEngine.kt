@@ -15,6 +15,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** mpv's client API, as much of it as [MpvEngine] uses. All of it may wait for mpv. */
 interface Mpv {
@@ -61,8 +65,8 @@ class MpvEngine(
             "idle" to "yes", "keep-open" to "no",
             // A start and a long jump land on a keyframe. What has to be exact asks for it.
             "hr-seek" to "no", "cache-pause-initial" to "no",
-            // At least ten seconds ahead, within what a TV's memory allows.
-            "demuxer-readahead-secs" to "20", "demuxer-max-bytes" to "48MiB", "demuxer-max-back-bytes" to "24MiB",
+            // Within what a TV's memory allows.
+            "demuxer-max-bytes" to "48MiB", "demuxer-max-back-bytes" to "32MiB",
         )
     }
 
@@ -72,6 +76,8 @@ class MpvEngine(
     /** The load that is wanted now. A load that waits for a screen makes way for what comes after it. */
     private val wanted = MutableStateFlow(0)
     private var running = false
+    /** The last load that was a stream made as it is sent. */
+    @Volatile private var piped = 0
 
     private fun queue(task: suspend () -> Unit) {
         work.trySend { if (running) task() }
@@ -100,7 +106,9 @@ class MpvEngine(
         override fun changed(property: String, value: Double?) {
             when (property) {
                 "time-pos" -> if (value != null && moved(property, millis(value))) send(EngineEvent.Position(at, millis(value)))
-                "demuxer-cache-time" -> if (value != null && moved(property, millis(value))) send(EngineEvent.Buffered(at, millis(value)))
+                "demuxer-cache-time" -> if (value != null && moved(property, millis(value))) {
+                    send(EngineEvent.Buffered(at, millis(value), if (at == piped) within() else null))
+                }
                 "paused-for-cache" -> send(EngineEvent.Waiting(at, value == 1.0))
             }
         }
@@ -109,12 +117,21 @@ class MpvEngine(
             told[property] = ms
             return true
         }
+        // Of a stream, mpv can go to what it still has from one keyframe to another.
+        private fun within(): LongRange = try {
+            val range = json.parseToJsonElement(mpv.get("demuxer-cache-state").orEmpty()).jsonObject["seekable-ranges"]?.jsonArray
+                ?.firstOrNull()?.jsonObject
+            fun end(name: String) = range?.get(name)?.jsonPrimitive?.doubleOrNull?.let(::millis)
+            end("start")?.let { start -> end("end")?.let { start..it } }
+        } catch (_: IllegalArgumentException) {
+            null
+        } ?: LongRange.EMPTY
         private fun send(event: EngineEvent) {
             if (event.load > 0) events.trySend(event)
         }
     }
 
-    override fun load(source: MediaSource, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
+    override fun load(file: EngineFile, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
         subtitles: EngineTrack?): Int {
         val load = ++loads
         wanted.value = load
@@ -125,8 +142,16 @@ class MpvEngine(
             }
             val current = combine(screen, wanted) { drawn, now -> if (now != load) false else if (drawn) true else null }.first { it != null }
             if (current != true) return@trySend
+            val source = file.source
+            if (file.piped) piped = load
             mpv.set("http-header-fields", source.headers.entries.joinToString(",") { "${it.key}: ${it.value}" })
-            mpv.set("start", seconds(atMs))
+            // A stream begins where it was asked to, and says so in its times.
+            mpv.set("start", if (file.piped) "none" else seconds(atMs))
+            mpv.set("rebase-start-time", flag(!file.piped))
+            // The encoder runs no further ahead than this. With a cache it is mpv's cache-secs that counts.
+            mpv.set("cache-secs", if (file.piped) "5" else "3600000")
+            mpv.set("demuxer-readahead-secs", if (file.piped) "5" else "20")
+            (file.fonts ?: options["sub-fonts-dir"])?.let { mpv.set("sub-fonts-dir", it) }
             mpv.set("pause", flag(paused))
             mpv.set("hwdec", if (hardware) options["hwdec"] ?: "auto" else "no")
             mpv.set("aid", (audio as? EngineTrack.Inside)?.order?.toString() ?: if (audio == null) "no" else "auto")
@@ -176,6 +201,7 @@ class MpvEngine(
 
     // mpv numbers the tracks of each kind by itself. The stream's own index settles which is meant.
     private fun number(type: String, track: EngineTrack.Inside): Int? {
+        if (track.index == null) return track.order
         val count = mpv.get("track-list/count")?.toIntOrNull() ?: return null
         return (0 until count).firstOrNull { i ->
             mpv.get("track-list/$i/type") == type && mpv.get("track-list/$i/external") != "yes" &&

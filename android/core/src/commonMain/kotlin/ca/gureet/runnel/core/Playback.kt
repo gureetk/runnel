@@ -2,7 +2,6 @@
 package ca.gureet.runnel.core
 
 import kotlin.math.abs
-import kotlin.uuid.Uuid
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -11,6 +10,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 
 /** What the player asks of the person's server. Each call throws [ApiError]. */
 interface PlayServer {
@@ -19,11 +20,20 @@ interface PlayServer {
     suspend fun chosen(id: Long): Long? = null
     /** The file's own bytes, or those of a track's file beside it. */
     suspend fun source(file: MediaFile, external: Long? = null): MediaSource
+    suspend fun encoders(): Encoders = Encoders()
+    /** The file made into something else as it is sent. It takes the warm-up of the same request with it, where there is one. */
+    suspend fun stream(file: MediaFile, request: StreamRequest, session: String): Stream = throw ApiError.MissingCall()
+    /** Has the server get a file or a stream ready. It answers as the request for the stream would, and says why where it refuses. */
+    suspend fun prepare(file: MediaFile, request: StreamRequest?, atMs: Long) = Unit
+    /** The folder with the file's fonts, or null while they are not here. They are fetched then. */
+    suspend fun fonts(file: MediaFile, wait: Boolean = false): String? = null
     /** Whether the file can be read at this moment. */
     suspend fun available(file: MediaFile): Boolean
     /** Keeps a choice of tracks for a series. */
     suspend fun remember(series: Long, prefs: TrackPrefs)
 }
+
+class Stream(val source: MediaSource, val warmed: Boolean = false)
 
 /** Why nothing plays. */
 enum class PlayProblem {
@@ -35,11 +45,15 @@ enum class PlayProblem {
     GONE,
     /** It started, or should have, and broke off twice. */
     STREAM,
+    /** The server has no room to convert it now. */
+    BUSY,
     SERVER,
 }
 
-/** [code] is for whoever has to help. */
-data class PlayFailure(val problem: PlayProblem, val code: String? = null)
+/** [code] is for whoever has to help. [asItIs] says that the file could be tried without converting it. */
+data class PlayFailure(val problem: PlayProblem, val code: String? = null, val asItIs: Boolean = false,
+    /** Why there is no room, and who is watching a video that is converted. */
+    val reason: String? = null, val holders: List<SlotHolder> = emptyList())
 
 enum class PlayPhase { OPENING, PLAYING, FAILED, FINISHED, SIGNED_OUT }
 
@@ -62,8 +76,10 @@ data class PlayerState(
     /** The person wants no offer of the next episode. */
     val staying: Boolean = false,
     val failure: PlayFailure? = null,
+    /** What the server makes of the file, or null when it plays as it is. */
+    val conversion: Conversion? = null,
 ) {
-    val file: MediaFile? get() = version?.files?.getOrNull(part)
+    val file: MediaFile? get() = version?.files?.getOrNull(part)?.let { if (conversion == null) it else it.converted }
     val lengthMs: Long? get() = version?.lengthMs
     val placeMs: Long get() = targetMs ?: positionMs
     val next: NextEpisode? get() = detail?.next
@@ -85,8 +101,7 @@ class Playback(
     /** A clock that only goes forward, in milliseconds. */
     private val clock: () -> Long,
     private val nextByItself: () -> Boolean = { true },
-    /** Whether the device's own decoder takes the video. */
-    private val hardware: (VideoTrack) -> Boolean = { true },
+    private val decoding: Decoding = Decoding({ _, _, _ -> true }),
 ) {
     private val shown = MutableStateFlow(PlayerState())
     val state: StateFlow<PlayerState> = shown.asStateFlow()
@@ -107,12 +122,32 @@ class Playback(
     // The one more try that an early end gets, until the playback has gone on for a while (10-clients.md, 3.10).
     private var retriedAt: Long? = null
 
+    // What is known of this title's conversion. All of it is forgotten with the next title.
+    private var stream: StreamRequest? = null
+    private var warmed = false
+    /** The person wants it without, or the server did not take the codec or the height. */
+    private var asItIs = false
+    private val refused = mutableSetOf<String>()
+    private var maxHeight: Int? = null
+    private var waitedForRoom = false
+    /** What of a stream can be gone to without a new one, within the file. */
+    private var atHand = LongRange.EMPTY
+    /** A track was picked that is not in it, while a place was being chosen. */
+    private var outdated = false
+    private var readied = false
+
     // The engine is there before and after this visit, and each of its events is heard by one.
     private val listening = scope.launch { for (event in engine.events) if (event.load == load) take(event) }
 
-    fun open(id: Long, fromStart: Boolean = false, file: Long? = null, atMs: Long? = null) {
+    fun open(id: Long, fromStart: Boolean = false, file: Long? = null, atMs: Long? = null, asItIs: Boolean = false) {
         finish()
-        asked = { open(id, fromStart, file, atMs) }
+        asked = { open(id, fromStart, file, atMs, asItIs) }
+        this.asItIs = asItIs
+        refused.clear()
+        maxHeight = null
+        waitedForRoom = false
+        readied = false
+        warmed = false
         pressedAt = clock()
         loadedMs = null
         retriedAt = null
@@ -129,7 +164,7 @@ class Playback(
                 val start = detail.start(file ?: server.chosen(id), fromStart, atMs)
                     ?: return@launch fail(PlayFailure(PlayProblem.GONE))
                 if (!start.version.available) return@launch fail(PlayFailure(PlayProblem.DISK))
-                reporter = Reporter(reports, Uuid.random().toString(), clock, ::report)
+                reporter = Reporter(reports, clock, ::report)
                 play(start)
             } catch (e: ApiError) {
                 fail(e)
@@ -138,27 +173,42 @@ class Playback(
     }
 
     // Starts a part. The tracks are chosen for each file by the same rule, since each has its own.
-    private suspend fun play(start: PlayStart, keepTracks: Boolean = false) {
-        val file = start.version.files[start.part]
+    private suspend fun play(start: PlayStart, keepTracks: Boolean = false, exact: Boolean = false) {
+        val whole = start.version.files[start.part]
+        val conversion = if (asItIs) null else whole.video?.takeIf { !decoding.plays(it) }
+            ?.conversion(decoding, server.encoders(), refused, maxHeight)
+        val file = if (conversion == null) whole else whole.converted
         val audio = if (keepTracks) now.audio else file.startAudio(prefs)
         val subtitles = if (keepTracks) now.subtitles else file.startSubtitles(prefs, audio)
         val at = start.version.partStart(start.part) + start.atMs
         shown.update { it.copy(version = start.version, part = start.part, positionMs = at, targetMs = at, bufferedMs = at,
-            audio = audio, subtitles = subtitles, forcedOnly = prefs?.subMode == "forced", waiting = keepTracks) }
+            audio = audio, subtitles = subtitles, forcedOnly = prefs?.subMode == "forced", waiting = keepTracks, conversion = conversion) }
         fileOpen = false
-        val source = server.source(file)
-        load = engine.load(source, start.atMs, now.paused, file.video?.let(hardware) ?: true,
+        atHand = LongRange.EMPTY
+        outdated = false
+        // What the last load still has to say is of another place, and its end is not this one's.
+        load = 0
+        val opened = if (conversion == null) EngineFile(server.source(file)).also { stream = null } else {
+            val fonts = if (file.fonts.isEmpty()) null else server.fonts(file)
+            val request = StreamRequest(conversion, start.atMs, exact, fonts = file.fonts.isNotEmpty() && fonts == null)
+            stream = request
+            val stream = server.stream(file, request, reporter?.session.orEmpty())
+            if (loadedMs == null) warmed = stream.warmed
+            EngineFile(stream.source, piped = true, fonts = fonts)
+        }
+        // What is asked for is what the chip decodes.
+        load = engine.load(opened, start.atMs, now.paused, conversion != null || file.video?.let(decoding::hardware) ?: true,
             engineTrack(file, audio), engineTrack(file, subtitles))
     }
 
     private suspend fun engineTrack(file: MediaFile, track: AudioTrack?) = track?.let { chosen ->
         chosen.externalId?.let { EngineTrack.Beside(server.source(file, it), chosen.title, chosen.lang) }
-            ?: EngineTrack.Inside(file.audio.filter { it.idx != null }.indexOf(chosen) + 1, chosen.idx ?: -1)
+            ?: EngineTrack.Inside(file.audio.filter { it.idx != null }.indexOf(chosen) + 1, chosen.idx.takeIf { now.conversion == null })
     }
 
     private suspend fun engineTrack(file: MediaFile, track: SubtitleTrack?) = track?.let { chosen ->
         chosen.externalId?.let { EngineTrack.Beside(server.source(file, it), chosen.title, chosen.lang) }
-            ?: EngineTrack.Inside(file.subtitles.filter { it.idx != null }.indexOf(chosen) + 1, chosen.idx ?: -1)
+            ?: EngineTrack.Inside(file.subtitles.filter { it.idx != null }.indexOf(chosen) + 1, chosen.idx.takeIf { now.conversion == null })
     }
 
     private fun take(event: EngineEvent) {
@@ -175,8 +225,12 @@ class Playback(
                 shown.update { it.copy(positionMs = base + event.ms) }
                 if (retriedAt?.let { now.positionMs - it > STEADY_MS } == true) retriedAt = null
                 reporter?.tick(now.paused)
+                makeNextReady()
             }
-            is EngineEvent.Buffered -> shown.update { it.copy(bufferedMs = base + event.ms) }
+            is EngineEvent.Buffered -> {
+                event.within?.let { atHand = it }
+                shown.update { it.copy(bufferedMs = base + event.ms) }
+            }
             is EngineEvent.Waiting -> shown.update { it.copy(waiting = event.waiting) }
             is EngineEvent.Ended -> ended(event.failed)
         }
@@ -200,11 +254,20 @@ class Playback(
         val reporter = reporter ?: return
         if (reporter.begun) reporter.change(now.paused)
         else if (!now.paused && now.phase == PlayPhase.PLAYING) {
-            reporter.begin(false, ProgressReport.Timings(loadedMs, now.startedMs), engine.stats())
+            reporter.begin(false, ProgressReport.Timings(loadedMs, now.startedMs), engine.stats(), warmed)
         }
     }
 
-    private fun report() = ProgressReport("", 0, now.detail?.id ?: 0, now.file?.id ?: 0, now.placeMs, "", "direct",
+    // The server holds a warm-up for 30 seconds. One that is refused is not asked for again.
+    private fun makeNextReady() {
+        val next = now.next ?: return
+        if (readied || now.leftMs?.let { it <= READY_MS } != true) return
+        readied = true
+        scope.launch { server.makeReady(next.id, decoding) }
+    }
+
+    private fun report() = ProgressReport("", 0, now.detail?.id ?: 0, now.file?.id ?: 0, now.placeMs, "",
+        if (now.conversion == null) "direct" else "transcode",
         now.audio?.idx, now.subtitles?.idx)
 
     suspend fun stats(): EngineStats = engine.stats().await()
@@ -242,12 +305,38 @@ class Playback(
             guarded {
                 val file = now.file ?: return@guarded
                 if (!server.available(file)) return@guarded fail(PlayFailure(PlayProblem.DISK, "unavailable · 503"))
+                stream?.takeIf { !fileOpen }?.let { refused(file, it) }
                 if (retriedAt != null) return@guarded fail(PlayFailure(PlayProblem.STREAM))
                 // The person can have chosen another place while the server was asked.
                 val at = now.placeMs
                 retriedAt = at
                 play(version.locate(at), keepTracks = true)
             }
+        }
+    }
+
+    // The engine cannot say why it was refused a stream. Asked to get the same one ready, the server can,
+    // and where there is room after all, the next try finds it waiting.
+    private suspend fun refused(file: MediaFile, request: StreamRequest) {
+        suspend fun ask() = server.prepare(file, request, request.startMs)
+        try {
+            try {
+                ask()
+            } catch (e: ApiError.TooMany) {
+                delay((e.retryAfterSeconds ?: 3) * 1_000)
+                ask()
+            }
+        } catch (e: ApiError.Busy) {
+            // Another playback has just started. That passes, and is waited for once.
+            if (e.reason != "starting" || waitedForRoom) throw e
+            waitedForRoom = true
+            delay((e.retryAfterSeconds ?: 5) * 1_000)
+        } catch (e: ApiError.Unsupported) {
+            val height = e.maxHeight
+            if (height != null && request.conversion.maxHeight.let { it == null || it > height }) maxHeight = height
+            else if (!refused.add(request.conversion.codec)) throw e
+            // This was no try of what comes now.
+            retriedAt = null
         }
     }
 
@@ -265,6 +354,7 @@ class Playback(
         }
         fail(when (e) {
             is ApiError.NoAnswer -> PlayFailure(PlayProblem.AWAY)
+            is ApiError.Busy -> PlayFailure(PlayProblem.BUSY, "busy · 503", reason = e.reason, holders = e.holders)
             is ApiError.Http -> PlayFailure(when (e.status) {
                 404 -> PlayProblem.GONE
                 503 -> PlayProblem.DISK
@@ -276,14 +366,21 @@ class Playback(
 
     private fun fail(failure: PlayFailure) {
         val reached = now.placeMs
+        val could = now.conversion != null && failure.problem in setOf(PlayProblem.BUSY, PlayProblem.STREAM, PlayProblem.SERVER)
         finish()
-        shown.update { it.copy(phase = PlayPhase.FAILED, failure = failure, positionMs = reached, targetMs = null, waiting = false) }
+        shown.update { it.copy(phase = PlayPhase.FAILED, failure = failure.copy(asItIs = could), positionMs = reached, targetMs = null, waiting = false) }
     }
 
     /** Tries again from where it stopped, as a playback of its own. */
     fun retry() {
         val id = now.detail?.id
-        if (id == null || now.version == null) asked?.invoke() else open(id, file = now.file?.id, atMs = now.positionMs)
+        if (id == null || now.version == null) asked?.invoke()
+        else open(id, file = now.file?.id, atMs = now.positionMs, asItIs = asItIs)
+    }
+
+    /** Plays the file without converting it, in software where it has to be. */
+    fun playAsItIs() {
+        open(now.detail?.id ?: return, file = now.file?.id, atMs = now.positionMs, asItIs = true)
     }
 
     fun pause(paused: Boolean) {
@@ -323,12 +420,33 @@ class Playback(
         shown.update { it.copy(targetMs = to) }
         retriedAt = null
         val place = version.locate(to)
-        if (place.part == now.part && fileOpen && opening?.isActive != true) engine.seek(place.atMs, exact = abs(to - from) <= SHORT_MS)
-        else {
-            // Another part, or what is being opened again after a break.
+        val exact = abs(to - from) <= SHORT_MS
+        if (place.part == now.part && fileOpen && opening?.isActive != true && (stream == null || place.atMs in atHand && !outdated)) {
+            engine.seek(place.atMs, exact)
+        } else {
+            // Another part, what is being opened again after a break, or a place that the stream has not got to.
             opening?.cancel()
-            opening = scope.launch { guarded { play(place, keepTracks = place.part == now.part) } }
+            opening = scope.launch { guarded { play(place, keepTracks = place.part == now.part, exact) } }
         }
+    }
+
+    // A stream cannot seek, and a track of it that was not playing starts where its buffer ends
+    // (05-playback.md, rule 8). So another track inside it takes another stream, from the same place.
+    private fun switch(inside: Boolean, change: suspend () -> Unit) {
+        val version = now.version ?: return
+        if (stream == null || !inside) {
+            scope.launch { guarded { change() } }
+            return
+        }
+        // A place that is being chosen takes the tracks with it.
+        if (steering?.isActive == true) {
+            outdated = true
+            return
+        }
+        opening?.cancel()
+        val at = now.placeMs.coerceAtMost(now.lengthMs?.let { maxOf(0, it - 1_000) } ?: Long.MAX_VALUE)
+        shown.update { it.copy(targetMs = at, waiting = true) }
+        opening = scope.launch { guarded { play(version.locate(at), keepTracks = true, exact = true) } }
     }
 
     fun audio(track: AudioTrack) {
@@ -336,7 +454,7 @@ class Playback(
         if (track == now.audio) return
         shown.update { it.copy(audio = track) }
         remember((prefs ?: TrackPrefs(subMode = "off")).picking(track))
-        scope.launch { guarded { engine.audio(engineTrack(file, track)) } }
+        switch(track.externalId == null) { engine.audio(engineTrack(file, track)) }
     }
 
     fun subtitles(pick: SubtitlePick) {
@@ -349,7 +467,7 @@ class Playback(
         }
         shown.update { it.copy(subtitles = track, forcedOnly = pick == SubtitlePick.ForcedOnly) }
         remember(choice.picking(pick))
-        scope.launch { guarded { engine.subtitles(engineTrack(file, track)) } }
+        switch(track != null && track.externalId == null) { engine.subtitles(engineTrack(file, track)) }
     }
 
     // A choice belongs to the series. One made in a film lasts as long as the film plays (7.8).
@@ -399,12 +517,15 @@ class Playback(
         const val END_MS = 5_000L
         const val STEADY_MS = 30_000L
         const val SAME_MS = 2_000L
+        /** How long before the end the next episode is got ready. */
+        const val READY_MS = 25_000L
     }
 }
 
 /** The server as one person's player sees it. */
 class PersonPlayServer(
     private val signIns: SignIns, private val sync: LibrarySync, private val userId: Long, private val instance: String,
+    private val warmUp: WarmUp? = null, private val fonts: Fonts? = null,
 ) : PlayServer {
     // A refused token that could not be taken out of storage is refused all the same.
     private suspend fun <T> ask(call: suspend () -> T): T = try {
@@ -421,6 +542,20 @@ class PersonPlayServer(
     }
     override suspend fun source(file: MediaFile, external: Long?) = ask {
         signIns.media(userId, instance, if (external == null) "/files/${file.id}/raw" else "/files/${file.id}/external/$external")
+    }
+    override suspend fun encoders() = ask { signIns.encoders(userId, instance) }
+    override suspend fun stream(file: MediaFile, request: StreamRequest, session: String) = ask {
+        val ticket = warmUp?.claim(WarmUp.Key(instance, userId, file.id, request))
+        Stream(signIns.media(userId, instance, "/files/${file.id}/transcode.mkv", request.query(session, ticket)), ticket != null)
+    }
+    override suspend fun prepare(file: MediaFile, request: StreamRequest?, atMs: Long) {
+        val body = request?.body() ?: buildJsonObject { put("mode", "direct"); put("start_ms", atMs) }
+        val ticket = suspend { ask { signIns.prepare(userId, instance, file.id, body) } }
+        if (request == null || warmUp == null) ticket()
+        else warmUp.start(WarmUp.Key(instance, userId, file.id, request.copy(fonts = false)), ticket)
+    }
+    override suspend fun fonts(file: MediaFile, wait: Boolean) = fonts?.of(instance, file, wait) { idx, begin ->
+        ask { signIns.attachment(userId, instance, file, idx, begin) }
     }
     override suspend fun available(file: MediaFile) = ask { signIns.file(userId, instance, file.id).available }
     override suspend fun remember(series: Long, prefs: TrackPrefs) = ask { signIns.setPrefs(userId, instance, series, prefs) }
