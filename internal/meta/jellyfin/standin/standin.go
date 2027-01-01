@@ -55,8 +55,9 @@ type Server struct {
 	Items   []Item // in the order SortName gives
 	// People are, for each user by id, how many people are a favourite.
 	People map[string]int
-	// Fail, when set, answers every request with that status.
-	Fail int
+	// Fail, when set, answers every request with that status, and
+	// FailCounts the requests that count a user's favourites.
+	Fail, FailCounts int
 	// Redirect, when set, is where every request is redirected to.
 	Redirect string
 
@@ -100,6 +101,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.Fail != 0 {
 		http.Error(w, "failing", s.Fail)
+		return
+	}
+	if s.FailCounts != 0 && r.URL.Query().Get("isFavorite") == "true" {
+		http.Error(w, "failing", s.FailCounts)
 		return
 	}
 	if r.Method != http.MethodGet {

@@ -14,6 +14,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -78,7 +79,7 @@ type Report struct {
 	States     map[string]int `json:"states"`             // by the name of the person here
 	Added      int            `json:"added"`              // films, episodes and home videos whose added date is written
 	Listed     map[string]int `json:"listed"`             // favourites put on My list, by the name of the person here
-	LeftOut    int            `json:"favorites_left_out"` // favourites of kinds that do not go on My list
+	LeftOut    *int           `json:"favorites_left_out"` // favourites of kinds that do not go on My list; nil when Jellyfin could not count them
 	Missing    []Missing      `json:"missing"`
 	MoreMissed int            `json:"missing_more"`
 	Error      *string        `json:"error"`
@@ -136,6 +137,9 @@ var errStopped = errors.New("The server stopped before this import had ended. It
 // errCanceled is why a run that was taken out of the queue failed.
 var errCanceled = errors.New("The import was cancelled before it began.")
 
+// errBroken is why a run that a fault of the server's own ended failed.
+var errBroken = errors.New("The import stopped on a fault of the server's own, which its log tells more of. What was written stays, and nothing is written twice: it can be started again.")
+
 type person struct {
 	jellyfinID, here string
 	id               int64
@@ -183,7 +187,7 @@ func (im *Importer) Start(ctx context.Context, req Request) error {
 }
 
 func newReport(dry bool, version string, people []person, now time.Time) *Report {
-	rep := &Report{State: "running", DryRun: dry, At: now.UnixMilli(), Version: version, States: map[string]int{}, Listed: map[string]int{}}
+	rep := &Report{State: "running", DryRun: dry, At: now.UnixMilli(), Version: version, States: map[string]int{}, Listed: map[string]int{}, LeftOut: new(int)}
 	for _, p := range people {
 		rep.States[p.here], rep.Listed[p.here] = 0, 0
 	}
@@ -291,18 +295,38 @@ func (im *Importer) resolve(ctx context.Context, c *Client, req Request) (string
 // runTask runs a queued import. A failure is the report's, not the
 // queue's: the import is not tried again by itself. A run that the
 // server's stop cuts short ends as failed at the next start (Recover).
+// A panic ends the run as failed too. Left to the queue, which tries a
+// task again, the run would be the current one until a restart, with its
+// key, and would count everything a second time.
 func (im *Importer) runTask(ctx context.Context, t db.Task) error {
 	im.mu.Lock()
 	rep, req := im.current, im.req
 	im.begun = true
 	im.mu.Unlock()
+	start := time.Now()
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		said := fmt.Sprint(v)
+		if req != nil {
+			said = strings.ReplaceAll(said, req.APIKey, "…")
+		}
+		im.log.Error("panic in the Jellyfin import", "panic", said, "stack", string(debug.Stack()))
+		im.mu.Lock()
+		running := im.current != nil
+		im.mu.Unlock()
+		if running {
+			im.finish(rep, errBroken, time.Since(start))
+		}
+	}()
 	if rep == nil || req == nil {
 		// A task that no Start of this process queued, which Recover had
 		// not taken out.
 		im.finish(newReport(false, "", nil, im.Now()), errStopped, 0)
 		return nil
 	}
-	start := time.Now()
 	err := func() error {
 		c, err := New(req.URL, req.APIKey, im.HTTP)
 		if err != nil {
@@ -351,6 +375,10 @@ func (im *Importer) finish(rep *Report, err error, took time.Duration) {
 	}
 	final := *rep
 	im.mu.Unlock()
+	leftOut := any("unknown")
+	if final.LeftOut != nil {
+		leftOut = *final.LeftOut
+	}
 	if werr := im.save(final); werr != nil {
 		im.log.Error("cannot keep the Jellyfin import's report", "err", werr)
 	}
@@ -362,7 +390,7 @@ func (im *Importer) finish(rep *Report, err error, took time.Duration) {
 	db.FreeMemory()
 	im.log.Info("Jellyfin import "+final.State, "dry_run", final.DryRun, "joined", final.Joined, "not_joined", final.NotJoined,
 		"series_joined", final.Series, "series_not_joined", final.SeriesNot, "matches", final.Matches, "states", final.States,
-		"added", final.Added, "listed", final.Listed, "favorites_left_out", final.LeftOut, "ms", took.Milliseconds(), "err", err)
+		"added", final.Added, "listed", final.Listed, "favorites_left_out", leftOut, "ms", took.Milliseconds(), "err", err)
 }
 
 // Report is the queued or running import's report, or else the last
@@ -388,7 +416,7 @@ func (im *Importer) Report(ctx context.Context, full bool) (Report, error) {
 	if !running && im.busy(ctx) {
 		// It has ended, and the queue has yet to write so: until then
 		// another is refused.
-		return Report{State: "running", States: map[string]int{}, Listed: map[string]int{}, Missing: []Missing{}}, nil
+		return Report{State: "running", States: map[string]int{}, Listed: map[string]int{}, LeftOut: new(int), Missing: []Missing{}}, nil
 	}
 	if !running {
 		var err error
@@ -403,7 +431,8 @@ func (im *Importer) Report(ctx context.Context, full bool) (Report, error) {
 		rep.Missing = []Missing{}
 	}
 	if rep.Listed == nil {
-		rep.Listed = map[string]int{} // a report of a version before this one
+		// A report of a version before this one, which brought no favourites.
+		rep.Listed, rep.LeftOut = map[string]int{}, new(int)
 	}
 	return rep, nil
 }
@@ -454,11 +483,21 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 	for _, p := range append([]person{{}}, people...) {
 		if p.id != 0 {
 			n, err := c.OtherFavorites(ctx, p.jellyfinID)
-			if err != nil {
-				return err
+			if ctx.Err() != nil {
+				return ctx.Err()
 			}
 			im.mu.Lock()
-			rep.LeftOut += n
+			switch {
+			case err != nil:
+				// The count only informs: an import that would do all its work
+				// does not fail for it.
+				im.log.Warn("Jellyfin could not count the favourites that the import leaves out", "person", p.here, "err", err)
+				rep.LeftOut = nil
+			case rep.LeftOut != nil:
+				// A new number: a report handed out holds the one before.
+				sum := *rep.LeftOut + n
+				rep.LeftOut = &sum
+			}
 			im.mu.Unlock()
 		}
 		for offset := 0; ; {

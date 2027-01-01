@@ -233,7 +233,7 @@
         <StatTile label={report.dry_run ? 'Days added to write' : 'Days added written'} value={n(report.added ?? 0)} line="When Jellyfin added them" />
         <StatTile label={report.dry_run ? 'For My list' : 'Put on My list'} value={n(Object.values(report.listed ?? {}).reduce((a, b) => a + b, 0))} line={statesLine(report.listed ?? {})} />
       </div>
-      {#if report.favorites_left_out}<p class="t-body-m ink2">{leftOut(report.favorites_left_out)}</p>{/if}
+      {#if leftOut(report.favorites_left_out)}<p class="t-body-m ink2">{leftOut(report.favorites_left_out)}</p>{/if}
       {#if report.missing.length}
         <h3 class="t-title-s">What did not join</h3>
         <DataTable label="What did not join" columns={missingColumns} rows={report.missing}>

@@ -192,7 +192,7 @@ export interface ImportReport {
   states: Record<string, number>
   added: number
   listed: Record<string, number>
-  favorites_left_out: number
+  favorites_left_out: number | null
   missing: { type: string; path: string; reason: string }[]
   missing_more: number
   error: string | null

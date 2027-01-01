@@ -192,3 +192,37 @@ func TestACancelledImportIsForgotten(t *testing.T) {
 		t.Fatalf("the next import: %v", err)
 	}
 }
+
+// broken is a gate that panics when the run first waits at it.
+type broken struct{ key string }
+
+func (b broken) Wait(context.Context) error { panic("an invented fault with " + b.key) }
+
+// TestAPanicEndsTheImport: a run that panics ends as failed, once. Its key
+// is forgotten, the queue does not run it again, and the next import starts.
+func TestAPanicEndsTheImport(t *testing.T) {
+	e := newImportEnv(t)
+	ctx := context.Background()
+	var logged bytes.Buffer
+	e.im.log = slog.New(slog.NewTextHandler(&logged, nil))
+	e.im.gate = broken{e.jf.Key}
+	if rep := e.run(e.request(false)); rep.State != "failed" || rep.Error == nil || *rep.Error != errBroken.Error() || rep.FinishedAt == nil {
+		t.Fatalf("%+v", rep)
+	}
+	if e.im.req != nil || e.im.current != nil {
+		t.Error("the run, and its key, is still in memory")
+	}
+	if n, err := e.db.CountTasks(ctx, "import", "queued", "running", "failed"); err != nil || n != 0 {
+		t.Errorf("%d tasks are left to run again (%v)", n, err)
+	}
+	if said := logged.String(); !strings.Contains(said, "an invented fault") || !strings.Contains(said, "restart_test.go") || strings.Contains(said, e.jf.Key) {
+		t.Errorf("the log:\n%s", said)
+	}
+	// The next one, with a fault after it has ended: its report stays.
+	e.im.gate = e.gate
+	e.im.Matched = func(context.Context) { panic("another fault") }
+	checkCounts(t, e.run(e.request(false)), 3, 3, 1)
+	if !strings.Contains(logged.String(), "another fault") {
+		t.Error("the second fault was not met")
+	}
+}

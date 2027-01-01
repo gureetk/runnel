@@ -140,7 +140,7 @@ type importReport struct {
 	States      map[string]int `json:"states"`
 	Added       int            `json:"added"`
 	Listed      map[string]int `json:"listed"`
-	LeftOut     int            `json:"favorites_left_out"`
+	LeftOut     *int           `json:"favorites_left_out"`
 	Missing     []struct{ Type, Path, Reason string }
 	MissingMore int     `json:"missing_more"`
 	Error       *string `json:"error"`
@@ -195,8 +195,11 @@ func importJellyfin(ctx context.Context, c *adminClient, body map[string]any, st
 		fmt.Fprintf(stdout, "Play states for %s: %d.\n", n, rep.States[n])
 		fmt.Fprintf(stdout, "Favourites put on My list for %s: %d.\n", n, rep.Listed[n])
 	}
-	if rep.LeftOut > 0 {
-		fmt.Fprintf(stdout, "Favourites left out, which are no films, series or home videos: %d.\n", rep.LeftOut)
+	switch {
+	case rep.LeftOut == nil:
+		fmt.Fprintln(stdout, "Favourites left out, which are no films, series or home videos: unknown, since Jellyfin could not count them.")
+	case *rep.LeftOut > 0:
+		fmt.Fprintf(stdout, "Favourites left out, which are no films, series or home videos: %d.\n", *rep.LeftOut)
 	}
 	if len(rep.Missing) > 0 {
 		fmt.Fprintf(stdout, "Not joined (%d):\n", len(rep.Missing)+rep.MissingMore)

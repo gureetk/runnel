@@ -136,9 +136,16 @@ func TestImportAPI(t *testing.T) {
 		t.Fatalf("held at the gate: %+v", rep)
 	}
 	release()
+	// A count that Jellyfin fails to give is null, and the import is done.
+	jf.FailCounts = 500
 	drain()
 	ts.call(t, "GET", "/api/v1/admin/import/jellyfin?full=true", ts.adminToken, local, nil, &rep)
-	if rep.State != "done" || rep.DryRun || rep.States["ada"] != 1 || rep.Added != 1 || rep.Listed["ada"] != 1 || rep.LeftOut != 2 {
+	clear(raw)
+	ts.call(t, "GET", "/api/v1/admin/import/jellyfin", ts.adminToken, local, nil, &raw)
+	if v, there := raw["favorites_left_out"]; !there || v != nil {
+		t.Fatalf("a count that is not known: %v", raw)
+	}
+	if rep.State != "done" || rep.DryRun || rep.States["ada"] != 1 || rep.Added != 1 || rep.Listed["ada"] != 1 || rep.LeftOut != nil {
 		t.Fatalf("the import: %+v", rep)
 	}
 	var list struct {

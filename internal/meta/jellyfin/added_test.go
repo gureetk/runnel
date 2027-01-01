@@ -217,7 +217,7 @@ func TestImportPutsFavouritesOnMyList(t *testing.T) {
 	for _, dry := range []bool{true, false} {
 		// An episode, a season and three people of Ada's are left out.
 		rep := e.run(e.request(dry))
-		if rep.State != "done" || rep.Listed["ada"] != 4 || rep.Listed["noor"] != 1 || len(rep.Listed) != 2 || rep.LeftOut != 5 {
+		if rep.State != "done" || rep.Listed["ada"] != 4 || rep.Listed["noor"] != 1 || len(rep.Listed) != 2 || rep.LeftOut == nil || *rep.LeftOut != 5 {
 			t.Fatalf("dry %v: %+v", dry, rep)
 		}
 		if dry && len(e.list(e.ada.ID)) != 0 {
@@ -237,7 +237,7 @@ func TestImportPutsFavouritesOnMyList(t *testing.T) {
 		t.Fatal(err)
 	}
 	seq, _ := e.db.Seq(ctx)
-	if rep := e.run(e.request(false)); rep.Listed["ada"] != 0 || rep.Listed["noor"] != 0 || rep.LeftOut != 5 {
+	if rep := e.run(e.request(false)); rep.Listed["ada"] != 0 || rep.Listed["noor"] != 0 || rep.LeftOut == nil || *rep.LeftOut != 5 {
 		t.Fatalf("a second import: %+v", rep)
 	}
 	if after, _ := e.db.Seq(ctx); after != seq {
@@ -260,6 +260,24 @@ func TestFavouritesOfTwoUsersOfOnePerson(t *testing.T) {
 		req.Users = map[string]string{"Ada": "ada", "Noor": "ada"}
 		if rep := e.run(req); rep.State != "done" || rep.Listed["ada"] != 2 {
 			t.Errorf("dry %v: %+v", dry, rep)
+		}
+	}
+}
+
+// TestACountThatFailsDoesNotFailTheImport: how many favourites are left out
+// only informs. Where Jellyfin cannot say, the import does all the rest, and
+// its report has no number in place of one that is too low.
+func TestACountThatFailsDoesNotFailTheImport(t *testing.T) {
+	for _, status := range []int{500, 403} {
+		e := newImportEnv(t)
+		e.dated("a1", "2020-03-01T00:00:00.0000000Z")
+		e.favorite("a1", adaJF)
+		e.jf.People = map[string]int{adaJF: 3}
+		e.jf.FailCounts = status
+		rep := e.run(e.request(false))
+		checkCounts(t, rep, 3, 3, 1)
+		if rep.LeftOut != nil || rep.Added != 1 || rep.Listed["ada"] != 1 {
+			t.Errorf("%d: %+v", status, rep)
 		}
 	}
 }

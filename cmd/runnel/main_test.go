@@ -679,6 +679,12 @@ func TestImportJellyfin(t *testing.T) {
 		!strings.Contains(out.String(), "Play states for ada: 1.") {
 		t.Fatalf("the import: %q %v", out.String(), err)
 	}
+	// A count that Jellyfin fails to give is said to be unknown.
+	jf.FailCounts = 500
+	out.Reset()
+	if err := importJellyfin(ctx, client, body, &out); err != nil || !strings.Contains(out.String(), "home videos: unknown, since Jellyfin could not count them.\n") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
 	body["api_key"] = "wrong-key"
 	var e *apiError
 	// The report says done only once another import is taken, so none of

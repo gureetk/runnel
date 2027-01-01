@@ -188,6 +188,8 @@ test('an import from Jellyfin as an admin reads it', async () => {
   assert.equal(statesLine({ ada: 5120, noor: 2210 }), 'ada 5,120 · noor 2,210')
   assert.equal(statesLine({}), 'Nobody mapped')
   assert.equal(leftOut(0), '')
+  assert.equal(leftOut(undefined), '')
+  assert.match(leftOut(null), /^Jellyfin could not count the favourites that were left out: /)
   assert.match(leftOut(1), /^1 favourite was left out: /)
   assert.match(leftOut(1200), /^1,200 favourites were left out: /)
   assert.equal(typeName('episode'), 'Episode')
