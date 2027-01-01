@@ -289,6 +289,32 @@ class SignIns private constructor(
             client.change(server, token, id, change, value)
         }
 
+    /** What the person wants to hear and read, on every device (7.8). */
+    suspend fun prefs(userId: Long, instance: String): TrackPrefs =
+        read(userId, instance) { server, token -> client.prefs(server, token) }
+
+    suspend fun setPrefs(userId: Long, instance: String, prefs: TrackPrefs) =
+        read(userId, instance) { server, token -> client.setPrefs(server, token, prefs) }
+
+    suspend fun waiting(userId: Long, instance: String, code: String): WaitingDevice =
+        read(userId, instance) { server, token -> client.waiting(server, token, code) }
+
+    /** Signs the waiting device in as [asUser], or as the person themselves. A code works once. */
+    suspend fun approve(userId: Long, instance: String, code: String, asUser: Long? = null) {
+        var approved = false
+        read(userId, instance) { server, token ->
+            if (!approved) client.approve(server, token, code, asUser.takeIf { it != userId })
+            approved = true
+        }
+    }
+
+    /** Everyone a device can be signed in as: the person alone, unless they can manage the server here. */
+    suspend fun users(userId: Long, instance: String): List<User> {
+        val person = read()?.people?.firstOrNull { it.user.id == userId } ?: throw ApiError.SignedOut()
+        if (!person.canAdminister) return listOf(person.user)
+        return read(userId, instance) { server, token -> client.users(server, token) }
+    }
+
     suspend fun libraries(userId: Long): List<Library> = authenticated(userId) { server, account ->
         client.libraries(server, account.token)
     }

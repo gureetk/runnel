@@ -46,7 +46,7 @@ internal fun AppScreen(flow: SignInFlow) {
             if (access != null) access = allowed()
         }
     }
-    RunnelTheme {
+    RunnelTheme(flow.settings.colorway) {
         access?.let { granted ->
             Routes(flow, granted) {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -141,31 +141,14 @@ private fun PasswordRoute(flow: SignInFlow, page: Page.Password) {
 }
 
 @Composable
-private fun ServerRoute(flow: SignInFlow, page: Page.ServerDetails, change: () -> Unit) {
-    val server = page.dashboard.home.server
-    var time by remember { mutableStateOf<Double?>(null) }
-    LaunchedEffect(page) {
-        time = try {
-            responseTime { TvAccounts.client.check(server.address, server.id) }
-        } catch (e: ApiError.AppTooOld) {
-            flow.page = Page.Update(e.minimum)
-            null
-        } catch (_: ApiError) {
-            Double.NaN
-        }
-    }
-    ServerScreen(server, time, engineVersion(), change)
-}
-
-@Composable
 internal fun Failure(
     message: String, storage: Boolean, retry: () -> Unit, other: () -> Unit, settings: (() -> Unit)? = null,
-    password: (() -> Unit)? = null, manage: (() -> Unit)? = null,
+    password: (() -> Unit)? = null, manage: (() -> Unit)? = null, title: String? = null,
 ) {
     val first = remember { FocusRequester() }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Brand()
-        Spacer(Modifier.height(40.dp))
+        if (title == null) Spacer(Modifier.height(40.dp)) else Box(Modifier.padding(top = 20.dp)) { Headline(title) }
         Banner(message, error = true)
         if (settings != null) Note(stringResource(R.string.permission_help))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -307,7 +290,8 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
                 PanelItem.People -> flow.page = if (page.home.people.size == 1)
                     flow.addPerson(page)
                 else Page.Watching(page.home.people, page.home.person.id, page)
-                PanelItem.Server -> flow.page = Page.ServerDetails(page)
+                PanelItem.Settings -> flow.page = Page.Settings(page)
+                PanelItem.Device -> flow.page = Page.Approve(page, page)
                 PanelItem.SignOut -> prompt(Confirmation.Logout(page.home.person))
             }
         }
@@ -325,7 +309,8 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
         if (page !is Page.Password || !page.busy) page.back?.let { flow.page = it }
     }
     key(page) {
-        Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync) {
+        Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync || page is Page.Settings ||
+            page is Page.Approve || page is Page.Licences) {
             when (page) {
                 Page.Choose -> Discovery(flow, permission, settings)
                 Page.Type -> Address(flow.address) {
@@ -363,7 +348,9 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                     manage = if (flow.hasAccounts &&
                         (page.message == R.string.no_answer || page.message == R.string.server_error)) {
                         { flow.page = Page.Manage(flow.people, page) }
-                    } else null)
+                    } else null,
+                    title = if (page.message == R.string.no_answer) stringResource(R.string.cant_reach, flow.nameOf(page.detail))
+                        else null)
                 is Page.Manage -> ManagePeople(page.people) { prompt = Confirmation.Logout(it) }
                 is Page.Removed -> Removed(page.name) { flow.page = page.next }
                 is Page.Approved -> {
@@ -389,8 +376,17 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                     )
                 }
                 is Page.Dashboard -> DashboardRoute(flow, page) { prompt = it }
-                is Page.ServerDetails -> ServerRoute(flow, page, change)
+                is Page.Settings -> SettingsRoute(flow, page, change)
+                is Page.Licences -> LicencesScreen(page.heading)
+                is Page.Approve -> ApproveRoute(flow, page)
             }
+        }
+    }
+    flow.toast?.let { toast ->
+        ToastPill(stringResource(toast.text, toast.name))
+        LaunchedEffect(toast) {
+            delay(3_000)
+            flow.toast = null
         }
     }
     prompt?.let { action ->

@@ -66,6 +66,14 @@ class RunnelIntegrationTest {
                 assertEquals(login.user, client.me(server, login.token).user)
                 assertTrue(client.libraries(server, login.token).isEmpty())
 
+                // Nothing chosen yet. What is set replaces all of it, null languages included.
+                assertEquals(TrackPrefs(subMode = "auto"), client.prefs(server, login.token))
+                val japanese = TrackPrefs("jpn", "eng", "on")
+                client.setPrefs(server, login.token, japanese)
+                assertEquals(japanese, client.prefs(server, login.token))
+                client.setPrefs(server, login.token, TrackPrefs(subMode = "off"))
+                assertEquals(TrackPrefs(subMode = "off"), client.prefs(server, login.token))
+
                 val pairing = client.start(server, client.device("third", "Poppy TV"))
                 assertNull(client.poll(pairing))
                 request("POST", address, "auth/pair/approve", """{"code":"${pairing.code}"}""", login.token)
@@ -76,6 +84,28 @@ class RunnelIntegrationTest {
                 assertEquals(Scope.PLAYBACK, client.me(server, paired.token).device.scope)
                 // A spent code takes exactly the same 410 path as a timed-out code.
                 assertFailsWith<ApiError.Expired> { client.poll(pairing) }
+
+                // The paired TV lets another one in, as its own person and no one else.
+                val next = client.start(server, client.device("fifth", "Fern TV"))
+                val waiting = client.waiting(server, paired.token, next.code.lowercase())
+                assertEquals(listOf(next.code, "Fern TV", "runnel-androidtv/0.1.0"),
+                    listOf(waiting.code, waiting.name, waiting.client))
+                assertFailsWith<ApiError.PlaybackOnly> { client.users(server, paired.token) }
+                client.setPrefs(server, paired.token, japanese)
+                client.approve(server, paired.token, next.code, null)
+                assertEquals(login.user, assertNotNull(client.poll(next)).user)
+                assertFailsWith<ApiError.Expired> { client.waiting(server, paired.token, next.code) }
+                assertFailsWith<ApiError.Expired> { client.waiting(server, paired.token, "222222") }
+
+                // An admin can let a device in as somebody else.
+                request("POST", address, "admin/users", """{"name":"Kai","password":"amber petals"}""", login.token)
+                val kai = client.users(server, login.token).single { it.name == "Kai" }
+                val theirs = client.start(server, client.device("sixth", "Kai’s TV"))
+                client.approve(server, login.token, theirs.code, kai.id)
+                assertEquals(409, assertFailsWith<ApiError.Http> {
+                    client.approve(server, login.token, theirs.code, kai.id)
+                }.status)
+                assertEquals(kai, assertNotNull(client.poll(theirs)).user)
 
                 client.logout(server, paired.token)
                 assertFailsWith<ApiError.SignedOut> { client.me(server, paired.token) }
@@ -110,7 +140,8 @@ class RunnelIntegrationTest {
             connection.setRequestProperty("Content-Type", "application/json")
             if (token != null) connection.setRequestProperty("Authorization", "Bearer $token")
             connection.outputStream.use { it.write(body.encodeToByteArray()) }
-            assertEquals(if (token == null) 200 else 204, connection.responseCode)
+            val expected = if (token == null) 200 else if (path == "admin/users") 201 else 204
+            assertEquals(expected, connection.responseCode)
             return connection.inputStream.bufferedReader().use { it.readText() }
         } finally {
             connection.disconnect()

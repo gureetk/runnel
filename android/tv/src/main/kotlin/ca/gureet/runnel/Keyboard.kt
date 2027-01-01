@@ -18,6 +18,7 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
+import kotlin.math.abs
 
 private val ROWS = listOf("1234567890", "qwertyuiop", "asdfghjkl'", "zxcvbnm-&\b")
 private const val SPACE = ' '
@@ -54,17 +55,18 @@ internal fun Keyboard(place: KeyboardPlace, current: Modifier, above: FocusReque
         else -> CLEAR
     }
 
-    // A key that is off is skipped: the next one that way takes the focus.
+    // A key that is off is skipped: the next one in the row takes the focus, and up and down the
+    // nearest one in the next row that has any.
     fun next(row: Int, column: Int, down: Int, right: Int): Char? {
-        var r = row + down
-        var c = column + right
-        while (r in 0..ROWS.size && c in 0 until WIDTH) {
-            val key = at(r, c)
-            if (key != at(row, column) && enabled(key)) return key
-            r += down
-            c += right
+        fun free(key: Char) = key.takeIf { it != at(row, column) && enabled(it) }
+        if (down == 0) {
+            val columns = if (right > 0) column + 1 until WIDTH else column - 1 downTo 0
+            return columns.firstNotNullOfOrNull { free(at(row, it)) }
         }
-        return null
+        val rows = if (down > 0) row + 1..ROWS.size else row - 1 downTo 0
+        return rows.firstNotNullOfOrNull { next ->
+            (0 until WIDTH).sortedBy { abs(it - column) }.firstNotNullOfOrNull { free(at(next, it)) }
+        }
     }
 
     @Composable

@@ -41,7 +41,7 @@ internal sealed class Page(val back: Page? = null) {
     }
     class Manage(val people: List<User>, back: Problem) : Page(back)
     class Removed(val name: String, val next: Page) : Page(next)
-    class Watching(val people: List<User>, val last: Long?, val from: Dashboard? = null) : Page(from) {
+    class Watching(val people: List<User>, val last: Long?, val from: Page? = null) : Page(from) {
         var focused = last
     }
     class FirstSync(val person: Person, val server: Destination, initial: SyncProgress? = null) : Page() {
@@ -57,11 +57,39 @@ internal sealed class Page(val back: Page? = null) {
         var syncAttempt by mutableIntStateOf(0)
         var refreshedAt: Long? = null
     }
-    class ServerDetails(val dashboard: Dashboard) : Page(dashboard)
+    class Settings(val dashboard: Dashboard) : Page(dashboard) {
+        var entry by mutableStateOf(SettingsEntry.Person)
+        /** The list that an entry's page has opened in its own place. */
+        var open by mutableStateOf<SettingsList?>(null)
+        /** Whether the focus is in the entry's page, and on which of its items. */
+        var inside by mutableStateOf(false)
+        var row by mutableIntStateOf(0)
+        var prefs by mutableStateOf<TrackPrefs?>(null)
+        var savedPrefs: TrackPrefs? = null
+        var away by mutableStateOf(false)
+    }
+    class Licences(back: Page, val heading: String? = null) : Page(back)
+    /** Letting another device in with the code that it shows. */
+    class Approve(back: Page, val dashboard: Dashboard) : Page(back) {
+        var code by mutableStateOf("")
+        var error by mutableStateOf<Int?>(null)
+        /** Counts the answers that leave the code to be changed, so that each moves the focus. */
+        var refused by mutableIntStateOf(0)
+        var retry by mutableStateOf(false)
+        var device by mutableStateOf<WaitingDevice?>(null)
+        var busy by mutableStateOf(false)
+        var people by mutableStateOf<List<User>>(emptyList())
+        var person by mutableStateOf(dashboard.home.person)
+        val keyboard = KeyboardPlace()
+    }
 }
 
+/** Shown for a moment at the bottom of whatever page is open. */
+internal class Toast(val text: Int, val name: String = "")
+
 /** Only a Loading page runs its operation. Leaving the page cancels the operation. */
-internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : ViewModel() {
+internal class SignInFlow(val settings: TvSettings = TvSettings(), private val open: suspend (Boolean) -> TvSession) :
+    ViewModel() {
     lateinit var accounts: SignIns
         private set
     lateinit var sync: LibrarySync
@@ -81,6 +109,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     private var pickerVerifyJob: Job? = null
     private var pickerVerifyTarget: Page.Watching? = null
     var prompt by mutableStateOf<Confirmation?>(null)
+    var toast by mutableStateOf<Toast?>(null)
     private var current by mutableStateOf<Page>(start())
     var page: Page
         get() = current
@@ -414,6 +443,37 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         if (refreshTarget === page && refreshAttemptSeen == attempt) return
         refreshAttemptSeen = attempt
         refresh(page)
+    }
+
+    /** Work that ends with the open page. */
+    fun onPage(work: suspend () -> Unit) = refreshes.launch { work() }
+
+    /** Work that is finished even when the page is left. */
+    fun kept(work: suspend () -> Unit) = viewModelScope.launch { work() }
+
+    /**
+     * A call as [dashboard]'s person from a page above it. Null means that the page is being left:
+     * what ended the sign-in or changed the server is found again, and handled, by Home's own refresh.
+     */
+    suspend fun <T : Any> askFrom(origin: Page, dashboard: Page.Dashboard, call: suspend (User, String) -> T): T? {
+        val home = dashboard.home
+        val next = try {
+            ensureConnected(home.server, connect(home.server.address, back = null), null)
+                ?: return call(home.person, home.server.id)
+        } catch (_: ApiError.SignedOut) {
+            dashboard
+        } catch (_: ApiError.InstanceChanged) {
+            dashboard
+        } catch (_: SignInStorageUnavailable) {
+            Page.Storage
+        } catch (e: ApiError.AppTooOld) {
+            Page.Update(e.minimum)
+        }
+        if (page === origin) {
+            page = next
+            if (next === dashboard) dashboard.syncAttempt++
+        }
+        return null
     }
 
     private fun pageScope() = with(viewModelScope.coroutineContext) { CoroutineScope(this + SupervisorJob(this[Job])) }
@@ -861,6 +921,22 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             }
         }
     }
+
+    /** Nothing is dropped until the server has answered, so that a server that is away costs nobody their library. */
+    fun getAgain(settings: Page.Settings): Page.Loading {
+        val home = settings.dashboard.home
+        return Page.Loading(home.server.address, settings, copyUser = home.person) {
+            connected = false
+            ensureConnected(home.server, getAgain(settings), settings)?.let { return@Loading it }
+            val person = accounts.select(home.person.id)
+            sync.rebuild(person.user.id)
+            openHomeOrSync(person)
+        }
+    }
+
+    /** What the server at [address] calls itself, where that is known. */
+    fun nameOf(address: String) =
+        if (::server.isInitialized && server.address == address) server.name else address.removePrefix("http://")
 
     fun logout(person: User) = Page.Loading(if (connected) server.address else address, null) {
         val result = accounts.logout(person.id)

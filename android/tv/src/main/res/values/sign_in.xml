@@ -19,6 +19,7 @@
     <string name="no_answer">No answer from %1$s. Is the server on, and is this TV on the same network?</string>
     <string name="wrong_server">Check the address. It didn’t lead to the expected Runnel server.</string>
     <string name="setup_needed">Open %1$s in a browser to set up this server first.</string>
+    <string name="cant_reach">Can’t reach %1$s</string>
     <string name="try_again">Try again</string>
     <string name="other_server">Choose another server</string>
     <string name="wait">Please wait…</string>
@@ -61,12 +62,7 @@
     <string name="libraries">Libraries</string>
     <string name="no_libraries">No libraries are available to you yet.</string>
     <string name="server">Server</string>
-    <string name="version">Version</string>
-    <string name="response_time">Response time</string>
-    <string name="milliseconds">%1$.2f ms</string>
-    <string name="measuring">Measuring…</string>
     <string name="unavailable">Unavailable</string>
-    <string name="manage_server">Manage libraries, people and the server in the web interface. Scan the code to open it on a phone.</string>
     <string name="change_title">Choose another server?</string>
     <string name="change_body">This signs everyone on this TV out. If the server is away, remove this TV from the device list there too.</string>
     <string name="storage_failure">The TV couldn’t open your saved sign-ins.</string>

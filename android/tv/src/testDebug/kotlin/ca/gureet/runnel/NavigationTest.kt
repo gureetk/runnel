@@ -71,6 +71,8 @@ class NavigationTest : TvTest() {
     @Volatile private var holdPoll = false
     private val finishPoll = CountDownLatch(1)
     @Volatile private var failWrite = false
+    /** Answers what the calls of Settings ask, by method and path. Null is a server that has no such call. */
+    @Volatile private var settingsHandler: ((method: String, path: String, auth: String?, body: String) -> Pair<Int, String>?)? = null
     private val storage = object : SignInStorage by file {
         override suspend fun replace(bytes: ByteArray) {
             if (failWrite) throw java.io.IOException("No space left on device")
@@ -124,7 +126,8 @@ class NavigationTest : TvTest() {
                         playedHandler?.invoke(path, it.requestMethod, auth) ?: (404 to "{}")
                     "home/pick" -> pickHandler?.invoke() ?: (404 to "{}")
                     "changes" -> changesWithAuth?.invoke(it.requestURI.rawQuery, auth) ?: changesHandler(it.requestURI.rawQuery)
-                    else -> detailHandler?.invoke(path, auth) ?: (404 to "{}")
+                    else -> settingsHandler?.invoke(it.requestMethod, path, auth, request)
+                        ?: detailHandler?.invoke(path, auth) ?: (404 to "{}")
                 }
                 if (status == 204) {
                     it.sendResponseHeaders(204, -1)
@@ -666,6 +669,159 @@ class NavigationTest : TvTest() {
         } finally {
             releasePage.countDown()
         }
+    }
+
+    private fun press(code: Int, times: Int = 1) = repeat(times) {
+        sendKey(android.view.KeyEvent.ACTION_DOWN, code)
+        sendKey(android.view.KeyEvent.ACTION_UP, code)
+        ui.waitForIdle()
+    }
+    private val ok = android.view.KeyEvent.KEYCODE_DPAD_CENTER
+    private val down = android.view.KeyEvent.KEYCODE_DPAD_DOWN
+    private val right = android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+
+    private fun openSettings() {
+        awaitHome()
+        openPersonPanel()
+        ui.onNodeWithText("Settings").performClick()
+        ui.waitUntil(15_000) { flow.page is Page.Settings }
+        ui.waitForIdle()
+    }
+
+    private fun serveTwoLibraries() {
+        changesHandler = { query -> 200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage }
+    }
+
+    @Test
+    fun aLanguageIsSavedEvenWhenSettingsIsLeftAndOneThatFailsGoesBack() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        var status = 204
+        settingsHandler = { method, path, auth, body ->
+            when {
+                path != "auth/me/prefs" -> null
+                auth != "Bearer example1" -> 401 to "{}"
+                method == "GET" -> 200 to """{"defaults":{"audio_lang":"eng","sub_lang":null,"sub_mode":"auto"},"series":[]}"""
+                else -> {
+                    hold.await(15, TimeUnit.SECONDS)
+                    if (status == 204) saved.add(body)
+                    status to "{}"
+                }
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        openSettings()
+        press(down)
+        awaitText("English · when a file has it")
+        press(ok)
+        press(down)
+        press(ok)
+        press(android.view.KeyEvent.KEYCODE_DPAD_UP)
+        press(ok)
+        awaitText("Forced only: lines in another language")
+        // The server has not answered yet, and the person goes back to Home.
+        ui.runOnIdle { flow.page = flow.page.back!! }
+        hold.countDown()
+        ui.waitUntil(15_000) { saved.size == 1 }
+        assertEquals("""{"audio_lang":"eng","sub_mode":"forced"}""", saved.single())
+
+        status = 500
+        openSettings()
+        press(down)
+        awaitText("English · when a file has it")
+        press(ok)
+        press(down)
+        press(ok)
+        press(down)
+        press(ok)
+        awaitText("Your languages could not be saved. Try again.")
+        awaitText("Automatic: when the audio isn’t English")
+        assertEquals(1, saved.size)
+    }
+
+    @Test
+    fun aDeviceIsLetInFromThePanelAndTheLastPageComesBack() {
+        serveTwoLibraries()
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        settingsHandler = { method, path, auth, body ->
+            if (!path.startsWith("auth/pair/")) null else {
+                asked.add("$method $path $auth $body".trim())
+                when (path) {
+                    "auth/pair/K7Q2M9" -> 200 to
+                        """{"code":"K7Q2M9","device":{"name":"Bedroom TV","client":"runnel-androidtv/1.0.0"},"expires_in_ms":412000}"""
+                    "auth/pair/approve" -> 204 to ""
+                    else -> 404 to """{"error":{"code":"not_found","message":"no device"}}"""
+                }
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        openPersonPanel()
+        ui.onNodeWithText("Let a device sign in").performClick()
+        ui.waitUntil(15_000) { flow.page is Page.Approve }
+        ui.waitForIdle()
+        fun type(text: String) { for (char in text) press(android.view.KeyEvent.keyCodeFromString("KEYCODE_$char")) }
+        type("K7Q2M8")
+        awaitText("No device is waiting with that code.")
+        press(android.view.KeyEvent.KEYCODE_DEL)
+        type("9")
+        awaitText("Bedroom TV")
+        awaitText("Runnel for Android TV 1.0.0 · will sign in as Iris")
+        press(ok)
+        awaitText("Bedroom TV is signed in")
+        assertTrue(flow.page is Page.Dashboard)
+        ui.onNodeWithText("Let a device sign in").assertIsFocused()
+        assertEquals(listOf("GET auth/pair/K7Q2M8 Bearer example1", "GET auth/pair/K7Q2M9 Bearer example1",
+            """POST auth/pair/approve Bearer example1 {"code":"K7Q2M9"}"""), asked)
+    }
+
+    @Test
+    fun theLibraryIsOnlyDroppedOnceTheServerHasAnswered() {
+        serveTwoLibraries()
+        seedCompletedCopies("Iris")
+        attach()
+        openSettings()
+        press(down, 4)
+        press(right)
+        ui.onNodeWithText("Get the library again").assertIsFocused()
+        server.stop(0)
+        press(ok)
+        awaitText("No answer from")
+        ui.runOnIdle { flow.page = flow.page.back!! }
+        ui.onNodeWithText("Get the library again").assertIsFocused()
+        assertTrue(runBlocking { flow.sync.state(1, "alpha")!!.completed })
+
+        startServer(port)
+        val fromZero = AtomicInteger()
+        changesHandler = { query ->
+            if (queryLong(query, "since") == 0L) fromZero.incrementAndGet()
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        press(ok)
+        awaitHome()
+        awaitText("Films")
+        assertEquals(1, fromZero.get())
+    }
+
+    @Test
+    fun aSignInRevokedWhileInSettingsIsNoticedThere() {
+        serveTwoLibraries()
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            (flow.page as Page.Dashboard).refreshedAt != null
+        }
+        meHandler = { 401 to "{}" }
+        settingsHandler = { _, path, _, _ -> if (path == "auth/me/prefs") 401 to "{}" else null }
+        openSettings()
+        awaitText("Enter this code")
+        assertTrue(flow.page is Page.Pair)
+        assertTrue(savedNames().isEmpty())
     }
 
     private val fortyFilmsPage get() = """{
