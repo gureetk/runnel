@@ -274,7 +274,10 @@ func (s *Server) handlePairPoll(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAdminPairings is GET /admin/pairings: the devices that wait.
+// handleAdminPairings is GET /admin/pairings: the devices that wait, without
+// their codes. A code is read on the device's own screen by whoever approves
+// it, and a list that gave it would let in a device that nobody has in front
+// of them (D112; docs/04-api.md, section 8.6).
 func (s *Server) handleAdminPairings(w http.ResponseWriter, r *http.Request) {
 	now := s.now().UnixMilli()
 	list, err := s.db.OpenPairings(r.Context(), now)
@@ -284,7 +287,7 @@ func (s *Server) handleAdminPairings(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []map[string]any{}
 	for _, p := range list {
-		out = append(out, map[string]any{"code": p.Code, "device": map[string]string{"name": p.Device.Name, "client": p.Device.Client},
+		out = append(out, map[string]any{"device": map[string]string{"name": p.Device.Name, "client": p.Device.Client},
 			"created_at": p.CreatedAt, "expires_in_ms": max(0, p.ExpiresAt-now)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"pairings": out})

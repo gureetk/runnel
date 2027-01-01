@@ -113,12 +113,11 @@ func TestPairing(t *testing.T) {
 	r, _ := ts.startPairing(t, "192.0.2.9:4000", "tv-3")
 	var list struct {
 		Pairings []struct {
-			Code        string            `json:"code"`
 			Device      map[string]string `json:"device"`
 			ExpiresInMS int64             `json:"expires_in_ms"`
 		} `json:"pairings"`
 	}
-	if rec := ts.call(t, "GET", "/api/v1/admin/pairings", ada, "", nil, &list); rec.Code != 200 || len(list.Pairings) != 1 || list.Pairings[0].Code != r.Code {
+	if rec := ts.call(t, "GET", "/api/v1/admin/pairings", ada, "", nil, &list); rec.Code != 200 || len(list.Pairings) != 1 || list.Pairings[0].Device["name"] != "Bedroom TV" {
 		t.Fatalf("waiting: %d %+v", rec.Code, list)
 	}
 	if ms := list.Pairings[0].ExpiresInMS; ms <= 0 || ms > 600_000 {
@@ -240,5 +239,20 @@ func TestLocalTokenBehindAProxy(t *testing.T) {
 	ts.Handler().ServeHTTP(rec, req)
 	if rec.Code != 429 {
 		t.Fatalf("a new header gets around the limit: %d", rec.Code)
+	}
+}
+
+// TestPairingsListHasNoCodes: an admin's list of what waits says which
+// devices, and not with which codes (D112).
+func TestPairingsListHasNoCodes(t *testing.T) {
+	ts := newTestServer(t)
+	ada := ts.signIn(t, "ada", true, "phone")
+	p, _ := ts.startPairing(t, "192.0.2.1:1", "tv")
+	rec := ts.call(t, "GET", "/api/v1/admin/pairings", ada, "", nil, nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Bedroom TV") {
+		t.Fatalf("waiting: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), p.Code) || strings.Contains(rec.Body.String(), `"code"`) {
+		t.Fatalf("the list gives the code: %s", rec.Body.String())
 	}
 }

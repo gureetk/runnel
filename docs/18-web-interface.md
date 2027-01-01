@@ -422,7 +422,7 @@ Everyone on the server and every signed-in device, for admins, at `/server/peopl
 
 Where it differs from the design, and why:
 
-- **Approve** in the banner opens the pairing with the code empty, not filled in: a code is approved only by someone who reads it on the device's own screen (`04-api.md`, section 3.3), and the list of what waits gives the code to any admin.
+- **Approve** in the banner opens the pairing with the code empty, not filled in: a code is approved only by someone who reads it on the device's own screen (`04-api.md`, section 3.3), and the list of what waits does not give the code (section 8.6 there; D112).
 - **Rename**, taking a password away, and **Libraries** (D99) are here, as the API allows them; the design does not draw them.
 
 ### Review and match
