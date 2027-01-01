@@ -216,6 +216,7 @@ type Server struct {
 	touched map[int64]int64 // token id -> when its use was last written
 
 	failures loggedFailures // what the playback log was told of lately
+	failing  chan struct{}  // holds one for each failure that is being logged
 
 	idem idempotency // the answers of calls that took an Idempotency-Key
 
@@ -264,6 +265,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		anime:         c.Anime,
 		envKey:        c.TMDBKey,
 		streams:       transcodeStreams{running: map[*transcodeStream]bool{}, last: map[sessionKey]*transcodeStream{}},
+		failing:       make(chan struct{}, failuresWaiting),
 		logLines:      c.LogLines,
 		startedAt:     c.StartedAt,
 		web:           c.Web,

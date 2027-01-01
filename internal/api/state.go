@@ -331,6 +331,15 @@ func (ss *sessions) logged(se *session, id int64) {
 	ss.mu.Unlock()
 }
 
+// hasRow reports whether the start of the playback that a session last
+// reported has its row of the playback log, where that is one of fileID.
+func (ss *sessions) hasRow(key sessionKey, fileID int64) bool {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	se := ss.by[key]
+	return se != nil && se.logID != 0 && se.last.fileID == fileID
+}
+
 // liveSession is a session that plays, as GET /admin/sessions lists it.
 type liveSession struct {
 	key         sessionKey
@@ -583,25 +592,29 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			start.Hardware, start.DroppedFrames = st.Hardware, st.DroppedFrames
 			start.Warmed = st.Warmed != nil && *st.Warmed
 		}
+		// A session's last stream may be of a playback before this one: of
+		// another file, or of the same before it was played as it is.
+		t := s.streams.of(key)
+		if t != nil && t.fileID != *b.FileID {
+			t = nil
+		}
 		// The server's side of a transcode's start: its first byte, its
-		// encoder, and whether it claimed a warm-up. A session's last
-		// stream may be of a playback before this one: of another file, or
-		// of the same before it was played as it is.
-		transcoded := b.Mode == "transcode" || b.Mode == "sidecar"
-		if t := s.streams.of(key); transcoded && t != nil && t.fileID == *b.FileID {
+		// encoder, and whether it claimed a warm-up.
+		if t != nil && (b.Mode == "transcode" || b.Mode == "sidecar") {
 			if ms := t.firstByteMS.Load(); ms >= 0 {
 				start.ServerFirstByteMS = &ms
 			}
 			start.Encoder = t.encoder
 			start.Warmed = start.Warmed || t.warmed
-			// A stream from a lower rung of the ladder says so in its
-			// start's row, once, and the row that said it before goes
-			// (playfail.go).
-			t.telling.Lock()
-			defer t.telling.Unlock()
-			if !t.told {
-				start.Tried, start.InPlaceOf = triedRungs(t.child.Fell), t.fellRow
-				t.told = true
+		}
+		// A fall down the ladder is told in the start's row, once, and the
+		// row that told of it before goes (playfail.go). The player may have
+		// gone on to play the file as it is.
+		if t != nil {
+			t.telling.mu.Lock()
+			defer t.telling.mu.Unlock()
+			if !t.telling.told {
+				start.Tried, start.InPlaceOf = t.tried, t.telling.row
 			}
 		}
 		id, err := s.db.LogPlay(r.Context(), start)
@@ -610,6 +623,9 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.sessions.logged(se, id)
+		if t != nil {
+			t.telling.told = true
+		}
 	}
 	// The stop's figures replace the start's: a count of dropped frames
 	// taken as playback starts is near zero (D64).

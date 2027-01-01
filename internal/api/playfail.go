@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
@@ -26,6 +27,9 @@ const (
 	// failuresAtOnce is how many failures are logged in that time by
 	// everyone together: no more than the log keeps.
 	failuresAtOnce = db.PlayFailuresKeep
+	// failuresWaiting is how many failures wait for the database at once. A
+	// proposal.
+	failuresWaiting = 16
 )
 
 type failureKey struct {
@@ -77,21 +81,77 @@ func triedRungs(failed []play.FailedRung) []db.TriedRung {
 	return out
 }
 
-// logFailure writes a failure's row, unless one like it was written lately,
-// and returns its id, or 0. The client has had its answer, or may be gone.
-func (s *Server) logFailure(r *http.Request, p db.PlayStart) int64 {
+// telling is what the playback log was told of one playback's fall down the
+// ladder. The streams of a session that follow one another share it
+// (transcodeStreams.add).
+type telling struct {
+	mu   sync.Mutex // held while a row that tells of the fall is written
+	told bool       // the playback's start has its row
+	row  int64      // the db.PlayFell row that told of it before that, or 0
+}
+
+// addRungs is the rungs that failed before in a playback, with those that
+// failed for its next stream. One that failed again is there once, with what
+// it said last.
+func addRungs(before, now []db.TriedRung) []db.TriedRung {
+	out := slices.DeleteFunc(slices.Clone(before), func(b db.TriedRung) bool {
+		return slices.ContainsFunc(now, func(n db.TriedRung) bool { return n.Decode == b.Decode && n.Encoder == b.Encoder })
+	})
+	return append(out, now...)
+}
+
+// logFailure writes a failure's row, unless one like it was written lately.
+// It returns at once: the row waits for the database's one writer, which a
+// scan can hold for seconds, and the client's answer, or the last of its
+// stream, goes out only when the handler returns. While failuresWaiting rows
+// wait, another is dropped. st is the stream that failed, or nil for a start.
+func (s *Server) logFailure(r *http.Request, p db.PlayStart, st *transcodeStream) {
 	c := callerOf(r.Context())
 	p.At, p.UserID, p.TokenID = s.now().UnixMilli(), c.user.ID, c.tokenID
-	if !s.failures.due(failureKey{p.TokenID, p.FileID, p.Outcome, p.Reason, p.Mode}, p.At) {
-		return 0
+	select {
+	case s.failing <- struct{}{}:
+	default:
+		s.log.Warn("a playback's failure is not logged: too many wait for the database", "file", p.FileID, "outcome", p.Outcome)
+		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), jsonDeadline)
-	defer cancel()
-	id, err := s.db.LogPlay(ctx, p)
-	if err != nil {
-		s.log.Warn("a playback's failure could not be logged", "err", err)
+	go func() {
+		defer func() { <-s.failing }()
+		fell := p.Outcome == db.PlayFell
+		if st != nil {
+			st.telling.mu.Lock()
+			defer st.telling.mu.Unlock()
+			// The player may have reported a playback that had no stream yet.
+			told := st.telling.told || s.sessions.hasRow(st.key, st.fileID)
+			switch {
+			case told && fell:
+				return
+			case told:
+				p.Tried = nil
+			case fell:
+				p.InPlaceOf = st.telling.row
+			}
+		}
+		if !s.failures.due(failureKey{p.TokenID, p.FileID, p.Outcome, p.Reason, p.Mode}, p.At) {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), jsonDeadline)
+		defer cancel()
+		id, err := s.db.LogPlay(ctx, p)
+		if err != nil {
+			s.log.Warn("a playback's failure could not be logged", "err", err)
+		} else if fell {
+			st.telling.row = id
+		}
+	}()
+}
+
+// FinishFailures returns once every failure that is being logged has its
+// row, and has no more logged. The server's stop calls it before the
+// database closes.
+func (s *Server) FinishFailures() {
+	for range cap(s.failing) {
+		s.failing <- struct{}{}
 	}
-	return id
 }
 
 // logNoStart logs a stream that did not start, for err of its start: one
@@ -115,28 +175,24 @@ func (s *Server) logNoStart(r *http.Request, file int64, mode string, err error)
 	default:
 		return
 	}
-	s.logFailure(r, p)
+	s.logFailure(r, p, nil)
 }
 
 // logEnd logs what a stream that has ended leaves to tell: that its ffmpeg
-// died, or that it came from a lower rung while no report of it has come,
-// which would have told that in its start's row.
+// died, or that it came from a lower rung while no report of its playback
+// has come, which would have told that in its start's row.
 func (s *Server) logEnd(r *http.Request, st *transcodeStream, err error) {
 	p := db.PlayStart{FileID: st.fileID, Mode: st.mode(), Encoder: st.encoder, Warmed: st.warmed}
-	st.telling.Lock()
-	defer st.telling.Unlock()
-	if !st.told {
-		p.Tried = triedRungs(st.child.Fell)
-	}
 	var e *play.Ended
 	switch {
 	case errors.As(err, &e) && (e.Why == play.EndFailed || e.Why == play.EndMemory):
-		p.Outcome, p.Reason, p.Error = db.PlayDied, string(e.Why), e.Text
-		s.logFailure(r, p)
-	case len(p.Tried) > 0:
-		p.Outcome = db.PlayFell
-		st.fellRow = s.logFailure(r, p)
+		p.Outcome, p.Reason, p.Error, p.Tried = db.PlayDied, string(e.Why), e.Text, triedRungs(st.child.Fell)
+	case len(st.child.Fell) > 0:
+		p.Outcome, p.Tried = db.PlayFell, st.tried
+	default:
+		return
 	}
+	s.logFailure(r, p, st)
 }
 
 // mode is how the stream's client would report it.

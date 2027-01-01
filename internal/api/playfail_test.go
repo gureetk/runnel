@@ -3,14 +3,19 @@
 package api
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/gureetk/runnel/internal/db"
 )
 
 type failureRow struct {
@@ -32,9 +37,11 @@ type failureRow struct {
 	} `json:"tried"`
 }
 
-// playlog reads the playback log, newest first.
+// playlog reads the playback log, newest first, once the failures that
+// requests have left to be logged are in it.
 func (b *browse) playlog(t *testing.T) []failureRow {
 	t.Helper()
+	waitUntil(t, "the failures are logged", func() bool { return len(b.failing) == 0 })
 	var page struct {
 		Rows []failureRow `json:"rows"`
 	}
@@ -198,6 +205,177 @@ func TestAFallDownTheLadderHasOneRow(t *testing.T) {
 	time.Sleep(50 * time.Millisecond)
 	if rows = b.playlog(t); len(rows) != 2 || rows[0].Outcome != "played" || len(rows[0].Tried) != 2 {
 		t.Fatalf("a fall that was reported while it ran: %+v", rows)
+	}
+}
+
+// TestAPlaybackOfSeveralStreamsHasOneRow: a seek or another track asks for
+// another stream of the same session. Whichever of them fell down the ladder,
+// the playback has one row: its start's once it is reported, and no row of a
+// fall after that.
+func TestAPlaybackOfSeveralStreamsHasOneRow(t *testing.T) {
+	b, tr := newTranscodes(t, 1)
+	f := b.encoders.(*fakeEncoders)
+	f.res, f.device = gpuThatFails, "/dev/null"
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	film := b.film(t, "Paper Comets").ID
+	file := b.fileOf(t, "Paper Comets")
+	token := b.mediaToken(t, b.token)
+	// play plays a stream to its end, which falls unless the rungs that
+	// failed are remembered. Each comes long enough after the last for its
+	// failure to be worth a row.
+	play := func(session string, falls bool) {
+		t.Helper()
+		b.advance(failureEvery)
+		if falls {
+			tr.ClearFailures()
+		}
+		resp, err := http.Get(srv.URL + "/api/v1/files/" + idStr(file.ID) + "/transcode.mkv?v=h264&session=" + session + "&t=" + token)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil || resp.StatusCode != 200 {
+			t.Fatalf("%d %v", resp.StatusCode, err)
+		}
+		waitUntil(t, "the slot is free", func() bool { return tr.Running() == 0 })
+		time.Sleep(50 * time.Millisecond) // for its handler to end
+	}
+	report := func(session, mode string) {
+		t.Helper()
+		if rec := b.call(t, "POST", "/api/v1/progress", b.token, "", map[string]any{"session": session, "item_id": film, "file_id": file.ID,
+			"position_ms": 0, "state": "playing", "mode": mode, "timings": map[string]any{"pressed_to_playing_ms": 900}}, nil); rec.Code != 204 {
+			t.Fatalf("report: %d", rec.Code)
+		}
+	}
+	want := func(when string, outcomes ...string) []failureRow {
+		t.Helper()
+		rows := b.playlog(t)
+		got := []string{}
+		for _, r := range rows {
+			got = append(got, r.Outcome)
+		}
+		if !slices.Equal(got, outcomes) {
+			t.Fatalf("%s: %v, want %v", when, got, outcomes)
+		}
+		return rows
+	}
+
+	play("one", true)
+	first := want("the first stream fell", "fell_back")[0]
+	play("one", false)
+	if r := want("the second did not fall", "fell_back")[0]; r.ID != first.ID {
+		t.Errorf("another row: %+v", r)
+	}
+	play("one", true)
+	if r := want("the third fell", "fell_back")[0]; r.ID == first.ID || len(r.Tried) != 2 {
+		t.Errorf("the row of two falls: %+v", r)
+	}
+	play("one", false)
+	report("one", "transcode")
+	if r := want("it is reported", "played")[0]; len(r.Tried) != 2 || r.Tried[0].Encoder != "h264_vaapi" || r.Tried[0].Error == "" {
+		t.Errorf("the start's row: %+v", r)
+	}
+	play("one", true)
+	want("a seek after the report fell", "played")
+
+	// A playback that began with no stream of the server's making.
+	report("two", "direct")
+	play("two", true)
+	want("another track of a file that played as it is", "played", "played")
+	// One that fell, and then plays the file as it is.
+	play("three", true)
+	want("it fell", "fell_back", "played", "played")
+	report("three", "direct")
+	if r := want("it plays as it is", "played", "played", "played")[0]; r.Mode != "direct" || len(r.Tried) != 2 || r.Encoder != nil {
+		t.Errorf("the start's row: %+v", r)
+	}
+}
+
+// TestAFailureHoldsNothingUp: while something else writes to the database,
+// as a scan does for seconds, a start that failed, the end of a stream that
+// fell and a refusal reach their clients. A failure that finds too many
+// waiting is dropped, and the server's stop waits for the rows of the others.
+func TestAFailureHoldsNothingUp(t *testing.T) {
+	b, _ := newTranscodes(t, 1)
+	f := b.encoders.(*fakeEncoders)
+	f.res, f.device = gpuThatFails, "/dev/null"
+	srv := streamServer(b.Handler())
+	defer srv.Close()
+	token, kitchen := b.mediaToken(t, b.token), b.mediaToken(t, b.signInOn(t, "noor", "Kitchen tablet", true))
+	address := func(id int64, token string) string {
+		return "/api/v1/files/" + idStr(id) + "/transcode.mkv?v=h264&t=" + token
+	}
+	long, paper, salt := b.fileOf(t, "Long Water"), b.fileOf(t, "Paper Comets"), b.fileOf(t, "The Salt Road")
+	if err := os.WriteFile(filepath.Join(b.films, "The Salt Road (2005)/The Salt Road (2005).mkv"), []byte("no longer a film"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	holding, held := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(held) })
+	defer release()
+	go b.db.Write(context.Background(), func(context.Context, *db.Tx) error {
+		close(holding)
+		<-held
+		return nil
+	})
+	<-holding
+
+	start := time.Now()
+	for _, c := range []struct {
+		file   int64
+		status int
+	}{{paper.ID, 200}, {salt.ID, 500}} {
+		resp, err := http.Get(srv.URL + address(c.file, token))
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = io.Copy(io.Discard, resp.Body)
+		resp.Body.Close()
+		if err != nil || resp.StatusCode != c.status {
+			t.Fatalf("%d %v, want %d", resp.StatusCode, err, c.status)
+		}
+	}
+	_, rest := readStream(t, srv.Listener.Addr().String(), address(long.ID, token), false, 64<<10)
+	hangUp := sync.OnceFunc(func() { rest() })
+	defer hangUp()
+	pausedStream(t, b, filepath.Join(b.films, longFilm))
+	b.busyFor(t, address(long.ID, kitchen))
+	if took := time.Since(start); took > jsonDeadline/2 {
+		t.Fatalf("three answers took %v while the database was written to", took)
+	}
+	waitUntil(t, "three rows wait", func() bool { return len(b.failing) == 3 })
+	for range failuresWaiting - 3 {
+		b.failing <- struct{}{}
+	}
+	b.busyFor(t, address(paper.ID, kitchen))
+	if !strings.Contains(b.log.String(), "a playback's failure is not logged: too many wait") {
+		t.Errorf("one failure too many: %s", b.log.String())
+	}
+	for range failuresWaiting - 3 {
+		<-b.failing
+	}
+	hangUp() // it fell too
+	waitUntil(t, "its row waits as well", func() bool { return len(b.failing) == 4 })
+
+	stopped := make(chan struct{})
+	go func() {
+		b.FinishFailures()
+		close(stopped)
+	}()
+	select {
+	case <-stopped:
+		t.Fatal("the stop did not wait")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	<-stopped
+	rows, err := b.db.PlayLog(context.Background(), 0, 10)
+	got := map[string]int{}
+	for _, r := range rows {
+		got[r.Outcome]++
+	}
+	if err != nil || len(rows) != 4 || got[db.PlayFell] != 2 || got[db.PlayFailed] != 1 || got[db.PlayBusy] != 1 {
+		t.Fatalf("%+v %v", rows, err)
 	}
 }
 

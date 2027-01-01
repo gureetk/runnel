@@ -521,6 +521,8 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 		<-checking
 	}
 	<-closing
+	// The rows of the playback log that waited for the scan's writes.
+	server.FinishFailures()
 	log.Debug("background work stopped", "ms", time.Since(start).Milliseconds())
 	if err := database.Close(); err != nil {
 		return err

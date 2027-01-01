@@ -120,13 +120,11 @@ type transcodeStream struct {
 	page *pageKey
 	copy bool
 
-	// telling is held while the playback log is told of this stream. told
-	// is set once its start has a row, and fellRow is the row that told of
-	// its fall down the ladder before that, which the start's row replaces
-	// (playfail.go).
-	telling sync.Mutex
-	told    bool
-	fellRow int64
+	// tried are the rungs of the ladder that failed for this stream, and for
+	// those before it in its playback, and telling is what the playback log
+	// was told of that (playfail.go). add sets both.
+	tried   []db.TriedRung
+	telling *telling
 }
 
 // pageKey names the streams of a page that replace one another: a token has
@@ -222,6 +220,7 @@ func (ss *transcodeStreams) add(st *transcodeStream, p *startingStream, now int6
 	}
 	delete(ss.starting, p)
 	st.order, st.page, st.copy = p.order, p.page, p.copy
+	st.tried, st.telling = triedRungs(st.child.Fell), &telling{}
 	for k, v := range ss.last {
 		if e := v.ended.Load(); e != 0 && now-e > sessionIdle {
 			delete(ss.last, k)
@@ -233,6 +232,11 @@ func (ss *transcodeStreams) add(st *transcodeStream, p *startingStream, now int6
 		ss.made++
 		st.id = "s_" + strconv.FormatInt(ss.made, 10)
 	} else if !st.copy {
+		// A seek or another track is a stream more of the same playback,
+		// which has one row in the playback log, whichever of them fell.
+		if before := ss.last[st.key]; before != nil && before.fileID == st.fileID {
+			st.tried, st.telling = addRungs(before.tried, st.tried), before.telling
+		}
 		ss.last[st.key] = st
 	}
 	return true
@@ -673,7 +677,8 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, st *transco
 	if !s.streams.add(st, pending, s.now().UnixMilli()) {
 		return false
 	}
-	// Last of all, when its slot is free and its client has its end.
+	// Last of all, when its slot is free. Nothing waits for it: the stream's
+	// last chunk goes out when the handler returns.
 	var err error
 	defer func() { s.logEnd(r, st, err) }()
 	defer child.Stop()
