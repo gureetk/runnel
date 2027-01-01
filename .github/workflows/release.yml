@@ -69,6 +69,7 @@ jobs:
       - name: Sign with a key made for this run
         if: github.ref_type != 'tag'
         run: |
+          set -o pipefail
           export ANDROID_RELEASE_KEYSTORE_PASSWORD="$(openssl rand -hex 16)"
           keytool -genkeypair -keystore "$RUNNER_TEMP/key.p12" -storetype PKCS12 -storepass:env ANDROID_RELEASE_KEYSTORE_PASSWORD \
             -alias runnel -keyalg RSA -keysize 4096 -validity 2 -dname "CN=Not a release"
