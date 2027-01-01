@@ -106,7 +106,9 @@ const watchedItems = `(SELECT item_id FROM user_state WHERE played = 1 OR positi
 // film, series or home video i itself: watch state, a place on My list,
 // track choices, or a match made or refused by hand.
 const holdsItself = `(i.id IN ` + watchedItems + ` OR i.id IN (SELECT item_id FROM user_list WHERE listed_at IS NOT NULL)
-	OR i.id IN (SELECT series_id FROM series_prefs WHERE sub_mode IS NOT NULL) OR ` + byHand + `)`
+	OR i.id IN (SELECT series_id FROM series_prefs WHERE sub_mode IS NOT NULL)
+	OR i.id IN (SELECT n.series_id FROM season_prefs p JOIN items n ON n.id = p.season_id WHERE p.sub_mode IS NOT NULL)
+	OR ` + byHand + `)`
 
 // byHand is the SQL for whether the title i was matched, or left
 // unmatched, by hand.
@@ -193,6 +195,16 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 	if err != nil {
 		return res, err
 	}
+	copies := map[[2]int64]bool{} // asked once for two titles, not for each file
+	allCopies := func(x, y int64) bool {
+		k := [2]int64{x, y}
+		is, ok := copies[k]
+		if !ok {
+			is = copyOf(plays[y], plays[x])
+			copies[k] = is
+		}
+		return is
+	}
 	stays := func(x, y int64) bool {
 		a, b := about[x], about[y]
 		switch {
@@ -201,7 +213,7 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		case a.typ != b.typ, b.hand, a.state == "ignored" && b.state == "matched" && a.library != b.library:
 			return true
 		case !a.holds:
-			return b.holds || !copyOf(plays[y], plays[x])
+			return b.holds || !allCopies(x, y)
 		}
 		return false
 	}
@@ -527,8 +539,8 @@ func (t *Tx) inheritStates(ctx context.Context, to map[int64]int64, after map[in
 }
 
 // titleActs are the stamps of the rows of My list and of track choices, by
-// person and title: the order in which they were written.
-type titleActs struct{ list, prefs map[[2]int64]int64 }
+// person and title, or season: the order in which they were written.
+type titleActs struct{ list, prefs, seasons map[[2]int64]int64 }
 
 func (t *Tx) actsOnTitles(ctx context.Context) (titleActs, error) {
 	read := func(query string) (map[[2]int64]int64, error) {
@@ -553,7 +565,11 @@ func (t *Tx) actsOnTitles(ctx context.Context) (titleActs, error) {
 		return titleActs{}, err
 	}
 	prefs, err := read(`SELECT user_id, series_id, updated_seq FROM series_prefs`)
-	return titleActs{list, prefs}, err
+	if err != nil {
+		return titleActs{}, err
+	}
+	seasons, err := read(`SELECT user_id, season_id, updated_seq FROM season_prefs`)
+	return titleActs{list, prefs, seasons}, err
 }
 
 // inheritTitles gives the places on My list and the track choices of each
@@ -615,6 +631,11 @@ func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64, acts titleAc
 		})
 	}
 
+	// Before the series' own, which tell when one was chosen for.
+	if err := t.inheritSeasons(ctx, to, acts, was, is); err != nil {
+		return err
+	}
+
 	listed, err := last(acts.list, `SELECT user_id, item_id, updated_seq, listed_at FROM user_list
 		WHERE item_id IN (SELECT value FROM json_each(?)) ORDER BY user_id, item_id`)
 	if err != nil {
@@ -662,6 +683,108 @@ func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64, acts titleAc
 		}
 		if _, err := t.tx.ExecContext(ctx, `UPDATE series_prefs SET series_id = ?, updated_seq = ? WHERE user_id = ? AND series_id = ?`,
 			k.title, seq, k.user, r.item); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// inheritSeasons gives the track choices for the seasons of each series to
+// the same seasons of another, as inheritTitles does with those for the
+// series itself. Of one season's the last holds. A choice for a whole
+// series, or its reset, ends those for its seasons (D110), and so it does
+// here for those that were made before it for the seasons of the other.
+func (t *Tx) inheritSeasons(ctx context.Context, to map[int64]int64, acts titleActs, was, is map[int64]string) error {
+	ids := map[int64]bool{}
+	for from, title := range to {
+		ids[from], ids[title] = true, true
+	}
+	title := func(series int64) int64 {
+		if id, ok := to[series]; ok {
+			return id
+		}
+		return series
+	}
+	type choice struct {
+		user, series, season, seq int64
+		number                    int
+		Prefs
+	}
+	read := func(acts map[[2]int64]int64, query string) ([]choice, error) {
+		rows, err := t.tx.QueryContext(ctx, query, listOf(maps.Keys(ids)))
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		var out []choice
+		for rows.Next() {
+			var c choice
+			var cur storedPrefs
+			if err := rows.Scan(append([]any{&c.user, &c.series, &c.season, &c.number, &c.seq}, cur.dest()...)...); err != nil {
+				return nil, err
+			}
+			c.Prefs = cur.prefs()
+			of := c.season
+			if of == 0 {
+				of = c.series
+			}
+			if seq, ok := acts[[2]int64{c.user, of}]; ok {
+				c.seq = seq
+			}
+			if name, ok := was[c.series]; ok && c.SubMode == "" && name != is[title(c.series)] {
+				continue
+			}
+			out = append(out, c)
+		}
+		return out, rows.Err()
+	}
+	seasons, err := read(acts.seasons, `SELECT p.user_id, n.series_id, n.id, n.season_number, p.updated_seq, `+prefsColumns("p")+`
+		FROM season_prefs p JOIN items n ON n.id = p.season_id
+		WHERE n.series_id IN (SELECT value FROM json_each(?)) AND n.season_number IS NOT NULL ORDER BY p.user_id, n.id`)
+	if err != nil || len(seasons) == 0 {
+		return err
+	}
+	whole, err := read(acts.prefs, `SELECT p.user_id, p.series_id, 0, 0, p.updated_seq, `+prefsColumns("p")+`
+		FROM series_prefs p WHERE p.series_id IN (SELECT value FROM json_each(?)) ORDER BY p.user_id, p.series_id`)
+	if err != nil {
+		return err
+	}
+	// The choice for a season is stored for its series too, with one stamp.
+	whole = slices.DeleteFunc(whole, func(w choice) bool {
+		return slices.ContainsFunc(seasons, func(c choice) bool {
+			return c.user == w.user && c.series == w.series && c.seq == w.seq && c.SubMode != "" && c.Prefs == w.Prefs
+		})
+	})
+	type key struct {
+		title, user int64
+		number      int
+	}
+	last := map[key]choice{}
+	for _, c := range seasons {
+		k := key{title(c.series), c.user, c.number}
+		if had, ok := last[k]; !ok || c.seq > had.seq {
+			last[k] = c
+		}
+	}
+	for _, k := range slices.SortedFunc(maps.Keys(last), func(a, b key) int {
+		return cmp.Or(cmp.Compare(a.title, b.title), cmp.Compare(a.user, b.user), cmp.Compare(a.number, b.number))
+	}) {
+		c := last[k]
+		if slices.ContainsFunc(whole, func(w choice) bool {
+			return w.user == c.user && w.series != c.series && title(w.series) == k.title && w.seq > c.seq
+		}) {
+			c.Prefs = Prefs{}
+		}
+		var season int64
+		err := t.tx.QueryRowContext(ctx, `SELECT id FROM items WHERE series_id = ? AND type = 'season' AND season_number = ? AND gone_since IS NULL`,
+			k.title, k.number).Scan(&season)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := t.setPrefs(ctx, seasonPrefs, k.user, season, c.Prefs); err != nil {
 			return err
 		}
 	}
