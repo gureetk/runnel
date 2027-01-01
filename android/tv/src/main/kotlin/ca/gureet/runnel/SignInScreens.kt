@@ -78,15 +78,15 @@ internal data class Found(val name: String, val server: Destination? = null)
 
 @Composable
 internal fun ChooseServer(
-    servers: List<Found>, permission: Boolean, timedOut: Boolean, focusAddress: Boolean,
+    servers: List<Found>, permission: Boolean, timedOut: Boolean, focusAddress: Boolean, search: Int,
     connect: (Destination) -> Unit, type: () -> Unit, settings: () -> Unit,
 ) {
     val first = remember { FocusRequester() }
     val address = remember { FocusRequester() }
     val available = servers.firstOrNull { it.server != null }
     // Android gives the focus to the only item there is before a server is found. That is not a choice.
-    var settled by remember { mutableStateOf(false) }
-    LaunchedEffect(available, focusAddress, permission) {
+    var settled by remember(search) { mutableStateOf(false) }
+    LaunchedEffect(available, focusAddress, permission, search) {
         if (!settled && (available != null || !permission || focusAddress)) {
             (if (available != null) first else address).requestFocus()
             settled = true

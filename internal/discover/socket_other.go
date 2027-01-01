@@ -21,6 +21,7 @@ func listen() (*conn, error) {
 
 func (c *conn) close()                        {}
 func (c *conn) until(time.Time)               {}
+func (c *conn) leaveOthers(func(int) bool)    {}
 func (c *conn) join(int) error                { return errors.ErrUnsupported }
 func (c *conn) read([]byte) (incoming, error) { return incoming{}, errors.ErrUnsupported }
 func (c *conn) write(int, netip.Addr, netip.AddrPort, []byte) error {

@@ -43,9 +43,10 @@ const (
 	maxPacket = 9000
 	// maxName is the longest name, as it is written in a message.
 	maxName = 255
-	// maxJumps bounds the compression pointers followed in one name. A name
-	// has at most 127 labels, so an honest one needs fewer.
-	maxJumps = 127
+	// maxJumps bounds the compression pointers followed in one name, and so
+	// what a packet full of them costs. A name in this protocol has a handful
+	// of labels, and an honest one needs fewer pointers than labels.
+	maxJumps = 16
 	// maxKept bounds the questions, and the records, kept from one message.
 	// Only those about the responder's own names are kept at all.
 	maxKept = 64
@@ -263,6 +264,12 @@ func readData(packet []byte, off, size int, typ uint16) ([]byte, error) {
 	case typePTR:
 	case typeSRV:
 		fixed = 6
+	case typeNSEC:
+		data, next, err := readName(packet, off, nil)
+		if err != nil || next > off+size {
+			return nil, errMessage
+		}
+		return append(data, packet[next:off+size]...), nil
 	default:
 		return bytes.Clone(packet[off : off+size]), nil
 	}
@@ -284,6 +291,9 @@ func sameData(typ uint16, a, b []byte) bool {
 		return name(a).key() == name(b).key()
 	case typeSRV:
 		return len(a) > 6 && len(b) > 6 && bytes.Equal(a[:6], b[:6]) && name(a[6:]).key() == name(b[6:]).key()
+	case typeNSEC:
+		i, j := bytes.IndexByte(a, 0), bytes.IndexByte(b, 0) // where the name ends
+		return i >= 0 && i == j && name(a[:i]).key() == name(b[:j]).key() && bytes.Equal(a[i:], b[j:])
 	}
 	return bytes.Equal(a, b)
 }

@@ -490,8 +490,10 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	announce, stopAnnouncing := context.WithCancel(ctx)
 	defer stopAnnouncing()
 	if cfg.Discovery {
-		if name, err = server.Name(ctx); err != nil {
-			return err
+		if set, err := server.Name(ctx); err == nil {
+			name = set
+		} else if ctx.Err() == nil {
+			log.Error("cannot read the server's name: it is announced by the machine's", "err", err)
 		}
 		announcer = discover.New(discover.Config{Name: name, Version: version, ID: instanceID,
 			Listen: ln.Addr().(*net.TCPAddr).AddrPort(), Log: log})

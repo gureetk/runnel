@@ -537,6 +537,60 @@ func TestAConflictLaterIsSettledByProbing(t *testing.T) {
 	}
 }
 
+// A second network that has a server of this name gives it another name on
+// both, and the first is told that the old one is gone.
+func TestANameTakenOnOneNetworkIsGivenUpOnAll(t *testing.T) {
+	l, h := settled(t)
+	h.setLinks(l.now, []link{h.links[0].link, {2, []netip.Prefix{netip.MustParsePrefix("198.51.100.4/24")}}})
+	l.run(200 * time.Millisecond) // the first probe there is out
+	claim := newBuilder(0, flagResponse|flagAuthority)
+	claim.record(1, larkspur, typeSRV, classIN|topBit, 120, append([]byte{0, 0, 0, 0, 1, 1}, newName("aster", "local")...))
+	h.receive(l.now, 2, netip.MustParseAddrPort("198.51.100.9:5353"), true, claim.b)
+	got := l.run(time.Minute)
+	if len(got) != 6 || !strings.HasPrefix(got[0].show(), "_runnel._tcp.local 0 PTR Larkspur._runnel") ||
+		!strings.Contains(got[5].show(), "PTR Larkspur (2)._runnel") {
+		t.Errorf("sent on the first network\n%s", show(got))
+	}
+}
+
+// What others know is taken back also while the names are claimed again.
+func TestANewNameDuringAClaimStillEndsTheOldOne(t *testing.T) {
+	l, h := settled(t)
+	h.setLinks(l.now, []link{{1, []netip.Prefix{netip.MustParsePrefix("192.0.2.11/24")}}})
+	h.setName(l.now, "Aster")
+	if got := l.run(0); len(got) != 1 || !strings.HasPrefix(got[0].show(), "_runnel._tcp.local 0 PTR Larkspur.") {
+		t.Errorf("sent\n%s", show(got))
+	}
+}
+
+func TestAHostThatAlwaysProbesIsSaidOnce(t *testing.T) {
+	l := newLAN(t)
+	h := l.add("Larkspur", "192.0.2.10", larkID)
+	var said int
+	h.blocked = func() { said++ }
+	probe := query(larkspur, typeANY, classIN)
+	probe.record(2, larkspur, typeSRV, classIN, 120, append([]byte{0xff, 0, 0, 0, 0, 0}, newName("aster", "local")...))
+	for range 1000 {
+		l.run(500 * time.Millisecond)
+		l.ask("192.0.2.30:5353", probe.b)
+	}
+	if h.links[0].claimed || said != 1 {
+		t.Errorf("claimed %v, said %d times", h.links[0].claimed, said)
+	}
+}
+
+// Its own records, written another way by something that repeats them on the
+// network, are no conflict.
+func TestItsOwnRecordsRepeatedWithCompressionAreNoConflict(t *testing.T) {
+	l, h := settled(t)
+	b := newBuilder(0, flagResponse|flagAuthority)
+	b.record(1, h.host, typeNSEC, classIN|topBit, 120, []byte("\xc0\x0c\x00\x01\x40"))
+	l.ask("192.0.2.1:5353", b.b)
+	if !h.links[0].claimed {
+		t.Error("it gave way to itself")
+	}
+}
+
 // A host that claims every name keeps the server from its name, and no more:
 // the probes slow down.
 func TestEndlessConflictsSlowDown(t *testing.T) {
@@ -629,7 +683,7 @@ func TestTheServicesTypeIsKeptWhenAnotherServerLeaves(t *testing.T) {
 
 func TestGoodbyeLeavesNothing(t *testing.T) {
 	l, h := settled(t)
-	h.goodbye(1<<recPTR | 1<<recSRV | 1<<recTXT | 1<<recAddr)
+	h.goodbye(ofName|1<<recAddr, nil)
 	got := l.packets[len(l.packets)-1].show()
 	if strings.Count(got, " 0 ") != 4 || strings.Count(got, "\n") != 3 {
 		t.Errorf("sent\n%s", got)

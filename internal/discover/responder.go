@@ -39,8 +39,8 @@ const (
 )
 
 // Unicast answers go only to a source that is on the link, and no faster
-// than this in all. A forged source then gains an attacker nothing: what the
-// responder multicasts is limited to once a second, whoever asks.
+// than this in all. An answer is longer than its question, so this is what
+// keeps a forged source from being flooded: some 3 KB a second at most.
 const (
 	unicastRate  = 10 // a second
 	unicastBurst = 20
@@ -77,6 +77,7 @@ func (s set) has(rec int) bool { return s&(1<<rec) != 0 }
 const (
 	all    set = 1<<recType | 1<<recPTR | 1<<recSRV | 1<<recTXT | 1<<recAddr
 	shared set = 1<<recType | 1<<recPTR
+	ofName set = 1<<recPTR | 1<<recSRV | 1<<recTXT
 )
 
 // linkState is how far the names are claimed on one link, since each link is
@@ -84,6 +85,8 @@ const (
 type linkState struct {
 	link
 	claimed bool      // the names are this server's here, and it answers
+	told    bool      // others here know the names, also while they are claimed again
+	since   time.Time // when it began to claim them
 	steps   int       // probes sent, or announcements once claimed
 	next    time.Time // when the next of those is due; zero when none is
 	sent    [recCount]time.Time
@@ -108,6 +111,8 @@ type responder struct {
 	// renamed is told when another host has the name, and which one is used
 	// instead.
 	renamed func(instance string)
+	// blocked is told when a name could not be claimed for a minute.
+	blocked func()
 
 	port    uint16
 	label   string // the server's name, whole
@@ -199,7 +204,7 @@ func (r *responder) setName(now time.Time, label string) {
 	if label == r.label {
 		return
 	}
-	r.goodbye(1<<recPTR | 1<<recSRV | 1<<recTXT)
+	r.goodbye(ofName, nil)
 	r.label, r.n = label, 1
 	r.build()
 	r.restart(now, 0)
@@ -215,7 +220,9 @@ func (r *responder) setLinks(now time.Time, links []link) {
 			next = append(next, r.links[i])
 			continue
 		}
-		next = append(next, &linkState{link: l, next: now.Add(r.random(probeGap))})
+		// Under other addresses the network is the same, and knows the names.
+		old := r.link(l.index)
+		next = append(next, &linkState{link: l, told: old != nil && old.told, since: now, next: now.Add(r.random(probeGap))})
 	}
 	r.links = next
 	r.pending = slices.DeleteFunc(r.pending, func(p pending) bool {
@@ -237,7 +244,11 @@ func (r *responder) link(index int) *linkState {
 func (r *responder) restart(now time.Time, wait time.Duration) {
 	r.pending = nil
 	for _, s := range r.links {
-		*s = linkState{link: s.link, next: now.Add(wait + r.random(probeGap))}
+		since := s.since
+		if s.claimed {
+			since = now
+		}
+		*s = linkState{link: s.link, told: s.told, since: since, next: now.Add(wait + r.random(probeGap))}
 	}
 }
 
@@ -248,13 +259,19 @@ func (r *responder) tick(now time.Time) time.Time {
 		if s.next.IsZero() || now.Before(s.next) {
 			continue
 		}
+		if !s.claimed && !s.since.IsZero() && now.Sub(s.since) > time.Minute {
+			s.since = time.Time{} // said once (section 9)
+			if r.blocked != nil {
+				r.blocked()
+			}
+		}
 		switch {
 		case !s.claimed && s.steps < probeCount:
 			r.probe(s)
 			s.steps++
 			s.next = now.Add(probeGap)
 		case !s.claimed:
-			s.claimed, s.steps = true, 0
+			s.claimed, s.told, s.steps = true, true, 0
 			fallthrough
 		default:
 			r.multicast(now, s, all, 1<<recNoHost, multicastGap)
@@ -457,10 +474,10 @@ func (r *responder) response(now time.Time, s *linkState, m message) {
 			if s.steps == 0 {
 				return // from before the first probe (section 8.1)
 			}
-			r.conflicted(now, true)
+			r.conflicted(now, s, true)
 			return
 		case rec >= 0:
-			r.conflicted(now, false)
+			r.conflicted(now, s, false)
 			return
 		}
 	}
@@ -505,13 +522,16 @@ func (r *responder) find(s *linkState, a record) (rec int, same bool) {
 // conflicted deals with another host that has one of the names. While
 // probing, this server takes others. Later it first probes again, since the
 // other host may do so too (section 9).
-func (r *responder) conflicted(now time.Time, probing bool) {
+func (r *responder) conflicted(now time.Time, on *linkState, probing bool) {
 	if now.Sub(r.conflict) > conflictsPast {
 		r.conflicts = 0
 	}
 	r.conflict = now
 	r.conflicts++
 	if probing {
+		// The networks that knew the old name are told that it goes, but for
+		// this one, where it is the other host's.
+		r.goodbye(ofName, on)
 		r.n++
 		r.build()
 		if r.renamed != nil {
@@ -782,11 +802,11 @@ func (r *responder) spend(now time.Time) bool {
 	return true
 }
 
-// goodbye says on every link that records are gone (section 10.1). The
-// service's type stays: another server may be there.
-func (r *responder) goodbye(recs set) {
+// goodbye says on every link that knows them, but one, that records are gone
+// (section 10.1). The service's type stays: another server may be there.
+func (r *responder) goodbye(recs set, but *linkState) {
 	for _, s := range r.links {
-		if !s.claimed {
+		if !s.told || s == but {
 			continue
 		}
 		b := newBuilder(0, flagResponse|flagAuthority)

@@ -57,13 +57,25 @@ func TestMalformedMessagesAreRefused(t *testing.T) {
 	}
 }
 
-// The worst that fits in a packet is read in well under a millisecond, and
-// little of it is kept.
+// A packet full of names that lead through pointers keeps little, and the
+// pointers of one name are few.
 func TestABigMessageCostsLittle(t *testing.T) {
 	b := newBuilder(0, 0)
-	b.question(append([]byte(strings.Repeat("\x01a", 120)+"\x00"), 0, 1, 0, 1))
+	b.question(append([]byte(strings.Repeat("\x01a", 100)+"\x00"), 0, 1, 0, 1))
+	at := headerSize
+	for range maxJumps {
+		next := len(b.b)
+		b.question([]byte{0xc0 | byte(at>>8), byte(at), 0, 1, 0, 1})
+		at = next
+	}
+	over := newBuilder(0, 0)
+	over.b = bytes.Clone(b.b)
+	over.question([]byte{0xc0 | byte(at>>8), byte(at), 0, 1, 0, 1})
+	if _, err := parse(over.b, anyName); err == nil {
+		t.Error("a name through more pointers was read")
+	}
 	for len(b.b) < maxPacket-6 {
-		b.question([]byte{0xc0, byte(headerSize), 0, 1, 0, 1})
+		b.question([]byte{0xc0 | byte(at>>8), byte(at - 6), 0, 1, 0, 1})
 	}
 	m, err := parse(b.b, anyName)
 	if err != nil {

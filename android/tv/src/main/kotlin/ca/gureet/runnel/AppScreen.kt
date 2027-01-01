@@ -70,11 +70,14 @@ private fun Discovery(flow: SignInFlow, permission: Boolean, settings: () -> Uni
     val servers = remember(permission) { mutableStateListOf<Found>() }
     var focusAddress by remember { mutableStateOf(false) }
     var timedOut by remember { mutableStateOf(false) }
+    var search by remember { mutableIntStateOf(0) }
     LaunchedEffect(permission, lifecycle) {
         if (!permission) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             servers.clear()
             timedOut = false
+            focusAddress = false
+            search++
             launch {
                 delay(5_000)
                 focusAddress = true
@@ -100,7 +103,7 @@ private fun Discovery(flow: SignInFlow, permission: Boolean, settings: () -> Uni
             }
         }
     }
-    ChooseServer(servers, permission, timedOut, focusAddress,
+    ChooseServer(servers, permission, timedOut, focusAddress, search,
         { flow.page = flow.connect(it.address, it.id) }, { flow.page = Page.Type }, settings)
 }
 

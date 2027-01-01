@@ -21,6 +21,10 @@ type conn struct {
 	udp *net.UDPConn
 	raw syscall.RawConn
 	oob [128]byte
+	// joined are the interfaces whose packets to the group are asked for.
+	// Linux allows a socket some 20 of them, and counts those of interfaces
+	// that are gone.
+	joined map[int]bool
 }
 
 func listen() (*conn, error) {
@@ -52,7 +56,7 @@ func listen() (*conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &conn{udp: p.(*net.UDPConn)}
+	c := &conn{udp: p.(*net.UDPConn), joined: make(map[int]bool)}
 	if c.raw, err = c.udp.SyscallConn(); err != nil {
 		c.close()
 		return nil, err
@@ -67,15 +71,35 @@ func (c *conn) until(t time.Time) { c.udp.SetReadDeadline(t) }
 // join asks for the group's packets on an interface. Doing so again does
 // nothing.
 func (c *conn) join(index int) error {
+	if c.joined[index] {
+		return nil
+	}
+	err := c.member(unix.IP_ADD_MEMBERSHIP, index)
+	if err != nil && !errors.Is(err, unix.EADDRINUSE) {
+		return err
+	}
+	c.joined[index] = true
+	return nil
+}
+
+// leaveOthers gives back what join took for the interfaces that are not
+// wanted any more.
+func (c *conn) leaveOthers(wanted func(index int) bool) {
+	for index := range c.joined {
+		if !wanted(index) {
+			c.member(unix.IP_DROP_MEMBERSHIP, index)
+			delete(c.joined, index)
+		}
+	}
+}
+
+func (c *conn) member(option, index int) error {
 	var err error
 	if e := c.raw.Control(func(fd uintptr) {
-		err = unix.SetsockoptIPMreqn(int(fd), unix.IPPROTO_IP, unix.IP_ADD_MEMBERSHIP,
+		err = unix.SetsockoptIPMreqn(int(fd), unix.IPPROTO_IP, option,
 			&unix.IPMreqn{Multiaddr: group.Addr().As4(), Ifindex: int32(index)})
 	}); e != nil {
 		return e
-	}
-	if errors.Is(err, unix.EADDRINUSE) {
-		return nil
 	}
 	return err
 }

@@ -9,9 +9,10 @@
 // speaks IPv4, which every network that the apps are on at home has.
 //
 // Everything it reads may come from anyone on the network. The reading of a
-// message is bounded by the message's size. What is multicast goes at most
-// once a second for each record, and what is sent to one host goes only to
-// one on the same network, at most ten times a second.
+// message is bounded by the message's size. What it sends is bounded too,
+// whoever asks and however often: a record is multicast at most once a
+// second, or four times to defend a name, and what is sent to one host goes
+// only to one on the same network, at most ten times a second in all.
 package discover
 
 import (
@@ -153,25 +154,38 @@ func (a *Announcer) serve(ctx context.Context, c *conn) error {
 	r.renamed = func(instance string) {
 		a.cfg.Log.Info("the local network has another server of this name", "announced as", instance)
 	}
+	r.blocked = func() {
+		a.cfg.Log.Warn("another host on the local network keeps the server from announcing itself: apps need its address typed in")
+	}
 	// Apps are told that the server goes, so that none lists it.
-	defer r.goodbye(1<<recPTR | 1<<recSRV | 1<<recTXT | 1<<recAddr)
+	defer r.goodbye(ofName|1<<recAddr, nil)
 
 	buf := make([]byte, maxPacket)
-	var poll time.Time
+	var poll, polled time.Time
+	unjoined := false
 	for ctx.Err() == nil {
 		now := time.Now()
 		if !now.Before(poll) {
-			poll = now.Add(pollEvery)
+			// A machine that slept starts anew on every network. Its wall clock
+			// went on, and the other one did not.
+			if !polled.IsZero() && now.Round(0).Sub(polled.Round(0))-now.Sub(polled) > pollEvery {
+				r.restart(now, 0)
+			}
+			poll, polled = now.Add(pollEvery), now
 			links := a.links()
 			clear(source)
 			links = slices.DeleteFunc(links, func(l link) bool {
 				source[l.index] = l.addrs[0].Addr()
 				if err := c.join(l.index); err != nil {
-					a.cfg.Log.Debug("cannot join the group on an interface", "interface", l.index, "err", err)
+					if !unjoined {
+						unjoined = true
+						a.cfg.Log.Warn("cannot announce the server on one of the machine's networks", "interface", l.index, "err", err)
+					}
 					return true
 				}
 				return false
 			})
+			c.leaveOthers(func(index int) bool { return source[index].IsValid() })
 			r.setLinks(now, links)
 		}
 		a.mu.Lock()
@@ -220,7 +234,9 @@ func (a *Announcer) links() []link {
 	}
 	var links []link
 	for _, i := range ifs {
-		const want = net.FlagUp | net.FlagMulticast
+		// Without a carrier, a cable or a Wi-Fi network, nobody hears an
+		// announcement. It is made once there is one.
+		const want = net.FlagUp | net.FlagRunning | net.FlagMulticast
 		if i.Flags&(want|net.FlagLoopback|net.FlagPointToPoint) != want || len(links) == maxLinks {
 			continue
 		}
