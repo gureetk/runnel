@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
+import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
+import android.media.tv.TvContract
+import android.media.tv.TvContract.WatchNextPrograms
 import androidx.test.platform.app.InstrumentationRegistry
 import ca.gureet.runnel.core.ApiError
 import ca.gureet.runnel.core.SignOut
@@ -38,6 +41,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowContentResolver
 
 /** The real stores of TvAccounts, over a stand-in for the Android Keystore and a loopback server. */
 @OptIn(DelicateCoilApi::class)
@@ -99,13 +103,22 @@ class TvAccountsTest {
     private fun cachePoster() {
         val loader = artworkLoader(context)
         loader.diskCache!!.put("poster")
+        row.insert(WatchNextPrograms.CONTENT_URI, ContentValues().apply {
+            put(WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_ID, "alpha/1/7")
+            put(WatchNextPrograms.COLUMN_LAST_ENGAGEMENT_TIME_UTC_MILLIS, 1L)
+            put(WatchNextPrograms.COLUMN_INTERNAL_PROVIDER_FLAG1, 1)
+        })
         loader.memoryCache!![memoryKey] =
             MemoryCache.Value(Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).asImage())
         assertTrue(loader.diskCache!!.size > 0)
         assertNotNull(loader.memoryCache!![memoryKey])
     }
 
+    private val row = TvHomeTest.Table().also { ShadowContentResolver.registerProviderInternal(TvContract.AUTHORITY, it) }
+
+    /** What the TV's own home screen shows of Iris goes with the artwork. */
     private fun assertNoArtwork(after: String) {
+        assertEquals("on the TV's home screen after $after", 0, row.rows.size)
         val loader = artworkLoader(context)
         assertEquals("on disk after $after", 0L, loader.diskCache!!.size)
         assertNull("on disk after $after", loader.diskCache!!.openSnapshot("poster"))

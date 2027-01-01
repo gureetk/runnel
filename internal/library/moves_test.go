@@ -671,7 +671,7 @@ func TestASeriesMovedSeasonBySeasonKeepsEveryEpisode(t *testing.T) {
 		}
 	}
 	// The series that the first copies made gave its folder up when the
-	// last season was there (D111).
+	// last season was there (D124).
 	if got := byTitle(e.items(), "series", "Tidewater"); got == nil || got.ID != series || got.RootID != second || e.listed(user, series) != 7 {
 		t.Errorf("the series: %+v, on My list since %d; want %d in folder %d, since 7", got, e.listed(user, series), series, second)
 	}
@@ -746,6 +746,11 @@ func TestAFileThatMovedTakesTheNearestCopy(t *testing.T) {
 		t.Run(to, func(t *testing.T) {
 			films := newEnv(t, "movies")
 			kids := films.library("Kids", "movies")
+			// Kids' copy is found by a later scan than its first, so it
+			// was first seen then, and the copy in a folder never scanned
+			// before when the file was last changed (D114): that one is
+			// older by its date, and still the one found last.
+			kids.scan()
 			keep(t, films.root)
 			films.put("Salt Road (2005)/Salt Road (2005).mkv")
 			films.scan()

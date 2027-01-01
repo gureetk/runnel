@@ -18,7 +18,7 @@ import (
 
 // A title that is moved in parts, with a scan in between
 // (docs/06-library-and-metadata.md, section 5, "A title moved in parts";
-// D111).
+// D124).
 
 // swept lets the items that went go for good, as 30 days do.
 func (e *env) swept() {
@@ -929,6 +929,95 @@ func TestASeriesMovedInPartsWhoseMiddleIsRemoved(t *testing.T) {
 				t.Errorf("the episodes are %v, played %v; want 11 and 13, both played", got, e.marks(w.user))
 			}
 			e.unchanged("moved by way of what was removed")
+		})
+	}
+}
+
+// TestAPartThatTakesAFolderWithFilesOfItsOwn: a folder is taken out with a
+// part of a series in it, whose copies had joined a title that had another
+// season before. The part takes that title's folder, and is a part of the
+// series no longer: when the rest of the series comes, it does not take the
+// folder, and the season that was there keeps its numbers.
+func TestAPartThatTakesAFolderWithFilesOfItsOwn(t *testing.T) {
+	e := newEnv(t, "shows")
+	second, middle := e.folder()
+	third, last := e.folder()
+	w := e.watch("Tidewater")
+	e.putIn(last, "Tidewater/Season 05/Tidewater S05E01.mkv")
+	e.scan()
+	e.probed()
+	e.mv(e.root, middle, tide(1))
+	part := e.in(second)
+	rename(t, filepath.Join(middle, tide(1)), filepath.Join(last, tide(1)))
+	(&env{t: t, root: middle}).drained()
+	e.scan()
+	e.probed()
+	e.takeOut(second)
+	if got := e.origins(); e.in(third) != part || got[part] != 0 {
+		t.Fatalf("series %d has the folder, split from %v; want the part, %d, split from none", e.in(third), got, part)
+	}
+	e.mv(e.root, last, tide(2))
+	e.mv(e.root, last, tide(3))
+	if got := e.byNumber(); got["S05E01"] == 0 || e.in(third) != part || len(e.marks(w.user)) != 3 {
+		t.Errorf("series %d has the folder with %v, played %v; want %d, with the season that was there as its files say", e.in(third), got, e.marks(w.user), part)
+	}
+}
+
+// TestCopiesWatchedWhileTheSeriesWaits: a series was copied to another
+// folder, and someone watched an episode of the copies. Then its own files
+// were moved there too, under other names, and its old folder is taken out
+// before a build has let it follow. It takes the folder that its copies had
+// made, and what was watched of them is its own, whether the files that
+// were moved are there still or not.
+func TestCopiesWatchedWhileTheSeriesWaits(t *testing.T) {
+	for _, missing := range []bool{false, true} {
+		t.Run(fmt.Sprintf("its files are missing %v", missing), func(t *testing.T) {
+			e := newEnv(t, "shows")
+			first := e.lib.Roots[0].ID
+			second, more := e.folder()
+			keep(t, e.root)
+			keep(t, more)
+			for n := 1; n <= 3; n++ {
+				e.put(tide(n))
+			}
+			e.scan()
+			e.probed()
+			user, old := e.user(), e.in(first)
+			e.list(user, old, 7)
+			copyTree(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
+			e.scan()
+			e.probed()
+			copied := e.in(second)
+			for _, it := range e.items() {
+				if it.SeriesID == copied && it.Type == "episode" && it.Episode == 2 {
+					if _, err := e.db.MarkPlayed(context.Background(), user, []int64{it.ID}, true, 5, db.AllAccess()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			built := e.s.Built
+			e.s.Built = func(context.Context, int64, db.Scope, db.Allowed) error { return nil }
+			moved := func(n int) string {
+				return filepath.Join(more, fmt.Sprintf("Tidewater/Season 01/Tidewater S01E%02d - old.mkv", n))
+			}
+			for n := 1; n <= 3; n++ {
+				rename(t, filepath.Join(e.root, tide(n)), moved(n))
+			}
+			e.scan()
+			if missing {
+				for n := 1; n <= 3; n++ {
+					os.Remove(moved(n))
+				}
+				e.scan()
+			}
+			e.s.Built = built
+			e.takeOut(first)
+			if got := e.in(second); got != old || e.listed(user, got) != 7 {
+				t.Errorf("series %d has the folder, want %d", got, old)
+			}
+			if got, m := e.byNumber()["S01E02"], e.marks(user); len(m) != 1 || !m[got] {
+				t.Errorf("played %v, want the second episode, %d", m, got)
+			}
 		})
 	}
 }

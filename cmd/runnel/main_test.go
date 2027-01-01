@@ -24,6 +24,8 @@ import (
 	"time"
 
 	"github.com/gureetk/runnel/internal/config"
+	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/logtail"
 	"github.com/gureetk/runnel/internal/meta/jellyfin/standin"
 	tm "github.com/gureetk/runnel/internal/testmedia"
 )
@@ -103,22 +105,32 @@ func startServerIn(t *testing.T, data string, change ...func(*config.Config)) *r
 		c(&cfg)
 	}
 	logs := &logBuffer{}
-	log := slog.New(slog.NewTextHandler(logs, &slog.HandlerOptions{Level: cfg.LogLevel}))
+	last := &logtail.Ring{}
+	log := slog.New(last.Handler(logs, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
-	go func() { done <- runServer(ctx, cfg, log) }()
+	go func() { done <- runServer(ctx, cfg, log, last) }()
 
+	// The server listens once it has checked what it can encode, and each of
+	// the check's encodes has 3 seconds (docs/05-playback.md, section 8). How
+	// long that takes is the machine's, and is not what a test that starts a
+	// server is about. So this waits for what the server does, and not for a
+	// time: it listens, or it ends and says why.
 	addr := ""
 	re := regexp.MustCompile(`msg=listening addr=(\S+)`)
-	for deadline := time.Now().Add(10 * time.Second); addr == "" && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	look := time.NewTicker(10 * time.Millisecond)
+	defer look.Stop()
+	for addr == "" {
+		select {
+		case err := <-done:
+			cancel()
+			t.Fatalf("the server did not start: %v\n%s", err, logs.String())
+		case <-look.C:
+		}
 		if m := re.FindStringSubmatch(logs.String()); m != nil {
 			addr = m[1]
 		}
-	}
-	if addr == "" {
-		cancel()
-		t.Fatalf("the server did not start:\n%s", logs.String())
 	}
 	stopped := false
 	r := &running{addr: addr, data: data, logs: logs}
@@ -646,8 +658,10 @@ func TestImportJellyfin(t *testing.T) {
 	jf := &standin.Server{Key: "0123456789abcdef0123456789abcdef", Version: "12.4.0",
 		Users: []standin.User{{ID: "4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c", Name: "Ada"}},
 		Items: []standin.Item{{ID: "a1", Type: "Movie", Path: "/films/Low Water (2001)/Low Water (2001).mkv",
-			UserData: map[string]standin.UserData{"4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c": {Played: true, PlayCount: 1, LastPlayedDate: "2026-10-01T20:00:00Z"}}},
-			{ID: "a2", Type: "Movie", Path: "/films/Gone (2000)/Gone (2000).mkv"}}}
+			UserData:    map[string]standin.UserData{"4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c": {Played: true, PlayCount: 1, LastPlayedDate: "2026-10-01T20:00:00Z", IsFavorite: true}},
+			DateCreated: "2020-03-01T00:00:00.0000000Z"},
+			{ID: "a2", Type: "Movie", Path: "/films/Gone (2000)/Gone (2000).mkv"}},
+		People: map[string]int{"4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c": 2}}
 	url := jf.Start(t).URL
 
 	var out bytes.Buffer
@@ -661,6 +675,8 @@ func TestImportJellyfin(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{"A dry run against Jellyfin 12.4.0: nothing was written.", "Films and episodes: 1 joined, 1 not (50.0% joined).",
+		"The day added for 1 films, episodes and home videos.\n", "Favourites put on My list for ada: 1.\n",
+		"Favourites left out, which are no films, series or home videos: 2.\n",
 		"Play states for ada: 1.", "Not joined (1):\n  movie\t/films/Gone (2000)/Gone (2000).mkv\tno file at that path here\n"} {
 		if !strings.Contains(out.String(), want) {
 			t.Fatalf("the dry run's report lacks %q:\n%s", want, out.String())
@@ -672,19 +688,60 @@ func TestImportJellyfin(t *testing.T) {
 		!strings.Contains(out.String(), "Play states for ada: 1.") {
 		t.Fatalf("the import: %q %v", out.String(), err)
 	}
+	// A count that Jellyfin fails to give is said to be unknown.
+	jf.FailCounts = 500
+	out.Reset()
+	if err := importJellyfin(ctx, client, body, &out); err != nil || !strings.Contains(out.String(), "home videos: unknown, since Jellyfin could not count them.\n") {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
 	body["api_key"] = "wrong-key"
 	var e *apiError
-	// The report says done before the queue marks the run's task done,
-	// and until then another import is refused as running: wait that out.
+	// The report says done only once another import is taken, so none of
+	// these is refused because one runs.
 	err = importJellyfin(ctx, client, body, &out)
-	for deadline := time.Now().Add(5 * time.Second); errors.As(err, &e) && e.Code == "conflict" && time.Now().Before(deadline); {
-		time.Sleep(20 * time.Millisecond)
-		err = importJellyfin(ctx, client, body, &out)
-	}
 	if !errors.As(err, &e) || e.Code != "bad_key" {
 		t.Fatalf("a wrong key: %v", err)
 	}
 	srv.waitFor(t, `msg="Jellyfin import done" dry_run=false joined=1 not_joined=1`)
+}
+
+// TestAStartEndsAnImportLeftInTheQueue: a task that an older server left,
+// with Jellyfin's key in it, is gone once this one has started, and the
+// import is reported as failed.
+func TestAStartEndsAnImportLeftInTheQueue(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	ctx := context.Background()
+	data := filepath.Join(t.TempDir(), "data")
+	srv := startServerIn(t, data)
+	if err := srv.stop(); err != nil {
+		t.Fatal(err)
+	}
+	d, err := db.Open(ctx, filepath.Join(data, "runnel.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = d.AddTask(ctx, "import", "jellyfin", 0, `{"url":"http://192.0.2.7:8096","api_key":"`+key+`","users":null,"paths":null,"dry_run":false}`, 1)
+	d.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	srv = startServerIn(t, data)
+	client, err := newAdminClient(config.Config{Listen: srv.addr, DataDir: data})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rep importReport
+	if err := client.do(ctx, "GET", "/admin/import/jellyfin", nil, &rep); err != nil || rep.State != "failed" || rep.Error == nil {
+		t.Fatalf("%+v %v", rep, err)
+	}
+	if err := srv.stop(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(data, "runnel.db"))
+	if err != nil || bytes.Contains(b, []byte(key)) || strings.Contains(srv.logs.String(), key) {
+		t.Fatalf("the key is still in the database or the log: %v", err)
+	}
 }
 
 // Every command the program runs is in the list of commands it prints,

@@ -237,7 +237,7 @@ class PagesTest : TvTest() {
         details.answers[1] = ItemDetail(1, 1, listOf(media(70), media(71, "Festival cut")))
         start()
         ok()
-        repeat(3) { right() }
+        repeat(4) { right() }
         named("Versions")
         ui.runOnIdle { details.kept[1] = ItemDetail(1, 1, listOf(media(70))); details.revision++ }
         ui.waitForIdle()
@@ -260,6 +260,8 @@ class PagesTest : TvTest() {
         tap(KeyEvent.KEYCODE_MENU)
         panel("Low Water")
         ui.onNodeWithText("Add to My list").assertDoesNotExist()
+        focused("Play")
+        tap(KeyEvent.KEYCODE_DPAD_DOWN)
         focused("Mark as played")
         tap(KeyEvent.KEYCODE_DPAD_DOWN)
         focused("Go to series")
@@ -465,7 +467,7 @@ class PagesTest : TvTest() {
         focused("3. Low Water")
         holdOk("Low Water")
         assertEquals(emptyList<PageChange>(), changes)
-        tap(KeyEvent.KEYCODE_DPAD_DOWN)
+        repeat(2) { tap(KeyEvent.KEYCODE_DPAD_DOWN) }
         focused("File details")
         tap(KeyEvent.KEYCODE_DPAD_CENTER)
         panel("File details")
@@ -484,7 +486,7 @@ class PagesTest : TvTest() {
         up()
         named("File details: 1080p, H.264, SDR, 5.1, Subtitles, 2 versions")
         down()
-        repeat(3) { right() }
+        repeat(4) { right() }
         named("Versions")
         ok()
         panel("File details")

@@ -60,10 +60,10 @@ type Follow struct {
 	Locked []int64
 }
 
-// NotLocked is the error for folders whose titles follow their files while
-// the caller does not hold the build locks of every library that this
-// writes to: the one that loses the folders, and those that the files are
-// in now. It lists them all. A build of one of them that read its files
+// NotLocked is the error for folders that are taken out while the caller
+// does not hold the build locks of every library that this writes to: the
+// one that loses the folders, and those that the files of titles that
+// follow them are in now. It lists them all. A build of one of them that read its files
 // before the change would write after it what they made then. Nothing is
 // changed.
 type NotLocked struct{ Libraries []int64 }
@@ -213,7 +213,7 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		at[file] = file
 	}
 	var places []placed
-	yields, first := map[int64]bool{}, map[int64]bool{}
+	yields, first, older := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
 	for _, p := range pairs {
 		if _, taken := at[p.y.id]; taken || stays(p.x.title, p.y.title) {
 			continue
@@ -222,6 +222,9 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		places = append(places, placed{p.x.id, p.y.id, p.y.root, p.y.rel, p.y.kind, p.y.missing, p.r})
 		if p.y.title != 0 {
 			yields[p.y.title] = true
+			if hadBefore(plays[p.y.title], plays[p.x.title]) {
+				older[p.y.title] = true
+			}
 		}
 		if about[p.x.title].hand {
 			first[p.x.title] = true
@@ -283,6 +286,13 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		}
 	}
 
+	// The builds stamp what hangs on a title that they take into another
+	// library, and the stamps say what a person did last.
+	acts, err := t.actsOnTitles(ctx)
+	if err != nil {
+		return res, err
+	}
+
 	// An item follows its files while it still plays them, so the other
 	// libraries that hold files now are built first (scan.Scanner).
 	res.Libraries = slices.Sorted(maps.Keys(libraries))
@@ -291,7 +301,7 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		order = append(order, id)
 	}
 	for _, l := range order {
-		b := builder{leaving: leaving, yields: yields, first: first}
+		b := builder{leaving: leaving, yields: yields, given: yields, older: older, first: first}
 		left, err := t.buildFollowing(ctx, l, &b, f, now)
 		if err != nil {
 			return res, err
@@ -304,7 +314,7 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 			}
 		}
 	}
-	return res, t.inherit(ctx, before, at, leaving, about)
+	return res, t.inherit(ctx, before, at, leaving, about, acts)
 }
 
 // player is the item that plays a file, and its title: itself, or an
@@ -348,7 +358,7 @@ func (t *Tx) playersAt(ctx context.Context, files iter.Seq[int64]) (map[int64]pl
 // played the files before the build, and at says which file is in the
 // place of each now. Items left in the folders that are about to go go
 // too.
-func (t *Tx) inherit(ctx context.Context, before map[int64]player, at map[int64]int64, leaving map[int64]bool, about map[int64]followTitle) error {
+func (t *Tx) inherit(ctx context.Context, before map[int64]player, at map[int64]int64, leaving map[int64]bool, about map[int64]followTitle, acts titleActs) error {
 	after, err := t.playersAt(ctx, maps.Values(at))
 	if err != nil {
 		return err
@@ -432,7 +442,7 @@ func (t *Tx) inherit(ctx context.Context, before map[int64]player, at map[int64]
 	if err := t.inheritStates(ctx, most(items), after); err != nil {
 		return err
 	}
-	return t.inheritTitles(ctx, most(titles))
+	return t.inheritTitles(ctx, most(titles), acts)
 }
 
 // inheritStates adds the watch state of each item to that of another: the
@@ -510,11 +520,42 @@ func (t *Tx) inheritStates(ctx context.Context, to map[int64]int64, after map[in
 	return err
 }
 
+// titleActs are the stamps of the rows of My list and of track choices, by
+// person and title: the order in which they were written.
+type titleActs struct{ list, prefs map[[2]int64]int64 }
+
+func (t *Tx) actsOnTitles(ctx context.Context) (titleActs, error) {
+	read := func(query string) (map[[2]int64]int64, error) {
+		rows, err := t.tx.QueryContext(ctx, query)
+		if err != nil {
+			return nil, err
+		}
+		defer rows.Close()
+		out := map[[2]int64]int64{}
+		for rows.Next() {
+			var k [2]int64
+			var seq int64
+			if err := rows.Scan(&k[0], &k[1], &seq); err != nil {
+				return nil, err
+			}
+			out[k] = seq
+		}
+		return out, rows.Err()
+	}
+	list, err := read(`SELECT user_id, item_id, updated_seq FROM user_list`)
+	if err != nil {
+		return titleActs{}, err
+	}
+	prefs, err := read(`SELECT user_id, series_id, updated_seq FROM series_prefs`)
+	return titleActs{list, prefs}, err
+}
+
 // inheritTitles gives the places on My list and the track choices of each
 // title to another. Of what one person did with several, the last holds,
 // also where that was to take the title off My list, or to reset their
-// choice. Of several places on the list the title keeps the newest.
-func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64) error {
+// choice. Of several places on the list the title keeps the newest. acts
+// say what was last, from before the builds.
+func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64, acts titleActs) error {
 	ids := map[int64]bool{}
 	for from, title := range to {
 		ids[from], ids[title] = true, true
@@ -526,7 +567,7 @@ func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64) error {
 	// last gives the row that holds for each person and title that is kept,
 	// and whether it is another title's.
 	type key struct{ title, user int64 }
-	last := func(query string) (map[key]row, error) {
+	last := func(acts map[[2]int64]int64, query string) (map[key]row, error) {
 		rows, err := t.tx.QueryContext(ctx, query, listOf(maps.Keys(ids)))
 		if err != nil {
 			return nil, err
@@ -537,6 +578,9 @@ func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64) error {
 			var r row
 			if err := rows.Scan(&r.user, &r.item, &r.seq, &r.at); err != nil {
 				return nil, err
+			}
+			if seq, ok := acts[[2]int64{r.user, r.item}]; ok {
+				r.seq = seq
 			}
 			k := key{r.item, r.user}
 			if title, ok := to[r.item]; ok {
@@ -559,7 +603,8 @@ func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64) error {
 		})
 	}
 
-	listed, err := last(`SELECT user_id, item_id, updated_seq, listed_at FROM user_list WHERE item_id IN (SELECT value FROM json_each(?))`)
+	listed, err := last(acts.list, `SELECT user_id, item_id, updated_seq, listed_at FROM user_list
+		WHERE item_id IN (SELECT value FROM json_each(?)) ORDER BY user_id, item_id`)
 	if err != nil {
 		return err
 	}
@@ -579,7 +624,8 @@ func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64) error {
 		}
 	}
 
-	chosen, err := last(`SELECT user_id, series_id, updated_seq, NULL FROM series_prefs WHERE series_id IN (SELECT value FROM json_each(?))`)
+	chosen, err := last(acts.prefs, `SELECT user_id, series_id, updated_seq, NULL FROM series_prefs
+		WHERE series_id IN (SELECT value FROM json_each(?)) ORDER BY user_id, series_id`)
 	if err != nil {
 		return err
 	}
@@ -766,13 +812,30 @@ func (t *Tx) followTitles(ctx context.Context, ids map[int64]bool) (map[int64]fo
 type print struct {
 	id, size    int64
 	fingerprint string
-	seen        int64 // when a scan first found it, in ms
+	// seen is when it was added, and changed when it was last changed, in
+	// ms: one and the same where its folder's first scan found it (D114).
+	seen, changed int64
+}
+
+// hadBefore reports whether some files, of which at least one is a copy of
+// one of others, held one before the first of those copies was found.
+// Files that one scan found came together, whatever their ids are: they
+// were added at one time, or on their folder's first scan, which found
+// nothing before.
+func hadBefore(files, of []print) bool {
+	var first print
+	for _, f := range files {
+		if copyOf([]print{f}, of) && (first.id == 0 || f.id < first.id) {
+			first = f
+		}
+	}
+	return first.id != 0 && first.seen != first.changed && slices.ContainsFunc(files, func(f print) bool { return f.id < first.id && f.seen != first.seen })
 }
 
 // filesOfTitles gives the files that films, series and home videos play.
 func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]print, error) {
 	list, _ := json.Marshal(titles)
-	rows, err := t.tx.QueryContext(ctx, `SELECT COALESCE(i.series_id, i.id), f.id, f.size, COALESCE(f.fingerprint, ''), f.first_seen_at
+	rows, err := t.tx.QueryContext(ctx, `SELECT COALESCE(i.series_id, i.id), f.id, f.size, COALESCE(f.fingerprint, ''), f.first_seen_at, f.mtime_ns / 1000000
 		FROM items i JOIN item_files l ON l.item_id = i.id JOIN files f ON f.id = l.file_id
 		WHERE i.gone_since IS NULL AND (i.id IN (SELECT value FROM json_each(?1)) OR i.series_id IN (SELECT value FROM json_each(?1)))`, string(list))
 	if err != nil {
@@ -783,7 +846,7 @@ func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]pri
 	for rows.Next() {
 		var title int64
 		var p print
-		if err := rows.Scan(&title, &p.id, &p.size, &p.fingerprint, &p.seen); err != nil {
+		if err := rows.Scan(&title, &p.id, &p.size, &p.fingerprint, &p.seen, &p.changed); err != nil {
 			return nil, err
 		}
 		out[title] = append(out[title], p)
@@ -796,11 +859,11 @@ func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]pri
 func copyOf(files, of []print) bool {
 	have, sizes := map[print]bool{}, map[int64]bool{}
 	for _, p := range of {
-		p.id, p.seen = 0, 0
+		p.id, p.seen, p.changed = 0, 0, 0
 		have[p], sizes[p.size] = true, true
 	}
 	for _, p := range files {
-		p.id, p.seen = 0, 0
+		p.id, p.seen, p.changed = 0, 0, 0
 		if !have[p] && (p.fingerprint != "" || !sizes[p.size]) {
 			return false
 		}

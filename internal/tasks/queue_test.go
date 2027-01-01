@@ -458,3 +458,41 @@ func TestPanicIsAFailedRun(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+// TestDrainDoesWhatARunQueued: a run that queues work of a kind that the
+// queue has looked at already, and ends before the queue has looked at its
+// own, leaves work that Drain still does. A match does so: it queues its
+// item's fetch, and fetches come before matches.
+//
+// The probe makes that moment: its End is called on the queue's own
+// goroutine, after it has looked at the fetches and before the matches, and
+// lets the match queue its fetch and end there.
+func TestDrainDoesWhatARunQueued(t *testing.T) {
+	e := newEnv(t)
+	fetched := 0
+	e.q.Register(Kind{Name: "fetch", Limit: 1, Run: func(context.Context, db.Task) error {
+		fetched++
+		return nil
+	}})
+	matching := make(chan struct{})
+	e.q.Register(Kind{Name: "probe", Limit: 1,
+		Run: func(context.Context, db.Task) error { return nil },
+		End: func() {
+			close(matching)
+			waitFor(t, func() bool {
+				e.q.mu.Lock()
+				defer e.q.mu.Unlock()
+				return e.q.kinds[2].running == 0
+			})
+		}})
+	e.q.Register(Kind{Name: "match", Limit: 1, Run: func(ctx context.Context, _ db.Task) error {
+		<-matching
+		return e.db.AddTask(ctx, "fetch", "item:1", e.libs[1], "", e.clock.Load())
+	}})
+	e.add("probe", "file:1", e.libs[1])
+	e.add("match", "item:1", e.libs[1])
+	e.drain()
+	if fetched != 1 {
+		t.Errorf("drained with the fetch that the match queued run %d times, want once", fetched)
+	}
+}

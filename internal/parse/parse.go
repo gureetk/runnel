@@ -13,6 +13,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/gureetk/runnel/internal/fold"
 )
 
 // The confidence classes, from surest to least sure
@@ -1114,16 +1116,9 @@ func sameWords(ws []word, title []string) bool {
 }
 
 // SortTitle is a title as lists sort it: lower case, without a leading
-// article (docs/06-library-and-metadata.md, section 5).
-func SortTitle(title string) string {
-	t := strings.ToLower(strings.TrimSpace(title))
-	for _, a := range []string{"the ", "a ", "an "} {
-		if strings.HasPrefix(t, a) && len(t) > len(a) {
-			return strings.TrimSpace(t[len(a):])
-		}
-	}
-	return t
-}
+// article, its Latin letters without their marks
+// (docs/06-library-and-metadata.md, section 5).
+func SortTitle(title string) string { return fold.SortTitle(title) }
 
 // paddedAfterDash is a number with a leading zero after a dash, as release
 // names number episodes: "Title - 01".

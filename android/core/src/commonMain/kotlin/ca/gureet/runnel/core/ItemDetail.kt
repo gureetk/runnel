@@ -14,6 +14,20 @@ data class ItemDetail(
     val files: List<MediaFile> = emptyList(),
     val credits: Credits? = null,
     val match: MatchState? = null,
+    val type: ItemType = ItemType.OTHER,
+    val title: String = "",
+    @SerialName("series_id") val seriesId: Long? = null,
+    @SerialName("series_title") val seriesTitle: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    @SerialName("episode_end") val episodeEnd: Int? = null,
+    val absolute: Int? = null,
+    val state: WatchState? = null,
+    val play: CardPlay? = null,
+    /** The tracks to start on: the person's choice for the series, or else their own (7.8). */
+    val prefs: TrackPrefs? = null,
+    /** The episode after this one, in the series' order. */
+    val next: NextEpisode? = null,
 ) {
     val versions: List<Version> get() = files.groupBy { it.label.orEmpty() }.map { (label, parts) -> Version(label, parts) }
 
@@ -27,6 +41,17 @@ data class ItemDetail(
         return wanted?.takeIf { it.available } ?: all.firstOrNull { it.available } ?: wanted ?: all.firstOrNull()
     }
 }
+
+/** How far the person is, and in which file. */
+@Serializable
+data class WatchState(
+    @SerialName("position_ms") val positionMs: Long = 0,
+    val played: Boolean = false,
+    @SerialName("file_id") val fileId: Long? = null,
+)
+
+@Serializable
+data class NextEpisode(val id: Long, val title: String = "", val season: Int? = null, val episode: Int? = null)
 
 /** An item's details as the copy has them. [current] is false when its card has moved since, or there are none. */
 data class KeptDetail(val detail: ItemDetail?, val chosen: Long?, val current: Boolean)
@@ -55,6 +80,7 @@ data class MediaFile(
     val audio: List<AudioTrack> = emptyList(),
     val subtitles: List<SubtitleTrack> = emptyList(),
     val chapters: List<Chapter> = emptyList(),
+    val attachments: List<Attachment> = emptyList(),
 )
 
 @Serializable
@@ -66,7 +92,12 @@ data class VideoTrack(
     @SerialName("bit_depth") val bitDepth: Int = 0,
     val fps: Double = 0.0,
     val hdr: String? = null,
-)
+    @SerialName("dv_profile") val dvProfile: Int? = null,
+    @SerialName("dv_compat") val dvCompat: Int? = null,
+) {
+    /** A Dolby Vision picture that the server cannot convert (D117). */
+    val unmapped get() = dvProfile == 5 || (dvProfile ?: 0) >= 10 && (dvCompat ?: 0) == 0
+}
 
 /** A track of the file itself has an [idx]. One in a file beside the video has an [externalId]. */
 @Serializable
@@ -79,6 +110,10 @@ data class AudioTrack(
     val lang: String? = null,
     val title: String? = null,
     val default: Boolean = false,
+    /** People talking about the film over it. Never picked by itself. */
+    val comment: Boolean = false,
+    /** Whether a converted stream carries it. */
+    @SerialName("in_transcode") val inStream: Boolean = true,
 )
 
 @Serializable
@@ -91,7 +126,13 @@ data class SubtitleTrack(
     val default: Boolean = false,
     val forced: Boolean = false,
     @SerialName("hearing_impaired") val hearingImpaired: Boolean = false,
+    val comment: Boolean = false,
+    @SerialName("in_transcode") val inStream: Boolean = true,
 )
+
+/** A file inside the video, such as a font. */
+@Serializable
+data class Attachment(val idx: Int, val filename: String? = null, val mime: String? = null, val size: Long = 0)
 
 @Serializable
 data class Chapter(@SerialName("start_ms") val startMs: Long, val title: String? = null)
@@ -142,7 +183,7 @@ internal class PersonAnswer(
 )
 
 @Serializable
-internal class PersonTitles(val items: List<TitleAnswer>)
+internal class TitlesAnswer(val items: List<TitleAnswer>)
 
 @Serializable
 internal class TitleAnswer(val id: Long, val credit: CreditAnswer? = null)

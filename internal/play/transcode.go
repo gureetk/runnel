@@ -20,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gureetk/runnel/internal/config"
 )
 
 // Defaults of docs/05-playback.md, section 4.4.
@@ -110,6 +112,8 @@ func (e *BusyError) Is(target error) bool { return target == ErrNoSlot }
 type FailedError struct {
 	// Message is what ffmpeg said last, or why nothing was tried.
 	Message string
+	// Tried are the rungs that were, in order.
+	Tried []FailedRung
 }
 
 func (e *FailedError) Error() string { return "ffmpeg stopped before its first output: " + e.Message }
@@ -121,6 +125,8 @@ type InputError struct {
 	Missing bool
 	// Message is what ffmpeg said.
 	Message string
+	// Text is its last lines, for the playback log (lastLines).
+	Text string
 }
 
 func (e *InputError) Error() string { return "ffmpeg could not open the file: " + e.Message }
@@ -157,6 +163,9 @@ type Ended struct {
 	Why End
 	// Said is what ffmpeg said, when it failed.
 	Said string
+	// Text is its last lines, when it failed or went past its memory
+	// limit, for the playback log (lastLines).
+	Text string
 	// Err is the write's error, for a client that went.
 	Err error
 }
@@ -268,7 +277,7 @@ type Machine interface {
 	// CPUTicks is the time a process has run, in the same ticks.
 	CPUTicks(pid int) (int64, bool)
 	// MemAvailable is the memory that can be had without swapping, in
-	// bytes.
+	// bytes, within the limit the server runs under when there is one.
 	MemAvailable() (int64, bool)
 }
 
@@ -604,6 +613,8 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 		message string
 	}
 	var failed []blamed
+	// tried are the rungs that failed, blamed or not.
+	var tried []FailedRung
 	// remember keeps the failures of this request's rungs: a rung below
 	// worked, or the request ended before it could tell.
 	remember := func() {
@@ -625,8 +636,10 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 		c, err := t.start(ctx, src, tg, r, release, p)
 		if err == nil {
 			remember()
+			c.Fell = tried
 			return c, nil
 		}
+		tried = append(tried, FailedRung{Rung: r, Encoder: Encoder(tg, r), Text: textOf(err)})
 		var input *InputError
 		switch {
 		case ctx.Err() != nil || errors.Is(err, ErrClosed):
@@ -638,7 +651,7 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 			// much.
 			remember()
 			release()
-			return nil, &FailedError{Message: err.Error()}
+			return nil, &FailedError{Message: err.Error(), Tried: tried}
 		case errors.As(err, &input):
 			release()
 			t.log.Warn("ffmpeg could not open the file; no rung is blamed", "rung", r.String(),
@@ -646,6 +659,14 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 			return nil, input
 		}
 		last = err
+		var taken errTaken
+		if errors.As(err, &taken) {
+			// The machine's memory ran out, which is not the rung's fault
+			// either. The memory is free again for the next.
+			t.log.Warn("the system killed ffmpeg before its first output; the rung is not blamed, and the next is tried",
+				"rung", r.String(), "encoder", Encoder(tg, r), "err", err)
+			continue
+		}
 		if t.excused(p, r, err, crowded, onGPU) {
 			// What another transcode held may be what failed, and not the
 			// rung (D76).
@@ -666,7 +687,7 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 	if tooLarge {
 		message += " (software was not tried: above 1080p it needs a memory limit of 2048 MB; ask for max_h=1080)"
 	}
-	return nil, &FailedError{Message: message}
+	return nil, &FailedError{Message: message, Tried: tried}
 }
 
 // CopyEncoder is the Encoder of a child that has no video encoder: it
@@ -693,7 +714,7 @@ func (t *Transcoder) Page(ctx context.Context, src Source, ps PageStream) (*Chil
 	case ctx.Err() != nil || errors.Is(err, ErrClosed) || errors.As(err, &input):
 		return nil, err
 	}
-	return nil, &FailedError{Message: err.Error()}
+	return nil, &FailedError{Message: err.Error(), Tried: []FailedRung{{Encoder: CopyEncoder, Text: textOf(err)}}}
 }
 
 // Codecs names what a stream made for a page holds, from the header it
@@ -754,7 +775,7 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 	cmd.Stdout = in
 	stderr := &tail{}
 	cmd.Stderr = stderr
-	c.cmd, c.out, c.stderr = cmd, out, stderr
+	c.cmd, c.out, c.stderr, c.path = cmd, out, stderr, src.Path
 	c.exited, c.started = make(chan struct{}), time.Now()
 	if mp4 {
 		c.meter.mp4 = &mp4Clock{}
@@ -766,7 +787,7 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 		in.Close()
 		return nil, ErrClosed
 	}
-	err = cmd.Start()
+	err = config.StartChild(cmd)
 	if err == nil {
 		t.children[c] = true
 		c.place.child = c
@@ -805,7 +826,7 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 		c.kill(EndFailed)
 		<-c.exited
 		c.forget()
-		return nil, err
+		return nil, &startError{error: err, text: c.text(err)}
 	}
 	var got told
 	select {
@@ -840,7 +861,10 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 	case c.overRSS.Load():
 		return fail(errOverRSS)
 	case input:
-		return fail(&InputError{Missing: missing, Message: c.said()})
+		return fail(&InputError{Missing: missing, Message: c.said(), Text: c.text(nil)})
+	}
+	if c.taken() {
+		return fail(errTaken(c.said()))
 	}
 	return fail(errors.New(c.said()))
 }
@@ -900,8 +924,11 @@ type Child struct {
 	Rung    Rung
 	Encoder string
 	Target  Target
+	// Fell are the rungs above this one that failed for this request.
+	Fell []FailedRung
 
 	cmd     *exec.Cmd
+	path    string // the file it reads
 	out     *os.File
 	buf     []byte
 	first   [][]byte // ffmpeg's output read ahead, not relayed yet
@@ -1024,7 +1051,7 @@ func (c *Child) Relay(w io.Writer, flush func() error) error {
 			// The client went, or the write was cut off because the
 			// stream was stopped: the reason given first stands.
 			c.because(EndClient)
-			return &Ended{Why: c.reason(), Err: err}
+			return c.ended(err)
 		}
 		return nil
 	}
@@ -1058,9 +1085,21 @@ func (c *Child) Relay(w io.Writer, flush func() error) error {
 		return nil
 	}
 	c.because(EndFailed)
-	e := &Ended{Why: c.reason()}
-	if e.Why == EndFailed {
-		e.Said = c.said()
+	return c.ended(nil)
+}
+
+// ended is the stream's end, for the reason given first. err is the write's
+// error, for one that failed.
+func (c *Child) ended(err error) *Ended {
+	e := &Ended{Why: c.reason(), Err: err}
+	switch e.Why {
+	case EndFailed:
+		if err == nil {
+			e.Said = c.said()
+		}
+		e.Text = c.text(nil)
+	case EndMemory:
+		e.Text = c.text(errOverRSS)
 	}
 	return e
 }
@@ -1171,7 +1210,7 @@ func (c *Child) inputFailed(src Source) (missing, failed bool) {
 func (c *Child) said() string {
 	lines := c.lines()
 	switch {
-	case len(lines) == 0:
+	case len(lines) == 0 || c.taken():
 		return c.how()
 	case len(lines) == 1 || lines[0] == lines[len(lines)-1]:
 		return lines[0]
@@ -1180,11 +1219,24 @@ func (c *Child) said() string {
 }
 
 func (c *Child) how() string {
+	if c.taken() {
+		return c.waitErr.Error() + ": the system killed ffmpeg, as it does when memory runs out"
+	}
 	if c.waitErr != nil {
 		return c.waitErr.Error()
 	}
 	return "ffmpeg wrote nothing"
 }
+
+// errTaken is a rung whose ffmpeg the system killed.
+type errTaken string
+
+func (e errTaken) Error() string { return string(e) }
+
+// taken reports whether ffmpeg, which has exited and which the server did
+// not kill, was killed with SIGKILL. The kernel does that when memory runs
+// out, to a child of the server's first (config.StartChild).
+func (c *Child) taken() bool { return config.Killed(c.waitErr) }
 
 // pointer is the address ffmpeg puts in the name of what speaks, which
 // says nothing to a reader.
@@ -1260,8 +1312,9 @@ func residentOf(pid int) (int64, bool) {
 
 // tail keeps the last 4 KiB written to it: ffmpeg's errors.
 type tail struct {
-	mu sync.Mutex
-	b  []byte
+	mu  sync.Mutex
+	b   []byte
+	cut bool // more was written than is kept: b may begin within a line
 }
 
 const tailSize = 4 << 10
@@ -1271,7 +1324,7 @@ func (t *tail) Write(p []byte) (int, error) {
 	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
 	if len(t.b) > tailSize {
-		t.b = t.b[len(t.b)-tailSize:]
+		t.b, t.cut = t.b[len(t.b)-tailSize:], true
 	}
 	return len(p), nil
 }

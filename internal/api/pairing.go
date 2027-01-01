@@ -3,10 +3,12 @@
 package api
 
 import (
+	"context"
 	"crypto/subtle"
 	"errors"
 	"net/http"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/gureetk/runnel/internal/auth"
@@ -19,6 +21,7 @@ const (
 	pairFor          = 10 * time.Minute // how long a code waits
 	pollEvery        = 2 * time.Second  // between polls, as the device is told
 	maxOpenPairings  = 20               // pairings that wait at once
+	maxOpenFrom      = 5                // of those, started from one address and not approved (D112)
 	pairStartsMinute = 10               // pairings one address may start a minute
 	pairLookupMinute = 10               // codes one token may look up or approve a minute
 )
@@ -29,14 +32,47 @@ type deviceBody struct {
 	Client string `json:"client"`
 }
 
+// pairWaits says which address started each pairing that waits for its
+// approval, so that one address cannot take every place there is. It is kept
+// in memory only, and holds no more than maxOpenPairings: after a restart
+// the pairings from before count with the total alone, for the ten minutes
+// they have left.
+type pairWaits struct {
+	mu sync.Mutex
+	by map[string]pairWait // by code
+}
+
+type pairWait struct {
+	addr string
+	ends time.Time
+}
+
+// from counts the pairings that wait from addr, and says when the first of
+// them runs out. It forgets those that ran out. The caller holds mu.
+func (p *pairWaits) from(addr string, now time.Time) (n int, first time.Time) {
+	for code, w := range p.by {
+		switch {
+		case !now.Before(w.ends):
+			delete(p.by, code)
+		case w.addr == addr:
+			if n++; n == 1 || w.ends.Before(first) {
+				first = w.ends
+			}
+		}
+	}
+	return n, first
+}
+
+// done forgets a pairing that waits no longer.
+func (p *pairWaits) done(code string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	delete(p.by, code)
+}
+
 // handlePairStart is POST /auth/pair/start: a device that wants in asks
 // for a code. No authentication.
 func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) {
-	addr := remoteIP(r).String()
-	if blocked, wait := s.pairStarts.Blocked(addr); blocked {
-		s.tooMany(w, r, wait)
-		return
-	}
 	var req struct {
 		Device deviceBody `json:"device"`
 	}
@@ -47,28 +83,51 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "device.id is needed, with at most 200 bytes; device.name and device.client have at most 100")
 		return
 	}
-	s.pairStarts.Fail(addr)
-	now := s.now()
+	addr := s.clientKey(r)
+	if _, wait, ok := s.pairStarts.Take(addr); !ok {
+		s.tooMany(w, r, wait)
+		return
+	}
 	secret, hash := auth.NewPairingSecret()
 	dev := model.Device{ID: req.Device.ID, Name: req.Device.Name, Client: req.Device.Client}
+	code, wait, err := s.storePairing(r.Context(), addr, hash, dev)
+	switch {
+	case errors.Is(err, db.ErrTooMany):
+		w.Header().Set("Retry-After", retryAfter(wait))
+		s.fail(w, r, http.StatusTooManyRequests, "too_many", "too many devices are waiting to pair; approve one, or try again later")
+	case err != nil:
+		s.internal(w, r, err)
+	default:
+		writeJSON(w, http.StatusOK, map[string]any{"code": code, "secret": secret,
+			"expires_in_ms": pairFor.Milliseconds(), "poll_every_ms": pollEvery.Milliseconds()})
+	}
+}
+
+// storePairing gives a device's new pairing a code and stores it. It returns
+// db.ErrTooMany, and how long to wait, when as many wait as may, from its
+// address or in all.
+func (s *Server) storePairing(ctx context.Context, addr string, secretHash []byte, dev model.Device) (string, time.Duration, error) {
+	// Held until the pairing is stored, which is one write, so that starts
+	// at the same moment are counted one after the other.
+	s.pairWaits.mu.Lock()
+	defer s.pairWaits.mu.Unlock()
+	now := s.now()
+	if n, first := s.pairWaits.from(addr, now); n >= maxOpenFrom {
+		return "", first.Sub(now), db.ErrTooMany
+	}
+	ends := now.Add(pairFor)
 	for range 5 {
 		code := auth.NewPairingCode()
-		err := s.db.StartPairing(r.Context(), code, hash, dev, now.UnixMilli(), now.Add(pairFor).UnixMilli(), maxOpenPairings)
-		switch {
-		case err == nil:
-			writeJSON(w, http.StatusOK, map[string]any{"code": code, "secret": secret,
-				"expires_in_ms": pairFor.Milliseconds(), "poll_every_ms": pollEvery.Milliseconds()})
-			return
-		case errors.Is(err, db.ErrTooMany):
-			w.Header().Set("Retry-After", "60")
-			s.fail(w, r, http.StatusTooManyRequests, "too_many", "too many devices are waiting to pair; try again in a minute")
-			return
-		case !errors.Is(err, db.ErrNameTaken):
-			s.internal(w, r, err)
-			return
+		err := s.db.StartPairing(ctx, code, secretHash, dev, now.UnixMilli(), ends.UnixMilli(), maxOpenPairings)
+		if errors.Is(err, db.ErrNameTaken) {
+			continue
 		}
+		if err == nil {
+			s.pairWaits.by[code] = pairWait{addr, ends}
+		}
+		return code, time.Minute, err
 	}
-	s.internal(w, r, errors.New("no free pairing code in five tries"))
+	return "", 0, errors.New("no free pairing code in five tries")
 }
 
 // pairingAsked reads a code a signed-in person typed, counts the try
@@ -80,11 +139,10 @@ func (s *Server) pairingAsked(w http.ResponseWriter, r *http.Request, typed stri
 	if !c.local {
 		key = strconv.FormatInt(c.tokenID, 10)
 	}
-	if blocked, wait := s.pairLookups.Blocked(key); blocked {
+	if _, wait, ok := s.pairLookups.Take(key); !ok {
 		s.tooMany(w, r, wait)
 		return db.Pairing{}, false
 	}
-	s.pairLookups.Fail(key)
 	code, ok := auth.CleanPairingCode(typed)
 	if !ok {
 		s.fail(w, r, http.StatusNotFound, "not_found", "no device waits with that code")
@@ -172,6 +230,7 @@ func (s *Server) handlePairApprove(w http.ResponseWriter, r *http.Request) {
 	err := s.db.ApprovePairing(r.Context(), p.Code, user, scope, s.now().UnixMilli())
 	switch {
 	case err == nil:
+		s.pairWaits.done(p.Code)
 		w.WriteHeader(http.StatusNoContent)
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no device waits with that code")
@@ -215,7 +274,10 @@ func (s *Server) handlePairPoll(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAdminPairings is GET /admin/pairings: the devices that wait.
+// handleAdminPairings is GET /admin/pairings: the devices that wait, without
+// their codes. A code is read on the device's own screen by whoever approves
+// it, and a list that gave it would let in a device that nobody has in front
+// of them (D112; docs/04-api.md, section 8.6).
 func (s *Server) handleAdminPairings(w http.ResponseWriter, r *http.Request) {
 	now := s.now().UnixMilli()
 	list, err := s.db.OpenPairings(r.Context(), now)
@@ -225,7 +287,7 @@ func (s *Server) handleAdminPairings(w http.ResponseWriter, r *http.Request) {
 	}
 	out := []map[string]any{}
 	for _, p := range list {
-		out = append(out, map[string]any{"code": p.Code, "device": map[string]string{"name": p.Device.Name, "client": p.Device.Client},
+		out = append(out, map[string]any{"device": map[string]string{"name": p.Device.Name, "client": p.Device.Client},
 			"created_at": p.CreatedAt, "expires_in_ms": max(0, p.ExpiresAt-now)})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"pairings": out})

@@ -6,6 +6,8 @@ import (
 	"context"
 	"fmt"
 	"io"
+
+	"github.com/gureetk/runnel/internal/api"
 )
 
 const backupUsage = `Usage: runnel backup
@@ -38,7 +40,7 @@ func backup(ctx context.Context, c *adminClient, stdout io.Writer) error {
 		Path string `json:"path"`
 		Size int64  `json:"size"`
 	}
-	if err := c.do(ctx, "POST", "/admin/backup", nil, &out); err != nil {
+	if err := c.doFor(ctx, api.BackupLimit, "POST", "/admin/backup", nil, &out); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Copied the database to %s (%d bytes).\n", out.Path, out.Size)

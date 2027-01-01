@@ -104,3 +104,33 @@ func TestSplitByCopiesOfAPart(t *testing.T) {
 		t.Errorf("split from %v, want %v", got, from)
 	}
 }
+
+// TestHadBefore: which files of a title were there before the copies came.
+// The order of the ids alone does not say so, since one scan may find a new
+// file before a copy that came with it; nor does when a file was added,
+// which is its own time where its folder's first scan found it.
+func TestHadBefore(t *testing.T) {
+	of := []print{{id: 1, size: 7, fingerprint: "a", seen: 10, changed: 10}}
+	copied := func(id, seen, changed int64) print {
+		return print{id: id, size: 7, fingerprint: "a", seen: seen, changed: changed}
+	}
+	other := func(id, seen, changed int64) print {
+		return print{id: id, size: 8, fingerprint: "b", seen: seen, changed: changed}
+	}
+	for _, c := range []struct {
+		name  string
+		files []print
+		want  bool
+	}{
+		{"one that an earlier scan found", []print{other(2, 50, 20), copied(3, 90, 10)}, true},
+		{"one that the same scan found first", []print{other(2, 90, 20), copied(3, 90, 10)}, false},
+		{"one that came later", []print{copied(2, 90, 10), other(3, 95, 20)}, false},
+		{"one that the folder's first scan found with it", []print{other(2, 20, 20), copied(3, 10, 10)}, false},
+		{"one that was there on the folder's first scan", []print{other(2, 20, 20), copied(3, 90, 10)}, true},
+		{"no copy at all", []print{other(2, 20, 20), other(3, 90, 10)}, false},
+	} {
+		if got := hadBefore(c.files, of); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}

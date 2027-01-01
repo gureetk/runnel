@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gureetk/runnel/internal/fold"
 )
 
 // LibraryFile is a video file of a library, as item building reads it.
@@ -370,10 +372,13 @@ type builder struct {
 	// yields are the titles that give their folder up though they still
 	// play files, and first those that take one before others that could.
 	leaving, yields, first map[int64]bool
-	ignored                map[int64]bool    // the files of leaving
-	origins                map[string]origin // as byKey has them: where each title's files came from (parts)
-	wrong                  map[int64]bool    // those of yields that were matched as another title (parts)
-	heldBelow              *Scope            // when set, told of the top folders that were not built
+	// given are those of yields whose watch state follow sees to, and older
+	// those that had files before the copies of a title that leaves came.
+	given, older map[int64]bool
+	ignored      map[int64]bool    // the files of leaving
+	origins      map[string]origin // as byKey has them: where each title's files came from (parts)
+	wrong        map[int64]bool    // those of yields that were matched as another title (parts)
+	heldBelow    *Scope            // when set, told of the top folders that were not built
 }
 
 // givesWay reports whether an item that has a title's key gives way to
@@ -857,7 +862,7 @@ func (b *builder) rest(held Scope, films []DesiredFilm, series []DesiredSeries, 
 		return errors.New("db: build the items: what was held is held again")
 	}
 	r := builder{ctx: b.ctx, tx: b.tx, lib: b.lib, scope: b.scope, without: out, allow: b.allow, sortTitle: b.sortTitle,
-		now: b.now, res: b.res, overrides: b.overrides, profile: b.profile, leaving: b.leaving, yields: b.yields, first: b.first, origins: b.origins, wrong: b.wrong,
+		now: b.now, res: b.res, overrides: b.overrides, profile: b.profile, leaving: b.leaving, yields: b.yields, given: b.given, older: b.older, first: b.first, origins: b.origins, wrong: b.wrong,
 		heldBelow: b.heldBelow}
 	if b.heldBelow != nil {
 		*b.heldBelow = out
@@ -1259,32 +1264,31 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 
 	// An episode that a new title was given while an old one was moved
 	// there in parts goes where the old one has it too, and what people
-	// did with it is that one's (parts). A folder that is taken out sees
-	// to its own (follow).
-	if b.leaving == nil {
-		var files []int64
-		playing := map[int64]int64{} // file id -> the item that goes
-		for _, e := range leaving {
-			if e.typ == "episode" && b.yields[e.seriesID] {
-				for f := range e.links {
-					files, playing[f] = append(files, f), e.id
-				}
+	// did with it is that one's (parts). Where a folder is taken out, that
+	// of the titles that give way to those of the folder is seen to there
+	// (follow).
+	var files []int64
+	playing := map[int64]int64{} // file id -> the item that goes
+	for _, e := range leaving {
+		if e.typ == "episode" && b.yields[e.seriesID] && !b.given[e.seriesID] {
+			for f := range e.links {
+				files, playing[f] = append(files, f), e.id
 			}
 		}
-		if len(files) > 0 {
-			after, err := b.tx.playersAt(b.ctx, slices.Values(files))
-			if err != nil {
-				return err
+	}
+	if len(files) > 0 {
+		after, err := b.tx.playersAt(b.ctx, slices.Values(files))
+		if err != nil {
+			return err
+		}
+		to := map[int64]int64{}
+		for _, f := range slices.Sorted(slices.Values(files)) {
+			if p, ok := after[f]; ok && to[playing[f]] == 0 {
+				to[playing[f]] = p.item
 			}
-			to := map[int64]int64{}
-			for _, f := range slices.Sorted(slices.Values(files)) {
-				if p, ok := after[f]; ok && to[playing[f]] == 0 {
-					to[playing[f]] = p.item
-				}
-			}
-			if err := b.tx.inheritStates(b.ctx, to, after); err != nil {
-				return err
-			}
+		}
+		if err := b.tx.inheritStates(b.ctx, to, after); err != nil {
+			return err
 		}
 	}
 
@@ -1720,10 +1724,14 @@ func (b *builder) comesBack(e *existing) error {
 }
 
 // stampUserRows stamps every row of watch state, of My list and of track
-// choices that hangs on an item.
+// choices that hangs on an item. One that says that the item was taken off
+// My list, or that a choice was reset, keeps its stamp: a client that
+// dropped the item holds nothing that it takes away, and the stamp is all
+// that says when a person did it (inheritTitles).
 func (b *builder) stampUserRows(e *existing) error {
-	for _, t := range []struct{ table, item string }{{"user_state", "item_id"}, {"user_list", "item_id"}, {"series_prefs", "series_id"}} {
-		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? ORDER BY user_id`, e.id)
+	for _, t := range []struct{ table, item, says string }{{"user_state", "item_id", "1"}, {"user_list", "item_id", "listed_at IS NOT NULL"},
+		{"series_prefs", "series_id", "sub_mode IS NOT NULL"}} {
+		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? AND `+t.says+` ORDER BY user_id`, e.id)
 		if err != nil {
 			return err
 		}
@@ -1804,11 +1812,9 @@ func (b *builder) index(typ string, id int64, title string, replace bool) error 
 		return nil
 	}
 	if replace {
-		if _, err := b.tx.tx.ExecContext(b.ctx, `DELETE FROM items_fts WHERE rowid = ?`, id); err != nil {
-			return err
-		}
+		return reindex(b.ctx, b.tx, id, title, "", nil)
 	}
-	_, err := b.tx.tx.ExecContext(b.ctx, `INSERT INTO items_fts (rowid, title) VALUES (?, ?)`, id, title)
+	_, err := b.tx.tx.ExecContext(b.ctx, `INSERT INTO items_fts (rowid, title) VALUES (?, ?)`, id, fold.Text(title))
 	return err
 }
 
@@ -2035,7 +2041,7 @@ func (d *DB) TombstonesSince(ctx context.Context, since int64, limit int) ([]Tom
 func (d *DB) SearchTitles(ctx context.Context, q string) ([]int64, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT f.rowid FROM items_fts f JOIN items i ON i.id = f.rowid
 		WHERE items_fts MATCH ? AND i.gone_since IS NULL ORDER BY f.rowid`,
-		`"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
+		`"`+strings.ReplaceAll(fold.Text(q), `"`, `""`)+`"`)
 	if err != nil {
 		return nil, fmt.Errorf("db: search: %w", err)
 	}

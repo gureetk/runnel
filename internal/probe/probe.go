@@ -216,7 +216,7 @@ func (p *Prober) run(ctx context.Context, timeout time.Duration, args ...string)
 	stdout, stderr := &capped{max: maxOutput}, &tail{max: maxComplaint}
 	cmd.Stdout = stdout
 	cmd.Stderr = stderr
-	err := cmd.Run()
+	err := config.RunChild(cmd)
 	var exit *exec.ExitError
 	switch {
 	case err == nil && stdout.over:
@@ -226,6 +226,9 @@ func (p *Prober) run(ctx context.Context, timeout time.Duration, args ...string)
 	case ctx.Err() != nil:
 		// Killed: by the caller, or by the timeout.
 		return nil, nil, fmt.Errorf("probe: stopped: %w", ctx.Err())
+	case config.Killed(err):
+		// It says nothing of the file, which is probed again later.
+		return nil, nil, errors.New("probe: the system killed ffprobe, as it does when memory runs out")
 	case errors.As(err, &exit):
 		return nil, stderr.Bytes(), err
 	default:

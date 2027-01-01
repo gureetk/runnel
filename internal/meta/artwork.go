@@ -816,7 +816,7 @@ func (a *Artwork) ffrun(ctx context.Context, bin string, args ...string) ([]byte
 	cmd := exec.CommandContext(ctx, bin, args...)
 	cmd.Env = config.ChildEnv()
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
-	err := cmd.Run()
+	err := config.RunChild(cmd)
 	var exit *exec.ExitError
 	switch {
 	case err == nil:

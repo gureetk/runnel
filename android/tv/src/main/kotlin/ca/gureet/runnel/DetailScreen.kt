@@ -34,6 +34,9 @@ internal class DetailPlace(episode: Long? = null) {
     var season by mutableStateOf<Long?>(null)
     var person by mutableStateOf<String?>(null)
     var film by mutableStateOf<String?>(null)
+    /** On a genre's page: the library whose row has the focus, and the card last focused in each. */
+    var library by mutableStateOf<Long?>(null)
+    val rows = mutableStateMapOf<Long, String>()
 }
 
 @Composable
@@ -68,6 +71,12 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?,
         }
     }
     val area = place.area.takeIf { it in areas } ?: if (place.area == Area.Seasons && target != null) Area.Episodes else Area.Actions
+    GetReady(details, when {
+        home.serverAway -> null
+        area == Area.Actions && page.playable -> page.playTarget?.first
+        area == Area.Episodes -> target?.takeIf { it.available }?.id
+        else -> null
+    }, page.playing?.chosen)
     LaunchedEffect(area) {
         place.area = area
         when (area) {
@@ -129,7 +138,7 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?,
             }, mark = { actions.submit(season.id, ItemChange.PLAYED, season.unplayed > 0) })
         }
         if (area == Area.Episodes && target != null || area == Area.Seasons && target != null) {
-            EpisodeRows(home, rows, target, row, showChips, play = { actions.play(it.available) },
+            EpisodeRows(home, rows, target, row, showChips, play = { actions.play(it.id, it.available) },
                 hold = { actions.menu = it.asCard(page.item) })
         }
         // The cast waits at the foot of a film's page. The rows come up when they take the focus.
@@ -226,10 +235,17 @@ private fun DetailHeader(home: Home, page: ItemPage, actions: CardActions, facts
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val focusable = Modifier.focusProperties { canFocus = area == Area.Actions }
+            val spoken = page.actionLabel(spoken = true)
             val disabled = if (page.playable) Modifier else Modifier.semantics { disabled() }
-            TvButton(page.actionLabel(), focusable.focusRequester(main).widthIn(max = 440.dp).then(disabled),
+            TvButton(page.actionLabel(), focusable.focusRequester(main).widthIn(max = 440.dp).then(disabled)
+                .semantics { contentDescription = spoken },
                 if (page.playable) ButtonKind.Primary else ButtonKind.Tonal, R.drawable.ic_play) {
-                if (page.playable) actions.play(true)
+                if (page.playable) page.playTarget?.let { (id, fromStart) -> actions.play(id, fromStart = fromStart) }
+            }
+            if (!series && !collection && page.playable && (page.item.state?.positionMs ?: 0) > 0) {
+                RoundAction(stringResource(R.string.play_beginning), R.drawable.ic_restart, false, focusable) {
+                    actions.play(card.id, fromStart = true)
+                }
             }
             if (!collection) {
                 val listed = page.item.listedAt != null
@@ -240,6 +256,13 @@ private fun DetailHeader(home: Home, page: ItemPage, actions: CardActions, facts
             }
             RoundAction(stringResource(card.type.markLabel(!page.played)), R.drawable.ic_check, page.played, focusable) {
                 actions.mark(page.item, !page.played)
+            }
+            val start = page.episodes.firstOrNull { it.season > 0 } ?: page.episodes.firstOrNull()
+            // Not where the main button does the same.
+            if (series && start != null && (start != page.resume || start.positionMs > 0)) {
+                RoundAction(stringResource(R.string.play_first), R.drawable.ic_restart, false, focusable) {
+                    actions.play(start.id, start.available, fromStart = true)
+                }
             }
             if (!series && page.playable && (page.kept?.detail?.versions?.size ?: 0) > 1) {
                 RoundAction(stringResource(R.string.versions), R.drawable.ic_versions, false, focusable) {
@@ -296,7 +319,8 @@ internal fun Notice(message: String, dismiss: () -> Unit) {
     val c = LocalColors.current
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val focus = remember { FocusRequester() }
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss).semantics { paneTitle = message },
+            contentAlignment = Alignment.Center) {
             Column(Modifier.width(480.dp).background(c.surface3, DialogShape).padding(32.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 Text(message, style = TvType.bodyLarge, color = c.ink)

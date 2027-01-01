@@ -5,14 +5,13 @@ package db
 import (
 	"context"
 	"maps"
-	"math"
 	"path"
 	"slices"
 	"strings"
 )
 
 // A title that is moved in parts (docs/06-library-and-metadata.md, section
-// 5, "A title moved in parts"; docs/08-decisions.md, D111). The first
+// 5, "A title moved in parts"; docs/08-decisions.md, D124). The first
 // files that arrive at the new folder make a new title there, since the
 // old one still has files at the folder it had. items.split_from says
 // which title the new one was made of files of. Once the last of the old
@@ -288,12 +287,13 @@ func (b *builder) split(e *existing, fresh bool, id int64, typ string, root int6
 	case !fresh && was != 0:
 		// Files of a title that has nothing to do with the one it was split
 		// from came in, here or as its folder was renamed: it is no part of
-		// that one any more.
+		// that one any more. Nor is it where it took the folder of a title
+		// that had files of its own before it came (follow).
 		ok, err := b.partsOfOne(e, o.players)
 		if err != nil {
 			return err
 		}
-		if !ok {
+		if had := b.byKey[k]; !ok || (had != nil && had != e && b.older[had.id]) {
 			now = 0
 		}
 	}
@@ -315,13 +315,7 @@ func (t *Tx) splitByCopies(ctx context.Context, from, id int64) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	first := int64(math.MaxInt64)
-	for _, f := range plays[id] {
-		if copyOf([]print{f}, plays[from]) {
-			first = min(first, f.seen)
-		}
-	}
-	if len(plays[id]) == 0 || slices.ContainsFunc(plays[id], func(f print) bool { return f.seen < first }) {
+	if !slices.ContainsFunc(plays[id], func(f print) bool { return copyOf([]print{f}, plays[from]) }) || hadBefore(plays[id], plays[from]) {
 		return false, nil
 	}
 	// Nor is a title split from one that was split from it.

@@ -84,11 +84,6 @@ func (s *Server) handleMediaToken(w http.ResponseWriter, r *http.Request) {
 // asks that the person's other devices be signed out, and with them the
 // pairings approved as the person that no device has collected (D62).
 func (s *Server) handleSetMyPassword(w http.ResponseWriter, r *http.Request) {
-	addr := remoteIP(r).String()
-	if blocked, wait := s.logins.Blocked(addr); blocked {
-		s.tooMany(w, r, wait)
-		return
-	}
 	var req struct {
 		Current       string `json:"current"`
 		New           string `json:"new"`
@@ -106,11 +101,19 @@ func (s *Server) handleSetMyPassword(w http.ResponseWriter, r *http.Request) {
 	case pw == nil:
 		s.fail(w, r, http.StatusForbidden, "forbidden", "you sign in by pairing only; an admin sets a first password")
 		return
-	case !auth.CheckPassword(req.Current, *pw):
-		s.logins.Fail(addr)
+	}
+	// Counted for the person and not for their name: whoever tries their
+	// name without being signed in does not keep them from changing their
+	// password (D112).
+	giveBack, ok := s.takePasswordTry(w, r, "person "+strconv.FormatInt(c.user.ID, 10))
+	if !ok {
+		return
+	}
+	if !auth.CheckPassword(req.Current, *pw) {
 		s.fail(w, r, http.StatusUnauthorized, "wrong_login", "the current password is wrong")
 		return
 	}
+	giveBack()
 	hashed, err := auth.HashPassword(req.New)
 	if errors.Is(err, auth.ErrWeakPassword) {
 		s.fail(w, r, http.StatusBadRequest, "weak_password", "a password has at least ten characters")

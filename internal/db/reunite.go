@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"maps"
-	"path"
 	"slices"
 )
 
@@ -82,7 +81,6 @@ type FileCopy struct {
 	Size        int64
 	MtimeNS     int64  // as the last scan found it
 	Fingerprint string // "" until the file is probed
-	FirstSeen   int64  // when a scan first found it, in ms
 	Video       bool   // its library is one of home videos
 	Missing     bool   // the last scan did not find it any more
 }
@@ -108,9 +106,10 @@ func (c *FileCopy) Nearness(missing Orphan) int {
 // Nearer reports whether, of two copies of a missing file, c is the one
 // to take before d: one in the folder of the library that the file was
 // in, then one in another folder of its library, then one of another
-// library; and of two that are as near, the one a scan found last. Of
-// those that one scan found, the one at the missing file's own path comes
-// first, then one of its name, and then the higher id. A file that moved is where it was put last,
+// library; and of two that are as near, the one a scan found last, which
+// has the higher id, since an id is never given again. Its first_seen_at
+// does not say so: it is the file's own time on a folder's first scan, and
+// another server's after an import. A file that moved is where it was put last,
 // and mostly stays in its library. A copy that another library has held
 // all along is a title of that library's own: taken first, as the lowest
 // id once was, it drew a film that moved between two folders of its
@@ -119,21 +118,6 @@ func (c *FileCopy) Nearness(missing Orphan) int {
 func (c *FileCopy) Nearer(d *FileCopy, missing Orphan) bool {
 	if a, b := c.Nearness(missing), d.Nearness(missing); a != b {
 		return a < b
-	}
-	if c.FirstSeen != d.FirstSeen {
-		return c.FirstSeen > d.FirstSeen
-	}
-	like := func(f *FileCopy) int {
-		switch {
-		case f.RelPath == missing.RelPath:
-			return 2
-		case path.Base(f.RelPath) == path.Base(missing.RelPath):
-			return 1
-		}
-		return 0
-	}
-	if a, b := like(c), like(d); a != b {
-		return a > b
 	}
 	return c.ID > d.ID
 }
@@ -157,7 +141,7 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan, leaving ...int64) (
 	}
 	sizeList, _ := json.Marshal(slices.Sorted(maps.Keys(sizes)))
 	printList, _ := json.Marshal(slices.Sorted(maps.Keys(prints)))
-	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.library_id, r.path, f.rel_path, f.size, f.mtime_ns, COALESCE(f.fingerprint, ''), f.first_seen_at,
+	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.library_id, r.path, f.rel_path, f.size, f.mtime_ns, COALESCE(f.fingerprint, ''),
 		  b.kind = 'videos', f.missing_since IS NOT NULL
 		FROM files f JOIN roots r ON r.id = f.root_id JOIN libraries b ON b.id = r.library_id
 		WHERE f.kind = 'video' AND (?3 OR (f.missing_since IS NULL AND r.available = 1)) AND f.size IN (SELECT value FROM json_each(?1))
@@ -171,7 +155,7 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan, leaving ...int64) (
 	var out []FileCopy
 	for rows.Next() {
 		var c FileCopy
-		if err := rows.Scan(&c.ID, &c.RootID, &c.LibraryID, &c.RootPath, &c.RelPath, &c.Size, &c.MtimeNS, &c.Fingerprint, &c.FirstSeen, &c.Video, &c.Missing); err != nil {
+		if err := rows.Scan(&c.ID, &c.RootID, &c.LibraryID, &c.RootPath, &c.RelPath, &c.Size, &c.MtimeNS, &c.Fingerprint, &c.Video, &c.Missing); err != nil {
 			return nil, fmt.Errorf("db: read copies of missing files: %w", err)
 		}
 		out = append(out, c)

@@ -536,8 +536,9 @@ func TestAFolderTakenOutWithIdenticalFiles(t *testing.T) {
 			t.Fatalf("%+v: want one film, played and on My list", it)
 		}
 	})
-	for _, kind := range []string{"movies", "videos"} {
+	for _, kind := range []string{"movies", "videos", "movies, to a disk that is away now"} {
 		t.Run("both were moved, "+kind, func(t *testing.T) {
+			kind, _, away := strings.Cut(kind, ",")
 			e, user, _ := two(t, kind, "Alpha (2001)/Alpha (2001).mkv", "Beta (2002)/Beta (2002).mkv")
 			first := e.lib.Roots[0].ID
 			_, more := e.folder()
@@ -555,7 +556,17 @@ func TestAFolderTakenOutWithIdenticalFiles(t *testing.T) {
 			}
 			e.drained()
 			e.scan()
-			e.takeOut(first)
+			if away {
+				e.probed()
+				rename(t, more, more+" away")
+				lib, f, err := Change(context.Background(), e.db, e.lib.ID, db.LibraryChange{RemoveRoots: []int64{first}}, scan.FindCopies, 5)
+				if err != nil || f.Files != 2 {
+					t.Fatalf("what followed: %+v (%v), want both", f, err)
+				}
+				e.lib = lib
+			} else {
+				e.takeOut(first)
+			}
 			if got := itemOf(e.items(), alpha.ID); got.Title != alpha.Title || len(e.items()) != 2 || !e.marks(user)[alpha.ID] {
 				t.Errorf("the watched one is %+v, was %q", got, alpha.Title)
 			}
@@ -742,8 +753,9 @@ func TestAFolderTakenOutWhoseMovedFilesAreMissing(t *testing.T) {
 }
 
 // TestAFolderTakenOutWaitsForNoOtherBuild: taking a folder out waits for
-// the builds of the libraries that its titles can follow into and for its
-// own, and for none where nothing follows.
+// its own library's build, which may have read the files of the folder
+// already, and for those of the libraries that its titles follow into. It
+// waits for no other.
 func TestAFolderTakenOutWaitsForNoOtherBuild(t *testing.T) {
 	setup := func(t *testing.T) (e, other, third *env, user int64, played map[int64]bool) {
 		e = newEnv(t, "movies")
@@ -778,9 +790,14 @@ func TestAFolderTakenOutWaitsForNoOtherBuild(t *testing.T) {
 	}
 	t.Run("nothing follows", func(t *testing.T) {
 		e, other, third, _, _ := setup(t)
-		defer locked(t, e, e, other, third)()
+		unlock := locked(t, e, e)
+		if f, err := change(e, 300*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) || len(e.items()) != 3 {
+			t.Fatalf("while it is being built: %+v (%v), %d films left, want it to wait", f, err, len(e.items()))
+		}
+		unlock()
+		defer locked(t, e, other, third)()
 		if f, err := change(e, 10*time.Second); err != nil || f.Files != 0 || len(e.items()) != 0 {
-			t.Fatalf("with every library being built: %+v (%v), %d films left", f, err, len(e.items()))
+			t.Fatalf("with the other libraries being built: %+v (%v), %d films left", f, err, len(e.items()))
 		}
 	})
 	t.Run("its films follow", func(t *testing.T) {
@@ -812,77 +829,107 @@ func TestAFolderTakenOutWaitsForNoOtherBuild(t *testing.T) {
 
 // TestAFolderTakenOutWithWhatSomeoneTookBack: of a title and the one that
 // its copies made, a person listed and took off My list, or chose tracks
-// for and reset, one or the other. What they did last holds.
+// for and reset, one or the other. What they did last holds, also where
+// the title goes to another library, which stamps what hangs on it, or had
+// gone to one before.
 func TestAFolderTakenOutWithWhatSomeoneTookBack(t *testing.T) {
 	ctx := context.Background()
-	prefs := db.Prefs{AudioLang: "ja", SubMode: "off"}
 	for _, c := range []struct {
 		name            string
-		old, new        string // what is done with each: "on" and "off"
+		old, new        string // what is done with each, in order: "on" and "off"
 		newFirst, holds bool
+		by              string // whose track choice holds
 	}{
 		{name: "the copies' listed and taken off", old: "on", new: "on off"},
 		{name: "the title's taken off after the copies' was listed", old: "on off", new: "on", newFirst: true},
-		{name: "the title's listed after the copies' was taken off", old: "on", new: "on off", newFirst: true, holds: true},
-		{name: "the copies' listed after the title's was taken off", old: "on off", new: "on", holds: true},
+		{name: "the title's listed after the copies' was taken off", old: "on", new: "on off", newFirst: true, holds: true, by: "old"},
+		{name: "the copies' listed after the title's was taken off", old: "on off", new: "on", holds: true, by: "new"},
+		{name: "the copies' after the title's", old: "on", new: "on", holds: true, by: "new"},
 	} {
-		t.Run(c.name, func(t *testing.T) {
-			e := newEnv(t, "shows")
-			first := e.lib.Roots[0].ID
-			_, more := e.folder()
-			for _, f := range []string{"Tidewater S01E01.mkv", "Tidewater S01E02.mkv"} {
-				e.put("Tidewater/Season 01/" + f)
+		for _, to := range []string{"another folder", "another library", "another library, and came from one"} {
+			if to == "another library, and came from one" && (c.by != "new" || c.old == "on") {
+				// The stamp of a title that is listed when it moves says no
+				// more when that was.
+				continue
 			}
-			e.scan()
-			e.probed()
-			user := e.user()
-			old := byTitle(e.items(), "series", "Tidewater").ID
-			rename(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
-			e.drained()
-			e.scan()
-			e.probed()
-			var now int64
-			for _, it := range e.items() {
-				if it.Type == "series" && it.ID != old {
-					now = it.ID
+			t.Run(c.name+", to "+to, func(t *testing.T) {
+				e := newEnv(t, "shows")
+				_, more := e.folder()
+				now := e
+				if to != "another folder" {
+					now = e.library("Other", "shows")
+					more = now.root
 				}
-			}
-			if now == 0 {
-				t.Fatalf("no series of the copies: %+v", e.items())
-			}
-			do := func(id int64, what string) {
-				for _, w := range strings.Fields(what) {
-					if err := e.db.SetListed(ctx, user, id, w == "on", 7, db.AllAccess()); err != nil {
-						t.Fatal(err)
-					}
-					p := prefs
-					if w == "off" {
-						p = db.Prefs{}
-					}
-					if err := e.db.SetSeriesPrefs(ctx, user, id, p, db.AllAccess()); err != nil {
-						t.Fatal(err)
+				keep(t, e.root)
+				for _, f := range []string{"Tidewater S01E01.mkv", "Tidewater S01E02.mkv"} {
+					e.put("Tidewater/Season 01/" + f)
+				}
+				e.scan()
+				e.probed()
+				user := e.user()
+				old := byTitle(e.items(), "series", "Tidewater").ID
+				copyTree(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
+				e.scan()
+				now.scan()
+				now.probed()
+				var made int64
+				for _, it := range now.items() {
+					if it.Type == "series" && it.ID != old {
+						made = it.ID
 					}
 				}
-			}
-			if c.newFirst {
-				do(now, c.new)
-				do(old, c.old)
-			} else {
-				do(old, c.old)
-				do(now, c.new)
-			}
-			e.takeOut(first)
-			s := byTitle(e.items(), "series", "Tidewater")
-			if s == nil {
-				t.Fatalf("no series: %+v", e.items())
-			}
-			if got := e.listed(user, s.ID) != 0; got != c.holds {
-				t.Errorf("on My list: %v, want %v", got, c.holds)
-			}
-			if got, err := e.db.PrefsFor(ctx, user, s.ID, db.AllAccess()); err != nil || (got == prefs) != c.holds {
-				t.Errorf("track choices: %+v (%v), want them kept: %v", got, err, c.holds)
-			}
-		})
+				if made == 0 {
+					t.Fatalf("no series of the copies: %+v", now.items())
+				}
+				do := func(id int64, what, lang string) {
+					for _, w := range strings.Fields(what) {
+						if err := e.db.SetListed(ctx, user, id, w == "on", 7, db.AllAccess()); err != nil {
+							t.Fatal(err)
+						}
+						p := db.Prefs{AudioLang: lang, SubMode: "off"}
+						if w == "off" {
+							p = db.Prefs{}
+						}
+						if err := e.db.SetSeriesPrefs(ctx, user, id, p, db.AllAccess()); err != nil {
+							t.Fatal(err)
+						}
+					}
+				}
+				if c.newFirst {
+					do(made, c.new, "new")
+					do(old, c.old, "old")
+				} else {
+					do(old, c.old, "old")
+					do(made, c.new, "new")
+				}
+				from := e
+				if to == "another library, and came from one" {
+					from = e.library("Third", "shows")
+					rename(t, filepath.Join(e.root, "Tidewater"), filepath.Join(from.root, "Tidewater"))
+					from.scan()
+					e.scan()
+					from.folder()
+					from.lib, _ = e.db.Library(ctx, from.lib.ID, db.AllAccess())
+				}
+				from.drained()
+				from.scan()
+				if now == from {
+					from.takeOut(from.lib.Roots[0].ID)
+				} else {
+					from.takeOut(from.lib.Roots[0].ID, now)
+				}
+				s := byTitle(now.items(), "series", "Tidewater")
+				if s == nil {
+					t.Fatalf("no series: %+v", now.items())
+				}
+				if got := e.listed(user, s.ID) != 0; got != c.holds {
+					t.Errorf("on My list: %v, want %v", got, c.holds)
+				}
+				if got, err := e.db.PrefsFor(ctx, user, s.ID, db.AllAccess()); err != nil || got.AudioLang != c.by {
+					t.Errorf("track choices: %+v (%v), want %q", got, err, c.by)
+				}
+			})
+		}
 	}
 }
 
