@@ -181,8 +181,7 @@ func TestASlowEncodeIsCut(t *testing.T) {
 
 // TestAnEncoderThatHangsIsNotAskedAgain: a target that times out keeps the
 // other rows of its encoder from being tried, and the GPU's from being
-// tried after one of them hung, so that a check with many rows stays inside
-// a JSON route's deadline.
+// tried after one of them hung, so that a check with many rows ends soon.
 func TestAnEncoderThatHangsIsNotAskedAgain(t *testing.T) {
 	cases := []struct {
 		slow    string

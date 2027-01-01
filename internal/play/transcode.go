@@ -20,6 +20,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/gureetk/runnel/internal/config"
 )
 
 // Defaults of docs/05-playback.md, section 4.4.
@@ -268,7 +270,7 @@ type Machine interface {
 	// CPUTicks is the time a process has run, in the same ticks.
 	CPUTicks(pid int) (int64, bool)
 	// MemAvailable is the memory that can be had without swapping, in
-	// bytes.
+	// bytes, within the limit the server runs under when there is one.
 	MemAvailable() (int64, bool)
 }
 
@@ -646,6 +648,14 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 			return nil, input
 		}
 		last = err
+		var taken errTaken
+		if errors.As(err, &taken) {
+			// The machine's memory ran out, which is not the rung's fault
+			// either. The memory is free again for the next.
+			t.log.Warn("the system killed ffmpeg before its first output; the rung is not blamed, and the next is tried",
+				"rung", r.String(), "encoder", Encoder(tg, r), "err", err)
+			continue
+		}
 		if t.excused(p, r, err, crowded, onGPU) {
 			// What another transcode held may be what failed, and not the
 			// rung (D76).
@@ -766,7 +776,7 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 		in.Close()
 		return nil, ErrClosed
 	}
-	err = cmd.Start()
+	err = config.StartChild(cmd)
 	if err == nil {
 		t.children[c] = true
 		c.place.child = c
@@ -841,6 +851,9 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 		return fail(errOverRSS)
 	case input:
 		return fail(&InputError{Missing: missing, Message: c.said()})
+	}
+	if c.taken() {
+		return fail(errTaken(c.said()))
 	}
 	return fail(errors.New(c.said()))
 }
@@ -1171,7 +1184,7 @@ func (c *Child) inputFailed(src Source) (missing, failed bool) {
 func (c *Child) said() string {
 	lines := c.lines()
 	switch {
-	case len(lines) == 0:
+	case len(lines) == 0 || c.taken():
 		return c.how()
 	case len(lines) == 1 || lines[0] == lines[len(lines)-1]:
 		return lines[0]
@@ -1180,11 +1193,24 @@ func (c *Child) said() string {
 }
 
 func (c *Child) how() string {
+	if c.taken() {
+		return c.waitErr.Error() + ": the system killed ffmpeg, as it does when memory runs out"
+	}
 	if c.waitErr != nil {
 		return c.waitErr.Error()
 	}
 	return "ffmpeg wrote nothing"
 }
+
+// errTaken is a rung whose ffmpeg the system killed.
+type errTaken string
+
+func (e errTaken) Error() string { return string(e) }
+
+// taken reports whether ffmpeg, which has exited and which the server did
+// not kill, was killed with SIGKILL. The kernel does that when memory runs
+// out, to a child of the server's first (config.StartChild).
+func (c *Child) taken() bool { return config.Killed(c.waitErr) }
 
 // pointer is the address ffmpeg puts in the name of what speaks, which
 // says nothing to a reader.

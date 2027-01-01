@@ -338,7 +338,7 @@ func (e *Extracts) extract(f Extractable, pass string) error {
 	e.ran++
 	e.mu.Unlock()
 	started := time.Now()
-	err = cmd.Run()
+	err = config.RunChild(cmd)
 	switch {
 	case e.base.Err() != nil:
 		return ErrClosed
@@ -415,7 +415,7 @@ func (e *Extracts) Convert(ctx context.Context, path, format string) ([]byte, er
 	cmd.Stderr = stderr
 	out := &capped{max: subtitleFileMax}
 	cmd.Stdout = out
-	switch err := cmd.Run(); {
+	switch err := config.RunChild(cmd); {
 	case out.over:
 		return nil, &ExtractError{Message: "the track is larger than a subtitle track should be"}
 	case ctx.Err() != nil:

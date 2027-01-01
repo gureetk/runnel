@@ -19,9 +19,15 @@ import (
 
 // encodeTimeout bounds each one-second encode of the check. A target that
 // times out is not tried again by another row of its encoder, or by another
-// row on the GPU, so that the check stays inside a JSON route's deadline:
-// at most four timeouts, one for the GPU and one for each software encoder.
+// row on the GPU, so that a start is not held up for long: at most four
+// timeouts, one for the GPU and one for each software encoder. The call of
+// an admin that checks again has room for two whole checks
+// (api.EncodersLimit).
 const encodeTimeout = 3 * time.Second
+
+// killWait is how long a child that was killed is waited for, when
+// something else holds its pipe.
+const killWait = time.Second
 
 // Row is one target of the check: whether it encodes here, and how
 // (docs/04-api.md, section 8.7).
@@ -110,6 +116,12 @@ func (c Check) timeout() time.Duration {
 		return c.Timeout
 	}
 	return encodeTimeout
+}
+
+// LongestCheck is the longest a check can take: the listing and an encode
+// of each target, each cut at its time and waited a second for.
+func LongestCheck() time.Duration {
+	return time.Duration(1+len(Check{}.targets())) * (encodeTimeout + killWait)
 }
 
 type target struct {
@@ -213,13 +225,14 @@ func (c Check) encoders(ctx context.Context) (map[string]bool, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, c.FFmpeg, "-hide_banner", "-encoders")
 	cmd.Env = config.ChildEnv()
-	cmd.WaitDelay = time.Second
-	out, err := cmd.Output()
-	if err != nil {
+	cmd.WaitDelay = killWait
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	if err := config.RunChild(cmd); err != nil {
 		return nil, fmt.Errorf("ffmpeg -encoders: %v", err)
 	}
 	listed := map[string]bool{}
-	for _, line := range strings.Split(string(out), "\n") {
+	for _, line := range strings.Split(out.String(), "\n") {
 		if f := strings.Fields(line); len(f) >= 2 && len(f[0]) == 6 {
 			listed[f[1]] = true
 		}
@@ -252,8 +265,8 @@ func (c Check) encode(ctx context.Context, t target) error {
 	cmd.Stderr = &stderr
 	// Killed, ffmpeg has nothing left that holds its pipe; this bounds the
 	// wait if something else does.
-	cmd.WaitDelay = time.Second
-	err := cmd.Run()
+	cmd.WaitDelay = killWait
+	err := config.RunChild(cmd)
 	if err == nil {
 		return nil
 	}
