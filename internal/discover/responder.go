@@ -46,9 +46,13 @@ const (
 	unicastBurst = 20
 )
 
-// maxPending bounds the answers that wait to be sent. A querier whose
-// question is dropped asks again.
+// maxPending bounds the answers that wait for one querier. Those past it go
+// to the whole link with what waits for that, and never get lost.
 const maxPending = 64
+
+// maxWait is how long a query whose known answers go on in more packets is
+// waited for, however many come (RFC 6762, section 7.2, leaves that open).
+const maxWait = 2 * time.Second
 
 // link is a network interface to answer on, with its IPv4 addresses.
 type link struct {
@@ -92,6 +96,17 @@ type linkState struct {
 	sent    [recCount]time.Time
 }
 
+// free is when all of a set of records may go to the link again.
+func (s *linkState) free(recs set) time.Time {
+	var at time.Time
+	for rec := range recCount {
+		if again := s.sent[rec].Add(multicastGap); recs.has(rec) && !s.sent[rec].IsZero() && at.Before(again) {
+			at = again
+		}
+	}
+	return at
+}
+
 // pending is an answer that waits for its delay.
 type pending struct {
 	link    int
@@ -100,6 +115,8 @@ type pending struct {
 	to      netip.AddrPort // zero for the group
 	from    netip.Addr     // of a query whose known answers go on in the next packet
 	partial bool
+	last    time.Time // when such a query is answered, whatever still comes
+	defend  bool      // tells a host that probes for a name that it is taken
 }
 
 // responder is the multicast DNS responder without its socket and its clock,
@@ -140,6 +157,7 @@ func newResponder(label string, port uint16, version, id string) *responder {
 
 // build makes the names and the text record.
 func (r *responder) build() {
+	oldHost := r.host
 	suffix, hostSuffix := "", ""
 	if r.n > 1 {
 		suffix, hostSuffix = " ("+strconv.Itoa(r.n)+")", "-"+strconv.Itoa(r.n)
@@ -154,9 +172,17 @@ func (r *responder) build() {
 		return -1
 	}, strings.ToLower(r.id))
 	r.host = newName("runnel-"+id[:min(len(id), 12)]+hostSuffix, "local")
+	for _, s := range r.links {
+		// What was sent under the old names says nothing of the new ones.
+		old := s.sent
+		s.sent = [recCount]time.Time{recType: old[recType]}
+		if r.host == oldHost {
+			s.sent[recAddr], s.sent[recNoHost] = old[recAddr], old[recNoHost]
+		}
+	}
 	r.keys = [4]name{newName("_services", "_dns-sd", "_udp", "local"), newName("_runnel", "_tcp", "local"), r.instance.key(), r.host.key()}
 	r.txt = nil
-	for _, kv := range []string{"name=" + r.label, "version=" + r.version, "id=" + r.id} {
+	for _, kv := range []string{"name=" + r.label, "version=" + cut(r.version, 64), "id=" + r.id} {
 		kv = cut(kv, 255)
 		r.txt = append(append(r.txt, byte(len(kv))), kv...)
 	}
@@ -164,10 +190,10 @@ func (r *responder) build() {
 
 // service is the instance's label: the server's name, cut to the 63 bytes of
 // a label, without the control characters that RFC 6763, section 4.1.1,
-// forbids, and precomposed.
+// forbids, without U+FEFF, which RFC 6762, section 16, does, and precomposed.
 func (r *responder) service(suffix string) string {
 	s := strings.Map(func(c rune) rune {
-		if c < 0x20 || c == 0x7f {
+		if c < 0x20 || c == 0x7f || c == 0xfeff {
 			return -1
 		}
 		return c
@@ -222,7 +248,11 @@ func (r *responder) setLinks(now time.Time, links []link) {
 		}
 		// Under other addresses the network is the same, and knows the names.
 		old := r.link(l.index)
-		next = append(next, &linkState{link: l, told: old != nil && old.told, since: now, next: now.Add(r.random(probeGap))})
+		s := &linkState{link: l, since: now, next: now.Add(r.random(probeGap))}
+		if old != nil {
+			s.told, s.sent = old.told, old.sent
+		}
+		next = append(next, s)
 	}
 	r.links = next
 	r.pending = slices.DeleteFunc(r.pending, func(p pending) bool {
@@ -248,7 +278,7 @@ func (r *responder) restart(now time.Time, wait time.Duration) {
 		if s.claimed {
 			since = now
 		}
-		*s = linkState{link: s.link, told: s.told, since: since, next: now.Add(wait + r.random(probeGap))}
+		*s = linkState{link: s.link, told: s.told, sent: s.sent, since: since, next: now.Add(wait + r.random(probeGap))}
 	}
 }
 
@@ -271,6 +301,12 @@ func (r *responder) tick(now time.Time) time.Time {
 			s.steps++
 			s.next = now.Add(probeGap)
 		case !s.claimed:
+			// No record goes to a link twice in a second, also when the names
+			// are claimed again.
+			if at := s.free(all); now.Before(at) {
+				s.next = at
+				continue
+			}
 			s.claimed, s.told, s.steps = true, true, 0
 			fallthrough
 		default:
@@ -308,6 +344,10 @@ func (r *responder) flush(now time.Time) {
 		}
 		if p.to.IsValid() {
 			r.unicast(now, p.link, p.to, p.recs)
+		} else if s := r.link(p.link); p.defend {
+			if s != nil && s.claimed {
+				r.multicast(now, s, p.recs, 0, defendGap)
+			}
 		} else {
 			groups[p.link] |= p.recs
 		}
@@ -321,18 +361,12 @@ func (r *responder) flush(now time.Time) {
 		// A record goes to a link at most once a second. One that just went
 		// waits, since whoever asks now may not have been there.
 		var late set
-		var at time.Time
 		for rec := range recCount {
-			if again := s.sent[rec].Add(multicastGap); recs.has(rec) && now.Before(again) {
+			if recs.has(rec) && now.Sub(s.sent[rec]) < multicastGap {
 				late |= 1 << rec
-				if at.Before(again) {
-					at = again
-				}
 			}
 		}
-		if late != 0 {
-			r.wait(pending{link: index, at: at, recs: late})
-		}
+		r.wait(pending{link: index, at: s.free(late), recs: late})
 		recs &^= late
 		r.multicast(now, s, recs, additional(recs), multicastGap)
 	}
@@ -343,20 +377,23 @@ func (r *responder) wait(p pending) {
 	if p.recs == 0 {
 		return
 	}
-	if !p.to.IsValid() && !p.partial {
-		for i := range r.pending {
-			if o := &r.pending[i]; o.link == p.link && !o.to.IsValid() && !o.partial {
-				o.recs |= p.recs
-				if p.at.Before(o.at) {
-					o.at = p.at
-				}
-				return
+	if p.to.IsValid() || p.partial {
+		if len(r.pending) < maxPending {
+			r.pending = append(r.pending, p)
+			return
+		}
+		p.to, p.partial = netip.AddrPort{}, false
+	}
+	for i := range r.pending {
+		if o := &r.pending[i]; o.link == p.link && !o.to.IsValid() && !o.partial && o.defend == p.defend {
+			o.recs |= p.recs
+			if p.at.Before(o.at) {
+				o.at = p.at
 			}
+			return
 		}
 	}
-	if len(r.pending) < maxPending {
-		r.pending = append(r.pending, p)
-	}
+	r.pending = append(r.pending, p)
 }
 
 // receive takes a packet that came in on a link. multicast is whether it was
@@ -376,7 +413,7 @@ func (r *responder) receive(now time.Time, index int, from netip.AddrPort, multi
 	}
 	switch {
 	case !m.response:
-		r.query(now, s, from, near, m)
+		r.query(now, s, from, near, !multicast, m)
 	case from.Port() == port && multicast:
 		r.response(now, s, m)
 	}
@@ -384,8 +421,10 @@ func (r *responder) receive(now time.Time, index int, from netip.AddrPort, multi
 	// 6), and a response from another port is not one (section 6 too).
 }
 
-// query answers a query, or settles who of two probing hosts goes on.
-func (r *responder) query(now time.Time, s *linkState, from netip.AddrPort, near bool, m message) {
+// query answers a query, or settles who of two probing hosts goes on. near is
+// whether it comes from an address of the link, and direct whether it was sent
+// to this machine alone, which is then answered so too (section 5.5).
+func (r *responder) query(now time.Time, s *linkState, from netip.AddrPort, near, direct bool, m message) {
 	if len(m.proposed) > 0 && !s.claimed {
 		if s.steps > 0 && r.loses(s, m.proposed) {
 			s.steps, s.next = 0, now.Add(probeLost)
@@ -403,12 +442,17 @@ func (r *responder) query(now time.Time, s *linkState, from netip.AddrPort, near
 		}
 		return
 	}
-	if !m.asks {
+	if m.asked == 0 {
 		// More known answers, after a query that said so (section 7.2).
 		for i := range r.pending {
 			if p := &r.pending[i]; p.partial && p.link == s.index && p.from == from.Addr() {
 				p.recs &^= known
-				p.at = now.Add(400*time.Millisecond + r.random(100*time.Millisecond))
+				if m.truncated {
+					p.at = now.Add(400*time.Millisecond + r.random(100*time.Millisecond))
+					if p.last.Before(p.at) {
+						p.at = p.last
+					}
+				}
 			}
 		}
 		return
@@ -416,7 +460,7 @@ func (r *responder) query(now time.Time, s *linkState, from netip.AddrPort, near
 	var multi, uni set
 	for _, q := range m.questions {
 		recs := r.answers(q) &^ known
-		if q.unicast && near {
+		if (q.unicast || direct) && near {
 			uni |= recs
 		} else {
 			multi |= recs
@@ -428,7 +472,14 @@ func (r *responder) query(now time.Time, s *linkState, from netip.AddrPort, near
 		if uni != 0 {
 			r.unicast(now, s.index, from, uni)
 		}
-		r.multicast(now, s, (uni|multi)&^shared, 0, defendGap)
+		recs := (uni | multi) &^ shared
+		for rec := range recCount {
+			if at := s.sent[rec].Add(defendGap); recs.has(rec) && now.Before(at) {
+				recs &^= 1 << rec
+				r.wait(pending{link: s.index, at: at, recs: 1 << rec, defend: true})
+			}
+		}
+		r.multicast(now, s, recs, 0, defendGap)
 		return
 	}
 	// What was not multicast lately is multicast, so that every cache on the
@@ -440,12 +491,12 @@ func (r *responder) query(now time.Time, s *linkState, from netip.AddrPort, near
 		}
 	}
 	for _, p := range []pending{{recs: multi}, {recs: uni, to: from}} {
-		p.link, p.from, p.partial = s.index, from.Addr(), m.truncated
+		p.link, p.from, p.partial, p.last = s.index, from.Addr(), m.truncated, now.Add(maxWait)
 		switch {
 		case m.truncated:
 			p.at = now.Add(400*time.Millisecond + r.random(100*time.Millisecond))
-		case p.recs&shared != 0:
-			p.at = now.Add(20*time.Millisecond + r.random(100*time.Millisecond)) // section 6
+		case p.recs&shared != 0 || m.asked > 1:
+			p.at = now.Add(20*time.Millisecond + r.random(100*time.Millisecond)) // sections 6 and 6.3
 		default:
 			p.at = now
 		}
@@ -467,6 +518,13 @@ func (r *responder) response(now time.Time, s *linkState, m message) {
 				// Another host ends a record that this one still has, such as
 				// the service's type (section 6.6).
 				again |= 1 << rec
+			} else if rec == recType && a.ttl >= r.ttl(rec) {
+				// Another host just said it for both (section 7.4).
+				for i := range r.pending {
+					if p := &r.pending[i]; p.link == s.index && !p.to.IsValid() {
+						p.recs &^= 1 << rec
+					}
+				}
 			}
 		case a.name == r.keys[0] || a.name == r.keys[1]:
 			// Shared: everyone has their own.
@@ -474,7 +532,13 @@ func (r *responder) response(now time.Time, s *linkState, m message) {
 			if s.steps == 0 {
 				return // from before the first probe (section 8.1)
 			}
-			r.conflicted(now, s, true)
+			// Where only the host's name is taken, the service's is still this
+			// server's to end, here too.
+			but := s
+			if a.name == r.keys[3] {
+				but = nil
+			}
+			r.conflicted(now, but, true)
 			return
 		case rec >= 0:
 			r.conflicted(now, s, false)
@@ -521,7 +585,8 @@ func (r *responder) find(s *linkState, a record) (rec int, same bool) {
 
 // conflicted deals with another host that has one of the names. While
 // probing, this server takes others. Later it first probes again, since the
-// other host may do so too (section 9).
+// other host may do so too (section 9). on is the link where the service's
+// name is the other host's.
 func (r *responder) conflicted(now time.Time, on *linkState, probing bool) {
 	if now.Sub(r.conflict) > conflictsPast {
 		r.conflicts = 0
@@ -588,13 +653,23 @@ func (r *responder) loses(s *linkState, theirs []record) bool {
 // of their time left (section 7.1).
 func (r *responder) known(s *linkState, answers []record) set {
 	var k set
+	var addrs uint // those of the link that it has, each a bit
 	for _, a := range answers {
 		if rec, same := r.find(s, a); same && a.ttl >= r.ttl(rec)/2 {
-			// A link's addresses are one set: one of them is not all.
-			if rec != recAddr || len(s.addrs) == 1 && bytes.Equal(a.data, r.data(s, recAddr)[0]) {
+			if rec != recAddr {
 				k |= 1 << rec
+				continue
+			}
+			for i, p := range s.addrs {
+				if bytes.Equal(a.data, p.Addr().AsSlice()) {
+					addrs |= 1 << i
+				}
 			}
 		}
+	}
+	// A link's addresses are one set: some of them are not all.
+	if addrs == 1<<len(s.addrs)-1 {
+		k |= 1 << recAddr
 	}
 	return k
 }

@@ -110,8 +110,8 @@ type message struct {
 	id        uint16
 	response  bool
 	truncated bool
-	// asks is whether the message has any question, about its names or not.
-	asks      bool
+	// asked is how many questions the message has, about its names or not.
+	asked     int
 	questions []question
 	// answers are the known answers of a query, or every record of a
 	// response.
@@ -141,7 +141,7 @@ func parse(packet []byte, ours func(key []byte) bool) (message, error) {
 	for i := range counts {
 		counts[i] = int(binary.BigEndian.Uint16(packet[4+2*i:]))
 	}
-	m.asks = counts[0] > 0
+	m.asked = counts[0]
 
 	var buf [maxName]byte
 	off := headerSize
@@ -207,6 +207,9 @@ func parse(packet []byte, ours func(key []byte) bool) (message, error) {
 			}
 			r.name = name(n)
 			if r.data, err = readData(packet, data, size, r.typ); err != nil {
+				if r.typ == typeNSEC {
+					continue // the rest of the message counts (RFC 6762, section 6.1)
+				}
 				return m, err
 			}
 			*list = append(*list, r)

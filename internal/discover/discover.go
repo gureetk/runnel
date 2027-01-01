@@ -37,8 +37,10 @@ const (
 	// maxLinks is how many interfaces are answered on, as many as Linux lets
 	// one socket join the group on by default, or a few less.
 	maxLinks = 16
-	// maxAddrs is how many addresses of one interface are said.
-	maxAddrs = 4
+	// maxAddrs is how many addresses of one interface are said. RFC 6762,
+	// section 6.2, wants all of them; with more, a message could be too long
+	// for one packet.
+	maxAddrs = 12
 )
 
 // Config is what the server says of itself.

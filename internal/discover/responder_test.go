@@ -387,7 +387,7 @@ func TestAPlainResolverIsAnsweredDirectly(t *testing.T) {
 larkspur._runnel._tcp.local 10 SRV 8610 runnel-5d2f8c1a90b3.local
 larkspur._runnel._tcp.local 10 TXT name=Larkspur version=0.1.0 id=` + larkID + `
 runnel-5d2f8c1a90b3.local 10 A 192.0.2.10`
-	if p.id != 0xbeef || p.show() != want || !p.asks {
+	if p.id != 0xbeef || p.show() != want || p.asked != 1 {
 		t.Errorf("id %x, answers\n%s", p.id, p.show())
 	}
 	// The question comes back as it was written, and nothing says that
@@ -701,6 +701,7 @@ func TestNamesAreCutToWhatALabelHolds(t *testing.T) {
 		{"bad \xff utf", "bad  utf"},
 		{"Cafe\u0301 Vie\u0323\u0302t", "Café Việt"},
 		{"\u1112\u1161\u11ab\u1100\u1173\u11af", "한글"},
+		{"\ufeffLark\ufeffspur \u212b", "Larkspur Å"},
 		{"q\u0301 \u0301", "q\u0301 \u0301"}, // no one character exists
 	} {
 		if got := newResponder(c.name, 1, "1", larkID).service(""); got != c.want {
@@ -730,9 +731,175 @@ func TestEveryMessageFitsInAPacket(t *testing.T) {
 	l.ask("192.0.2.50:40000", query(service, typeANY, classIN).b)
 	l.ask("192.0.2.50:40000", query(h.instance, typeANY, classIN).b)
 	l.run(time.Minute)
+	longest := 0
 	for _, p := range l.packets {
+		longest = max(longest, len(p.raw))
 		if len(p.raw) > 1472 {
 			t.Errorf("a packet of %d bytes", len(p.raw))
 		}
+	}
+	t.Logf("the longest has %d bytes", longest)
+}
+
+// Someone who sends queries that say they go on, and then goes on for ever,
+// holds up nobody else's answer, nor their own for long.
+func TestAQueryThatNeverEndsHoldsNothingUp(t *testing.T) {
+	l, _ := settled(t)
+	long := query(service, typePTR, classIN).b
+	long[2] |= flagTruncated >> 8
+	for range maxPending + 10 {
+		l.ask("192.0.2.66:5353", long)
+	}
+	more, end := newBuilder(0, flagTruncated), newBuilder(0, 0)
+	var got []packet
+	for range 50 {
+		l.ask("192.0.2.66:5353", more.b)
+		l.ask("192.0.2.66:5353", end.b)
+		l.ask("192.0.2.50:5353", query(larkspur, typeSRV, classIN).b)
+		got = append(got, l.run(200*time.Millisecond)...)
+	}
+	srv, ptr := 0, 0
+	for _, p := range got {
+		for _, r := range p.answers {
+			if r.typ == typeSRV {
+				srv++
+			}
+			if r.typ == typePTR {
+				ptr++
+			}
+		}
+	}
+	if srv < 9 || ptr == 0 {
+		t.Errorf("in ten seconds of it %d answers to another host, and %d to this one", srv, ptr)
+	}
+	l.run(time.Minute)
+
+	// Without the bit, more known answers do not make the answer later.
+	asked := l.now
+	l.ask("192.0.2.50:5353", long)
+	l.run(300 * time.Millisecond)
+	l.ask("192.0.2.50:5353", end.b)
+	if got := l.run(time.Minute); len(got) != 1 || got[0].at.Sub(asked) > 500*time.Millisecond {
+		t.Errorf("sent\n%s", show(got))
+	}
+}
+
+// A record that cannot be read does not hide the conflict beside it (RFC
+// 6762, section 6.1).
+func TestABadNSECRecordHidesNothing(t *testing.T) {
+	l, h := settled(t)
+	claim := newBuilder(0, flagResponse|flagAuthority)
+	claim.record(1, larkspur, typeNSEC, classIN|topBit, 120, []byte{0xff})
+	claim.record(1, larkspur, typeSRV, classIN|topBit, 120, append([]byte{0, 0, 0, 0, 1, 1}, newName("aster", "local")...))
+	l.ask("192.0.2.30:5353", claim.b)
+	if h.links[0].claimed {
+		t.Error("the other host's claim went unnoticed")
+	}
+}
+
+// Claiming the names again says no record twice in a second (section 6).
+func TestClaimingAgainRepeatsNothingWithinASecond(t *testing.T) {
+	l, h := settled(t)
+	l.ask("192.0.2.50:5353", query(types, typePTR, classIN).b)
+	got := l.run(100 * time.Millisecond)
+	h.restart(l.now, 0)
+	got = append(got, l.run(time.Minute)...)
+	last := make(map[string]time.Time)
+	said := 0
+	for _, p := range got {
+		for _, r := range p.answers {
+			if k := fmt.Sprint(r.name, r.typ); p.response {
+				if d := p.at.Sub(last[k]); d < time.Second {
+					t.Errorf("%q went again after %v", k, d)
+				}
+				last[k] = p.at
+				said++
+			}
+		}
+	}
+	if said < 11 {
+		t.Errorf("%d records, want the answer and two whole announcements", said)
+	}
+}
+
+// Who lists every address of the link knows them, and who lists one does not
+// (section 7.1).
+func TestEveryAddressHasToBeKnown(t *testing.T) {
+	l, h := settled(t)
+	addrs := []netip.Prefix{netip.MustParsePrefix("192.0.2.10/24"), netip.MustParsePrefix("192.0.2.11/24")}
+	h.setLinks(l.now, []link{{1, addrs}})
+	l.run(time.Minute)
+	for known, want := range []int{1, 1, 0} {
+		b := query(larkHost, typeA, classIN)
+		for _, a := range addrs[:known] {
+			b.record(1, larkHost, typeA, classIN, 120, a.Addr().AsSlice())
+		}
+		l.ask("192.0.2.50:5353", b.b)
+		if got := l.run(time.Minute); len(got) != want {
+			t.Errorf("%d answers to who knows %d of two addresses, want %d", len(got), known, want)
+		}
+	}
+}
+
+// Where only the host's name is another's, the service's old name ends on
+// that network too (section 8.4).
+func TestATakenHostNameEndsTheServicesToo(t *testing.T) {
+	l, h := settled(t)
+	h.restart(l.now, 0)
+	l.run(200 * time.Millisecond) // the first probe is out
+	claim := newBuilder(0, flagResponse|flagAuthority)
+	claim.record(1, larkHost, typeA, classIN|topBit, 120, []byte{192, 0, 2, 30})
+	l.ask("192.0.2.30:5353", claim.b)
+	if got := l.run(0); !strings.Contains(show(got), "_runnel._tcp.local 0 PTR Larkspur._runnel") {
+		t.Errorf("sent\n%s", show(got))
+	}
+}
+
+// A probe soon after an answer is told of every record, as soon as a quarter
+// of a second is over (section 6).
+func TestAProbeAfterAnAnswerIsToldAll(t *testing.T) {
+	l, _ := settled(t)
+	l.ask("192.0.2.50:5353", query(larkspur, typeSRV, classIN).b)
+	l.run(100 * time.Millisecond)
+	probe := query(larkspur, typeANY, classIN)
+	probe.record(2, larkspur, typeSRV, classIN, 120, append([]byte{0, 0, 0, 0, 0xff, 0xff}, newName("aster", "local")...))
+	asked := l.now
+	l.ask("192.0.2.30:5353", probe.b)
+	got := l.run(time.Minute)
+	if s := show(got); !strings.Contains(s, "SRV 8610") || !strings.Contains(s, "TXT") {
+		t.Fatalf("sent\n%s", s)
+	}
+	if d := got[len(got)-1].at.Sub(asked); d > 250*time.Millisecond {
+		t.Errorf("after %v", d)
+	}
+}
+
+// A query sent to this machine alone is answered so (section 5.5), one with
+// several questions waits a little (section 6.3), and what another host just
+// said for both is not said again (section 7.4).
+func TestTheSmallRulesOfAnswering(t *testing.T) {
+	l, h := settled(t)
+	l.ask("192.0.2.50:5353", query(larkspur, typeANY, classIN).b)
+	l.run(2 * time.Second)
+	from := netip.MustParseAddrPort("192.0.2.50:5353")
+	h.receive(l.now, 1, from, false, query(larkspur, typeSRV, classIN).b)
+	if got := l.run(time.Minute); len(got) != 1 || got[0].to != from {
+		t.Errorf("to a direct query\n%s", show(got))
+	}
+
+	b := query(larkspur, typeSRV, classIN)
+	b.question(query(newName("aster", "local"), typeA, classIN).b[headerSize:])
+	asked := l.now
+	l.ask("192.0.2.50:5353", b.b)
+	if got := l.run(time.Minute); len(got) != 1 || got[0].at.Sub(asked) < 20*time.Millisecond || got[0].at.Sub(asked) > 120*time.Millisecond {
+		t.Errorf("to two questions\n%s", show(got))
+	}
+
+	l.ask("192.0.2.50:5353", query(types, typePTR, classIN).b)
+	other := newBuilder(0, flagResponse|flagAuthority)
+	other.record(1, types, typePTR, classIN, 4500, []byte(service))
+	l.ask("192.0.2.30:5353", other.b)
+	if got := l.run(time.Minute); len(got) != 0 {
+		t.Errorf("after another host's answer\n%s", show(got))
 	}
 }

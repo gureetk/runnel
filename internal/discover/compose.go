@@ -4,12 +4,22 @@ package discover
 
 // precomposed writes a letter and the marks after it as the one character
 // that Unicode has for them, as names in multicast DNS have to be (RFC 6762,
-// section 16). Other systems can write "é" as two characters. Marks that are
-// not in Unicode's order, or stand behind one that joins no letter, stay as
-// they are: Go's standard library does not hold what it takes to sort them.
+// section 16). Other systems can write "é" as two characters. It is Unicode's
+// form NFC but for what a server's name will hardly have: marks that are not
+// in Unicode's order, or stand behind one that joins no letter, and the
+// characters, most of them old forms of Chinese ones, that NFC replaces by
+// others. Go's standard library does not hold the tables for those.
 func precomposed(s string) string {
 	var out []rune
 	for _, c := range s {
+		switch c { // signs that are letters
+		case '\u212a':
+			c = 'K'
+		case '\u212b':
+			c = 'Å'
+		case '\u2126':
+			c = 'Ω'
+		}
 		if len(out) > 0 {
 			if one := compose(out[len(out)-1], c); one != 0 {
 				out[len(out)-1] = one

@@ -10,9 +10,12 @@ import (
 	"net/netip"
 	"syscall"
 	"time"
-
-	"golang.org/x/sys/unix"
+	"unsafe"
 )
+
+// ipMulticastAll is IP_MULTICAST_ALL of Linux's <linux/in.h>, which package
+// syscall does not have.
+const ipMulticastAll = 49
 
 // conn is the socket on multicast DNS's port, which other responders on the
 // machine, such as Avahi, have open too (RFC 6762, section 15). One socket
@@ -32,18 +35,18 @@ func listen() (*conn, error) {
 		var err error
 		if e := raw.Control(func(fd uintptr) {
 			for _, o := range []struct{ level, option, value int }{
-				{unix.SOL_SOCKET, unix.SO_REUSEADDR, 1},
-				{unix.IPPROTO_IP, unix.IP_PKTINFO, 1},
+				{syscall.SOL_SOCKET, syscall.SO_REUSEADDR, 1},
+				{syscall.IPPROTO_IP, syscall.IP_PKTINFO, 1},
 				// Only the groups this socket joined, not those of others.
-				{unix.IPPROTO_IP, unix.IP_MULTICAST_ALL, 0},
+				{syscall.IPPROTO_IP, ipMulticastAll, 0},
 				// Section 11. Packets never leave the network: routers do not
 				// forward this group.
-				{unix.IPPROTO_IP, unix.IP_MULTICAST_TTL, 255},
-				{unix.IPPROTO_IP, unix.IP_TTL, 255},
+				{syscall.IPPROTO_IP, syscall.IP_MULTICAST_TTL, 255},
+				{syscall.IPPROTO_IP, syscall.IP_TTL, 255},
 				// Others on this machine look for servers too.
-				{unix.IPPROTO_IP, unix.IP_MULTICAST_LOOP, 1},
+				{syscall.IPPROTO_IP, syscall.IP_MULTICAST_LOOP, 1},
 			} {
-				if err = unix.SetsockoptInt(int(fd), o.level, o.option, o.value); err != nil {
+				if err = syscall.SetsockoptInt(int(fd), o.level, o.option, o.value); err != nil {
 					return
 				}
 			}
@@ -74,8 +77,8 @@ func (c *conn) join(index int) error {
 	if c.joined[index] {
 		return nil
 	}
-	err := c.member(unix.IP_ADD_MEMBERSHIP, index)
-	if err != nil && !errors.Is(err, unix.EADDRINUSE) {
+	err := c.member(syscall.IP_ADD_MEMBERSHIP, index)
+	if err != nil && !errors.Is(err, syscall.EADDRINUSE) {
 		return err
 	}
 	c.joined[index] = true
@@ -87,7 +90,7 @@ func (c *conn) join(index int) error {
 func (c *conn) leaveOthers(wanted func(index int) bool) {
 	for index := range c.joined {
 		if !wanted(index) {
-			c.member(unix.IP_DROP_MEMBERSHIP, index)
+			c.member(syscall.IP_DROP_MEMBERSHIP, index)
 			delete(c.joined, index)
 		}
 	}
@@ -96,8 +99,8 @@ func (c *conn) leaveOthers(wanted func(index int) bool) {
 func (c *conn) member(option, index int) error {
 	var err error
 	if e := c.raw.Control(func(fd uintptr) {
-		err = unix.SetsockoptIPMreqn(int(fd), unix.IPPROTO_IP, option,
-			&unix.IPMreqn{Multiaddr: group.Addr().As4(), Ifindex: int32(index)})
+		err = syscall.SetsockoptIPMreqn(int(fd), syscall.IPPROTO_IP, option,
+			&syscall.IPMreqn{Multiaddr: group.Addr().As4(), Ifindex: int32(index)})
 	}); e != nil {
 		return e
 	}
@@ -110,14 +113,14 @@ func (c *conn) read(buf []byte) (incoming, error) {
 		return incoming{}, err
 	}
 	in := incoming{size: size, from: netip.AddrPortFrom(from.Addr().Unmap(), from.Port())}
-	messages, err := unix.ParseSocketControlMessage(c.oob[:oob])
+	messages, err := syscall.ParseSocketControlMessage(c.oob[:oob])
 	if err != nil {
 		return in, nil // without its interface the packet is ignored
 	}
 	for _, m := range messages {
 		// struct in_pktinfo: the interface, the local address, and the
 		// address the packet was sent to.
-		if m.Header.Level == unix.IPPROTO_IP && m.Header.Type == unix.IP_PKTINFO && len(m.Data) >= unix.SizeofInet4Pktinfo {
+		if m.Header.Level == syscall.IPPROTO_IP && m.Header.Type == syscall.IP_PKTINFO && len(m.Data) >= syscall.SizeofInet4Pktinfo {
 			in.link = int(int32(binary.NativeEndian.Uint32(m.Data)))
 			in.multicast = netip.AddrFrom4([4]byte(m.Data[8:12])) == group.Addr()
 		}
@@ -127,10 +130,16 @@ func (c *conn) read(buf []byte) (incoming, error) {
 
 // write sends a packet out of one interface, from its address.
 func (c *conn) write(index int, source netip.Addr, to netip.AddrPort, packet []byte) error {
-	info := unix.Inet4Pktinfo{Ifindex: int32(index)}
+	oob := make([]byte, syscall.CmsgSpace(syscall.SizeofInet4Pktinfo))
+	h := (*syscall.Cmsghdr)(unsafe.Pointer(&oob[0]))
+	h.Level, h.Type = syscall.IPPROTO_IP, syscall.IP_PKTINFO
+	h.SetLen(syscall.CmsgLen(syscall.SizeofInet4Pktinfo))
+	// struct in_pktinfo, as read has it: the interface and the local address.
+	info := oob[syscall.CmsgLen(0):]
+	binary.NativeEndian.PutUint32(info, uint32(index))
 	if source.Is4() {
-		info.Spec_dst = source.As4()
+		copy(info[4:], source.AsSlice())
 	}
-	_, _, err := c.udp.WriteMsgUDPAddrPort(packet, unix.PktInfo4(&info), to)
+	_, _, err := c.udp.WriteMsgUDPAddrPort(packet, oob, to)
 	return err
 }
