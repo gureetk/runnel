@@ -1647,10 +1647,14 @@ func (b *builder) comesBack(e *existing) error {
 }
 
 // stampUserRows stamps every row of watch state, of My list and of track
-// choices that hangs on an item.
+// choices that hangs on an item. One that says that the item was taken off
+// My list, or that a choice was reset, keeps its stamp: a client that
+// dropped the item holds nothing that it takes away, and the stamp is all
+// that says when a person did it (inheritTitles).
 func (b *builder) stampUserRows(e *existing) error {
-	for _, t := range []struct{ table, item string }{{"user_state", "item_id"}, {"user_list", "item_id"}, {"series_prefs", "series_id"}} {
-		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? ORDER BY user_id`, e.id)
+	for _, t := range []struct{ table, item, says string }{{"user_state", "item_id", "1"}, {"user_list", "item_id", "listed_at IS NOT NULL"},
+		{"series_prefs", "series_id", "sub_mode IS NOT NULL"}} {
+		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? AND `+t.says+` ORDER BY user_id`, e.id)
 		if err != nil {
 			return err
 		}

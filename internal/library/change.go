@@ -28,6 +28,7 @@ type FindCopies func(ctx context.Context, d *db.DB, files []db.Orphan, leaving [
 // libraries are to be scanned for it.
 func Change(ctx context.Context, d *db.DB, id int64, c db.LibraryChange, find FindCopies, now int64) (model.Library, db.Followed, error) {
 	var found []db.Reunion
+	var leaving []int64
 	if len(c.RemoveRoots) > 0 {
 		lib, err := d.Library(ctx, id, db.AllAccess())
 		if err != nil {
@@ -35,7 +36,6 @@ func Change(ctx context.Context, d *db.DB, id int64, c db.LibraryChange, find Fi
 		}
 		// A folder that is removed and added in one call stays. One that is
 		// not the library's is refused by the change itself.
-		var leaving []int64
 		for _, r := range lib.Roots {
 			back := slices.ContainsFunc(c.AddRoots, func(p string) bool { return filepath.Clean(p) == r.Path })
 			if slices.Contains(c.RemoveRoots, r.ID) && !back {
@@ -56,14 +56,18 @@ func Change(ctx context.Context, d *db.DB, id int64, c db.LibraryChange, find Fi
 			}
 		}
 	}
-	// Where titles follow their files, no build of a library that this
-	// writes to may have read its files before it and write after it. Which
-	// libraries those are is known inside the transaction, which changes
-	// nothing and names them while one of them is not locked. They are
-	// locked in id order, so that two changes never wait for each other, and
-	// what the files are is read again then. Where nothing follows, nothing
-	// waits for a build.
+	// No build of a library that this writes to may have read its files
+	// before it and write after it: what it made of a folder that went would
+	// fail, with all that it found elsewhere. Those are the library itself,
+	// and each that titles follow their files into. Which those are is known
+	// inside the transaction, which changes nothing and names them while one
+	// of them is not locked. They are locked in id order, so that two changes
+	// never wait for each other, and what the files are is read again then.
+	// No other library's build is waited for.
 	f := db.Follow{Found: found, Plan: planItems, SortTitle: parse.SortTitle}
+	if len(leaving) > 0 {
+		f.Locked = []int64{id}
+	}
 	for {
 		lib, followed, err := changeLocked(ctx, d, id, c, f, now)
 		var need db.NotLocked
