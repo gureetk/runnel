@@ -41,6 +41,8 @@ kotlin {
 
 // A supplied binary must be exercised even if the last unit test run was green.
 tasks.named<Test>("jvmTest") {
+    // CI's log is all that is left of a live test that failed there.
+    testLogging.exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL
     val server = providers.environmentVariable("RUNNEL_TEST_BINARY")
     if (server.isPresent) {
         inputs.file(server)

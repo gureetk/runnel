@@ -92,7 +92,12 @@ data class VideoTrack(
     @SerialName("bit_depth") val bitDepth: Int = 0,
     val fps: Double = 0.0,
     val hdr: String? = null,
-)
+    @SerialName("dv_profile") val dvProfile: Int? = null,
+    @SerialName("dv_compat") val dvCompat: Int? = null,
+) {
+    /** A Dolby Vision picture that the server cannot convert (D117). */
+    val unmapped get() = dvProfile == 5 || (dvProfile ?: 0) >= 10 && (dvCompat ?: 0) == 0
+}
 
 /** A track of the file itself has an [idx]. One in a file beside the video has an [externalId]. */
 @Serializable
