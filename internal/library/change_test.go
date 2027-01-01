@@ -933,6 +933,38 @@ func TestAFolderTakenOutWithWhatSomeoneTookBack(t *testing.T) {
 	}
 }
 
+// TestAFolderTakenOutWithAnotherTitleTakenOff: two films are put into one
+// folder and are one film there. That someone took the one off My list
+// last does not take the other off.
+func TestAFolderTakenOutWithAnotherTitleTakenOff(t *testing.T) {
+	e := newEnv(t, "movies")
+	first := e.lib.Roots[0].ID
+	_, more := e.folder()
+	films := map[string]string{"Glass Harbor": "Glass Harbor (2002)/Glass Harbor (2002).mkv", "Paper Relay": "Paper Relay (2001)/Paper Relay (2001).mkv"}
+	for _, f := range films {
+		e.put(f)
+	}
+	e.scan()
+	e.probed()
+	user := e.user()
+	e.list(user, byTitle(e.items(), "movie", "Paper Relay").ID, 7)
+	off := byTitle(e.items(), "movie", "Glass Harbor").ID
+	e.list(user, off, 8)
+	if err := e.db.SetListed(context.Background(), user, off, false, 9, db.AllAccess()); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range films {
+		rename(t, filepath.Join(e.root, f), filepath.Join(more, "Paper Relay (2001)", filepath.Base(f)))
+	}
+	e.drained()
+	e.scan()
+	e.takeOut(first)
+	it := e.items()
+	if len(it) != 1 || e.listed(user, it[0].ID) != 7 {
+		t.Fatalf("%+v: want one film, on My list since 7", it)
+	}
+}
+
 // TestAFolderTakenOutWhoseTitlesGoAstray: where the files are now they are
 // not read as the titles they were: a stray video lies beside them, so
 // that the folder that holds them is one film, or one series with a
