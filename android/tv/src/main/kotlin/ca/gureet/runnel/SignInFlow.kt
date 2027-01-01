@@ -19,6 +19,8 @@ internal class SignInFlow(
         private set
     lateinit var sync: LibrarySync
         private set
+    lateinit var reports: Reports
+        private set
     val hasSession get() = ::accounts.isInitialized && ::sync.isInitialized
     lateinit var server: Destination
         private set
@@ -78,6 +80,7 @@ internal class SignInFlow(
         }
         accounts = session.accounts
         sync = session.sync
+        reports = session.reports
         val saved = accounts.read()
         people = saved?.people.orEmpty().map { it.user }
         if (saved == null) return@Loading Page.Choose

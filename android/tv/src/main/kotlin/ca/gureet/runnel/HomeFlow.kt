@@ -138,7 +138,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
 
         try {
             // What was just watched shows once the server knows of it.
-            flow.player.settled()
+            flow.player.settled(page.home)
             // Verify server identity before sending saved credentials during foreground refresh.
             val checked = flow.check(targetAddress)
             if (checked.info.instanceId != expectedServerId) {

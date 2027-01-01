@@ -62,7 +62,7 @@ class Reports(scope: CoroutineScope) {
     private val choices = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val now = Channel<Unit>(Channel.CONFLATED)
     private val held = LinkedHashMap<Pair<String, Long>, Entry>()
-    private val waiting = MutableStateFlow(0)
+    private val waiting = MutableStateFlow(emptyMap<String, Int>())
 
     init {
         scope.launch {
@@ -78,14 +78,14 @@ class Reports(scope: CoroutineScope) {
                 }
                 if (entry != null) {
                     tries = 0
-                    if (held.remove(entry.about) != null) waiting.update { it - 1 }
+                    if (held.remove(entry.about) != null) wait(entry, -1)
                     val stats = entry.stats?.let { withTimeoutOrNull(2_000) { it.await() } }
                     val report = if (stats == null) entry.report else entry.report.copy(stats = ProgressReport.Stats(stats))
                     // A report of steady playing is made up for by the next. Ten seconds later there is one.
                     if (deliver(Entry(entry.person, report, null, entry.send), hold = report.state != PLAYING)) sendHeld()
                 } else if (sendHeld()) tries = 0
                 else if (++tries == RETRY_AFTER_MS.size) {
-                    waiting.update { it - held.size }
+                    held.values.forEach { wait(it, -1) }
                     held.clear()
                     tries = 0
                 }
@@ -111,15 +111,19 @@ class Reports(scope: CoroutineScope) {
         if (away && hold) held[entry.about] = entry
         else {
             held.remove(entry.about)
-            waiting.update { it - 1 }
+            wait(entry, -1)
         }
         return !away
     }
 
-    private suspend fun sendHeld(): Boolean = held.values.toList().all { deliver(it, hold = true) }
+    /** One person's server that is away keeps nobody else's from hearing. */
+    private suspend fun sendHeld(): Boolean =
+        held.values.groupBy { it.person }.values.map { theirs -> theirs.all { deliver(it, hold = true) } }.all { it }
+
+    private fun wait(entry: Entry, more: Int) = waiting.update { it + (entry.person to (it[entry.person] ?: 0) + more) }
 
     internal fun add(entry: Entry) {
-        waiting.update { it + 1 }
+        wait(entry, 1)
         queue.trySend(entry)
     }
 
@@ -127,10 +131,10 @@ class Reports(scope: CoroutineScope) {
         choices.trySend(choice)
     }
 
-    /** Returns once the server has had everything, or it has been given up. What is held is tried at once. */
-    suspend fun settled() {
+    /** Returns once the server has had all of a person's, or it has been given up. What is held is tried at once. */
+    suspend fun settled(person: String) {
         now.trySend(Unit)
-        waiting.first { it == 0 }
+        waiting.first { (it[person] ?: 0) == 0 }
     }
 
     internal companion object {

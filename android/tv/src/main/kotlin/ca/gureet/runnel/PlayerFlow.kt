@@ -5,20 +5,17 @@ import android.os.SystemClock
 import ca.gureet.runnel.core.*
 import kotlinx.coroutines.*
 
+private val Home.reporter get() = "${server.id}/${person.id}"
+
 /** Opens the player and sees to it that nothing of a visit is lost when it ends, however it ends. */
 internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: () -> TvPlayer) {
-    private companion object {
-        // What the server still has to hear does not end with the page, or with the activity.
-        val reports = Reports(CoroutineScope(SupervisorJob() + Dispatchers.Default))
-    }
-
     private var made: TvPlayer? = null
     /** Made once and kept: loading it takes longer than opening a file. */
     val player get() = made ?: makePlayer().also { made = it }
 
     /** Waits until the server knows where the last visit ended, or for three seconds. */
-    suspend fun settled() {
-        withTimeoutOrNull(3_000) { reports.settled() }
+    suspend fun settled(home: Home) {
+        withTimeoutOrNull(3_000) { flow.reports.settled(home.reporter) }
     }
 
     fun play(page: Page.Dashboard, item: Long, fromStart: Boolean) {
@@ -41,12 +38,12 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         val server = object : PlayServer by person {
             override suspend fun detail(id: Long): ItemDetail {
                 // Where the last visit ended has to be in the answer.
-                settled()
+                settled(home)
                 reach()
                 return person.detail(id)
             }
         }
-        val told = PersonReports(reports, "${home.server.id}/${home.person.id}") {
+        val told = PersonReports(flow.reports, home.reporter) {
             withContext(Dispatchers.Main) { reach() }
             person.report(it)
         }

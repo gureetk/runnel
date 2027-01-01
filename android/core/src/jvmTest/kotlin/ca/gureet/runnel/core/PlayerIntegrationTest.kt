@@ -234,7 +234,7 @@ class PlayerIntegrationTest : LiveServerTest() {
                 await("the tracks") { mpv.get("current-tracks/audio/lang") == "jpn" && mpv.get("current-tracks/sub/title") == "Signs" }
                 val left = play.state.value.positionMs
                 play.on { close() }
-                reports.settled()
+                reports.settled("$iris")
                 assertEquals(left, saved(first))
                 assertFalse(played(first))
 
@@ -259,13 +259,13 @@ class PlayerIntegrationTest : LiveServerTest() {
                 play.on { steer(50_000 - state.value.placeMs); settle() }
                 play.until("the place to keep") { playing(it) && it.positionMs > 49_000 }
                 play.on { close() }
-                reports.settled()
+                reports.settled("$iris")
                 val kept = saved(second)
                 assertTrue(kept > 49_000)
                 visit().let { (again, its) -> play = again; reports = its }
                 play.on { open(second) }
                 play.on { close() }
-                reports.settled()
+                reports.settled("$iris")
                 assertEquals(kept, saved(second))
 
                 assertEquals(emptyList(), mpv.refused)

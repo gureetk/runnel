@@ -360,7 +360,7 @@ class PlaybackTest {
         it.pass(20_000)
         it.server.reportFailure = null
         it.pass(30_000)
-        it.reports.settled()
+        it.reports.settled("Iris")
         assertEquals(listOf("1 1 playing 0", "1 3 stopped 300000"), it.server.told)
     }
 
@@ -417,6 +417,24 @@ class PlaybackTest {
     }
 
     @Test
+    fun aServerThatIsAwayKeepsNobodyElseWaiting() = runTest {
+        val it = Stage(this, episode(1, next = null))
+        it.start(1)
+        it.server.reportFailure = ApiError.NoAnswer()
+        it.close()
+        var away = true
+        val sage = mutableListOf<String>()
+        PersonReports(it.reports, "Sage") { report -> if (away) throw ApiError.NoAnswer() else sage += report.state }
+            .add(ProgressReport("other", 1, 1, 10, 0, "stopped", "direct"))
+        it.pass(1_000)
+        away = false
+        val before = currentTime
+        it.reports.settled("Sage")
+        assertEquals(before, currentTime)
+        assertEquals(listOf("stopped"), sage)
+    }
+
+    @Test
     fun whatWasPausedBeforeItsFirstPictureTellsNothingUntilItPlays() = runTest {
         val it = Stage(this, episode(1, at = 8 * minute))
         it.open(1)
@@ -459,7 +477,7 @@ class PlaybackTest {
         it.pass(60_000)
         it.server.reportFailure = null
         val before = currentTime
-        it.reports.settled()
+        it.reports.settled("Iris")
         assertEquals(before, currentTime)
         assertEquals("1 2 stopped 1200000", it.server.told.last())
     }
