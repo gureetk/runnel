@@ -24,7 +24,8 @@ internal class SignInFlow(
         private set
     var fonts: Fonts? = null
         private set
-    private lateinit var session: TvSession
+    lateinit var session: TvSession
+        private set
     val hasSession get() = ::accounts.isInitialized && ::sync.isInitialized
     lateinit var server: Destination
         private set
@@ -363,9 +364,6 @@ internal class SignInFlow(
     /** Work that ends with the open page. */
     fun onPage(work: suspend () -> Unit) = navigation.jobs.launch { work() }
 
-    /** Work that is finished even when the app is left. */
-    fun finish(work: suspend () -> Unit) = session.finish(work)
-
     /** Work that is finished even when the page is left. */
     fun kept(work: suspend () -> Unit) = viewModelScope.launch { work() }
 
@@ -474,7 +472,7 @@ internal class SignInFlow(
         val result = signOut(person)
         val saved = accounts.read()
         people = saved?.people.orEmpty().map { it.user }
-        session.finish { tvHome.only(saved?.instanceId, people.map { it.id }) }
+        session.finish { tvHome.only(saved?.instanceId, saved?.people.orEmpty().map { it.user.id }) }
         if (result == SignOut.LOCAL_ONLY) Page.Removed(person.name, start()) else resume()
     }
 

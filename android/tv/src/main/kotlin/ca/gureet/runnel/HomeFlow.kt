@@ -42,6 +42,8 @@ internal class HomeFlow(private val flow: SignInFlow) {
         if (navigation.page !== page || !flow.hasSession) return
         // Each change syncs before the next one starts. Only a plain refresh can be interrupted.
         if (page.changing && change == null) return
+        // The person is back, and two checks of the server at once would take the connection from each other.
+        flow.session.leaving?.cancel()
         val previous = refreshing.job
         if (!page.changing) previous?.cancel()
         if (change != null) page.pendingChanges++
@@ -62,21 +64,28 @@ internal class HomeFlow(private val flow: SignInFlow) {
         if (last == null || SystemClock.elapsedRealtime() - last > REFRESH_AFTER_MS) refreshOnResume(page)
     }
 
-    val syncing get() = refreshing.job?.isActive == true
-
-    /** The app was left in the middle of something. The TV's own home screen is in front now, and is to say where the person got to. */
-    fun left(home: Home) = flow.finish {
-        try {
-            flow.player.settled(home)
-            val other = withContext(Dispatchers.Main) { flow.ensureConnected(home.server, flow.page, null, person = home.person.id) }
-            if (other != null) return@finish
-            // Home fetches the whole copy again, where the person can see it.
-            flow.sync.sync(home.person.id) { if (it.reset) throw CancellationException("Left to Home") }
-        } catch (_: ApiError) {
-        } catch (_: CopyStorageException) {
-        } catch (_: SignInStorageUnavailable) {
-        }
-        withContext(Dispatchers.Main) { flow.tellTvHome(home) }
+    /** The app was left. The TV's own home screen is in front now, and is to say where the person got to. */
+    fun left(home: Home): Job {
+        // Home's own refresh goes on, and tells it, unless Android takes the screen down with it.
+        val own = refreshing.job
+        flow.session.leaving?.cancel()
+        return flow.session.finish {
+            own?.join()
+            if (own?.isCancelled == false) return@finish
+            try {
+                flow.player.settled(home)
+                val other = withContext(Dispatchers.Main) {
+                    flow.ensureConnected(home.server, flow.page, null, again = true, person = home.person.id)
+                }
+                // A copy that has to be fetched whole is left to Home, where the person can see it.
+                if (other != null || flow.sync.state(home.person.id, home.server.id)?.completed != true) return@finish
+                flow.sync.sync(home.person.id) { if (it.reset) throw CancellationException("Left to Home") }
+            } catch (_: ApiError) {
+            } catch (_: CopyStorageException) {
+            } catch (_: SignInStorageUnavailable) {
+            }
+            withContext(Dispatchers.Main) { flow.tellTvHome(home) }
+        }.also { flow.session.leaving = it }
     }
 
     /** Null when the copy could not be read. An empty page means an empty library. */
@@ -158,6 +167,12 @@ internal class HomeFlow(private val flow: SignInFlow) {
             // What was just watched shows once the server knows of it.
             flow.player.settled(page.home)
             // Verify server identity before sending saved credentials during foreground refresh.
+            if (flow.accounts.read()?.instanceId != expectedServerId) {
+                // The server was left meanwhile. Asking it again would bring it back.
+                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+                if (isStillActive()) navigation.page = flow.start()
+                return
+            }
             val checked = flow.check(targetAddress)
             if (checked.info.instanceId != expectedServerId) {
                 // Server at this address was replaced; old accounts and copies are gone.

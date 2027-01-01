@@ -35,9 +35,12 @@ internal class TvSession(val accounts: SignIns, val sync: LibrarySync, fonts: Fo
     val reports = Reports(scope)
     val fonts = fonts?.let { Fonts(it, scope) }
 
-    /** Whose Home or player was opened last. The TV's own home screen is theirs, and [telling] is under way to it. Only for the main thread. */
+    /** Whose Home or player was opened last. The TV's own home screen is theirs. This and the next two are for the main thread only. */
     var inApp: Long? = null
+    /** What is on its way to that screen. */
     var telling: Job? = null
+    /** What is still asked of the server since the app was left. */
+    var leaving: Job? = null
 
     /** Work that is finished even when the app is left. */
     fun finish(work: suspend () -> Unit) = scope.launch { work() }

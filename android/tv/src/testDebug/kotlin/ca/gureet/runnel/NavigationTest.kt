@@ -2777,6 +2777,7 @@ class NavigationTest : TvTest() {
         seedCompletedCopies("Iris", "Sage")
         attach()
         awaitText("Who’s watching?")
+        idle { flow.connected }
         val asked = CountDownLatch(1)
         val answer = CountDownLatch(1)
         logoutHandler = {

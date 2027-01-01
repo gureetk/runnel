@@ -264,7 +264,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
             when (event) {
                 Lifecycle.Event.ON_STOP -> {
                     stopped = true
-                    if (flow.home.syncing) flow.home.left(page.home)
+                    if (flow.hasSession) flow.home.left(page.home)
                 }
                 Lifecycle.Event.ON_RESUME -> if (stopped) {
                     stopped = false
