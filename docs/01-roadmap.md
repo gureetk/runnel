@@ -330,6 +330,30 @@ Build:
 5. The order is deterministic per person and day, unrelated across days or people, wraps by `skip` modulo `count`, returns `pick: null` when nothing is eligible, and answers `304` on matching `ETag`.
 6. The banner works in a real browser at desktop width and at 360 px, in Lagoon and Paper, with the keyboard alone and with reduced motion: Play/Resume, My list with Undo, Shuffle, switching person, a limited person, a watched title, and an empty state.
 
+## 7d. Track choices by season and library
+
+Numbered 7d so that the sections after it keep their numbers (D110). It does not hold up stage 6. The TV app's player was built beside it, against a series' choice alone (D111), and follows the levels since.
+
+Build:
+
+- Schema (`0019_prefs_levels.sql`): `season_prefs` and `library_prefs`, beside `series_prefs` and the defaults in `users`.
+- Server (feature name `prefs_levels`): a season's id in `PUT` and `DELETE /items/{id}/prefs`, `PUT` and `DELETE /libraries/{id}/prefs`, `prefs_fallback` in a detail, every level in `GET /auth/me/prefs`, and `season_prefs` and `library_prefs` in `/changes`.
+- The rule every client shares, in `10-clients.md`, section 3, rule 5, with its cases in `internal/api/testdata/track_choice.json`.
+- Web interface: the player resolves by the levels and saves a pick for the season; Settings, Languages sets a default for each library, and shows and resets every choice, with Undo.
+- TV app: its player resolves by the levels, and saves a pick for the season (`19-tv-app.md`). Its Settings have the general default alone.
+
+**Exit, in a development sandbox, each as a test in the repository or a browser check:**
+
+1. The shared cases cover each level and each fallback, for audio and for subtitles, and the web player, the TV app and the server's own test of the rule pass the same file.
+2. A pick in a season is the season's and the series', a season with its own choice keeps it, and a pick in the specials changes nothing else.
+3. A series' choice and its reset forget its seasons' choices, and Undo puts both back. A client that sends only a series' choice works as before.
+4. A person limited to some libraries reads and writes no choice for what is hidden from them, on any route, and another person's choices are never seen.
+5. A copy kept by `/changes` holds the same choices as one made from nothing, after choices, resets, an item that goes and comes back, a series that moves between libraries, and a library that is removed.
+6. Resident memory at rest stays within budget (`02-architecture.md`, section 8).
+7. The player and the Languages page work in a real browser, at desktop width and at 360 px.
+
+State on 1 January 2027: all but the last pass. The last is due: the sandbox had no browser to run. What it had is the built pages in a simulated page (jsdom 31.3) against a real server, where the player started on the right tracks and the Languages page set, reset and put back every choice. That says nothing of how they look, of their width or of a picture that plays. The TV app's side passes its own tests, one of them against a real server with a desktop's mpv, and has not run on a TV.
+
 ## 8. Stage 6: the Android TV app
 
 The screens are those of `design/tv.md`. Kotlin, Compose for TV and libmpv (D42). Under its screens sits the core that the phone and tablet apps will share: the API client, the local copy, sync and the player's state (D43).

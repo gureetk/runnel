@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { choiceOf, clientName, deviceLine, languageOptions, lastUsed, seriesLine, subLine, withChange } from './settings.ts'
+import { bySeries, choiceLine, choiceOf, clientName, deviceLine, languageOptions, lastUsed, rememberedFor, seasonName, subLine, withChange } from './settings.ts'
 import type { Prefs } from './api.ts'
 
 test('a client is named as a person reads it', () => {
@@ -34,9 +34,9 @@ test('subtitles and a series choice in words', () => {
   assert.equal(subLine('auto', 'eng'), "Automatic: when the audio isn't English")
   assert.equal(subLine('off', 'eng'), 'Off')
   assert.equal(subLine('signs' as 'off', 'eng'), 'Another choice')
-  assert.equal(seriesLine({ audio_lang: 'jpn', sub_lang: 'eng', sub_mode: 'on' }), 'Japanese audio · English subtitles')
-  assert.equal(seriesLine({ audio_lang: 'eng', sub_lang: null, sub_mode: 'off' }), 'English audio · subtitles off')
-  assert.equal(seriesLine({ audio_lang: null, audio_title: 'Dub', sub_lang: 'und', sub_title: 'Signs', sub_mode: 'on' }), '“Dub” audio · “Signs” subtitles')
+  assert.equal(choiceLine({ audio_lang: 'jpn', sub_lang: 'eng', sub_mode: 'on' }), 'Japanese audio · English subtitles')
+  assert.equal(choiceLine({ audio_lang: 'eng', sub_lang: null, sub_mode: 'off' }), 'English audio · subtitles off')
+  assert.equal(choiceLine({ audio_lang: null, audio_title: 'Dub', sub_lang: 'und', sub_title: 'Signs', sub_mode: 'on' }), '“Dub” audio · “Signs” subtitles')
 })
 
 test('a device let in to browse and play only says so', () => {
@@ -93,4 +93,34 @@ test('a language changed on a settings page drops what went with the track befor
   assert.deepEqual(withChange(chosen, { sub_lang: 'fre' }), { ...chosen, sub_lang: 'fre', sub_title: null, sub_forced: null })
   // Another audio language drops the audio track's title and channels, and not the subtitles'.
   assert.deepEqual(withChange(chosen, { audio_lang: null }), { ...chosen, audio_lang: null, audio_title: null, audio_channels: null })
+})
+
+test('a choice says what it names, and leaves the rest to the level behind it', () => {
+  const none = { audio_lang: null, sub_lang: null, sub_mode: 'on' as const }
+  assert.equal(choiceLine({ ...none, sub_lang: 'eng' }), 'English subtitles')
+  assert.equal(choiceLine({ ...none, audio_lang: 'jpn' }), 'Japanese audio')
+  assert.equal(choiceLine({ ...none, sub_mode: 'off' }), 'Subtitles off')
+  assert.equal(choiceLine({ ...none, sub_mode: 'forced' }), 'Forced subtitles only')
+  assert.equal(choiceLine({ ...none, audio_lang: 'eng', sub_mode: 'auto', sub_lang: 'eng' }), 'English audio · English subtitles when the audio is another language')
+  assert.equal(choiceLine({ ...none, audio_channels: 2, sub_forced: false }), 'Audio with no language · subtitles with no language')
+  assert.equal(choiceLine(none), 'No language chosen')
+})
+
+test('seasons stand under their series, and the specials of a series without a choice too', () => {
+  const series = [{ ...chosen, series_id: 377, title: 'Paper Lantern' }]
+  const season = (season_id: number, series_id: number, series_title: string, season: number) => ({ ...chosen, season_id, series_id, series_title, season, title: '' })
+  const seasons = [season(379, 377, 'Paper Lantern', 2), season(380, 377, 'Paper Lantern', 0), season(501, 500, 'Harbor Lantern', 0)]
+  assert.deepEqual(
+    bySeries(series, seasons).map((s) => [s.title, !!s.own, s.seasons.map((x) => x.season_id)]),
+    [['Harbor Lantern', false, [501]], ['Paper Lantern', true, [379, 380]]],
+  )
+  assert.deepEqual([seasonName(seasons[0]), seasonName(seasons[1]), seasonName({ season: 3, title: 'The Long Winter' })], ['Season 2', 'Specials', 'The Long Winter'])
+})
+
+test('a menu of tracks says what a pick is kept for', () => {
+  const e = { season: 2, series_title: 'Harbor Lantern', prefs_fallback: [] }
+  assert.match(rememberedFor(e), /^Remembered for season 2 of Harbor Lantern, and/)
+  assert.equal(rememberedFor({ ...e, season: 0 }), 'Remembered for the specials of Harbor Lantern.')
+  // A server from before the levels keeps it for the series.
+  assert.equal(rememberedFor({ season: 2, series_title: 'Harbor Lantern' }), 'Remembered for every episode of Harbor Lantern.')
 })

@@ -5,7 +5,7 @@
 import type { Detail, MediaFile, Prefs } from '../api.ts'
 import { versions, type Version } from '../facts.ts'
 import { choiceOf } from '../settings.ts'
-import { chooseTrack, lang } from './choose.ts'
+import { lang, resolveAudio, resolveSubtitle } from './choose.ts'
 
 export type AudioTrack = MediaFile['audio'][number]
 export type SubTrack = MediaFile['subtitles'][number]
@@ -87,43 +87,28 @@ export function startAt(d: Detail, opts: { fileId?: number; fromStart?: boolean 
   return { version, ...locate(version, saved?.position_ms ?? 0) }
 }
 
-const defaultAudio = (tracks: AudioTrack[]) => tracks.find((a) => a.default && !a.comment) ?? tracks.find((a) => !a.comment) ?? tracks[0] ?? null
+// levelsOf are a person's choices for an item, the most specific first
+// (docs/04-api.md, section 2.2; D110). A server without prefs_levels sends
+// one, and an item with none has none.
+export function levelsOf(d: Detail | null): Prefs[] {
+  return d?.prefs ? [d.prefs, ...(d.prefs_fallback ?? [])] : []
+}
 
 // pickAudio is the audio track a playback starts on.
-export function pickAudio(file: MediaFile, prefs: Prefs | undefined): AudioTrack | null {
+export function pickAudio(file: MediaFile, levels: Prefs[]): AudioTrack | null {
   const tracks = audible(file)
-  if (prefs) {
-    const i = chooseTrack('audio', tracks, { lang: prefs.audio_lang, title: prefs.audio_title, channels: prefs.audio_channels })
-    if (i !== null) return tracks[i]
-  }
-  return defaultAudio(tracks)
+  const i = resolveAudio(levels, tracks)
+  return i === null ? null : tracks[i]
 }
 
-// otherLanguage says that the audio is not in the person's audio language:
-// with no language chosen, that it is not the file's default track. A track
-// that names no language is not taken for another one.
-function otherLanguage(file: MediaFile, prefs: Prefs, audio: AudioTrack | null): boolean {
-  if (!audio) return false
-  if (prefs.audio_lang && prefs.audio_lang !== 'und') return lang(audio.lang) !== '' && lang(audio.lang) !== prefs.audio_lang
-  const def = defaultAudio(audible(file))
-  return !!def && def.idx !== audio.idx
-}
-
-// pickSubtitle is the subtitle track a playback starts on, or null for none.
-export function pickSubtitle(file: MediaFile, prefs: Prefs | undefined, audio: AudioTrack | null): SubTrack | null {
-  if (!prefs) return null
+// pickSubtitle is the subtitle track a playback starts on, or null for
+// none, with the audio track that plays.
+export function pickSubtitle(file: MediaFile, levels: Prefs[], audio: AudioTrack | null): SubTrack | null {
   const tracks = drawable(file)
-  if (prefs.sub_mode === 'forced') {
-    const forced = tracks.filter((t) => t.forced)
-    const l = prefs.sub_lang ?? audio?.lang ?? null
-    const i = chooseTrack('subtitle', forced, { lang: l, title: prefs.sub_title, forced: true, forced_only: true })
-    if (i !== null) return forced[i]
-    return l ? null : (forced.find((t) => t.default) ?? null)
-  }
-  if (prefs.sub_mode !== 'on' && !(prefs.sub_mode === 'auto' && otherLanguage(file, prefs, audio))) return null
-  const i = chooseTrack('subtitle', tracks, { lang: prefs.sub_lang, title: prefs.sub_title, forced: prefs.sub_forced })
-  if (i !== null) return tracks[i]
-  return tracks.find((t) => t.default && !t.comment) ?? tracks.find((t) => !t.forced && !t.comment) ?? null
+  const heard = audible(file)
+  const playing = heard.findIndex((a) => a.idx === audio?.idx)
+  const i = resolveSubtitle(levels, tracks, heard, playing < 0 ? null : playing)
+  return i === null ? null : tracks[i]
 }
 
 // A title longer than the server takes is not sent (section 7.8).
@@ -140,9 +125,15 @@ export function withAudio(now: Prefs, a: AudioTrack): Prefs | null {
 }
 
 // withSubtitle is the choice to store after a person picked a subtitle
-// track, Off or Forced only.
-export function withSubtitle(now: Prefs, pick: SubTrack | 'off' | 'forced'): Prefs | null {
-  if (pick === 'off' || pick === 'forced') return { ...choiceOf(now), sub_mode: pick }
+// track of a file, Off or Forced only. Forced only keeps a language that the
+// file has: with another one the next level would be asked, which may show
+// full subtitles, and with none it is the audio's.
+export function withSubtitle(now: Prefs, pick: SubTrack | 'off' | 'forced', file: MediaFile): Prefs | null {
+  if (pick === 'off') return { ...choiceOf(now), sub_mode: pick }
+  if (pick === 'forced') {
+    const has = !!now.sub_lang && drawable(file).some((t) => lang(t.lang) === lang(now.sub_lang) && !t.comment)
+    return { ...choiceOf(now), sub_mode: pick, ...(has ? {} : { sub_lang: null, sub_title: null, sub_forced: null }) }
+  }
   if (pick.comment) return null
   return { ...choiceOf(now), sub_mode: 'on', sub_lang: pick.lang ?? null, sub_title: kept(pick.title), sub_forced: pick.forced }
 }

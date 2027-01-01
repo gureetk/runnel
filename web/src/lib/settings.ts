@@ -3,7 +3,7 @@
 // devices as a person reads them, and languages and subtitles as choices.
 // Pure, so that it is tested without a browser.
 import { language } from './facts.ts'
-import type { Prefs } from './api.ts'
+import type { Prefs, SeasonPrefs, SeriesPrefs } from './api.ts'
 
 // The pages in Settings, by the part of their address after /settings.
 export const settingsPages = ['account', 'languages', 'subtitles', 'playback', 'appearance', 'pair', 'about'] as const
@@ -87,13 +87,13 @@ export function languageName(code: string | null): string {
   return code ? (language(code) ?? code) : "The file's default"
 }
 
-// languageOptions are the choices of a language menu, by name, with the
-// file's default first and the current choice kept when it is not listed.
-export function languageOptions(current: string | null): { value: string; label: string }[] {
+// languageOptions are the choices of a language menu, by name, with what no
+// language means first and the current choice kept when it is not listed.
+export function languageOptions(current: string | null, none = languageName(null)): { value: string; label: string }[] {
   const codes: string[] = [...languageCodes]
   if (current && !codes.includes(current)) codes.push(current)
   const named = codes.map((c) => ({ value: c, label: languageName(c) })).sort((a, b) => a.label.localeCompare(b.label, 'en'))
-  return [{ value: '', label: languageName(null) }, ...named]
+  return [{ value: '', label: none }, ...named]
 }
 
 export type SubMode = 'off' | 'forced' | 'auto' | 'on'
@@ -158,16 +158,54 @@ export function withChange(p: Prefs, change: Partial<Prefs>): Prefs {
   return out
 }
 
-// seriesLine says a series' own choice: "Japanese audio · English
-// subtitles", "English audio · subtitles off".
-export function seriesLine(p: { audio_lang: string | null; audio_title?: string | null; sub_lang: string | null; sub_title?: string | null; sub_mode: SubMode }): string {
+// choiceLine says a choice of a season, a series or a library: "Japanese
+// audio · English subtitles", "English audio · subtitles off". What the
+// choice does not name is left out: the level behind it says that.
+export function choiceLine(p: Prefs): string {
   // A track that names no language is known by its title, where it has one.
-  const audio = p.audio_lang && p.audio_lang !== 'und' ? `${languageName(p.audio_lang)} audio` : p.audio_title ? `“${p.audio_title}” audio` : "The file's audio"
-  const lang = p.sub_lang && p.sub_lang !== 'und' ? `${languageName(p.sub_lang)} subtitles` : p.sub_title ? `“${p.sub_title}” subtitles` : 'subtitles'
+  const named = (l: string | null, title: string | null | undefined, kind: string) =>
+    l && l !== 'und' ? `${languageName(l)} ${kind}` : title ? `“${title}” ${kind}` : ''
+  const audio = named(p.audio_lang, p.audio_title, 'audio') || (p.audio_lang || p.audio_channels ? 'audio with no language' : '')
+  const lang = named(p.sub_lang, p.sub_title, 'subtitles') || (p.sub_lang || p.sub_forced != null ? 'subtitles with no language' : '')
   const subs =
     p.sub_mode === 'off' ? 'subtitles off'
     : p.sub_mode === 'forced' ? 'forced subtitles only'
-    : p.sub_mode === 'auto' ? `${lang} when the audio is another language`
+    : lang && p.sub_mode === 'auto' ? `${lang} when the audio is another language`
     : lang
-  return `${audio} · ${subs}`
+  const line = [audio, subs].filter(Boolean).join(' · ')
+  return line ? line[0].toUpperCase() + line.slice(1) : 'No language chosen'
+}
+
+// seasonName is "Season 2", "Specials", or what the library calls it.
+export function seasonName(s: { season?: number; title?: string }): string {
+  return s.title || (s.season === 0 ? 'Specials' : `Season ${s.season}`)
+}
+
+// rememberedFor says under a menu of tracks what a pick in this episode is
+// kept for (docs/04-api.md, section 7.8).
+export function rememberedFor(e: { season?: number; series_title?: string; prefs_fallback?: unknown }): string {
+  if (!e.prefs_fallback) return `Remembered for every episode of ${e.series_title}.`
+  if (e.season === 0) return `Remembered for the specials of ${e.series_title}.`
+  return `Remembered for season ${e.season} of ${e.series_title}, and for its seasons without a choice of their own.`
+}
+
+// SeriesChoices is a series with a choice of its own, or with a season that
+// has one: the specials can have the only one.
+export interface SeriesChoices {
+  id: number
+  title: string
+  own: SeriesPrefs | null
+  seasons: SeasonPrefs[]
+}
+
+// bySeries puts the seasons' choices under their series, by title.
+export function bySeries(series: SeriesPrefs[], seasons: SeasonPrefs[]): SeriesChoices[] {
+  const all = new Map<number, SeriesChoices>()
+  for (const s of series) all.set(s.series_id, { id: s.series_id, title: s.title, own: s, seasons: [] })
+  for (const s of seasons) {
+    const at = all.get(s.series_id) ?? { id: s.series_id, title: s.series_title, own: null, seasons: [] }
+    at.seasons.push(s)
+    all.set(s.series_id, at)
+  }
+  return [...all.values()].sort((a, b) => a.title.localeCompare(b.title) || a.id - b.id)
 }
