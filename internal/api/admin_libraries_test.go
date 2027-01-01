@@ -802,14 +802,17 @@ func TestAChangeHasTimeForALargeFolder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for method, limit := range map[string]time.Duration{"PATCH": ChangeLimit, "DELETE": LibraryLimit} {
-		req := httptest.NewRequest(method, "/api/v1/admin/libraries/"+idStr(lib.ID), strings.NewReader(`{"name": "Cinema"}`))
+	for _, c := range []struct {
+		method string
+		limit  time.Duration
+	}{{"PATCH", ChangeLimit}, {"DELETE", LibraryLimit}} {
+		req := httptest.NewRequest(c.method, "/api/v1/admin/libraries/"+idStr(lib.ID), strings.NewReader(`{"name": "Cinema"}`))
 		req.RemoteAddr = local
 		req.Header.Set("Authorization", "Bearer "+ts.adminToken)
 		rec, start := &deadlined{ResponseRecorder: httptest.NewRecorder()}, time.Now()
 		ts.Handler().ServeHTTP(rec, req)
-		if got := rec.at.Sub(start).Round(time.Second); got != limit+jsonDeadline || rec.Code >= 300 {
-			t.Errorf("%s: %d, answered within %v, want %v and then %v", method, rec.Code, got, limit, jsonDeadline)
+		if got := rec.at.Sub(start).Round(time.Second); got != c.limit+jsonDeadline || rec.Code >= 300 {
+			t.Errorf("%s: %d, answered within %v, want %v and then %v", c.method, rec.Code, got, c.limit, jsonDeadline)
 		}
 	}
 	if ChangeLimit < 2*time.Minute+time.Minute {
