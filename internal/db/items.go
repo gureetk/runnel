@@ -784,7 +784,8 @@ func (b *builder) returning(typ string, files []int64) *existing {
 // was left follows only the files that were its own before. is reports
 // whether a gone item, or for a series a gone episode's series, has the
 // title's key. One that was split from the title that plays the file now,
-// and gave its folder up to it, is not asked (split.go). Of several, the one that went last is taken.
+// and gave its folder up to it, is not asked (split.go). Of several, the
+// one that went last is taken.
 func (b *builder) own(files []int64, is func(*existing) bool) (*existing, error) {
 	var best *existing
 	for _, f := range files {
@@ -1597,8 +1598,9 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	// Once metadata was written onto an item, its title and year are the
 	// provider's (docs/06-library-and-metadata.md, section 5), unless an
 	// episode now has another number, or comes from a series that was
-	// matched as another title and gave its folder up (parts): what the provider said of the old
-	// one goes, and its name titles it until its season is read again.
+	// matched as another title and gave its folder up (parts): what the
+	// provider said of the old one goes, and its name titles it until its
+	// season is read again.
 	if e.refreshed {
 		renumbered := e.typ == "episode" && (e.season != f.season || e.episode != f.episode || e.end != f.end ||
 			e.absolute != f.absolute || e.unnumbered != f.unnumbered || (b.wrong[e.seriesID] && e.seriesID != f.seriesID))
