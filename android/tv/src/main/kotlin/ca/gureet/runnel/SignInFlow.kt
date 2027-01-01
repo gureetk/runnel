@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
-import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import ca.gureet.runnel.core.*
@@ -78,7 +77,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         if (saved == null) return@Loading Page.Choose
 
         // Promptly restore a usable completed copy without waiting on /server.
-        cachedPage(serverAway = false) ?:         connect(saved.address, back = null, offlineCapable = true)
+        cachedPage(serverAway = false) ?: connect(saved.address, back = null, offlineCapable = true)
     }
 
     fun connect(
@@ -100,7 +99,10 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         }
     }
 
-    /** What the copies of the saved people can show without the server, or null when none of them is complete. */
+    /**
+     * What the copies of the saved people can show without the server, or null when none of them is
+     * complete. Where the only person's copy can't be read, that is the page.
+     */
     private suspend fun cachedPage(serverAway: Boolean): Page? {
         val saved = accounts.read() ?: return null
         val savedPeople = saved.people.map { it.user }
@@ -272,7 +274,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         else -> null
     }
 
-    internal suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?, again: Boolean = false,
+    suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?, again: Boolean = false,
         person: Long? = null): Page? {
         val checked = checking.withLock {
             // Work that outlived its page must not bring back a server or a sign-in that was left since.
@@ -459,7 +461,6 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         is ApiError.InvalidResponse -> Page.Problem(R.string.invalid_response, "", retry, back)
         else -> unusable(e, target, retry, back) ?: Page.Problem(R.string.server_error, "", retry, back)
     }
-
 }
 
 internal fun ApiError.isTemporaryOutage(): Boolean =

@@ -25,8 +25,9 @@ internal class HomeFlow(private val flow: SignInFlow) {
         var job: Job? = null
         var attempt = -1
     }
-    private var last: Refreshing? = null
-    private val refreshing get() = last?.takeIf { it.page === navigation.jobs } ?: Refreshing(navigation.jobs).also { last = it }
+    private var ofPage: Refreshing? = null
+    private val refreshing get() = ofPage?.takeIf { it.page === navigation.jobs }
+        ?: Refreshing(navigation.jobs).also { ofPage = it }
 
     fun ensureRefresh(page: Page.Dashboard, attempt: Int) {
         if (navigation.page !== page || !flow.hasSession || page.changing) return

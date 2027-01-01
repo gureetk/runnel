@@ -311,7 +311,7 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
         if (flow.hasAccounts) prompt = Confirmation.Change else flow.page = flow.leave()
     }
     BackHandler(page.back != null) {
-        if (page !is Page.Password || !page.busy) flow.navigation.back()
+        if (page !is Page.Password || !page.busy) page.back?.let { flow.page = it }
     }
     key(page) {
         Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync || page is Page.Settings ||

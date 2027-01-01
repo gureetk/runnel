@@ -80,7 +80,7 @@ internal class Toast(val text: Int, vararg val names: String)
 
 /**
  * Which page is open. Everything that leads from one page to another sets [page], and what runs
- * for a page ends when another takes its place. Inside Home, [HomePlace] does the same for its
+ * in [jobs] ends when another takes its place. Inside Home, [HomePlace] does the same for its
  * tabs and the pages above them.
  */
 internal class Navigation(private val scope: CoroutineScope, first: Page) {
@@ -111,9 +111,5 @@ internal class Navigation(private val scope: CoroutineScope, first: Page) {
         if (current !== page || attending?.isActive == true) return
         attending = jobs.launch(start = CoroutineStart.LAZY) { work() }
         attending?.start()
-    }
-
-    fun back() {
-        page.back?.let { page = it }
     }
 }
