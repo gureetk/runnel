@@ -23,6 +23,7 @@ import (
 	"github.com/gureetk/runnel/internal/config"
 	"github.com/gureetk/runnel/internal/contain"
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/discover"
 	"github.com/gureetk/runnel/internal/library"
 	"github.com/gureetk/runnel/internal/logtail"
 	"github.com/gureetk/runnel/internal/meta"
@@ -457,6 +458,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 		}()
 	}
 
+	// The announcement on the local network, which needs the server's name
+	// and so is made once the API can say it (P6).
+	var announcer *discover.Announcer
 	server := api.New(database, log, api.Config{
 		Info:           api.Info{Name: name, NameFromEnv: cfg.Name != "", Version: version, InstanceID: instanceID, Epoch: epoch.ID, CarriesOn: epoch.CarriesOn()},
 		AdminTokenHash: adminHash,
@@ -484,7 +488,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 		ProviderImages: standin.images,
 		Updates:        updates,
 		Install:        cfg.Install,
-		Proxies:        cfg.TrustedProxies,
+		Named: func(name string) {
+			if announcer != nil {
+				announcer.Rename(name)
+			}
+		},
+		Proxies: cfg.TrustedProxies,
 	})
 	// A playback that sends no report for five minutes is closed as if it
 	// had stopped (D64).
@@ -506,6 +515,27 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 	}
 	log.Info("listening", "addr", ln.Addr().String(), "version", version,
 		"data", cfg.DataDir, "schema", db.SchemaVersion())
+
+	// announcing ends when the local network has been told that the server
+	// goes, which is done as soon as it is asked to stop. Nil when it is not
+	// announced.
+	var announcing chan struct{}
+	announce, stopAnnouncing := context.WithCancel(ctx)
+	defer stopAnnouncing()
+	if cfg.Discovery {
+		if set, err := server.Name(ctx); err == nil {
+			name = set
+		} else if ctx.Err() == nil {
+			log.Error("cannot read the server's name: it is announced by the machine's", "err", err)
+		}
+		announcer = discover.New(discover.Config{Name: name, Version: version, ID: instanceID,
+			Listen: ln.Addr().(*net.TCPAddr).AddrPort(), Log: log})
+		announcing = make(chan struct{})
+		go func() {
+			defer close(announcing)
+			announcer.Run(announce)
+		}()
+	}
 
 	served := make(chan error, 1)
 	go func() { served <- srv.Serve(ln) }()
@@ -541,6 +571,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 		<-checking
 	}
 	<-closing
+	if announcing != nil {
+		<-announcing
+	}
 	// The rows of the playback log that waited for the scan's writes.
 	server.FinishFailures()
 	log.Debug("background work stopped", "ms", time.Since(start).Milliseconds())

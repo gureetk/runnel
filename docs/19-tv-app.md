@@ -30,7 +30,7 @@ The Android workflow supplies the binary. Without it the JVM suite skips `Runnel
 
 ## Connecting
 
-A bare host uses HTTP on port 8610 unless a port is given. An HTTP or HTTPS URL keeps its proxy path and explicit port, defaulting to 80 or 443 respectively. A bare IPv6 literal is a host. Put it in brackets in a URL or to add a port. An empty host, a scheme alone or an explicit port outside 1 to 65535 fails before a request. Use plain HTTP only on a trusted network (D32). The Android discovery flow listens for the proposed `_runnel._tcp` service and checks its advertised id against the server's. Each resolution gets three seconds, a client limit to try on a TV. The TV cancels outstanding resolutions on timeout or when leaving discovery where [Android supports it](https://developer.android.com/reference/android/net/nsd/NsdManager#stopServiceResolution(android.net.nsd.NsdManager.ResolveListener)) (API 34 or T Extensions 7). On older versions it resolves one at a time and ignores late callbacks. A timed-out lookup can still occupy Android’s resolver. If Android reports it busy, the TV waits 200 ms and queues the candidate again while discovery is active. Each lookup still has a three-second timeout. HTTP probes run independently, each with the client’s 15-second request timeout. A failed lookup or probe skips just that candidate. A matching server that needs an update is listed by name with an update notice, but cannot receive credentials. If the app needs updating, discovery reports the required app version and the client stops sending requests. The server has no responder yet. Discovery on a TV is untested.
+A bare host uses HTTP on port 8610 unless a port is given. An HTTP or HTTPS URL keeps its proxy path and explicit port, defaulting to 80 or 443 respectively. A bare IPv6 literal is a host. Put it in brackets in a URL or to add a port. An empty host, a scheme alone or an explicit port outside 1 to 65535 fails before a request. Use plain HTTP only on a trusted network (D32). The Android discovery flow listens for the proposed `_runnel._tcp` service and checks its advertised id against the server's. Each resolution gets three seconds, a client limit to try on a TV. The TV cancels outstanding resolutions on timeout or when leaving discovery where [Android supports it](https://developer.android.com/reference/android/net/nsd/NsdManager#stopServiceResolution(android.net.nsd.NsdManager.ResolveListener)) (API 34 or T Extensions 7). On older versions it resolves one at a time and ignores late callbacks. A timed-out lookup can still occupy Android’s resolver. If Android reports it busy, the TV waits 200 ms and queues the candidate again while discovery is active. Each lookup still has a three-second timeout. HTTP probes run independently, each with the client’s 15-second request timeout. A failed lookup or probe skips just that candidate. A matching server that needs an update is listed by name with an update notice, but cannot receive credentials. If the app needs updating, discovery reports the required app version and the client stops sending requests. Before T extensions 7 the TV holds a Wi-Fi multicast lock while it looks, as Android's documentation of NsdManager asks. From then on the system does this for the app in front. The first server found takes the focus, unless a key was pressed or five seconds have gone by. The server's side is in `04-api.md`, section 3.6. Discovery on a TV is untested.
 
 The app targets SDK 37. Under [Android 17 local network protections](https://developer.android.com/privacy-and-security/local-network-permission), both browsing with NsdManager and opening a connection to a local address require the runtime permission `ACCESS_LOCAL_NETWORK`. Typing the address does not bypass it. The system picker can grant access to an individual service, but the TV has its own list. It asks for access on Android 17 and later and checks again on return from system settings. After a refusal it explains how to grant access, skips discovery and still accepts an address outside the local network. Android’s network security configuration allows cleartext HTTP.
 
@@ -238,16 +238,16 @@ The fourteen exit criteria of stage 6 (`01-roadmap.md`, section 8) are met on a 
 | 4 | A position saved on the TV reaches a second device | By tests | `SyncIntegrationTest`, `PlayerIntegrationTest` |
 | 5 | With the server stopped Home draws, and says so | By tests | `NavigationTest` |
 | 6 | A format decoded in software only is re-encoded, and played as it is with its switch on | By tests, with a made-up list of decoders. What a real chip answers needs a TV | `ConversionTest`, `ChipTest`, `SettingsTest` |
-| 7 | The app finds the server, and takes a typed address | The app's side by tests. **The server does not announce itself yet** | `DiscoveryTest` in both modules; `RunnelClientTest` and `SignInTest` for a typed address. Refusing the permission has no test |
+| 7 | The app finds the server, and takes a typed address | Each side by tests, and never together: the server's with Avahi and on a simulated network, the app's with a stand-in for Android's search. Needs a TV | `internal/discover`, `DiscoveryTest` in both modules; `RunnelClientTest` and `SignInTest` for a typed address. Refusing the permission has no test |
 | 8 | An early end is asked for again once, then told, and never goes on | By tests | `PlaybackTest`, `PlayerIntegrationTest` |
 | 9 | No slot: who watches, on which device, and the file as it is | By tests | `PlaybackTest`, `PlayerTest`, `NavigationTest` |
 | 10 | Fonts are fetched once, every request asks for none, and criterion 3 holds with tens of megabytes of them | By tests, but that a stream asked for before they are here brings them itself. The times need a TV | `PlaybackTest`, `FileFontStoreTest` |
 | 11 | A database put back, a stop that was not clean, unknown values, a second person | By tests | `SyncIntegrationTest`, `LibrarySyncTest`, `LocalCopyTest` |
 | 12 | A film stopped at once keeps its place; reports are numbered; dropped frames reach the log | By tests. That the count is right needs a TV | `PlaybackTest`, `PlayerIntegrationTest`; `internal/api/progress_test.go` for the log |
 | 13 | The next episode starts on the tracks chosen | By tests | `TrackChoiceTest`, `PlaybackTest` |
-| 14 | The server work is merged, each piece with its test | All but the responder of criterion 7 | The list in `01-roadmap.md`, section 8 |
+| 14 | The server work is merged, each piece with its test | Merged | The list in `01-roadmap.md`, section 8 |
 
-Not built: the server's discovery responder, and TMDB's logo in **About**.
+Not built: TMDB's logo in **About**.
 
 ## To try on a TV, in this order
 
@@ -261,7 +261,7 @@ The server first: run the checks that section 7a of `01-roadmap.md` still owes, 
 
 **2. Signing in**
 
-2. On a TV with Android 17 or later, refuse the access to the local network, read what the app says, and allow it in the TV's settings. Until the responder is merged, type the server's address. Afterwards: is the server found without it, and how soon?
+2. On a TV with Android 17 or later, refuse the access to the local network, read what the app says, and allow it in the TV's settings. Is the server found without an address, and how soon? Does a typed address work too?
 3. Pair with the code from a phone, by the QR code and once by typing it. Let one code expire.
 4. Add a second person with a password, on the TV's keyboard. Sign that person out, and in again.
 5. **Settings**, **About**: a debug build shows mpv's version. If it does not, the player's library does not load on this TV, and nothing from part 4 on will work.
@@ -309,7 +309,7 @@ The server first: run the checks that section 7a of `01-roadmap.md` still owes, 
 
 33. Sign `tv-release-unsigned.apk` with a key of your own. Uninstall the debug build, which has another key, and with it everything it kept. Install this one and go through steps 3, 9, 13, 16, 22 and 29 once more. It does not show mpv's version; a picture in step 13 says as much. A fault that only shrinking makes shows here.
 
-Each criterion is met when its steps are: 1 by parts 2 to 4, 2 by step 20, 3 by 22, 4 by 17, 5 by 11, 6 by 21 to 24, 7 by 2 once the responder is merged, 8 by 26, 9 by 27, 10 by 23, 11 by 11, 30 and 31, 12 by 17 and 20, and 13 by 18. Criterion 14 is met when the responder is merged. Stage 6 is done when all fourteen are, and the checks of section 7a that the server still owes have run (D70, D104). Then `01-roadmap.md` and `00-start-here.md` say so.
+Each criterion is met when its steps are: 1 by parts 2 to 4, 2 by step 20, 3 by 22, 4 by 17, 5 by 11, 6 by 21 to 24, 7 by 2, 8 by 26, 9 by 27, 10 by 23, 11 by 11, 30 and 31, 12 by 17 and 20, and 13 by 18. Criterion 14 is met. Stage 6 is done when all fourteen are, and the checks of section 7a that the server still owes have run (D70, D104). Then `01-roadmap.md` and `00-start-here.md` say so.
 
 ## Debugging and comparing the screens
 

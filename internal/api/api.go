@@ -148,6 +148,8 @@ type Config struct {
 	// Install is how the server was installed, as RUNNEL_INSTALL says:
 	// "service" when empty, or "container".
 	Install string
+	// Named is told the server's name when an admin changes it, if it is set.
+	Named func(name string)
 	// ProviderImages is where the posters of candidates in a match by hand
 	// are, before a size and the poster's path: TMDB's image address when
 	// empty, a stand-in's in a development build (section 12 there).
@@ -172,6 +174,7 @@ type Server struct {
 	updates    Updates
 	backups    Backups
 	install    string
+	named      func(string)
 	slots      int
 	autoSlots  bool
 	transcodes Transcodes
@@ -259,6 +262,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		updates:       c.Updates,
 		backups:       d,
 		install:       cmp.Or(c.Install, "service"),
+		named:         c.Named,
 		slots:         max(c.Slots, 1),
 		autoSlots:     c.AutoSlots,
 		transcodes:    c.Transcodes,

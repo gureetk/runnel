@@ -17,7 +17,7 @@ services:
     restart: unless-stopped
     # The machine's network: the server listens on its port 8610, reaches
     # TMDB and GitHub as the machine does, and apps can find it on the
-    # local network (from stage 6).
+    # local network.
     network_mode: host
     # Nothing in the container is written but the volume, and /tmp in memory.
     read_only: true

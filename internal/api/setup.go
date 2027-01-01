@@ -20,6 +20,9 @@ import (
 // (P7).
 const setupTries = 5
 
+// Name is the server's name, as its clients show it.
+func (s *Server) Name(ctx context.Context) (string, error) { return s.serverName(ctx) }
+
 // serverName is the name clients show (docs/04-api.md, section 3.1): the
 // environment's when it sets one, else the admin's setting, else the
 // machine's host name.
@@ -216,6 +219,14 @@ func (s *Server) handlePatchSettings(w http.ResponseWriter, r *http.Request) {
 			s.internal(w, r, err)
 			return
 		}
+	}
+	if setName && s.named != nil {
+		now, err := s.serverName(r.Context())
+		if err != nil {
+			s.internal(w, r, err)
+			return
+		}
+		s.named(now)
 	}
 	if setKey {
 		if err := s.db.SetMetadataKey(r.Context(), key, s.now().UnixMilli()); err != nil {

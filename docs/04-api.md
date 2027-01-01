@@ -524,14 +524,21 @@ Returns `200` with the same body as a password sign-in, and a `full` token. The 
 
 ### 3.6 Finding a server on the local network
 
-Proposed (P6). Not researched yet, and not final.
+Built, and still a proposal until it has been tried with a real TV (P6).
 
-- The server announces itself by DNS-SD over multicast DNS, as a service of type `_runnel._tcp` on its HTTP port.
+- The server announces itself by DNS-SD over multicast DNS (RFC 6763, RFC 6762), as one service of type `_runnel._tcp` on its HTTP port. The code is `internal/discover`, on the standard library.
 - The service's text record carries `name` (the server's name), `version` and `id` (the instance id). That is what "Choose a server" lists before any request is made.
+- The service's instance name is the server's name, cut to the 63 bytes of a label. When another server on the network has it, this one is "Larkspur (2)". The name in the text record stays, and it is the one that an app shows.
+- The host name in the service record is the server's own, `runnel-` and the start of its instance id. It is not the machine's name, which Avahi or another responder on the machine may hold.
 - A client that finds one calls `GET /server` at that address and checks `product` and `instance_id` before it offers the server.
+- It answers on every interface that is up, can multicast, and has an IPv4 address, up to 16 of them, and gives each network its own addresses, up to 12. It speaks IPv4 only. With `RUNNEL_LISTEN` on one address, only the network with that address is answered. On a loopback or an IPv6 address the server is not announced.
+- A name an admin changes is announced at once. When the server stops it says so, and a search that starts after that does not find it. The TV app's list is that of one search: what it has found stays in it until the search starts again.
 - This reaches the local network only. It does not cross subnets or leave a container's private network. So every client also takes a typed address, and away from home that is the only way (D32).
-- In a container it needs the host's network. A start-up setting turns the announcement off (`02-architecture.md`, section 6).
+- In a container it needs the host's network. `RUNNEL_DISCOVERY=off` turns it off (`02-architecture.md`, section 6).
 - An app has to be allowed onto the home network before it can look, or connect to an address there at all. On Android 17 and later that is the local network permission, or the system's own service picker. On Apple systems the app declares the service and the system asks once. What the screens do when the answer is no is in `design/mobile.md`, section 1.
+- On Android before T extensions 7, an app must also hold a Wi-Fi multicast lock while it looks. Later the system does it for the app in front (Android's documentation of `NsdManager`).
+
+**What it does with what others send.** Anyone on the network can write to it. A message is read within its own size, whatever its counts say, and only what is about the server's own names is kept. What it sends is limited, whoever asks and however often: a record is multicast at most once a second on a network, or four times a second to defend a name. An answer to one host goes only to an address of that network, and at most ten go out a second in all. An answer is longer than its question, so a forged question can have some 3 KB a second sent to a host of the same network, and no more. Nobody's questions keep another's from being answered: past 64 that wait, the answers go to the whole network together, and so does one that is past the ten a second. Only a plain DNS resolver, which hears nothing but what is sent to it, can go without an answer then, and asks again. Nothing it is sent can stop the server. A host that claims the server's name again and again makes it take other names, more and more slowly.
 
 ## 4. Library
 
