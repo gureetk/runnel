@@ -166,6 +166,8 @@ internal fun HomeScreen(
     }
 
     // Reconcile a grant being withdrawn, a card going away, or a banner clearing during sync.
+    // Android has given the focus to something else by the time the effect below runs.
+    val gone = focused != null && focused !in activeKeys
     val pendingFocus = returnTo
     LaunchedEffect(activeKeys, browsing, more, libraryId, restoreAvatar, returnTo, grid.panel) {
         // A local read can finish before this effect runs. Wait for its controls to be composed.
@@ -180,7 +182,7 @@ internal fun HomeScreen(
         if (browsing && !more && grid.panel == null && (library == null || gridKeys.isNotEmpty() || grid.page?.total == 0)) {
             val key = returnTo?.takeIf { it in activeKeys }
                 ?: if (restoreAvatar) AVATAR
-                else if (!navigated) default else focused?.takeIf { it in activeKeys } ?: beside ?: default
+                else if (!navigated) default else focused?.takeIf { !gone && it in activeKeys } ?: beside ?: default
             move(key)
             returnTo = null
         }

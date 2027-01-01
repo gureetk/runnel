@@ -12,10 +12,10 @@ data class HomeCard(
     val available: Boolean = card.available,
     /** On a series: its numbered episodes outside the specials that are not played (D51). */
     val unplayed: Int? = null,
-    /** On a series: every episode that is not played, the specials too, as marking it takes them all. */
+    /** On a series with episodes: how many are not played, the specials too, as marking it takes them all. */
     val left: Int? = null,
 ) {
-    val played get() = if (card.type == ItemType.SERIES) left == 0 && (card.counts?.episodes ?: 0) > 0
+    val played get() = if (card.type == ItemType.SERIES) left == 0
         else state?.played == true
 }
 

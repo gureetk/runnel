@@ -17,6 +17,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
+import org.junit.rules.ExternalResource
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
@@ -27,7 +28,22 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [35], qualifiers = "en-rUS-w960dp-h540dp-land-television-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 abstract class TvTest {
-    @get:Rule val ui = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 0) val ui = createAndroidComposeRule<ComponentActivity>()
+    @get:Rule(order = 1) val remote = object : ExternalResource() {
+        override fun before() = ui.runOnUiThread { leaveTouchMode() }
+    }
+
+    // A TV with a remote is never in touch mode: Android then gives the focus to another view as
+    // soon as it is lost. Robolectric starts every window in touch mode, and sends no key through
+    // the code that leaves it.
+    private fun leaveTouchMode() {
+        for (window in WindowInspector.getGlobalWindowViews()) {
+            if (!window.isInTouchMode) continue
+            val root = View::class.java.getMethod("getViewRootImpl").invoke(window) ?: continue
+            root.javaClass.getDeclaredMethod("ensureTouchModeLocally", Boolean::class.javaPrimitiveType)
+                .apply { isAccessible = true }.invoke(root, false)
+        }
+    }
 
     protected fun press(key: Key) {
         ui.onNode(isFocused()).performKeyInput { pressKey(key) }
@@ -38,6 +54,7 @@ abstract class TvTest {
     protected fun sendKey(action: Int, code: Int, repeat: Int = 0) {
         ui.runOnUiThread {
             val now = SystemClock.uptimeMillis()
+            leaveTouchMode()
             WindowInspector.getGlobalWindowViews().last { it.isShown }
                 .dispatchKeyEvent(KeyEvent(now, now, action, code, repeat))
         }

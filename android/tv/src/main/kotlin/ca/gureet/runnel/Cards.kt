@@ -157,7 +157,7 @@ private fun CardBadge(entry: HomeCard, kind: HomeRow, modifier: Modifier) {
         new > 0 -> TextBadge(pluralStringResource(R.plurals.new_episodes, new, new), null, modifier)
         kind == HomeRow.Picks || wide -> Unit
         left > 0 -> TextBadge(left.toString(), pluralStringResource(R.plurals.unplayed_count, left, left), modifier)
-        entry.played || entry.card.type == ItemType.SERIES && entry.unplayed == 0 && (entry.card.counts?.episodes ?: 0) > 0 ->
+        entry.played || entry.card.type == ItemType.SERIES && entry.unplayed == 0 && entry.left != null ->
             IconBadge(R.drawable.ic_check, R.string.played, modifier)
     }
 }
@@ -238,9 +238,10 @@ internal fun <T> CardRow(heading: String, cards: List<T>, key: (Int, T) -> Strin
     val current = keys.getOrNull(index)
     SideEffect { place = index }
     val list = rememberLazyListState(index)
+    var held by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(active, current) {
         // A card out of view is not composed, so it cannot ask for the focus until the row shows it.
-        if (active && current != null && list.layoutInfo.visibleItemsInfo.none { it.key == current }) list.scrollToItem(index)
+        if (active && current != null && current != held && list.layoutInfo.visibleItemsInfo.none { it.key == current }) list.scrollToItem(index)
     }
     Column(modifier, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(heading, Modifier.semantics { heading() }, color = LocalColors.current.ink, style = TvType.titleMedium)
@@ -256,7 +257,12 @@ internal fun <T> CardRow(heading: String, cards: List<T>, key: (Int, T) -> Strin
                         canFocus = active
                         if (index == 0) left = FocusRequester.Cancel
                         if (index == cards.lastIndex) right = FocusRequester.Cancel
-                    }.onFocusChanged { if (it.isFocused) moved(own) })
+                    }.onFocusChanged {
+                        if (it.isFocused) {
+                            held = own
+                            moved(own)
+                        } else if (held == own) held = null
+                    })
                 }
             }
         }

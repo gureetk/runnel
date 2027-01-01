@@ -439,14 +439,15 @@ class LocalCopy(
         var unplayed: Int? = null
         var left: Int? = null
         if (card.type == ItemType.SERIES) connection.prepare("""
-            SELECT COUNT(*) FILTER (WHERE e.season > 0 AND e.episode IS NOT NULL), COUNT(*) FROM items e
+            SELECT COUNT(*) FILTER (WHERE s.played IS NOT 1 AND e.season > 0 AND e.episode IS NOT NULL),
+                COUNT(*) FILTER (WHERE s.played IS NOT 1), COUNT(*)
+            FROM items e LEFT JOIN item_state s ON s.item_id = e.id
             WHERE e.series_id = ? AND e.type = 'episode'
-                AND NOT EXISTS (SELECT 1 FROM item_state s WHERE s.item_id = e.id AND s.played = 1)
         """).use {
             it.bindLong(1, id)
             it.step()
             unplayed = it.getLong(0).toInt()
-            left = it.getLong(1).toInt()
+            if (it.getLong(2) > 0) left = it.getLong(1).toInt()
         }
         return HomeCard(card, readStates(id).singleOrNull(), readListings(id).singleOrNull()?.listedAt,
             newEpisodes, available = card.available && rootAvailable, unplayed = unplayed, left = left)
