@@ -72,6 +72,9 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     private var loading: Job? = null
     private var firstSyncJob: Job? = null
     private var firstSyncTarget: Page.FirstSync? = null
+    // Holds every refresh and change of the open page. Each change waits for the one before it,
+    // so cancelling only the newest would leave the others running after the page is left.
+    private var refreshes: CompletableJob = SupervisorJob(viewModelScope.coroutineContext[Job])
     private var refreshJob: Job? = null
     private var refreshTarget: Page.Dashboard? = null
     private var refreshAttemptSeen: Int = -1
@@ -88,7 +91,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             firstSyncJob?.cancel()
             firstSyncJob = null
             firstSyncTarget = null
-            refreshJob?.cancel()
+            refreshes.cancel()
+            refreshes = SupervisorJob(viewModelScope.coroutineContext[Job])
             refreshJob = null
             refreshTarget = null
             refreshAttemptSeen = -1
@@ -422,7 +426,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         if (!page.changing) previous?.cancel()
         refreshTarget = page
         if (change != null) page.pendingChanges++
-        refreshJob = viewModelScope.launch {
+        refreshJob = viewModelScope.launch(refreshes) {
             try {
                 previous?.join()
                 if (this@SignInFlow.page === page) refreshDashboard(page, change)

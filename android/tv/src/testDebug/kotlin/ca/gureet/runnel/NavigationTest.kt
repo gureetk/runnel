@@ -1081,6 +1081,45 @@ class NavigationTest : TvTest() {
     }
 
     @Test
+    fun leavingThePageCancelsEveryQueuedChange() {
+        val calls = CopyOnWriteArrayList<String>()
+        val releaseFirst = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        playedHandler = { path, method, _ ->
+            calls.add("$method $path")
+            releaseFirst.await(15, TimeUnit.SECONDS)
+            answered.countDown()
+            204 to ""
+        }
+        changesHandler = { query ->
+            if (calls.isNotEmpty()) calls.add("sync")
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        val page = ui.runOnIdle { flow.page as Page.Dashboard }
+        try {
+            ui.runOnIdle { flow.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
+            ui.waitUntil(15_000) { ui.runOnIdle { calls.isNotEmpty() } }
+            ui.runOnIdle {
+                flow.refresh(page, PageChange(201, ItemChange.PLAYED, true))
+                flow.page = Page.Watching(page.home.people, page.home.person.id)
+            }
+        } finally {
+            releaseFirst.countDown()
+        }
+        assertTrue(answered.await(15, TimeUnit.SECONDS))
+        ui.waitUntil(15_000) { ui.runOnIdle { !page.changing } }
+        // A call that should not be there would have arrived by now.
+        repeat(20) {
+            Thread.sleep(25)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+        assertEquals(listOf("PUT items/101/played"), calls)
+    }
+
+    @Test
     fun gridReadRetriesAndAnOpenFilmWaitsForTheFeedBeforeShowingPlayed() {
         val reads = AtomicInteger()
         val driver = AndroidSQLiteDriver()
