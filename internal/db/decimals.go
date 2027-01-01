@@ -18,25 +18,22 @@ type Decimal struct {
 	ID     int64
 	Season int
 	Order  float64 // 8.5 comes after episode 8 of its season
-	// Running is an episode of a series in one running count, whose season
-	// and place are those the count maps to, unless Unmapped: it is then
-	// where its name puts it, which says nothing of the provider's.
-	Running, Unmapped bool
+	// Running is one that a running count placed: its season and place are
+	// those the count maps to. Any other is among its season's numbers.
+	Running bool
+	// Unplaced is one that no build has placed: the count does not map it,
+	// an offset takes it below its season's first, or it was built before
+	// that was kept. It is where its name puts it, which says nothing of
+	// the provider's. Asked is whether a special was looked for since the
+	// build that read it.
+	Unplaced, Asked bool
 }
 
 // Decimals lists a series' episodes that a decimal places, outside the
 // specials, in order.
 func (d *DB) Decimals(ctx context.Context, seriesID int64) ([]Decimal, error) {
-	counts, seasonOffset, episodeOffset, err := runningOf(ctx, d.r, seriesID)
-	if err != nil {
-		if err == sql.ErrNoRows {
-			return nil, nil
-		}
-		return nil, fmt.Errorf("db: read the running count of item %d: %w", seriesID, err)
-	}
-	held := counts.held()
-	rows, err := d.r.QueryContext(ctx, `SELECT id, season_number, episode_order FROM items WHERE series_id = ? AND type = 'episode'
-		AND season_number >= 1 AND episode_number IS NULL AND episode_order IS NOT NULL AND gone_since IS NULL
+	rows, err := d.r.QueryContext(ctx, `SELECT id, season_number, episode_order, COALESCE(numbering, ''), listed IS NOT NULL FROM items
+		WHERE series_id = ? AND type = 'episode' AND season_number >= 1 AND episode_number IS NULL AND episode_order IS NOT NULL AND gone_since IS NULL
 		ORDER BY season_number, episode_order, id`, seriesID)
 	if err != nil {
 		return nil, fmt.Errorf("db: list the decimal episodes of item %d: %w", seriesID, err)
@@ -45,17 +42,11 @@ func (d *DB) Decimals(ctx context.Context, seriesID int64) ([]Decimal, error) {
 	var out []Decimal
 	for rows.Next() {
 		var e Decimal
-		if err := rows.Scan(&e.ID, &e.Season, &e.Order); err != nil {
+		var placed string
+		if err := rows.Scan(&e.ID, &e.Season, &e.Order, &placed, &e.Asked); err != nil {
 			return nil, err
 		}
-		if e.Running = counts != nil; e.Running {
-			// A number that the count does not map runs past its season,
-			// is in a season before the count begins, or is one that a
-			// negative offset takes below 1. The last can also be another's
-			// place, and is then given nothing rather than what is not its.
-			n := int(e.Order)
-			e.Unmapped = e.Season < 1+seasonOffset || n > held[e.Season] || (e.Season == 1+seasonOffset && n <= -episodeOffset)
-		}
+		e.Running, e.Unplaced = placed == "absolute", placed == ""
 		out = append(out, e)
 	}
 	return out, rows.Err()

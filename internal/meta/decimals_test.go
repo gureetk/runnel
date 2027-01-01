@@ -5,6 +5,7 @@ package meta
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -219,7 +220,15 @@ func TestDecimalFollowsASeasonsOffset(t *testing.T) {
 		offset int
 		place  float64
 		title  string
-	}{{2, 3.5, "Salt Road - 01.5"}, {-1, 1.5, "Invented S0E1"}, {0, 1.5, "Invented S0E1"}} {
+	}{
+		{2, 3.5, "Salt Road - 01.5"},
+		// Before the first, where no episode is before it.
+		{-1, 0.5, "Salt Road - 01.5"},
+		{0, 1.5, "Invented S0E1"},
+		// Below that there is no place: it stays, and what was shown
+		// there is not its.
+		{-2, 1.5, "Salt Road - 01.5"},
+	} {
 		if _, err := e.db.SetOverride(ctx, id, db.Override{Provider: "tmdb", Value: "700", EpisodeOffset: c.offset, Numbering: "seasons"}, 1); err != nil {
 			t.Fatal(err)
 		}
@@ -231,8 +240,42 @@ func TestDecimalFollowsASeasonsOffset(t *testing.T) {
 }
 
 // TestDecimalInAnExistingLibrary: a library from before reads its series
-// with a decimal again at the next start, without a step by hand.
+// with a decimal again at the next start, without a step by hand, and its
+// folder, where a decimal had stayed behind when a match moved the others.
 func TestDecimalInAnExistingLibrary(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	for _, n := range []string{"01", "01.5", "02"} {
+		e.put(saltRoad + "Season 01/Salt Road - " + n + ".mkv")
+	}
+	e.dated(false, []string{"2010-01-03", "2010-01-10"}, []string{"2010-01-01", "2010-01-08", "2010-01-15"})
+	e.scan()
+	id := e.itemIn("Salt Road (2010) [tmdbid-700]").ID
+	for offset, want := range map[int]string{0: "Invented S0E1", 1: "Invented S0E2"} {
+		if _, err := e.db.SetOverride(ctx, id, db.Override{Provider: "tmdb", Value: "700", EpisodeOffset: offset, Numbering: "seasons"}, 1); err != nil {
+			t.Fatal(err)
+		}
+		e.scan()
+		e.exec(`UPDATE items SET title = 'Salt Road - 01.5', overview = NULL, release_date = NULL, refreshed_at = NULL, listed = NULL,
+			numbering = NULL, episode_order = 1.5 WHERE episode_order IS NOT NULL`)
+		if n, err := e.f.Queue(ctx, 0, false); err != nil || n != 1 {
+			t.Errorf("queued %d fetches (%v), want the series'", n, err)
+		}
+		e.drain()
+		if d := e.decimal(); d.Title != want || d.Place != 1.5+float64(offset) {
+			t.Errorf("with an offset of %d: %q at %v, want %q", offset, d.Title, d.Place, want)
+		}
+		if n, err := e.f.Queue(ctx, 0, false); err != nil || n != 0 {
+			t.Errorf("queued %d fetches again (%v)", n, err)
+		}
+	}
+}
+
+// TestDecimalWhileTheSpecialsFail: while the provider fails on the
+// specials, a decimal keeps what it took of them, and the fetch is tried
+// again.
+func TestDecimalWhileTheSpecialsFail(t *testing.T) {
 	e := newFetchEnv(t, "shows")
 	e.withRemap()
 	for _, n := range []string{"01", "01.5", "02"} {
@@ -240,10 +283,51 @@ func TestDecimalInAnExistingLibrary(t *testing.T) {
 	}
 	e.dated(false, []string{"2010-01-03"}, []string{"2010-01-01", "2010-01-08"})
 	e.scan()
-	e.exec(`UPDATE items SET title = 'Salt Road - 01.5', overview = NULL, release_date = NULL, refreshed_at = NULL, listed = NULL WHERE episode_order = 1.5`)
-	e.scan()
-	if d := e.decimal(); d.Title != "Invented S0E1" || d.Date != "2010-01-03" {
+	id := e.itemIn("Salt Road (2010) [tmdbid-700]").ID
+	e.page(tmdb.SeasonPath("700", 0), tmdb.SeasonQuery(), `not what it should be`)
+	err := e.f.fetch(context.Background(), id, true)
+	if down := (*tmdb.UpstreamError)(nil); !errors.As(err, &down) {
+		t.Errorf("the fetch: %v", err)
+	}
+	if d := e.decimal(); d.Title != "Invented S0E1" {
 		t.Errorf("%+v", d)
+	}
+}
+
+// TestDecimalBesideOtherNumbers: in a series that its names make one
+// running count, a decimal among files that a token numbers is one of that
+// season's, by the provider's numbers, which here run on from the season
+// before. One alone in its season folder is of the count, unless its own
+// name has a token.
+func TestDecimalBesideOtherNumbers(t *testing.T) {
+	dates := [][]string{{"2010-01-01", "2010-01-08", "2010-01-15", "2010-01-22"}, {"2010-04-02", "2010-04-09", "2010-04-16", "2010-04-23"}}
+	specials := []string{"2010-01-02", "2010-01-09", "2010-01-16", "2010-02-10", "2010-04-03", "2010-04-10", "2010-04-17"}
+	for _, c := range []struct {
+		name  string
+		files []string // in season 2's folder
+		place float64
+		title string
+	}{
+		{"with tokens", []string{"S02E05", "05.5", "S02E06"}, 5.5, "Invented S0E5"},
+		{"a token of its own", []string{"S02E06.5"}, 6.5, "Invented S0E6"},
+		{"alone", []string{"06.5"}, 2.5, "Invented S0E6"},
+		{"with the count's", []string{"05", "06", "06.5"}, 2.5, "Invented S0E6"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newFetchEnv(t, "shows")
+			e.withRemap()
+			for _, n := range []string{"01", "02", "101"} { // past 99 the names are one count
+				e.put(saltRoad + "Season 01/Salt Road - " + n + ".mkv")
+			}
+			for _, n := range c.files {
+				e.put(saltRoad + "Season 02/Salt Road - " + n + ".mkv")
+			}
+			e.dated(true, specials, dates...)
+			e.scan()
+			if d := e.decimal(); d.Season != 2 || d.Place != c.place || d.Title != c.title {
+				t.Errorf("S%d at %v, %q; want S2 at %v, %q", d.Season, d.Place, d.Title, c.place, c.title)
+			}
+		})
 	}
 }
 
@@ -265,6 +349,7 @@ func TestDecimalNotOfTheCount(t *testing.T) {
 		{"past the last", []string{"01", "05", "05.5", "06"}, db.Override{SeasonOffset: 1}, 1, 5.5, "Salt Road - 05.5"},
 		{"past the last, with a place before the count", []string{"01", "02", "02.5"}, db.Override{SeasonOffset: 1, EpisodeOffset: 3}, 1, 2.5, "Salt Road - 02.5"},
 		{"below the first", []string{"01", "01.5", "02", "05"}, db.Override{EpisodeOffset: -2}, 1, 1.5, "Salt Road - 01.5"},
+		{"mapped by a negative offset", []string{"01", "03", "03.5", "04"}, db.Override{EpisodeOffset: -2}, 1, 1.5, "Invented S0E1"},
 		{"without a neighbour", []string{"01", "02.5", "04"}, db.Override{SeasonOffset: 1}, 2, 2.5, "Invented S0E6"},
 		{"after two in one file", []string{"01", "02", "03", "04", "05-06", "06.5"}, db.Override{}, 2, 2.5, "Invented S0E6"},
 	} {

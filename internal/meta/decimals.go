@@ -28,7 +28,7 @@ func (f *Fetcher) decimals(ctx context.Context, libraryID int64, all []db.Decima
 	chosen := make([]*db.EpisodeMetadata, len(all))
 	if len(specials.Episodes) > 0 {
 		for i, d := range all {
-			if d.Unmapped || slices.ContainsFunc(all, func(o db.Decimal) bool {
+			if d.Unplaced || slices.ContainsFunc(all, func(o db.Decimal) bool {
 				return o.Season == d.Season && o.Order != d.Order && math.Floor(o.Order) == math.Floor(d.Order)
 			}) {
 				continue

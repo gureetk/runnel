@@ -387,7 +387,19 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err != nil {
 		return err
 	}
-
+	// A decimal without a place may be of a build from before places were
+	// kept: its folder is built once more to see.
+	if !remap && f.Remap != nil && slices.ContainsFunc(decimals, func(d db.Decimal) bool { return d.Unplaced && !d.Asked }) {
+		if err := f.Remap(ctx, target.LibraryID, id); err != nil {
+			return err
+		}
+		if target, err = f.db.FetchTargetOf(ctx, id); err != nil {
+			return err
+		}
+		if decimals, err = f.db.Decimals(ctx, id); err != nil {
+			return err
+		}
+	}
 	last := 0
 	if s.LastEpisode != nil {
 		last = s.LastEpisode.Season

@@ -152,7 +152,16 @@ type DesiredEpisode struct {
 	Unnumbered bool
 	Order      float64
 	Title      string
-	Files      []DesiredFile
+	// Token is an episode without a number whose name writes its decimal
+	// with a season: a running count does not hold it.
+	Token bool
+	// Placed is how the place that a decimal has is read in the
+	// provider's seasons, as NumberSeries finds it: "seasons" by the
+	// numbers of its season, "absolute" by the places there, where a
+	// running count put it, and "" for one that is where its name has it
+	// for want of a place.
+	Placed string
+	Files  []DesiredFile
 }
 
 // BuildResult counts what a build changed: the items it made, or took
@@ -240,7 +249,7 @@ type fields struct {
 	absolute             int
 	unnumbered           bool    // an episode without a number
 	order                float64 // its episode_order, or 0
-	numbering            string  // series
+	numbering            string  // series, or how a decimal is placed
 	title, sort          string
 	year                 int
 	date                 string // home videos: release_date and runtime_ms
@@ -1187,7 +1196,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			}
 			title := episodeTitle(ep)
 			if _, err := b.put(e, fields{typ: "episode", seriesID: seriesID, parentID: parent, season: ep.Season,
-				episode: ep.Episode, end: ep.EpisodeEnd, absolute: ep.Absolute, unnumbered: ep.Unnumbered, order: ep.Order,
+				episode: ep.Episode, end: ep.EpisodeEnd, absolute: ep.Absolute, unnumbered: ep.Unnumbered, order: ep.Order, numbering: ep.Placed,
 				title: title, sort: b.sortTitle(title),
 				addedAt: b.addedAt(ep.Files), links: linksOf(ep.Files)}); err != nil {
 				return err
@@ -1548,7 +1557,7 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		   listed = CASE WHEN ? OR (gone_since IS NOT NULL AND listed = 0) THEN NULL ELSE listed END WHERE id = ?`,
 		b.lib, nullInt(f.rootID), nullString(f.key), nullInt(f.parentID), nullInt(f.seriesID), seasonOf(f), episodeOf(f),
 		nullInt(int64(f.end)), nullInt(int64(f.absolute)), nullString(f.numbering), f.title, f.sort,
-		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), renumbered || e.seriesID != f.seriesID, e.id); err != nil {
+		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), renumbered || e.seriesID != f.seriesID || (f.typ == "episode" && e.numbering != f.numbering), e.id); err != nil {
 		return 0, err
 	}
 	if e.libraryID != 0 && e.libraryID != b.lib {
