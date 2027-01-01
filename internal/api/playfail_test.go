@@ -379,6 +379,20 @@ func TestAFailureHoldsNothingUp(t *testing.T) {
 	}
 }
 
+// TestAFailureThatCouldNotBeLogged: one whose row could not be written counts
+// as not logged, so the next like it is.
+func TestAFailureThatCouldNotBeLogged(t *testing.T) {
+	var f loggedFailures
+	k := failureKey{file: 7, outcome: db.PlayBusy}
+	if !f.due(k, 1) || f.due(k, 2) {
+		t.Fatal("one failure is not due once")
+	}
+	f.forget(k)
+	if !f.due(k, 3) {
+		t.Error("a failure that was not logged is not due again")
+	}
+}
+
 // TestAStreamThatDiesIsLogged: a stream whose ffmpeg is killed by something
 // other than the server is a row; one that an admin stops is none.
 func TestAStreamThatDiesIsLogged(t *testing.T) {

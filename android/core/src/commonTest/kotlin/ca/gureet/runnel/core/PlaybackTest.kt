@@ -805,7 +805,7 @@ class PlaybackTest {
 
     @Test
     fun aVideoThatNoCodecHelpsIsNotAskedForInAnother() = runTest {
-        val it = stage(converted(1))
+        val it = stage(converted(1, next = 2), converted(2))
         it.open(1)
         it.server.answers += ApiError.Unsupported(null, "dolby_vision")
         it.end(failed = true)
@@ -814,6 +814,10 @@ class PlaybackTest {
         it.playback.playAsItIs()
         runCurrent()
         assertEquals("load 10 at 0 audio 1/1 subtitles none in software", it.engine.calls.last())
+        // The next episode is of the same kind, and is not asked for in vain.
+        it.playback.next()
+        runCurrent()
+        assertEquals("load 20 at 0 audio 1/1 subtitles none in software", it.engine.calls.last())
     }
 
     @Test

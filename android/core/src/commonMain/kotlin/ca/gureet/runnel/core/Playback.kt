@@ -129,6 +129,8 @@ class Playback(
     private var warmed = false
     /** The person wants it without, or the server did not take the codec or the height. */
     private var asItIs = false
+    /** The person took it without, since the server cannot convert it at all. The next episode is of the same kind. */
+    private var nextToo = false
     private val refused = mutableSetOf<String>()
     private var maxHeight: Int? = null
     private var waitedForRoom = false
@@ -284,7 +286,7 @@ class Playback(
     // The server holds a warm-up for 30 seconds. One that is refused is not asked for again.
     private fun makeNextReady() {
         val next = now.next ?: return
-        if (readied || now.leftMs?.let { it <= READY_MS } != true) return
+        if (readied || nextToo || now.leftMs?.let { it <= READY_MS } != true) return
         readied = true
         scope.launch { server.makeReady(next.id, decoding) }
     }
@@ -313,7 +315,7 @@ class Playback(
         }
         shown.update { it.copy(positionMs = it.lengthMs ?: it.positionMs, targetMs = null) }
         val next = now.next?.takeIf { nextByItself() && !now.staying }
-        if (next != null) open(next.id, fromStart = false)
+        if (next != null) open(next.id, asItIs = nextToo)
         else {
             finish()
             shown.update { it.copy(phase = PlayPhase.FINISHED) }
@@ -414,6 +416,7 @@ class Playback(
 
     /** Plays the file without converting it, in software where it has to be. */
     fun playAsItIs() {
+        nextToo = now.failure?.problem == PlayProblem.DOLBY
         open(now.detail?.id ?: return, file = now.file?.id, atMs = now.positionMs, asItIs = true)
     }
 
@@ -515,7 +518,7 @@ class Playback(
     fun stay() = shown.update { it.copy(staying = true) }
 
     fun next() {
-        now.next?.let { open(it.id) }
+        now.next?.let { open(it.id, asItIs = nextToo) }
     }
 
     /** Plays another version from the same place. */

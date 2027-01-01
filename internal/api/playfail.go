@@ -65,6 +65,13 @@ func (f *loggedFailures) due(k failureKey, now int64) bool {
 	return true
 }
 
+// forget has a failure count as not logged.
+func (f *loggedFailures) forget(k failureKey) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	delete(f.at, k)
+}
+
 // triedRungs is the rungs that gave no output, as the playback log has them.
 func triedRungs(failed []play.FailedRung) []db.TriedRung {
 	var out []db.TriedRung
@@ -131,13 +138,15 @@ func (s *Server) logFailure(r *http.Request, p db.PlayStart, st *transcodeStream
 				p.InPlaceOf = st.telling.row
 			}
 		}
-		if !s.failures.due(failureKey{p.TokenID, p.FileID, p.Outcome, p.Reason, p.Mode}, p.At) {
+		k := failureKey{p.TokenID, p.FileID, p.Outcome, p.Reason, p.Mode}
+		if !s.failures.due(k, p.At) {
 			return
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), jsonDeadline)
 		defer cancel()
 		id, err := s.db.LogPlay(ctx, p)
 		if err != nil {
+			s.failures.forget(k) // the next one like it is still to be told
 			s.log.Warn("a playback's failure could not be logged", "err", err)
 		} else if fell {
 			st.telling.row = id

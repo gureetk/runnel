@@ -176,6 +176,13 @@ func (im *Importer) Start(ctx context.Context, req Request) error {
 	if im.current != nil {
 		return ErrRunning
 	}
+	// One that ended while Jellyfin was asked has its task for a moment yet,
+	// and a task that runs takes no new payload.
+	if n, err := im.db.CountTasks(ctx, "import", "queued", "running"); err != nil {
+		return err
+	} else if n > 0 {
+		return ErrRunning
+	}
 	if err := im.db.AddTask(ctx, "import", "jellyfin", 0, string(payload), im.Now().UnixMilli()); err != nil {
 		return err
 	}
@@ -315,7 +322,7 @@ func (im *Importer) runTask(ctx context.Context, t db.Task) error {
 		}
 		im.log.Error("panic in the Jellyfin import", "panic", said, "stack", string(debug.Stack()))
 		im.mu.Lock()
-		running := im.current != nil
+		running := rep != nil && im.current == rep
 		im.mu.Unlock()
 		if running {
 			im.finish(rep, errBroken, time.Since(start))
