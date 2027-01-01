@@ -68,7 +68,10 @@ internal class HomeFlow(private val flow: SignInFlow) {
     fun left(home: Home) = flow.finish {
         try {
             flow.player.settled(home)
-            flow.sync.sync(home.person.id)
+            val other = withContext(Dispatchers.Main) { flow.ensureConnected(home.server, flow.page, null, person = home.person.id) }
+            if (other != null) return@finish
+            // Home fetches the whole copy again, where the person can see it.
+            flow.sync.sync(home.person.id) { if (it.reset) throw CancellationException("Left to Home") }
         } catch (_: ApiError) {
         } catch (_: CopyStorageException) {
         } catch (_: SignInStorageUnavailable) {
@@ -204,12 +207,15 @@ internal class HomeFlow(private val flow: SignInFlow) {
             // surface committed library removals immediately and hand off resets to FirstSync.
             val progressSeq = AtomicLong(0L)
             val resetTriggered = AtomicBoolean(false)
+            fun handOff() {
+                resetTriggered.set(true)
+                throw CancellationException("Copy reset handed off to FirstSync")
+            }
             try {
+                // Another sync may have met the reset before this one.
+                if (flow.sync.state(userId, expectedServerId)?.completed == false) handOff()
                 flow.sync.sync(userId) { progress ->
-                    if (progress.reset) {
-                        resetTriggered.set(true)
-                        throw CancellationException("Copy reset handed off to FirstSync")
-                    }
+                    if (progress.reset) handOff()
                     val (updatedLibraries, updatedRows) = flow.localHome(userId, expectedServerId)
                     val seq = progressSeq.incrementAndGet()
                     flow.onMain {

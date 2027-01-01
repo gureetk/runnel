@@ -311,11 +311,11 @@ class LibrarySync(
     suspend fun homeRows(userId: Long, expectedInstanceId: String, recentSince: Long): HomeRows =
         fromCopy(userId, expectedInstanceId) { it.homeRows(recentSince) } ?: HomeRows()
 
-    /** What the TV's own home screen is to show for the person. */
-    suspend fun watchNext(userId: Long, expectedInstanceId: String): List<WatchNext> =
-        fromCopy(userId, expectedInstanceId) { it.watchNext() }.orEmpty()
+    /** What the TV's own home screen is to show for the person. Null while the copy is not whole and cannot say. */
+    suspend fun watchNext(userId: Long, expectedInstanceId: String): List<WatchNext>? =
+        fromCopy(userId, expectedInstanceId) { copy -> copy.takeIf { it.state().completed }?.watchNext() }
 
-    private suspend fun <T : Any> fromCopy(userId: Long, expectedInstanceId: String, read: suspend (LocalCopy) -> T): T? =
+    private suspend fun <T : Any> fromCopy(userId: Long, expectedInstanceId: String, read: suspend (LocalCopy) -> T?): T? =
         withPersonLock(userId) {
             ensureNotPendingDelete(userId)
             if (!store.exists(userId)) return@withPersonLock null

@@ -78,7 +78,7 @@ internal class SignInFlow(
     private suspend fun begin(erase: Boolean = false): Page {
         connected = false
         val session = try {
-            open(erase)
+            if (erase) withContext(NonCancellable) { open(true) } else open(false)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -111,7 +111,7 @@ internal class SignInFlow(
         opening?.cancel()
         opening = kept {
             try {
-                if (whose(link) != null) page = Page.Loading("", null) { linked(link) ?: start() }
+                linked(link)?.let { page = it }
             } catch (_: SignInStorageUnavailable) {
                 page = Page.Storage
             }
@@ -120,35 +120,32 @@ internal class SignInFlow(
 
     private var opening: Job? = null
 
-    private suspend fun whose(link: Link) = accounts.read()?.takeIf { it.instanceId == link.server }?.people?.find { it.user.id == link.person }
-
     private suspend fun linked(link: Link): Page? {
-        val person = whose(link) ?: return null
-        val saved = accounts.read() ?: return null
-        if (!::server.isInitialized || server.id != saved.instanceId) server = saved.cachedDestination()
-        return when (val home = openHomeOrSync(person)) {
-            is Page.Dashboard -> Page.Player(home, link.item, fromStart = false)
-            else -> home
+        val saved = accounts.read()?.takeIf { it.instanceId == link.server } ?: return null
+        val person = saved.people.find { it.user.id == link.person } ?: return null
+        return Page.Loading("", null, copyUser = person.user) {
+            people = saved.people.map { it.user }
+            if (!::server.isInitialized || server.id != saved.instanceId) server = saved.cachedDestination()
+            when (val home = openHomeOrSync(person)) {
+                is Page.Dashboard -> Page.Player(home, link.item, fromStart = false)
+                else -> home
+            }
         }
     }
-
-    // Whose Home or player was opened last. The TV's own home screen is theirs.
-    private var inApp: Long? = null
-    private var telling: Job? = null
 
     /** Puts what the person can go on with on the TV's own home screen, in place of what was there. */
     fun tellTvHome(home: Home, opened: Boolean = false) {
         if (!hasSession) return
-        if (opened) inApp = home.person.id
-        if (inApp != home.person.id) return
-        telling?.cancel()
-        val (accounts, sync) = accounts to sync
-        telling = session.finish {
+        val session = session
+        if (opened) session.inApp = home.person.id
+        if (session.inApp != home.person.id) return
+        session.telling?.cancel()
+        session.telling = session.finish {
             val cleared = tvHome.cleared
             try {
-                val saved = accounts.read()
+                val saved = session.accounts.read()
                 if (saved?.instanceId != home.server.id || saved.people.none { it.user.id == home.person.id }) return@finish
-                tvHome.show(home, sync.watchNext(home.person.id, home.server.id), cleared)
+                session.sync.watchNext(home.person.id, home.server.id)?.let { tvHome.show(home, it, cleared) }
             } catch (_: CopyStorageException) {
                 // The next sync tells it.
             } catch (_: SignInStorageUnavailable) {
@@ -437,7 +434,7 @@ internal class SignInFlow(
      * preserving all other saved people, their credentials and their databases.
      */
     fun stopSync(person: User) = Page.Loading(if (connected) server.address else address, null) {
-        val result = accounts.logout(person.id)
+        val result = signOut(person)
         val remaining = accounts.read()?.people.orEmpty().map { it.user }
         people = remaining
         if (remaining.isEmpty()) {
@@ -470,8 +467,11 @@ internal class SignInFlow(
     fun nameOf(address: String) =
         if (::server.isInitialized && server.address == address) server.name else address.removePrefix("http://")
 
+    /** What was confirmed is done, also when something else is opened meanwhile. */
+    private suspend fun signOut(person: User) = withContext(NonCancellable) { accounts.logout(person.id) }
+
     fun logout(person: User) = Page.Loading(if (connected) server.address else address, null) {
-        val result = accounts.logout(person.id)
+        val result = signOut(person)
         val saved = accounts.read()
         people = saved?.people.orEmpty().map { it.user }
         session.finish { tvHome.only(saved?.instanceId, people.map { it.id }) }
@@ -479,18 +479,20 @@ internal class SignInFlow(
     }
 
     fun leave() = Page.Loading("", null) {
-        // Never send a token to a destination that was not rechecked on this launch.
-        if (connected) {
-            for (person in accounts.read()?.people.orEmpty()) {
-                try {
-                    accounts.logout(person.user.id)
-                } catch (e: ApiError) {
-                    if (e is ApiError.AppTooOld) throw e
-                    // A server can be offline. The confirmation explains local removal.
+        withContext(NonCancellable) {
+            // Never send a token to a destination that was not rechecked on this launch.
+            if (connected) {
+                for (person in accounts.read()?.people.orEmpty()) {
+                    try {
+                        accounts.logout(person.user.id)
+                    } catch (e: ApiError) {
+                        if (e is ApiError.AppTooOld) throw e
+                        // A server can be offline. The confirmation explains local removal.
+                    }
                 }
             }
+            disconnect()
         }
-        disconnect()
         people = emptyList()
         address = ""
         Page.Choose

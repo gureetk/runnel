@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import org.junit.*
@@ -76,16 +77,20 @@ class NavigationTest : TvTest() {
         override fun stop() { calls += "stop" }
         override fun release() { calls += "release" }
     }
-    /** What the TV's own home screen was last told. */
+    /** Whose entries the TV's own home screen may have. */
+    @Volatile private var theirs = ""
+    /** What it was told to show. */
     private val told = CopyOnWriteArrayList<String>()
     private val tvHome = object : TvHome {
         override suspend fun show(home: Home, entries: List<WatchNext>, cleared: Int) {
             told += home.person.name + entries.joinToString("") { " ${it.card.card.title} ${it.card.state?.positionMs}" }
         }
+        override suspend fun only(server: String?, people: List<Long>) { theirs = "$server $people" }
     }
     private var theme = Colorway.Paper
     private val logins = AtomicInteger()
     @Volatile private var logoutStatus = 401
+    @Volatile private var logoutHandler: () -> Unit = {}
     private val starts = AtomicInteger()
     private val polls = AtomicInteger()
     private val writes = AtomicInteger()
@@ -144,6 +149,7 @@ class NavigationTest : TvTest() {
                     }
                     "auth/me" -> meHandler(auth)
                     "auth/logout" -> {
+                        logoutHandler()
                         if (logoutStatus != 204) it.responseHeaders.set("Content-Type", "malformed")
                         logoutStatus to "{}"
                     }
@@ -2686,8 +2692,8 @@ class NavigationTest : TvTest() {
         val finished = changesHandler
         changesHandler = { query -> hold.await(15, TimeUnit.SECONDS).let { finished(query) } }
         ui.runOnUiThread { flow.home.refresh(flow.page as Page.Dashboard) }
-        // The person leaves before the answer. Nothing is drawn any more, and the row hears of it all the same.
-        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        // The person leaves before the answer, and the screen with them. The row hears of it all the same.
+        ui.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED)
         hold.countDown()
         idle { told.lastOrNull() == "Sage" }
     }
@@ -2710,8 +2716,11 @@ class NavigationTest : TvTest() {
         assertEquals("Iris", (flow.page as Page.Player).dashboard.home.person.name)
         // What this one played is not told over what the next person is shown.
         idle { told.lastOrNull() == "Iris Amber 600000" }
-        ui.runOnUiThread { flow.home.left((flow.page as Page.Player).dashboard.home.let { it.copy(person = it.people.first { person -> person.name == "Sage" }) }) }
-        ui.waitForIdle()
+        told.clear()
+        val sage = (flow.page as Page.Player).dashboard.home.let { it.copy(person = it.people.first { person -> person.name == "Sage" }) }
+        val left = ui.runOnUiThread<Job> { flow.home.left(sage) }
+        idle { left.isCompleted }
+        assertEquals(emptyList<String>(), told)
         // Somebody who is not signed in here, and another server, change nothing.
         val playing = flow.page
         ui.runOnUiThread { flow.play(Link("alpha", 3, 101)) }
@@ -2759,6 +2768,63 @@ class NavigationTest : TvTest() {
         awaitHome()
         ui.waitForIdle()
         assertEquals(0, engine.load)
+        assertEquals("alpha [1]", theirs)
+    }
+
+    @Test
+    fun anEntryDoesNotStopASignOutThatIsUnderWay() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        logoutHandler = {
+            asked.countDown()
+            answer.await(15, TimeUnit.SECONDS)
+        }
+        ui.runOnUiThread { flow.page = flow.logout(flow.people.first { it.name == "Sage" }) }
+        idle { asked.count == 0L }
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { engine.load == 1 }
+        answer.countDown()
+        idle { savedNames() == listOf("Iris") }
+        assertEquals("Iris", (flow.page as Page.Player).dashboard.home.person.name)
+    }
+
+    @Test
+    fun anEntryWhoseCopyCannotBeReadOffersToRebuildIt() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        val works = copyDriver
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String) =
+                if ("2" in java.io.File(fileName).name) throw android.database.sqlite.SQLiteException("Error code: 26, message: file is not a database")
+                else works.open(fileName)
+        }
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        idle { flow.page is Page.CopyProblem }
+        assertEquals("Sage", (flow.page as Page.CopyProblem).user.name)
+    }
+
+    @Test
+    fun aCopyThatWasEmptiedWhileAwayIsFetchedWhereThePersonSeesIt() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        startAmber()
+        val before = changesHandler
+        // The server was put back from an older copy.
+        changesHandler = { query -> if (queryLong(query, "since") == 2L) 200 to unchangedTwoLibrariesPage.replace(""""reset":false""", """"reset":true""") else before(query) }
+        told.clear()
+        val left = ui.runOnUiThread<Job> { flow.home.left((flow.page as Page.Player).dashboard.home) }
+        idle { left.isCompleted }
+        assertEquals("an empty copy says nothing of what was watched", emptyList<String>(), told)
+        val pages = mutableListOf<Page>()
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        idle { flow.page.also { if (pages.lastOrNull() !== it) pages += it } is Page.Dashboard && pages.size > 1 && told.lastOrNull() == "Iris Amber 600000" }
+        assertTrue(pages.any { it is Page.FirstSync })
     }
 
     @Test

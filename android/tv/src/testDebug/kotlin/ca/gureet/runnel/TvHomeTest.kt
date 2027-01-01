@@ -51,7 +51,7 @@ class TvHomeTest {
     private fun show(vararg entries: WatchNext, on: Home = home) = runBlocking { row.show(on, entries.toList(), row.cleared) }
 
     /** Keeps what the app writes, and lets it ask for what Android's own lets it ask for. */
-    private class Table : ContentProvider() {
+    internal class Table : ContentProvider() {
         val rows = sortedMapOf<Long, ContentValues>()
         var writes = 0
         var away = false

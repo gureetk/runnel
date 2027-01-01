@@ -20,6 +20,7 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -33,6 +34,10 @@ internal class TvSession(val accounts: SignIns, val sync: LibrarySync, fonts: Fo
     /** What the server still has to hear of a playback does not end with its page. */
     val reports = Reports(scope)
     val fonts = fonts?.let { Fonts(it, scope) }
+
+    /** Whose Home or player was opened last. The TV's own home screen is theirs, and [telling] is under way to it. Only for the main thread. */
+    var inApp: Long? = null
+    var telling: Job? = null
 
     /** Work that is finished even when the app is left. */
     fun finish(work: suspend () -> Unit) = scope.launch { work() }
