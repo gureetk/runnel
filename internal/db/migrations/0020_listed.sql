@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- Migration 0019: whether the metadata provider lists an episode
+-- Migration 0020: whether the metadata provider lists an episode
 -- (docs/06-library-and-metadata.md, sections 6.3 and 6.8;
 -- docs/03-data-model.md, sections 3 and 4). A column that may be NULL is
 -- added in place: nothing is rebuilt.

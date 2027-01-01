@@ -9,7 +9,10 @@ import kotlinx.serialization.SerialName
 /** The cases that every client and the server hold to (10-clients.md, section 3, item 5). */
 class TrackChoiceTest {
     @Serializable
-    private class Cases(val cases: List<Case>)
+    private class Cases(val cases: List<Case>, val levels: List<LevelCase>)
+    @Serializable
+    private class LevelCase(val name: String, val audio: List<AudioTrack>, val subtitles: List<SubtitleTrack>,
+        val levels: List<TrackPrefs>, @SerialName("want_audio") val wantAudio: Int?, @SerialName("want_subtitle") val wantSubtitle: Int?)
     @Serializable
     private class Case(val name: String, val kind: String, val tracks: List<Track>, val choice: Choice, val want: Int? = null)
     @Serializable
@@ -19,11 +22,24 @@ class TrackChoiceTest {
     private class Choice(val lang: String? = null, val title: String? = null, val channels: Int? = null,
         val forced: Boolean? = null, @SerialName("forced_only") val forcedOnly: Boolean = false)
 
+    private fun shared() = json.decodeFromString<Cases>(generateSequence(File("").absoluteFile) { it.parentFile }
+        .map { File(it, "internal/api/testdata/track_choice.json") }.first { it.exists() }.readText())
+
+    @Test
+    fun theSharedCasesOfTheLevels() {
+        val cases = shared().levels
+        assertTrue(cases.size > 40)
+        for (case in cases) {
+            val file = MediaFile(1, audio = case.audio.mapIndexed { i, track -> track.copy(idx = i) },
+                subtitles = case.subtitles.mapIndexed { i, track -> track.copy(idx = i) })
+            val audio = file.startAudio(case.levels)
+            assertEquals(case.wantAudio to case.wantSubtitle, audio?.idx to file.startSubtitles(case.levels, audio).track?.idx, case.name)
+        }
+    }
+
     @Test
     fun theSharedCases() {
-        val file = generateSequence(File("").absoluteFile) { it.parentFile }
-            .map { File(it, "internal/api/testdata/track_choice.json") }.first { it.exists() }
-        val cases = json.decodeFromString<Cases>(file.readText()).cases
+        val cases = shared().cases
         assertTrue(cases.size > 10)
         for (case in cases) assertEquals(case.want, chooseTrack(case.kind == "audio",
             case.tracks.map { Candidate(it.lang, it.title, it.channels, it.forced, it.comment) },
@@ -39,7 +55,8 @@ class TrackChoiceTest {
 
     @Test
     fun whatShowsAtTheStart() {
-        fun start(prefs: TrackPrefs?) = file.startAudio(prefs).let { it to file.startSubtitles(prefs, it) }
+        fun start(prefs: TrackPrefs?) = listOfNotNull(prefs).let { levels ->
+            file.startAudio(levels).let { it to file.startSubtitles(levels, it).track } }
         assertEquals(japanese to null, start(null))
         assertEquals(japanese to null, start(TrackPrefs(subMode = "off")))
         assertEquals(japanese to null, start(TrackPrefs(subMode = "karaoke")))
@@ -52,13 +69,26 @@ class TrackChoiceTest {
     }
 
     @Test
+    fun forcedOnlyIsWhatDecided() {
+        val general = TrackPrefs("eng", "eng", "on")
+        fun start(vararg levels: TrackPrefs) = file.startSubtitles(levels.toList(), english)
+        assertEquals(StartSubtitles(signs, forcedOnly = true), start(TrackPrefs("eng", null, "forced"), general))
+        // The file has no German, so the next level is asked. With none behind it, there are no subtitles.
+        assertEquals(StartSubtitles(full), start(TrackPrefs("eng", "deu", "forced"), general))
+        assertEquals(StartSubtitles(null, forcedOnly = true), start(TrackPrefs("eng", "deu", "forced")))
+        assertEquals(StartSubtitles(null), start())
+    }
+
+    @Test
     fun whatAPickStores() {
         val now = TrackPrefs("jpn", "eng", "auto", "FLAC", 2, "Full", false)
         assertEquals(TrackPrefs("eng", "eng", "auto", null, 6, "Full", false), now.picking(english))
         assertNull(now.picking(talk))
-        assertEquals(now.copy(subMode = "off"), now.picking(SubtitlePick.Off))
-        assertEquals(now.copy(subMode = "forced"), now.picking(SubtitlePick.ForcedOnly))
-        assertEquals(now.copy(subMode = "on", subTitle = "Signs & Songs", subForced = true), now.picking(SubtitlePick.Track(signs)))
-        assertNull(now.picking(SubtitlePick.Track(full.copy(title = "é".repeat(101))))?.subTitle)
+        assertEquals(now.copy(subMode = "off"), now.picking(SubtitlePick.Off, file))
+        assertEquals(now.copy(subMode = "forced"), now.picking(SubtitlePick.ForcedOnly, file))
+        // A language that the file lacks would have the next level asked. The audio's is shown instead.
+        assertEquals(TrackPrefs("jpn", null, "forced", "FLAC", 2), now.copy(subtitles = "deu").picking(SubtitlePick.ForcedOnly, file))
+        assertEquals(now.copy(subMode = "on", subTitle = "Signs & Songs", subForced = true), now.picking(SubtitlePick.Track(signs), file))
+        assertNull(now.picking(SubtitlePick.Track(full.copy(title = "é".repeat(101))), file)?.subTitle)
     }
 }

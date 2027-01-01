@@ -399,7 +399,7 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 // items that play the file, no watch state and no place on My list; and
 // on its title, the film or the home video that plays it, or the series
 // of the episodes that do, no watch state, no place on My list, no track
-// choices, and no match made or refused by hand, on the item or kept for
+// choices, for itself or for a season of it, and no match made or refused by hand, on the item or kept for
 // its folder.
 //
 // The series' other episodes are not asked. Between two file systems,
@@ -416,6 +416,7 @@ func (t *Tx) untouched(ctx context.Context, file, title int64) (bool, error) {
 		OR EXISTS (SELECT 1 FROM user_state WHERE item_id = ?2)
 		OR EXISTS (SELECT 1 FROM user_list WHERE item_id = ?2)
 		OR EXISTS (SELECT 1 FROM series_prefs WHERE series_id = ?2)
+		OR EXISTS (SELECT 1 FROM season_prefs p JOIN items s ON s.id = p.season_id WHERE s.series_id = ?2)
 		OR EXISTS (SELECT 1 FROM items WHERE id = ?2 AND match_state IN ('manual', 'ignored'))
 		OR EXISTS (SELECT 1 FROM overrides o JOIN items i ON i.root_id = o.root_id AND i.path_key = o.path_key WHERE i.id = ?2)`,
 		file, title).Scan(&holds)

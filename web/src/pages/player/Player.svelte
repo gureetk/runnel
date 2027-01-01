@@ -20,13 +20,14 @@
   import { load as loadSettings } from '../../lib/player/appearance.ts'
   import { Engine, mediaSource, type Failure, type Kind, type Source } from '../../lib/player/engine.ts'
   import { pressed, play as playItem } from '../../lib/player/go.ts'
-  import { audible, drawable, noPrefs, partStart, pickAudio, pickSubtitle, startAt, subKind, withAudio, withSubtitle, locate, type AudioTrack, type SubTrack } from '../../lib/player/pick.ts'
+  import { audible, drawable, levelsOf, noPrefs, partStart, pickAudio, pickSubtitle, startAt, subKind, withAudio, withSubtitle, locate, type AudioTrack, type SubTrack } from '../../lib/player/pick.ts'
   import { audioPlan, videoPlan, type AudioPlan, type VideoPlan } from '../../lib/player/plan.ts'
   import { Reporter } from '../../lib/player/report.ts'
   import { server } from '../../lib/server.svelte.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { pageName } from '../../lib/title.svelte.ts'
   import { lasting } from '../../lib/storage.ts'
+  import { rememberedFor } from '../../lib/settings.ts'
 
   let { id }: { id: number } = $props()
 
@@ -289,8 +290,9 @@
       duration = version.files.reduce((n, f) => n + (f.duration_ms ?? 0), 0) / 1000
       choice = d.prefs ?? noPrefs
       const f = version.files[start.part]
-      audioTrack = pickAudio(f, choice)
-      subTrack = pickSubtitle(f, choice, audioTrack)
+      const levels = levelsOf(d)
+      audioTrack = pickAudio(f, levels)
+      subTrack = pickSubtitle(f, levels, audioTrack)
       time = (partStart(version, start.part) + start.atMs) / 1000
       newReporter()
       open(start.part, start.atMs / 1000)
@@ -342,18 +344,22 @@
   function setSubtitle(pick: SubTrack | 'off' | 'forced') {
     menu = null
     notice = ''
-    const prefs = withSubtitle(choice, pick)
+    if (!file) return
+    const prefs = withSubtitle(choice, pick, file)
     if (pick === 'off') subTrack = null
-    else if (pick === 'forced') subTrack = file ? pickSubtitle(file, { ...choice, sub_mode: 'forced' }, audioTrack) : null
+    else if (pick === 'forced') subTrack = prefs && pickSubtitle(file, [prefs], audioTrack)
     else subTrack = pick
     remember(prefs)
   }
 
-  // A series keeps the choice made while watching it (section 7.8).
+  // A season keeps the choice made while watching it, and so does its series
+  // (section 7.8). A server from before the levels knows only series.
   function remember(prefs: Prefs | null) {
     if (!prefs) return
     choice = prefs
-    if (detail?.type === 'episode' && detail.series_id) api.setSeriesPrefs(token, detail.series_id, prefs).catch(() => {})
+    if (detail?.type !== 'episode') return
+    const where = detail.prefs_fallback ? detail.season_id : detail.series_id
+    if (where) api.setItemPrefs(token, where, prefs).catch(() => {})
   }
 
   const audioChoices = $derived.by<Choice[]>(() =>
@@ -368,8 +374,9 @@
     return out
   })
   const pictures = $derived(!!file && file.subtitles.some((s) => subKind(s) === 'picture'))
+  const keptNote = $derived(detail?.type === 'episode' ? rememberedFor(detail) : '')
   const subNote = $derived(
-    [detail?.type === 'episode' ? `Remembered for every episode of ${detail.series_title}.` : '', pictures ? "Picture subtitles can't be shown in the browser yet." : '']
+    [keptNote, pictures ? "Picture subtitles can't be shown in the browser yet." : '']
       .filter(Boolean)
       .join(' '),
   )
@@ -680,7 +687,7 @@
 
   <div class="bar" class:hidden={!controls || !!error}>
     {#if menu === 'audio'}
-      <TrackMenu title="Audio" choices={audioChoices} note={detail?.type === 'episode' ? `Remembered for every episode of ${detail.series_title}.` : ''} onclose={() => (menu = null)} />
+      <TrackMenu title="Audio" choices={audioChoices} note={keptNote} onclose={() => (menu = null)} />
     {:else if menu === 'subtitles'}
       <TrackMenu
         title="Subtitles"

@@ -96,6 +96,8 @@ func goneFixture(t *testing.T) *DB {
 	exec(t, d, `INSERT INTO user_list (user_id, item_id, listed_at, updated_seq) VALUES (1, 51, 5, 3), (1, 77760, 6, 6), (1, 77720, 7, 6)`)
 	exec(t, d, `INSERT INTO series_prefs (user_id, series_id, audio_lang, sub_lang, sub_mode, updated_seq) VALUES
 		(1, 10, 'jpn', 'eng', 'on', 3), (1, 77720, 'jpn', 'eng', 'on', 7)`)
+	exec(t, d, `INSERT INTO season_prefs (user_id, season_id, audio_lang, sub_lang, sub_mode, updated_seq) VALUES
+		(1, 11, 'jpn', 'eng', 'on', 3), (1, 77712, 'jpn', 'eng', 'on', 7), (1, 77721, 'jpn', 'eng', 'on', 7)`)
 	exec(t, d, `INSERT INTO tasks (kind, key, state, run_after, created_at) VALUES
 		('image', 'tmdb:101:thumb', 'queued', 1, 1), ('image', 'tmdb:777102:thumb', 'queued', 1, 1)`)
 	exec(t, d, `UPDATE meta SET value = '8' WHERE key = 'seq'`)
@@ -325,21 +327,22 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 	if _, ok, err := d.ResumeOf(ctx, 1, 77720, AllAccess()); err != nil || ok {
 		t.Errorf("a gone series resumes (%v, %v)", ok, err)
 	}
-	prefs, each, err := d.AllPrefs(ctx, 1, AllAccess())
-	check("AllPrefs", []any{prefs, each}, err)
-	same("AllPrefs", len(each), 1)
+	prefs, err := d.AllPrefs(ctx, 1, AllAccess())
+	check("AllPrefs", prefs, err)
+	same("AllPrefs", []int{len(prefs.Series), len(prefs.Seasons), len(prefs.Libraries)}, []int{1, 1, 0})
 
 	// The feed: no row of a gone item, and none counted into a page.
 	page := readPage(t, d, 1, 0, 1000)
 	noGone(t, "the feed's items", page.items)
-	rows := len(page.items) + page.states + page.prefs + page.list + len(page.libraries)
-	same("the feed's rows", []int{len(page.items), page.states, page.prefs, page.list, len(page.libraries)}, []int{13, 2, 1, 1, 3})
+	rows := len(page.items) + page.states + page.prefs + page.seasonPrefs + page.list + len(page.libraries)
+	same("the feed's rows", []int{len(page.items), page.states, page.prefs, page.seasonPrefs, page.list, len(page.libraries)}, []int{13, 2, 1, 1, 1, 3})
 	c, err := d.Changes(ctx, 1, 0, 1000, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	c.States(ctx, func(s ChangedState) error { noGone(t, "the feed's watch state", s); return nil })
 	c.Prefs(ctx, func(p ChangedPrefs) error { noGone(t, "the feed's track choices", p); return nil })
+	c.SeasonPrefs(ctx, func(p ChangedPrefs) error { noGone(t, "the feed's track choices of seasons", p); return nil })
 	c.List(ctx, func(l ChangedListing) error { noGone(t, "the feed's My list", l); return nil })
 	c.Close()
 	if page = readPage(t, d, 1, 0, rows); page.upto != page.latest {
@@ -384,19 +387,20 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 	// By id, a gone item is not found.
 	for _, id := range goneIDs {
 		for what, err := range map[string]error{
-			"Item":           second(d.Item(ctx, id, AllAccess())),
-			"MatchOf":        second(d.MatchOf(ctx, id, AllAccess())),
-			"FetchTargetOf":  second(d.FetchTargetOf(ctx, id)),
-			"MatchTargetOf":  second(d.MatchTargetOf(ctx, id)),
-			"MatchNote":      second(d.MatchNote(ctx, id)),
-			"FetchOwner":     third(d.FetchOwner(ctx, id)),
-			"ScopeOfItem":    second(d.ScopeOfItem(ctx, id)),
-			"FolderOf":       third(d.FolderOf(ctx, id)),
-			"SetListed":      d.SetListed(ctx, 1, id, true, 9, AllAccess()),
-			"SetSeriesPrefs": d.SetSeriesPrefs(ctx, 1, id, Prefs{SubMode: "off"}, AllAccess()),
-			"SaveProgress":   second(d.SaveProgress(ctx, 1, Progress{ItemID: id, FileID: 500, PositionMS: 700000, At: 60}, AllAccess())),
-			"SetOverride":    second(d.SetOverride(ctx, id, Override{Provider: "tmdb", Value: "1"}, 9)),
-			"ForgetMatch":    d.ForgetMatch(ctx, id),
+			"Item":               second(d.Item(ctx, id, AllAccess())),
+			"MatchOf":            second(d.MatchOf(ctx, id, AllAccess())),
+			"FetchTargetOf":      second(d.FetchTargetOf(ctx, id)),
+			"MatchTargetOf":      second(d.MatchTargetOf(ctx, id)),
+			"MatchNote":          second(d.MatchNote(ctx, id)),
+			"FetchOwner":         third(d.FetchOwner(ctx, id)),
+			"ScopeOfItem":        second(d.ScopeOfItem(ctx, id)),
+			"FolderOf":           third(d.FolderOf(ctx, id)),
+			"SetListed":          d.SetListed(ctx, 1, id, true, 9, AllAccess()),
+			"SetItemPrefs":       d.SetItemPrefs(ctx, 1, id, Prefs{SubMode: "off"}, AllAccess()),
+			"SetSeasonOnlyPrefs": d.SetSeasonOnlyPrefs(ctx, 1, id, Prefs{SubMode: "off"}, AllAccess()),
+			"SaveProgress":       second(d.SaveProgress(ctx, 1, Progress{ItemID: id, FileID: 500, PositionMS: 700000, At: 60}, AllAccess())),
+			"SetOverride":        second(d.SetOverride(ctx, id, Override{Provider: "tmdb", Value: "1"}, 9)),
+			"ForgetMatch":        d.ForgetMatch(ctx, id),
 		} {
 			if !errors.Is(err, ErrNotFound) {
 				t.Errorf("%s of the gone item %d: %v, want ErrNotFound", what, id, err)
