@@ -14,7 +14,9 @@ import (
 // recorded, makes everything that a provider gave due again: what was
 // fetched is then as old as stale, or older, so the next round queues its
 // fetch (QueueFetches), and a search that took no match is as if made long
-// ago (QueueMatches). Until its turn comes an item keeps what it has. It
+// ago (QueueMatches). A series' seasons are made as old, so that one whose
+// fetch then fails is asked for again though the series' went through.
+// Until its turn comes an item keeps what it has. It
 // returns the language before and how many films, series and collections it
 // made due.
 func (d *DB) SetMetadataLanguage(ctx context.Context, language, first string, stale int64) (was string, n int64, err error) {
@@ -32,6 +34,10 @@ func (d *DB) SetMetadataLanguage(ctx context.Context, language, first string, st
 			return err
 		}
 		if n, err = r.RowsAffected(); err != nil {
+			return err
+		}
+		if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET refreshed_at = min(refreshed_at, ?)
+			WHERE type = 'season' AND refreshed_at IS NOT NULL`, stale); err != nil {
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_note = json_set(match_note, '$.at', 0)

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/meta/tmdb"
@@ -178,6 +179,57 @@ func TestLanguageOfSeries(t *testing.T) {
 	titles, err := m.EpisodeTitles(context.Background(), "500", 1)
 	if err != nil || titles[1] != "Der stille Morgen" || titles[2] != "Low Tide" {
 		t.Errorf("the preview's titles: %v (%v)", titles, err)
+	}
+}
+
+// A season whose request fails after the language changed is asked for
+// again in the nights that follow, though the series itself was fetched;
+// one that always fails is for a week, and then with the series.
+func TestLanguageOfASeasonThatFails(t *testing.T) {
+	e := newFetchEnv(t, "shows")
+	m := e.withMatcher()
+	e.put("Harbor Lantern (2021) [tmdbid-500]/Season 01/Harbor Lantern - S01E01.mkv")
+	for l, name := range map[tmdb.Locale][2]string{"en-US": {"Harbor Lantern", "The Quiet Morning"}, german: {"Hafenlaterne", "Der stille Morgen"}} {
+		e.page("/tv/500", l.Of(tmdb.SeriesQuery()), `{"id":500,"name":"`+name[0]+`","original_name":"Harbor Lantern","original_language":"en",
+			"overview":"One.","seasons":[{"season_number":1,"episode_count":1}],"aggregate_credits":{"cast":[],"crew":[]}}`)
+		e.page("/tv/500/season/1", l.Of(tmdb.SeasonQuery()), `{"season_number":1,"name":"One","overview":"One.","episodes":[
+			{"episode_number":1,"name":"`+name[1]+`","overview":"One."}]}`)
+	}
+	e.scan()
+	path, q := "/tv/500/season/1", german.Of(tmdb.SeasonQuery())
+	works := e.tmdb.Pages[tmdb.CacheKey(path, q)]
+	e.page(path, q, "not an answer")
+	e.speak(m, german)
+	e.item("series", "Hafenlaterne")
+	e.item("episode", "The Quiet Morning")
+	start := time.Now()
+	night := func(n int) int {
+		t.Helper()
+		e.f.now = func() time.Time { return start.Add(time.Duration(n) * 24 * time.Hour) }
+		queued, err := e.f.Queue(context.Background(), 0, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e.drain()
+		return queued
+	}
+	asked := 0
+	for n := 1; n < 30; n++ {
+		asked += night(n)
+	}
+	if asked < 6 || asked > 7 {
+		t.Errorf("a season that always fails was asked for in %d of 29 nights, want a week's", asked)
+	}
+
+	// The same, and it works again the night after.
+	e.speak(m, "")
+	e.f.now = time.Now
+	e.speak(m, german)
+	e.page(path, q, works)
+	night(1)
+	e.item("episode", "Der stille Morgen")
+	if n := night(2); n != 0 {
+		t.Errorf("%d queued once every season was fetched", n)
 	}
 }
 

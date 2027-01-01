@@ -87,14 +87,21 @@ func (d *DB) FetchTargetOf(ctx context.Context, id int64) (FetchTarget, error) {
 // needsFetch is true for a matched film or series, of a library or of
 // every library with ?2 = 0, that has never been fetched, was fetched
 // before ?3, or before ?4 while it airs, or is a series with a season or a
-// numbered episode not fetched yet. ?1 is now. An item that is gone needs
-// none.
+// numbered episode not fetched yet, or with a season left older than ?3: a
+// fetch writes the series first, and its seasons may have failed. Such a
+// season counts for as long as a series that airs waits (?1 less ?4), so
+// that one that always fails is not asked for every night without end: then
+// it waits for the series' next fetch. ?1 is now. An item that is gone
+// needs none.
 const needsFetch = `i.gone_since IS NULL AND i.awaits_build IS NULL AND i.type IN ('movie', 'series', 'collection') AND i.match_state IN ('matched', 'manual') AND (?2 = 0 OR i.library_id = ?2)
 	AND (i.refreshed_at IS NULL
 	  OR i.refreshed_at < CASE WHEN i.airing = 1 THEN ?4 ELSE ?3 END
 	  OR (i.type = 'series' AND EXISTS (SELECT 1 FROM items c
 	        WHERE c.series_id = i.id AND c.refreshed_at IS NULL AND c.gone_since IS NULL
-	          AND (c.type = 'season' OR c.episode_number IS NOT NULL))))`
+	          AND (c.type = 'season' OR c.episode_number IS NOT NULL)))
+	  OR (i.type = 'series' AND EXISTS (SELECT 1 FROM items c
+	        WHERE c.series_id = i.id AND c.type = 'season' AND c.gone_since IS NULL
+	          AND c.refreshed_at < ?3 AND c.refreshed_at >= ?3 - (?1 - ?4))))`
 
 // QueueFetches queues a fetch for every film, series and collection of a
 // library, or of every library with 0, that needs one: matched, and never fetched,
