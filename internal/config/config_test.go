@@ -137,6 +137,8 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_TRUSTED_PROXIES": "192.0.2.1:8080"},
 		{"RUNNEL_TRUSTED_PROXIES": "fe80::1%eth0"},
 		{"RUNNEL_TRUSTED_PROXIES": "::ffff:192.0.2.0/120"},
+		{"RUNNEL_TRUSTED_PROXIES": "0.0.0.0/0"},
+		{"RUNNEL_TRUSTED_PROXIES": "127.0.0.1,::/0"},
 	} {
 		_, err := FromEnv(env(m))
 		if err == nil {

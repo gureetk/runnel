@@ -64,7 +64,7 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	// The code comes before the password: nothing is hashed for someone who
 	// does not have it. The try is counted before the code is looked at, and
 	// given back unless the code is wrong.
-	addr := s.clientAddr(r)
+	addr := s.clientKey(r)
 	try, wait, ok := s.setupCodes.Take(addr)
 	if !ok {
 		s.tooMany(w, r, wait)

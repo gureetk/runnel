@@ -64,8 +64,8 @@ type Config struct {
 	// release: InstallService or InstallContainer.
 	Install string
 	// TrustedProxies are the reverse proxies whose word on a client's
-	// address is taken, from X-Forwarded-For: single addresses and ranges.
-	// Empty, the default, takes nobody's (D112).
+	// address is taken, from X-Forwarded-For: single addresses and ranges
+	// that hold proxies only. Empty, the default, takes nobody's (D112).
 	TrustedProxies []netip.Prefix
 	// FollowLinks is whether a link in a library folder may lead out of it.
 	// Off, the default, a link that does is not scanned and not served. A
@@ -249,6 +249,9 @@ func proxies(list string) ([]netip.Prefix, error) {
 		if ip, aerr := netip.ParseAddr(v); aerr == nil && ip.Zone() == "" {
 			ip = ip.Unmap()
 			p, err = netip.PrefixFrom(ip, ip.BitLen()), nil
+		}
+		if err == nil && p.Bits() == 0 {
+			return nil, fmt.Errorf("RUNNEL_TRUSTED_PROXIES: %q is every address there is, so that each client could choose the one it is counted under: name the proxies only", v)
 		}
 		if err != nil || p.Addr().Is4In6() {
 			return nil, fmt.Errorf("RUNNEL_TRUSTED_PROXIES: %q: want addresses and ranges separated by commas, such as 127.0.0.1,192.0.2.0/24", v)

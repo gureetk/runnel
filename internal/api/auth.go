@@ -32,7 +32,8 @@ const (
 	loginTries = 5
 	// nameTries wrong sign-ins in nameWindow at one name are allowed, from
 	// all addresses together (D112). One address makes at most 50 in that
-	// time, and two 100, so a name is used up by three addresses or more.
+	// time, and two 100, so a name is used up by three addresses or more. Of
+	// IPv6 a whole /64 is one address here (addressKey).
 	nameTries  = 120
 	nameWindow = 10 * time.Minute
 )
@@ -244,18 +245,14 @@ func (s *Server) touch(t db.TokenUser) {
 // runs on: from a loopback address, or from the very address it arrived at.
 func fromThisHost(r *http.Request) bool {
 	ip := remoteIP(r)
-	if ip == nil {
+	if !ip.IsValid() {
 		return false
 	}
 	if ip.IsLoopback() {
 		return true
 	}
-	if la, ok := r.Context().Value(http.LocalAddrContextKey).(net.Addr); ok {
-		if tcp, ok := la.(*net.TCPAddr); ok && tcp.IP.Equal(ip) {
-			return true
-		}
-	}
-	return false
+	la, ok := r.Context().Value(http.LocalAddrContextKey).(*net.TCPAddr)
+	return ok && la.AddrPort().Addr().Unmap() == ip
 }
 
 // proxied reports whether a reverse proxy passed the request on: it says
@@ -268,15 +265,35 @@ func proxied(r *http.Request) bool {
 	return r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != ""
 }
 
-func remoteIP(r *http.Request) net.IP {
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
+// remoteIP is the address a request arrived from, IPv4 as such however the
+// socket gave it, and with its zone when it is a link-local one
+// (fe80::1%eth0). The zero Addr is none that could be read.
+func remoteIP(r *http.Request) netip.Addr {
+	ap, err := netip.ParseAddrPort(r.RemoteAddr)
 	if err != nil {
-		return nil
+		return netip.Addr{}
 	}
-	return net.ParseIP(host)
+	return ap.Addr().Unmap()
 }
 
-// clientAddr is the address that a request is counted against: the one it
+// clientKey is what a request is counted under, where a limit is by address.
+func (s *Server) clientKey(r *http.Request) string { return addressKey(s.clientAddr(r)) }
+
+// addressKey is the key that an address is counted under: an IPv4 address by
+// itself, and an IPv6 one with every other of its /64, since a machine takes
+// as many addresses of its network's as it likes. Link-local addresses are
+// all in one /64, whichever network they are on, so there each counts alone,
+// with its zone, which says the network (docs/02-architecture.md, section 10;
+// D112).
+func addressKey(ip netip.Addr) string {
+	if !ip.Is6() || ip.IsLinkLocalUnicast() {
+		return ip.String()
+	}
+	p, _ := ip.Prefix(64) // no error: the address is valid and has 128 bits
+	return p.String()
+}
+
+// clientAddr is the client a request is counted against: the address it
 // arrived from, unless that is a proxy the admin named
 // (RUNNEL_TRUSTED_PROXIES). X-Forwarded-For is read only then, since any
 // other client can write what it likes there, and from its right end, where
@@ -285,10 +302,10 @@ func remoteIP(r *http.Request) net.IP {
 // client's own word, and is not read. A header that does not lead to an
 // address that way leaves the proxy's own (D112; docs/02-architecture.md,
 // section 10).
-func (s *Server) clientAddr(r *http.Request) string {
+func (s *Server) clientAddr(r *http.Request) netip.Addr {
 	peer := remoteIP(r)
-	if ip, ok := netip.AddrFromSlice(peer); !ok || !s.trusts(ip.Unmap()) {
-		return peer.String()
+	if !s.trusts(peer) {
+		return peer
 	}
 	lines := r.Header.Values("X-Forwarded-For")
 	for i := len(lines) - 1; i >= 0; i-- {
@@ -302,14 +319,14 @@ func (s *Server) clientAddr(r *http.Request) string {
 			}
 			ip, err := netip.ParseAddr(strings.Trim(last, " \t"))
 			if err != nil {
-				return peer.String()
+				return peer
 			}
 			if ip = ip.Unmap(); !s.trusts(ip) {
-				return ip.String()
+				return ip
 			}
 		}
 	}
-	return peer.String()
+	return peer
 }
 
 // trusts reports whether an address is a proxy the admin named.
@@ -324,7 +341,7 @@ func (s *Server) trusts(ip netip.Addr) bool {
 // looked at, because the server failed or the client went away. A try whose
 // password was found wrong stays counted, whoever still waits for the answer.
 func (s *Server) takePasswordTry(w http.ResponseWriter, r *http.Request, whom string) (giveBack func(), ok bool) {
-	addr := s.clientAddr(r)
+	addr := s.clientKey(r)
 	from, wait, ok := s.logins.Take(addr)
 	if !ok {
 		s.tooMany(w, r, wait)

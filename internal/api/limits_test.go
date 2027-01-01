@@ -275,6 +275,7 @@ func TestClientAddr(t *testing.T) {
 		{"an address with a port", named, "127.0.0.1:1", []string{"192.0.2.9:4000"}, "127.0.0.1"},
 		{"an empty header", named, "127.0.0.1:1", []string{""}, "127.0.0.1"},
 		{"an empty end", named, "127.0.0.1:1", []string{"192.0.2.9, "}, "127.0.0.1"},
+		{"a link-local peer", named, "[fe80::1%eth0]:1", []string{"192.0.2.9"}, "fe80::1%eth0"},
 	} {
 		s := &Server{}
 		for _, p := range c.proxies {
@@ -285,9 +286,81 @@ func TestClientAddr(t *testing.T) {
 		for _, line := range c.xff {
 			r.Header.Add("X-Forwarded-For", line)
 		}
-		if got := s.clientAddr(r); got != c.want {
+		if got := s.clientAddr(r).String(); got != c.want {
 			t.Errorf("%s: %s, want %s", c.name, got, c.want)
 		}
+	}
+}
+
+// TestAddressKey: an IPv6 address is counted with its /64, which one machine
+// has the whole of, and a link-local one alone, by the network it is on.
+func TestAddressKey(t *testing.T) {
+	key := func(addr string) string {
+		t.Helper()
+		r := httptest.NewRequest("POST", "/api/v1/auth/login", nil)
+		r.RemoteAddr = addr
+		return (&Server{}).clientKey(r)
+	}
+	for _, same := range [][2]string{
+		{"[2001:db8:0:1::1]:1", "[2001:db8:0:1:ffff:ffff:ffff:ffff]:2"},
+		{"192.0.2.1:1", "[::ffff:192.0.2.1]:2"},
+		{"[fe80::1%eth0]:1", "[fe80::1%eth0]:2"},
+	} {
+		if key(same[0]) != key(same[1]) {
+			t.Errorf("%s is %s, and %s is %s", same[0], key(same[0]), same[1], key(same[1]))
+		}
+	}
+	for _, other := range [][2]string{
+		{"[2001:db8:0:1::1]:1", "[2001:db8:0:2::1]:1"},
+		{"192.0.2.1:1", "192.0.2.2:1"},
+		{"[::ffff:192.0.2.1]:1", "[::ffff:192.0.2.2]:1"},
+		{"[fe80::1%eth0]:1", "[fe80::2%eth0]:1"},
+		{"[fe80::1%eth0]:1", "[fe80::1%eth1]:1"},
+	} {
+		if key(other[0]) == key(other[1]) {
+			t.Errorf("%s and %s are both %s", other[0], other[1], key(other[0]))
+		}
+	}
+}
+
+// TestOneNetworkOfIPv6: one machine that sends each request from another
+// address of its /64 has one address's limits, for passwords, for setup codes
+// and for pairings.
+func TestOneNetworkOfIPv6(t *testing.T) {
+	ts := newTestServer(t)
+	n := 0
+	next := func() string { n++; return fmt.Sprintf("[2001:db8:0:1::%x]:1", n) }
+	setup := map[string]any{"code": "ABCD-EFGH", "name": "ada", "password": "correct horse", "device": map[string]string{"id": "d"}}
+	for i := range setupTries + 1 {
+		want := 403
+		if i == setupTries {
+			want = 429
+		}
+		if rec := ts.call(t, "POST", "/api/v1/setup", "", next(), setup, nil); rec.Code != want {
+			t.Errorf("setup code %d: %d, want %d", i+1, rec.Code, want)
+		}
+	}
+	ts.addCheapUser(t, "ada")
+	for i := range loginTries + 1 {
+		want := 401
+		if i == loginTries {
+			want = 429
+		}
+		if rec := ts.call(t, "POST", "/api/v1/auth/login", "", next(), login("ada", "wrong horse!", "d"), nil); rec.Code != want {
+			t.Errorf("password %d: %d, want %d", i+1, rec.Code, want)
+		}
+	}
+	started := 0
+	for range 2 * pairStartsMinute {
+		if _, code := ts.startPairing(t, next(), "tv"); code == 200 {
+			started++
+		}
+	}
+	if started != maxOpenFrom {
+		t.Errorf("%d pairings wait, want %d", started, maxOpenFrom)
+	}
+	if _, _, ok := ts.pairStarts.Take("2001:db8:0:1::/64"); ok {
+		t.Error("the starts were not counted together")
 	}
 }
 

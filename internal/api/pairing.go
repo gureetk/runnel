@@ -83,7 +83,7 @@ func (s *Server) handlePairStart(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "device.id is needed, with at most 200 bytes; device.name and device.client have at most 100")
 		return
 	}
-	addr := s.clientAddr(r)
+	addr := s.clientKey(r)
 	if _, wait, ok := s.pairStarts.Take(addr); !ok {
 		s.tooMany(w, r, wait)
 		return
