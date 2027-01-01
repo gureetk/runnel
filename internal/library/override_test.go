@@ -26,10 +26,10 @@ func TestOverridesByFolder(t *testing.T) {
 	e.fingerprint()
 	salt := byTitle(e.items(), "movie", "Salt Road")
 	glass := byTitle(e.items(), "movie", "Glass Harbor")
-	if err := e.db.SetOverride(ctx, salt.ID, db.Override{Provider: "tmdb", Value: "7"}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, salt.ID, db.Override{Provider: "tmdb", Value: "7"}, 1); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.db.SetOverride(ctx, glass.ID, db.Override{Provider: "none"}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, glass.ID, db.Override{Provider: "none"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	e.scan()

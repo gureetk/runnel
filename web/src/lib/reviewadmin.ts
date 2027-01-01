@@ -2,7 +2,7 @@
 // The words of Review and match (docs/18-web-interface.md, section 5): why
 // an item waits, its pill, a candidate's score and kind, and a line of a
 // series match's preview. Pure, so that it is tested without a browser.
-import type { MatchPreview, ReviewItem } from './api.ts'
+import { ApiError, type Image, type MatchChoice, type MatchNow, type MatchPreview, type ReviewItem } from './api.ts'
 import { n } from './admin.ts'
 
 export const score = (x: number): string => x.toFixed(2)
@@ -84,4 +84,56 @@ export function offset(v: string, most: number): number {
 // uses them.
 export function showNumbering(wasShown: boolean, preview: Pick<MatchPreview, 'unmapped'> | null): boolean {
   return wasShown || (preview?.unmapped ?? 0) > 0
+}
+
+// Choice is the title at TMDB that an item is to be matched to. Its poster
+// is TMDB's address of one, or for the match an item has, the item's own.
+export interface Choice {
+  id: string
+  title: string
+  year: number | null
+  poster: string | Image | null
+}
+
+// choiceOf is the match an item has, as the dialog shows a choice, or null
+// without one.
+export function choiceOf(m: Pick<MatchNow, 'provider' | 'value' | 'title' | 'year' | 'poster'>): Choice | null {
+  return m.provider === 'tmdb' && m.value ? { id: m.value, title: m.title, year: m.year, poster: m.poster } : null
+}
+
+// handMade is the match by hand that an item has, to be saved again when a
+// change of it is undone, or null for an item without one.
+export function handMade(m: Pick<MatchNow, 'match' | 'provider' | 'value' | 'numbering' | 'season_offset' | 'episode_offset'> | null): MatchChoice | null {
+  if (m?.match.state !== 'manual' || m.provider !== 'tmdb' || !m.value) return null
+  return { provider: 'tmdb', value: m.value, numbering: m.numbering ?? '', season_offset: m.season_offset, episode_offset: m.episode_offset }
+}
+
+// numbered says how the match an item has numbers its files: "Numbered as
+// the names say", "Numbered by season, episode offset 12".
+export function numbered(m: Pick<MatchNow, 'numbering' | 'season_offset' | 'episode_offset' | 'anime_lists'>): string {
+  const by = m.anime_lists ?? m
+  const how = m.anime_lists
+    ? 'by Anime-Lists'
+    : m.numbering === 'seasons'
+      ? 'by season'
+      : m.numbering === 'absolute'
+        ? 'in one running count'
+        : 'as the names say'
+  return [
+    `Numbered ${how}`,
+    by.season_offset ? `season offset ${by.season_offset}` : '',
+    by.episode_offset ? `episode offset ${by.episode_offset}` : '',
+  ]
+    .filter(Boolean)
+    .join(', ')
+}
+
+// matchProblem is what a failed call of matching says.
+export function matchProblem(e: unknown): string {
+  if (!(e instanceof ApiError)) return String(e)
+  if (e.code === 'no_key') return 'There is no metadata key: matching needs one. Set it in About.'
+  if (e.code === 'upstream') return 'TMDB cannot be asked right now. Try again.'
+  if (e.status === 404) return 'This item is not there any more.'
+  if (e.status === 0) return "Can't reach the server. Try again."
+  return e.message
 }

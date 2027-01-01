@@ -150,6 +150,83 @@ type Override struct {
 	Numbering string
 }
 
+// MatchNow is a film's or a series' match as a change of it starts from
+// (docs/04-api.md, section 8.4).
+type MatchNow struct {
+	State string
+	// Override is the match: TMDB's id, "" where the item has none, or
+	// provider "none" for an item left unmatched, with the offsets and the
+	// numbering that a match by hand gave.
+	Override
+	// Anime is how Anime-Lists numbers a series that is not matched by
+	// hand, its numbering counted; the zero Override when it does not.
+	Anime Override
+	// Stray is a title that is on the review list for its folder while it
+	// is matched (D59), until an admin has matched it.
+	Stray bool
+	// Twice is a matched series that is there for another of its library
+	// with the same id (D121), until then too.
+	Twice bool
+}
+
+// Same reports whether an item matched so has what o says already, so
+// that saving o changes nothing: the same title, numbered as it is now. A
+// title that waits for an admin to say its match is right has that only
+// once it is matched by hand.
+func (m MatchNow) Same(o Override) bool {
+	switch m.State {
+	case "manual", "ignored":
+	case "matched":
+		if m.Stray || m.Twice {
+			return false
+		}
+	default:
+		return false
+	}
+	return m.Provider == o.Provider && m.Value == o.Value && m.SeasonOffset == o.SeasonOffset &&
+		m.EpisodeOffset == o.EpisodeOffset && m.Numbering == o.Numbering
+}
+
+// MatchNow reads an item's match as a change of it starts from.
+// ErrNotFound: no such item, or one that is gone.
+func (d *DB) MatchNow(ctx context.Context, id int64) (MatchNow, error) {
+	m, err := matchNow(ctx, d.r, id)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return MatchNow{}, fmt.Errorf("db: read the match of item %d: %w", id, err)
+	}
+	return m, err
+}
+
+func matchNow(ctx context.Context, q rowQuerier, id int64) (MatchNow, error) {
+	var m MatchNow
+	var tmdb string
+	err := q.QueryRowContext(ctx, `SELECT i.match_state, COALESCE(i.stray, 0), `+sameSeries+` IS NOT NULL, COALESCE(x.value, ''), COALESCE(o.season_offset, 0),
+		COALESCE(o.episode_offset, 0), COALESCE(o.numbering, '') FROM items i
+		LEFT JOIN external_ids x ON x.item_id = i.id AND x.provider = 'tmdb'
+		LEFT JOIN overrides o ON o.root_id = i.root_id AND o.path_key = i.path_key
+		WHERE i.id = ? AND i.gone_since IS NULL`, id).
+		Scan(&m.State, &m.Stray, &m.Twice, &tmdb, &m.SeasonOffset, &m.EpisodeOffset, &m.Numbering)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MatchNow{}, ErrNotFound
+	}
+	if err != nil {
+		return MatchNow{}, err
+	}
+	switch {
+	case m.State == "ignored":
+		m.Provider = "none"
+	case tmdb != "":
+		m.Provider, m.Value = "tmdb", tmdb
+	}
+	if m.State != "manual" {
+		m.SeasonOffset, m.EpisodeOffset, m.Numbering = 0, 0, ""
+		if m.Anime, err = animeOffsets(ctx, q, id); err != nil {
+			return MatchNow{}, err
+		}
+	}
+	return m, nil
+}
+
 // ErrNotMatchable is an item that takes no match: an episode with a
 // number, a season, a collection or a video.
 var ErrNotMatchable = errors.New("db: this item takes no match")
@@ -166,20 +243,30 @@ const providerIDs = `('tmdb', 'imdb', 'tvdb', 'anidb', 'anilist', 'mal', 'tmdb_c
 // one to another title than before drops what was fetched for that one, as
 // leaving it unmatched does, which also removes its ids and makes it
 // ignored. Either way the item is not fetched for until a build has read
-// it (settle), so the caller asks for one. An episode without a
-// number takes only "none", which leaves it as it is, off the review
-// list, on the item itself. Ids of items never change. ErrNotFound: no
-// such item; ErrNotMatchable: another type.
-func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) error {
-	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+// it (settle), so the caller asks for one. What the item has already
+// (MatchNow.Same) is not written again, and changed is false. An episode
+// without a number takes only "none", which leaves it as it is, off the
+// review list, on the item itself. Ids of items never change. ErrNotFound:
+// no such item; ErrNotMatchable: another type.
+func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) (changed bool, err error) {
+	err = d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		changed = false
 		t, err := matchable(ctx, tx, id)
 		if err != nil {
 			return err
 		}
+		if t.typ == "episode" && o.Provider != "none" {
+			return ErrNotMatchable
+		}
+		have, err := matchNow(ctx, tx.tx, id)
+		if err != nil {
+			return err
+		}
+		if have.Same(o) {
+			return nil
+		}
+		changed = true
 		if t.typ == "episode" {
-			if o.Provider != "none" {
-				return ErrNotMatchable
-			}
 			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'ignored' WHERE id = ?`, id); err != nil {
 				return err
 			}
@@ -222,9 +309,9 @@ func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) e
 		return tx.stampItems(ctx, []int64{id})
 	})
 	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotMatchable) {
-		return fmt.Errorf("db: match item %d by hand: %w", id, err)
+		return false, fmt.Errorf("db: match item %d by hand: %w", id, err)
 	}
-	return err
+	return changed, err
 }
 
 // ForgetMatch forgets a film's or a series' match: its folder's row in

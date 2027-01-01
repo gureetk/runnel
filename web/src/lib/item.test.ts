@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Card, Detail } from './api.ts'
-import { ask, canMatch, collectionLine, earlier, episodeLine, episodeTitle, facts, mainAction, meta, noDetails, people, role, seasonChip } from './item.ts'
+import { ask, canChange, canMatch, collectionLine, earlier, episodeLine, episodeTitle, facts, mainAction, meta, noDetails, people, role, seasonChip } from './item.ts'
 
 const film: Detail = {
   id: 5031,
@@ -152,4 +152,9 @@ test('a film or a series without details is offered a match', () => {
   for (const state of ['unmatched', 'review', 'ignored'] as const) assert.equal(canMatch({ match: { state } }), true, state)
   assert.equal(canMatch({ match: { state: 'matched' } }), false)
   assert.equal(canMatch({ match: undefined }), false)
+  for (const state of ['unmatched', 'review', 'ignored'] as const) assert.equal(canChange({ type: 'movie', match: { state } }), false, state)
+  for (const state of ['matched', 'manual'] as const) assert.equal(canChange({ type: 'movie', match: { state } }), true, state)
+  // Before the detail comes: a card with artwork has a match, most likely.
+  assert.equal(canChange({ type: 'movie', images: { poster: { key: 'k', w: [342], ar: 0.67, color: null } } }), true)
+  assert.equal(canChange({ type: 'movie' }), false)
 })

@@ -126,7 +126,7 @@ func TestRunningCount(t *testing.T) {
 
 	// A manual match with an episode offset of 1: file 1 is the
 	// provider's episode 2, and 112 and 113 fall past the last.
-	if err := e.db.SetOverride(ctx, series.ID, db.Override{Provider: "tmdb", Value: "700", EpisodeOffset: 1}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, series.ID, db.Override{Provider: "tmdb", Value: "700", EpisodeOffset: 1}, 1); err != nil {
 		t.Fatal(err)
 	}
 	e.scan()
@@ -278,7 +278,7 @@ func TestRunningByCounts(t *testing.T) {
 
 	// Numbered by season by hand, it is read as its names say again, and
 	// its episodes follow their files.
-	if err := e.db.SetOverride(ctx, harbor.ID, db.Override{Provider: "tmdb", Value: "701", Numbering: "seasons"}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, harbor.ID, db.Override{Provider: "tmdb", Value: "701", Numbering: "seasons"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	e.scan()
@@ -431,7 +431,7 @@ func TestRunningCountContinuedNumbers(t *testing.T) {
 	// S02E62 has absolute=0, season=2, episode=62, so it does not collide with
 	// running-count key (absolute=62) in the database.
 	series := e.itemIn("Salt Road (2010) [tmdbid-710]")
-	if err := e.db.SetOverride(ctx, series.ID, db.Override{Provider: "tmdb", Value: "710", Numbering: "absolute"}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, series.ID, db.Override{Provider: "tmdb", Value: "710", Numbering: "absolute"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	e.scan()

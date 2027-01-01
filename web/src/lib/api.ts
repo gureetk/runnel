@@ -168,6 +168,21 @@ export interface MatchChoice {
   numbering?: '' | 'seasons' | 'absolute'
 }
 
+// MatchNow is a film's or a series' match as it is, with what was given
+// with it: what a dialog that changes it begins from (section 8.4).
+export interface MatchNow {
+  match: { state: 'unmatched' | 'matched' | 'manual' | 'review' | 'ignored'; confidence: number | null }
+  title: string
+  year: number | null
+  poster: Image | null
+  provider: 'tmdb' | 'none' | null
+  value: string | null
+  season_offset: number
+  episode_offset: number
+  numbering: 'seasons' | 'absolute' | null
+  anime_lists: { season_offset: number; episode_offset: number } | null
+}
+
 // MatchPreview is how a series' files would map (section 8.4, dry_run).
 export interface MatchPreview {
   files: number
@@ -843,7 +858,9 @@ export const api = {
       `/admin/items/${id}/candidates${year === '' ? '?year=' : ''}`,
       { token, query: { q, year: year || undefined } },
     ),
-  match: (token: string, id: number, m: MatchChoice) => call<object>('PUT', `/admin/items/${id}/match`, { token, body: m }),
+  matchNow: (token: string, id: number) => call<MatchNow>('GET', `/admin/items/${id}/match`, { token }),
+  // changed is false when the item had that match already.
+  match: (token: string, id: number, m: MatchChoice) => call<{ changed?: boolean }>('PUT', `/admin/items/${id}/match`, { token, body: m }),
   previewMatch: (token: string, id: number, m: MatchChoice) => call<MatchPreview>('PUT', `/admin/items/${id}/match?dry_run=true`, { token, body: m }),
   forgetMatch: (token: string, id: number) => call<void>('DELETE', `/admin/items/${id}/match`, { token }),
   jellyfinUsers: (token: string, url: string, key: string) =>

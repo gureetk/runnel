@@ -179,6 +179,25 @@ test('review and match as an admin reads it', async () => {
   assert.equal(showNumbering(true, { unmapped: 0 }), true)
 })
 
+test('a match as its dialog begins from it', async () => {
+  const { choiceOf, handMade, numbered } = await import('./reviewadmin.ts')
+  const none = { numbering: null, season_offset: 0, episode_offset: 0, anime_lists: null }
+  const m = { provider: 'tmdb' as const, value: '700', title: 'Salt Road', year: 2010, poster: null }
+  assert.deepEqual(choiceOf(m), { id: '700', title: 'Salt Road', year: 2010, poster: null })
+  assert.equal(choiceOf({ ...m, provider: 'none', value: null }), null)
+  assert.equal(choiceOf({ ...m, provider: null, value: null }), null)
+  const hand = { match: { state: 'manual' as const, confidence: null }, provider: 'tmdb' as const, value: '700', numbering: 'absolute' as const, season_offset: 1, episode_offset: -2 }
+  assert.deepEqual(handMade(hand), { provider: 'tmdb', value: '700', numbering: 'absolute', season_offset: 1, episode_offset: -2 })
+  assert.equal(handMade({ ...hand, numbering: null })?.numbering, '')
+  assert.equal(handMade({ ...hand, match: { state: 'matched', confidence: 0.9 } }), null)
+  assert.equal(handMade({ ...hand, provider: null, value: null }), null)
+  assert.equal(handMade(null), null)
+  assert.equal(numbered(none), 'Numbered as the names say')
+  assert.equal(numbered({ ...none, numbering: 'seasons', episode_offset: 12 }), 'Numbered by season, episode offset 12')
+  assert.equal(numbered({ ...none, numbering: 'absolute', season_offset: 1, episode_offset: -2 }), 'Numbered in one running count, season offset 1, episode offset -2')
+  assert.equal(numbered({ ...none, anime_lists: { season_offset: 1, episode_offset: 12 } }), 'Numbered by Anime-Lists, season offset 1, episode offset 12')
+})
+
 test('an import from Jellyfin as an admin reads it', async () => {
   const { firstMapping, users, paths, pathProblem, share, statesLine, leftOut, typeName } = await import('./importadmin.ts')
   assert.deepEqual(firstMapping(['Ada', 'Sam'], ['ada', 'noor']), { Ada: 'ada', Sam: '' })

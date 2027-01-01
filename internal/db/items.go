@@ -198,6 +198,7 @@ type existing struct {
 	matched              bool           // a desired item has it
 	collection           int64          // a film's collection, which counts it, or 0
 	stray                bool           // its folder fits no rule of its grouping folder
+	awaits               bool           // its match was changed by hand since a build read it (D86)
 	// gone is an item that an earlier build marked gone, at goneSince: no
 	// file made it. It plays no file; held are the files it played when
 	// it went, and lowest the lowest of them. A build that makes it again
@@ -409,7 +410,7 @@ func (b *builder) load() error {
 	query := `SELECT i.id, i.library_id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
 		   i.episode_number_end, i.absolute_number, i.numbering, i.title, i.sort_title, i.year, i.added_at, i.episode_order,
 		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, ''), COALESCE(i.release_date, ''), COALESCE(i.runtime_ms, 0),
-		   i.gone_since, COALESCE(i.collection_id, 0), COALESCE(i.stray, 0)
+		   i.gone_since, COALESCE(i.collection_id, 0), COALESCE(i.stray, 0), i.awaits_build IS NOT NULL
 		 FROM items i`
 	args := []any{b.lib}
 	where := ` WHERE i.library_id = ? AND i.type IN ('movie', 'series', 'season', 'episode', 'video')`
@@ -439,7 +440,7 @@ func (b *builder) load() error {
 			var order sql.NullFloat64
 			if err := rows.Scan(&e.id, &e.libraryID, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
 				&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime, &gone,
-				&e.collection, &e.stray); err != nil {
+				&e.collection, &e.stray, &e.awaits); err != nil {
 				return err
 			}
 			e.rootID, e.key, e.parentID, e.seriesID = root.Int64, key.String, parent.Int64, series.Int64
@@ -952,10 +953,46 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	free := func(o *existing) bool {
 		return !wantedEpisode[strconv.FormatInt(o.seriesID, 10)+"|"+keyOfExisting(o)]
 	}
+	// How many items of a series that are there have one key.
+	alike := map[string]int{}
+	for _, e := range b.items {
+		if e.typ == "episode" && !e.gone {
+			alike[strconv.FormatInt(e.seriesID, 10)+"|"+keyOfExisting(e)]++
+		}
+	}
 	episodeItems := make([][]*existing, len(series))
 	for i, s := range series {
 		episodeItems[i] = make([]*existing, len(s.Episodes))
+		// After its match was changed by hand, the numbers of a series'
+		// files can have moved with nothing about the files new: an offset
+		// gives most of them one that another file had. So its episodes go
+		// with their files first, and what was watched with them. So do,
+		// at every build, two that an offset gives one number, which does
+		// not tell them apart, and the one that is left when the file of
+		// the other has gone.
+		si := seriesItems[i]
+		if si == nil {
+			continue
+		}
+		numbered := map[string]int{}
+		for _, ep := range s.Episodes {
+			numbered[keyOfDesired(ep)]++
+		}
 		for j, ep := range s.Episodes {
+			k := keyOfDesired(ep)
+			if !si.awaits && numbered[k] < 2 && alike[strconv.FormatInt(si.id, 10)+"|"+k] < 2 {
+				continue
+			}
+			if e := b.successor("episode", idsOf(ep.Files), func(o *existing) bool { return o.seriesID == si.id }); e != nil {
+				e.matched, episodeItems[i][j] = true, e
+			}
+		}
+	}
+	for i, s := range series {
+		for j, ep := range s.Episodes {
+			if episodeItems[i][j] != nil {
+				continue
+			}
 			var e *existing
 			if si := seriesItems[i]; si != nil {
 				if e = b.episodes[si.id][keyOfDesired(ep)]; e != nil && e.matched {

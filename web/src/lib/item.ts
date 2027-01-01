@@ -52,6 +52,12 @@ export function canMatch(d: Pick<Detail, 'match'>): boolean {
   return !!d.match && ['unmatched', 'review', 'ignored'].includes(d.match.state)
 }
 
+// canChange is whether an admin is offered "Change match": the item has a
+// match, or it has artwork and its detail, which says, has not come yet.
+export function canChange(d: Pick<Detail, 'type' | 'images' | 'match'>): boolean {
+  return d.match ? d.match.state === 'matched' || d.match.state === 'manual' : !noDetails(d)
+}
+
 export function rating(r: number | undefined): string | null {
   return r ? r.toFixed(1) : null
 }

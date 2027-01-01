@@ -121,9 +121,9 @@ func TestTheSameSeriesTwice(t *testing.T) {
 
 	// The admin says that one is right: it is off, and stays off through a
 	// build; the other waits for a word of its own.
-	match := func(libraryID int64, title, id string) {
+	match := func(libraryID int64, title, id, more string) {
 		t.Helper()
-		if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(ids[title])+"/match", b.token, "", json.RawMessage(`{"provider":"tmdb","value":"`+id+`"}`), nil); rec.Code != 200 {
+		if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(ids[title])+"/match", b.token, "", json.RawMessage(`{"provider":"tmdb","value":"`+id+`"`+more+`}`), nil); rec.Code != 200 {
 			t.Fatalf("match %s: %d %s", title, rec.Code, rec.Body.String())
 		}
 		if _, err := library.Build(ctx, ts.db, libraryID, 5); err != nil {
@@ -131,18 +131,19 @@ func TestTheSameSeriesTwice(t *testing.T) {
 		}
 	}
 	rest := []string{"1 Salt Road Again", "1 Copper Tower", "1 Copper Tower", "1 Salt Road Again", "3 Ice Bay II", "3 Ice Bay", "3 Fog Line", "3 Fog Line Copy", "3 Fog Line Copy", "3 Fog Line"}
-	match(1, "1 Harbor Lantern", "500")
+	match(1, "1 Harbor Lantern", "500", "")
 	expect("one confirmed", append(rest, "1 Harbour Lantern", "1 Harbor Lantern")...)
-	match(1, "1 Harbour Lantern", "500")
+	match(1, "1 Harbour Lantern", "500", "")
 	expect("both confirmed", rest...)
 	// One matched to another title takes its twin off with it.
-	match(1, "1 Copper Tower", "777")
+	match(1, "1 Copper Tower", "777", "")
 	expect("one corrected", rest[4:]...)
 
 	// A match by hand takes the AniDB id off the series it is made for. Its
 	// sibling is still the entry it was, and is not put on the list: matched
-	// by hand too, it would lose its own.
-	match(3, "3 Glass Sea", "700")
+	// by hand too, it would lose its own. It is on no list, so it is made by
+	// hand with something that changes.
+	match(3, "3 Glass Sea", "700", `,"numbering":"seasons"`)
 	var left string
 	if err := raw.QueryRow(`SELECT group_concat(item_id) FROM external_ids WHERE provider = 'anidb' AND item_id IN (?, ?)`,
 		ids["3 Glass Sea"], ids["3 Glass Sea II"]).Scan(&left); err != nil || left != idStr(ids["3 Glass Sea II"]) {
@@ -150,7 +151,7 @@ func TestTheSameSeriesTwice(t *testing.T) {
 	}
 	expect("one entry matched by hand", rest[4:]...)
 	// Nor is the other folder of one entry, once one is matched by hand.
-	match(3, "3 Fog Line", "702")
+	match(3, "3 Fog Line", "702", "")
 	rest = rest[:6]
 	expect("one folder of an entry matched by hand", rest[4:]...)
 

@@ -288,7 +288,7 @@ func TestSeasonFoldersThatRestartTheirNumbersAreNoRunningCount(t *testing.T) {
 	// Set by hand to seasons, the layout that a build once merged is read
 	// as it is: the episodes keep their ids when it is built again.
 	ctx := context.Background()
-	if err := e.db.SetOverride(ctx, saga0(e), db.Override{Provider: "tmdb", Value: "9", Numbering: "seasons"}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, saga0(e), db.Override{Provider: "tmdb", Value: "9", Numbering: "seasons"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	before := map[[2]int]int64{}
@@ -318,7 +318,7 @@ func TestARunningCountSetByHandGivesANumberToOneEpisode(t *testing.T) {
 	}
 	e.scan()
 	saga := byTitle(e.items(), "series", "Saga")
-	if err := e.db.SetOverride(context.Background(), saga.ID, db.Override{Provider: "tmdb", Value: "9", Numbering: "absolute"}, 1); err != nil {
+	if _, err := e.db.SetOverride(context.Background(), saga.ID, db.Override{Provider: "tmdb", Value: "9", Numbering: "absolute"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	e.scan()

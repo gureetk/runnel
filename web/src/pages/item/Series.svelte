@@ -235,7 +235,10 @@
       overview={detail.overview}
       facts={facts(detail)}
     >
-      {#snippet actions()}{@render buttons()}{/snippet}
+      {#snippet actions()}
+        {@render buttons()}
+        <MatchIt {detail} {token} />
+      {/snippet}
     </Head>
   {/if}
 

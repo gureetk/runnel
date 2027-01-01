@@ -14,7 +14,7 @@
   import Icon from '../../components/Icon.svelte'
   import Status from '../../components/Status.svelte'
   import ReviewItemPane from './ReviewItem.svelte'
-  import { api, type ReviewItem } from '../../lib/api.ts'
+  import { api, type MatchChoice, type ReviewItem } from '../../lib/api.ts'
   import { n } from '../../lib/admin.ts'
   import { kindName, pill, why } from '../../lib/reviewadmin.ts'
   import { session } from '../../lib/session.svelte.ts'
@@ -86,7 +86,8 @@
 
   // Matched, left unmatched or left as it is: off the list at once, Undo in
   // the snackbar, and on to the next one, which gets the focus.
-  async function matched(item: ReviewItem, label: string) {
+  async function matched(item: ReviewItem, label: string, before: MatchChoice | null) {
+    const t = token
     const all = items ?? []
     const at = all.findIndex((i) => i.id === item.id)
     const rest = all.filter((i) => i.id !== item.id)
@@ -97,12 +98,17 @@
     snack.show(label, {
       label: 'Undo',
       run: () => {
-        api
-          .forgetMatch(token, item.id)
+        const undone: Promise<unknown> = before ? api.match(t, item.id, before) : api.forgetMatch(t, item.id)
+        undone
           .then(() => {
-            snack.show(`${item.title} is waiting again`)
-            load()
-            oncounts?.()
+            snack.show(before ? `${item.title} is matched as it was` : `${item.title} is waiting again`)
+            // A match put back is on the list again once its folder is
+            // built and its details are there, in the background.
+            for (const s of before ? [0, 2, 5, 10] : [0])
+              setTimeout(() => {
+                load()
+                oncounts?.()
+              }, s * 1000)
           })
           .catch(() => snack.show('That did not work. Try again.'))
       },
