@@ -70,7 +70,7 @@ private class FakeServer(vararg details: ItemDetail) : PlayServer {
         return failure?.let { throw it } ?: diskHere
     }
     override suspend fun chosen(id: Long) = chosen[id]
-    override suspend fun remember(series: Long, prefs: TrackPrefs) { remembered += series to prefs }
+    override suspend fun remember(id: Long, prefs: TrackPrefs) { remembered += id to prefs }
     fun report(report: ProgressReport) { reportFailure?.let { throw it }; reports += report }
     val told get() = reports.map { "${it.itemId} ${it.seq} ${it.state} ${it.positionMs}" }
 }
@@ -235,6 +235,59 @@ class PlaybackTest {
         it.at(24 * minute)
         it.end()
         assertEquals(PlayPhase.FINISHED, it.state.phase)
+    }
+
+    @Test
+    fun aPickIsKeptForItsSeason() = runTest {
+        val general = TrackPrefs("eng", null, "off")
+        val dubbed = TrackPrefs("jpn", "fra", "on")
+        fun ItemDetail.of(season: Long, prefs: TrackPrefs, vararg behind: TrackPrefs) =
+            copy(season = season.toInt(), seasonId = 70 + season, prefs = prefs, prefsFallback = behind.toList())
+        val it = Stage(this, episode(1).of(1, general), episode(2).of(1, general), episode(3).of(2, dubbed, general),
+            episode(4).of(0, general), episode(5, next = null))
+        it.start(1)
+        it.playback.audio(japanese)
+        runCurrent()
+        assertEquals(listOf(71L to TrackPrefs("jpn", null, "off", null, 2)), it.server.remembered.toList())
+        // The rest of the season goes on with it, though the server has not said so yet.
+        it.playback.next()
+        runCurrent()
+        assertEquals("load 20 at 0 audio 2/2 subtitles none", it.engine.calls.last())
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.playback.audio(english)
+        // Another season has its own, and the specials what the server says of them.
+        it.playback.next()
+        runCurrent()
+        assertEquals("load 30 at 0 audio 2/2 subtitles 30+9", it.engine.calls.last())
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.playback.subtitles(SubtitlePick.Off)
+        it.playback.next()
+        runCurrent()
+        assertEquals("load 40 at 0 audio 1/1 subtitles none", it.engine.calls.last())
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.playback.subtitles(SubtitlePick.Track(full))
+        // A server without the levels keeps it for the series.
+        it.playback.next()
+        runCurrent()
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.playback.audio(japanese)
+        runCurrent()
+        assertEquals(listOf(71L, 71, 72, 70, 7), it.server.remembered.map { kept -> kept.first })
+    }
+
+    @Test
+    fun aChoiceThatTheFileCannotMeetFallsToTheNextLevel() = runTest {
+        val it = Stage(this, episode(1).copy(seasonId = 71, prefs = TrackPrefs("deu", "deu", "forced"),
+            prefsFallback = listOf(TrackPrefs("jpn", "eng", "on"), TrackPrefs("eng", null, "off"))))
+        it.start(1)
+        assertEquals("load 10 at 0 audio 2/2 subtitles 1/4", it.engine.calls.last())
+        assertFalse(it.state.forcedOnly)
+        // No track is forced, so it shows none, and keeps no language that this file lacks.
+        it.playback.subtitles(SubtitlePick.ForcedOnly)
+        runCurrent()
+        assertEquals("subtitles none", it.engine.calls.last())
+        assertTrue(it.state.forcedOnly)
+        assertEquals(71L to TrackPrefs("deu", null, "forced"), it.server.remembered.single())
     }
 
     @Test

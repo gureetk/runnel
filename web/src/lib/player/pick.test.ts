@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { Detail, MediaFile, Prefs } from '../api.ts'
-import { drawable, locate, pickAudio, pickSubtitle, picturesOnly, startAt, subKind, withAudio, withSubtitle } from './pick.ts'
+import { drawable, levelsOf, locate, pickAudio, pickSubtitle, picturesOnly, startAt, subKind, withAudio, withSubtitle } from './pick.ts'
 import { versions } from '../facts.ts'
 
 const stream = { lang: null, title: null, default: false, forced: false, external_id: null }
@@ -51,10 +51,10 @@ test('a file that is away is passed over for one that is there', () => {
 
 test('the audio track: the choice, or the file’s default without its commentary', () => {
   const f = file(1, { audio: [audio(1, 'eng', { comment: true, default: true }), audio(2, 'jpn'), audio(3, 'eng'), { ...audio(0, 'fre'), idx: null }] })
-  assert.equal(pickAudio(f, undefined)?.idx, 2)
-  assert.equal(pickAudio(f, prefs({ audio_lang: 'eng' }))?.idx, 3)
-  assert.equal(pickAudio(f, prefs({ audio_lang: 'ger' }))?.idx, 2)
-  assert.equal(pickAudio(file(2), undefined), null)
+  assert.equal(pickAudio(f, [])?.idx, 2)
+  assert.equal(pickAudio(f, [prefs({ audio_lang: 'eng' })])?.idx, 3)
+  assert.equal(pickAudio(f, [prefs({ audio_lang: 'ger' })])?.idx, 2)
+  assert.equal(pickAudio(file(2), []), null)
 })
 
 test('subtitles follow the mode', () => {
@@ -62,7 +62,7 @@ test('subtitles follow the mode', () => {
   const f = file(1, { audio: [audio(1, 'jpn', { default: true }), audio(2, 'eng')], subtitles: tracks })
   const jpn = f.audio[0]
   const eng = f.audio[1]
-  const on = (p: Prefs, a = jpn) => pickSubtitle(f, p, a)?.idx ?? null
+  const on = (p: Prefs, a = jpn) => pickSubtitle(f, [p], a)?.idx ?? null
   assert.equal(on(prefs({ sub_mode: 'off', sub_lang: 'eng' })), null)
   assert.equal(on(prefs({ sub_mode: 'on', sub_lang: 'eng' })), 4)
   assert.equal(on(prefs({ sub_mode: 'forced', sub_lang: 'eng' })), 3)
@@ -71,6 +71,28 @@ test('subtitles follow the mode', () => {
   // With no audio language, "another language" is another track than the default.
   assert.equal(on(prefs({ sub_mode: 'auto', sub_lang: 'eng' })), null)
   assert.equal(on(prefs({ sub_mode: 'auto', sub_lang: 'eng' }), eng), 4)
+})
+
+test('a track the page cannot play does not hold a level back', () => {
+  const eng = prefs({ audio_lang: 'eng', sub_mode: 'on', sub_lang: 'eng' })
+  const fre = prefs({ audio_lang: 'fre', sub_mode: 'on', sub_lang: 'fre' })
+  // The English audio is a file beside the video, and the English subtitles are pictures.
+  const f = file(1, {
+    audio: [audio(1, 'jpn', { default: true }), audio(2, 'fre'), { ...audio(0, 'eng'), idx: null }],
+    subtitles: [sub(3, 'hdmv_pgs_subtitle', 'eng'), sub(4, 'subrip', 'fre')],
+  })
+  const a = pickAudio(f, [eng, fre])
+  assert.equal(a?.idx, 2)
+  assert.equal(pickSubtitle(f, [eng, fre], a)?.idx, 4)
+})
+
+test('the levels of a detail, from a server that sends one and from one that sends them all', () => {
+  const own = prefs({ audio_lang: 'jpn' })
+  const general = { level: 'general', ...prefs() }
+  assert.deepEqual(levelsOf(item([], { prefs: own })), [own])
+  assert.deepEqual(levelsOf(item([], { prefs: own, prefs_fallback: [general] })), [own, general])
+  assert.deepEqual(levelsOf(item([])), [])
+  assert.deepEqual(levelsOf(null), [])
 })
 
 test('pictures are not drawn, and a file with only pictures says so', () => {
@@ -85,9 +107,16 @@ test('pictures are not drawn, and a file with only pictures says so', () => {
 
 test('a picked track is stored with what it looked like', () => {
   const now = prefs({ audio_lang: 'jpn', sub_mode: 'auto', sub_lang: 'eng' })
+  const f = file(1, { subtitles: [sub(3, 'subrip', 'eng'), sub(4, 'subrip', 'eng', { forced: true })] })
   assert.deepEqual(withAudio(now, audio(2, 'eng', { title: 'Dub' })), { audio_lang: 'eng', audio_title: 'Dub', audio_channels: 2, sub_lang: 'eng', sub_title: null, sub_forced: null, sub_mode: 'auto' })
   assert.equal(withAudio(now, audio(2, 'eng', { comment: true })), null)
-  assert.equal(withSubtitle(now, 'off')?.sub_mode, 'off')
-  const s = withSubtitle(now, sub(4, 'ass', 'ger', { title: 'x'.repeat(201) }))
+  assert.equal(withSubtitle(now, 'off', f)?.sub_mode, 'off')
+  const s = withSubtitle(now, sub(4, 'ass', 'ger', { title: 'x'.repeat(201) }), f)
   assert.deepEqual([s?.sub_mode, s?.sub_lang, s?.sub_title, s?.sub_forced, s?.audio_lang], ['on', 'ger', null, false, 'jpn'])
+  // Forced only keeps a language the file has, and no other.
+  assert.deepEqual([withSubtitle(now, 'forced', f)?.sub_mode, withSubtitle(now, 'forced', f)?.sub_lang], ['forced', 'eng'])
+  const fre = file(2, { audio: [audio(1, 'jpn')], subtitles: [sub(3, 'subrip', 'fre'), sub(4, 'subrip', 'fre', { forced: true })] })
+  const forced = withSubtitle(now, 'forced', fre)!
+  assert.equal(forced.sub_lang, null)
+  assert.equal(pickSubtitle(fre, [forced, prefs({ sub_mode: 'on', sub_lang: 'fre' })], fre.audio[0]), null)
 })

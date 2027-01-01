@@ -29,8 +29,8 @@ interface PlayServer {
     suspend fun fonts(file: MediaFile, wait: Boolean = false): String? = null
     /** Whether the file can be read at this moment. */
     suspend fun available(file: MediaFile): Boolean
-    /** Keeps a choice of tracks for a series. */
-    suspend fun remember(series: Long, prefs: TrackPrefs)
+    /** Keeps a choice of tracks for a season, or for a series. */
+    suspend fun remember(id: Long, prefs: TrackPrefs)
 }
 
 class Stream(val source: MediaSource, val warmed: Boolean = false)
@@ -110,8 +110,11 @@ class Playback(
     private val now get() = shown.value
 
     private var reporter: Reporter? = null
-    private var prefs: TrackPrefs? = null
-    private var prefsOf: Long? = null
+    /** The person's choices for what plays, the most specific first. */
+    private var levels = emptyList<TrackPrefs>()
+    /** What was picked in this visit, and the season, series or film it was picked in. */
+    private var picked: TrackPrefs? = null
+    private var pickedIn: Long? = null
     /** What was last asked for. The server may not have said anything of it yet. */
     private var asked: (() -> Unit)? = null
     private var opening: Job? = null
@@ -163,10 +166,12 @@ class Playback(
         opening = scope.launch {
             try {
                 val detail = server.detail(id)
-                // What was picked before goes on in the same series or film, saved or not.
-                val about = detail.seriesId ?: detail.id
-                if (about != prefsOf) prefs = detail.prefs
-                prefsOf = about
+                // What was picked before goes on in the same season or film, saved or not. Another
+                // season can have a choice of its own, which the server knows.
+                val about = detail.keepsPicks ?: detail.id
+                if (about != pickedIn) picked = null
+                pickedIn = about
+                levels = listOfNotNull(picked) + detail.levels
                 shown.update { it.copy(detail = detail) }
                 val start = detail.start(file ?: server.chosen(id), fromStart, atMs)
                     ?: return@launch fail(PlayFailure(PlayProblem.GONE))
@@ -185,11 +190,11 @@ class Playback(
         val conversion = if (asItIs || unmappedToo && whole.video?.unmapped == true) null else whole.video?.takeIf { !decoding.plays(it) }
             ?.conversion(decoding, server.encoders(), refused, maxHeight)
         val file = if (conversion == null) whole else whole.converted
-        val audio = if (keepTracks) now.audio else file.startAudio(prefs)
-        val subtitles = if (keepTracks) now.subtitles else file.startSubtitles(prefs, audio)
+        val audio = if (keepTracks) now.audio else file.startAudio(levels)
+        val (subtitles, forcedOnly) = if (keepTracks) StartSubtitles(now.subtitles, now.forcedOnly) else file.startSubtitles(levels, audio)
         val at = start.version.partStart(start.part) + start.atMs
         shown.update { it.copy(version = start.version, part = start.part, positionMs = at, targetMs = at, bufferedMs = at,
-            audio = audio, subtitles = subtitles, forcedOnly = prefs?.subMode == "forced", waiting = keepTracks, conversion = conversion) }
+            audio = audio, subtitles = subtitles, forcedOnly = forcedOnly, waiting = keepTracks, conversion = conversion) }
         fileOpen = false
         atHand = LongRange.EMPTY
         outdated = false
@@ -489,28 +494,32 @@ class Playback(
         val file = now.file ?: return
         if (track == now.audio) return
         shown.update { it.copy(audio = track) }
-        remember((prefs ?: TrackPrefs(subMode = "off")).picking(track))
+        remember(choice.picking(track))
         switch(track.externalId == null) { engine.audio(engineTrack(file, track)) }
     }
 
     fun subtitles(pick: SubtitlePick) {
         val file = now.file ?: return
-        val choice = (prefs ?: TrackPrefs(subMode = "off"))
+        val kept = choice.picking(pick, file)
         val track = when (pick) {
             SubtitlePick.Off -> null
-            SubtitlePick.ForcedOnly -> file.startSubtitles(choice.copy(subMode = "forced"), now.audio)
+            SubtitlePick.ForcedOnly -> file.startSubtitles(listOfNotNull(kept), now.audio).track
             is SubtitlePick.Track -> pick.track
         }
         shown.update { it.copy(subtitles = track, forcedOnly = pick == SubtitlePick.ForcedOnly) }
-        remember(choice.picking(pick))
+        remember(kept)
         switch(track != null && track.externalId == null) { engine.subtitles(engineTrack(file, track)) }
     }
 
-    // A choice belongs to the series. One made in a film lasts as long as the film plays (7.8).
+    /** A pick changes one half of it. The other stays as the most specific choice has it. */
+    private val choice get() = levels.firstOrNull() ?: TrackPrefs(subMode = "off")
+
+    // One made in a film lasts as long as the film plays (7.8).
     private fun remember(choice: TrackPrefs?) {
-        prefs = choice ?: return
-        val series = now.detail?.takeIf { it.type == ItemType.EPISODE }?.seriesId ?: return
-        reports.keep { server.remember(series, choice) }
+        picked = choice ?: return
+        levels = listOf(choice) + now.detail?.levels.orEmpty()
+        val id = now.detail?.keepsPicks ?: return
+        reports.keep { server.remember(id, choice) }
     }
 
     fun look(look: SubtitleLook) = engine.look(look)
@@ -594,6 +603,6 @@ class PersonPlayServer(
         ask { signIns.attachment(userId, instance, file, idx, begin) }
     }
     override suspend fun available(file: MediaFile) = ask { signIns.file(userId, instance, file.id).available }
-    override suspend fun remember(series: Long, prefs: TrackPrefs) = ask { signIns.setPrefs(userId, instance, series, prefs) }
+    override suspend fun remember(id: Long, prefs: TrackPrefs) = ask { signIns.setPrefs(userId, instance, id, prefs) }
     suspend fun report(report: ProgressReport) = ask { signIns.progress(userId, instance, report) }
 }

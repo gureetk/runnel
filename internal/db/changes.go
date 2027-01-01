@@ -105,15 +105,13 @@ func (c *Changes) open(ctx context.Context, limit int, vouch func(gen int64) boo
 			return err
 		}
 	}
-	var stateCount, listCount, prefsCount string
+	var stateCount, listCount string
 	if c.access.All() {
 		stateCount = `SELECT updated_seq, count(*) FROM user_state WHERE user_id = ?2 AND updated_seq > ?1 AND item_id NOT IN ` + goneItems + ` GROUP BY updated_seq`
 		listCount = `SELECT updated_seq, count(*) FROM user_list WHERE user_id = ?2 AND updated_seq > ?1 AND item_id NOT IN ` + goneItems + ` GROUP BY updated_seq`
-		prefsCount = `SELECT updated_seq, count(*) FROM series_prefs WHERE user_id = ?2 AND updated_seq > ?1 AND series_id NOT IN ` + goneItems + ` GROUP BY updated_seq`
 	} else {
 		stateCount = `SELECT s.updated_seq, count(*) FROM user_state s JOIN items i ON i.id = s.item_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + ` WHERE s.user_id = ?2 AND s.updated_seq > ?1 GROUP BY s.updated_seq`
 		listCount = `SELECT l.updated_seq, count(*) FROM user_list l JOIN items i ON i.id = l.item_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + ` WHERE l.user_id = ?2 AND l.updated_seq > ?1 GROUP BY l.updated_seq`
-		prefsCount = `SELECT p.updated_seq, count(*) FROM series_prefs p JOIN items i ON i.id = p.series_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + ` WHERE p.user_id = ?2 AND p.updated_seq > ?1 GROUP BY p.updated_seq`
 	}
 	rows, err := c.tx.QueryContext(ctx, `SELECT seq, sum(n) FROM (
 		  SELECT updated_seq AS seq, count(*) AS n FROM items WHERE updated_seq > ?1 AND gone_since IS NULL`+c.access.and("library_id")+` GROUP BY updated_seq
@@ -121,7 +119,9 @@ func (c *Changes) open(ctx context.Context, limit int, vouch func(gen int64) boo
 		  UNION ALL SELECT updated_seq, count(*) FROM libraries WHERE updated_seq > ?1`+c.access.and("id")+` GROUP BY updated_seq
 		  UNION ALL `+stateCount+`
 		  UNION ALL `+listCount+`
-		  UNION ALL `+prefsCount+`)
+		  UNION ALL `+c.itemPrefs(seriesPrefs, `p.updated_seq, count(*)`, `p.user_id = ?2 AND p.updated_seq > ?1`)+` GROUP BY p.updated_seq
+		  UNION ALL `+c.itemPrefs(seasonPrefs, `p.updated_seq, count(*)`, `p.user_id = ?2 AND p.updated_seq > ?1`)+` GROUP BY p.updated_seq
+		  UNION ALL SELECT updated_seq, count(*) FROM library_prefs WHERE user_id = ?2 AND updated_seq > ?1`+c.access.and("library_id")+` GROUP BY updated_seq)
 		GROUP BY seq ORDER BY seq`, c.Since, c.user)
 	if err != nil {
 		return err
@@ -233,29 +233,53 @@ func (c *Changes) States(ctx context.Context, fn func(ChangedState) error) error
 	return rows.Err()
 }
 
-// ChangedPrefs is a series' track choice, with its sequence value. One
-// without a SubMode was reset.
+// itemPrefs is a query of the rows of series_prefs or of season_prefs that
+// a page may hold: none of an item that is gone or that the user may not
+// see.
+func (c *Changes) itemPrefs(tab prefsTable, columns, where string) string {
+	if c.access.All() {
+		return `SELECT ` + columns + ` FROM ` + tab.name + ` p WHERE ` + where + ` AND p.` + tab.id + ` NOT IN ` + goneItems
+	}
+	return `SELECT ` + columns + ` FROM ` + tab.name + ` p JOIN items i ON i.id = p.` + tab.id + ` AND i.gone_since IS NULL` +
+		c.access.and("i.library_id") + ` WHERE ` + where
+}
+
+// ChangedPrefs is a track choice, with its sequence value, and the id of
+// the series, the season or the library it is for. One without a SubMode
+// was reset.
 type ChangedPrefs struct {
-	SeriesID int64
+	ID int64
 	Prefs
 	Seq int64
 }
 
 // Prefs calls fn with every series' track choice of the user on the page.
 func (c *Changes) Prefs(ctx context.Context, fn func(ChangedPrefs) error) error {
+	return c.itemPrefsOn(ctx, seriesPrefs, fn)
+}
+
+// SeasonPrefs calls fn with every season's track choice of the user on the
+// page.
+func (c *Changes) SeasonPrefs(ctx context.Context, fn func(ChangedPrefs) error) error {
+	return c.itemPrefsOn(ctx, seasonPrefs, fn)
+}
+
+func (c *Changes) itemPrefsOn(ctx context.Context, tab prefsTable, fn func(ChangedPrefs) error) error {
+	return c.eachPrefs(ctx, c.itemPrefs(tab, `p.`+tab.id+`, `+prefsColumns("p")+`, p.updated_seq`,
+		`p.user_id = ? AND p.updated_seq > ? AND p.updated_seq <= ?`)+` ORDER BY p.updated_seq, p.`+tab.id, fn)
+}
+
+// LibraryPrefs calls fn with every default of the user's for a library on
+// the page.
+func (c *Changes) LibraryPrefs(ctx context.Context, fn func(ChangedPrefs) error) error {
+	return c.eachPrefs(ctx, `SELECT p.library_id, `+prefsColumns("p")+`, p.updated_seq FROM library_prefs p
+		WHERE p.user_id = ? AND p.updated_seq > ? AND p.updated_seq <= ?`+c.access.and("p.library_id")+`
+		ORDER BY p.updated_seq, p.library_id`, fn)
+}
+
+func (c *Changes) eachPrefs(ctx context.Context, query string, fn func(ChangedPrefs) error) error {
 	if c.Reset {
 		return nil
-	}
-	var query string
-	if c.access.All() {
-		query = `SELECT p.series_id, ` + prefsColumns("p") + `, p.updated_seq
-		FROM series_prefs p WHERE p.user_id = ? AND p.updated_seq > ? AND p.updated_seq <= ? AND p.series_id NOT IN ` + goneItems + `
-		ORDER BY p.updated_seq, p.series_id`
-	} else {
-		query = `SELECT p.series_id, ` + prefsColumns("p") + `, p.updated_seq
-		FROM series_prefs p JOIN items i ON i.id = p.series_id AND i.gone_since IS NULL` + c.access.and("i.library_id") + `
-		WHERE p.user_id = ? AND p.updated_seq > ? AND p.updated_seq <= ?
-		ORDER BY p.updated_seq, p.series_id`
 	}
 	rows, err := c.tx.QueryContext(ctx, query, c.user, c.Since, c.Upto)
 	if err != nil {
@@ -265,7 +289,7 @@ func (c *Changes) Prefs(ctx context.Context, fn func(ChangedPrefs) error) error 
 	for rows.Next() {
 		var p ChangedPrefs
 		var cur storedPrefs
-		if err := rows.Scan(append(append([]any{&p.SeriesID}, cur.dest()...), &p.Seq)...); err != nil {
+		if err := rows.Scan(append(append([]any{&p.ID}, cur.dest()...), &p.Seq)...); err != nil {
 			return err
 		}
 		p.Prefs = cur.prefs()
@@ -434,13 +458,15 @@ func (d *DB) Prune(ctx context.Context, now int64) (Pruned, error) {
 		}
 		n, _ := res.RowsAffected()
 		p.Listings = int(n)
-		res, err = tx.tx.ExecContext(ctx, `DELETE FROM series_prefs
-			WHERE audio_lang IS NULL AND sub_lang IS NULL AND sub_mode IS NULL AND updated_seq <= ?`, floor)
-		if err != nil {
-			return err
+		for _, tab := range []prefsTable{seriesPrefs, seasonPrefs, libraryPrefs} {
+			res, err = tx.tx.ExecContext(ctx, `DELETE FROM `+tab.name+`
+				WHERE audio_lang IS NULL AND sub_lang IS NULL AND sub_mode IS NULL AND updated_seq <= ?`, floor)
+			if err != nil {
+				return err
+			}
+			n, _ = res.RowsAffected()
+			p.Prefs += int(n)
 		}
-		n, _ = res.RowsAffected()
-		p.Prefs = int(n)
 		return nil
 	})
 	if err != nil {

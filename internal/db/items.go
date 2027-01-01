@@ -1655,7 +1655,7 @@ func (b *builder) comesBack(e *existing) error {
 // that says when a person did it (inheritTitles).
 func (b *builder) stampUserRows(e *existing) error {
 	for _, t := range []struct{ table, item, says string }{{"user_state", "item_id", "1"}, {"user_list", "item_id", "listed_at IS NOT NULL"},
-		{"series_prefs", "series_id", "sub_mode IS NOT NULL"}} {
+		{seriesPrefs.name, seriesPrefs.id, "sub_mode IS NOT NULL"}, {seasonPrefs.name, seasonPrefs.id, "sub_mode IS NOT NULL"}} {
 		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? AND `+t.says+` ORDER BY user_id`, e.id)
 		if err != nil {
 			return err

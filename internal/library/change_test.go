@@ -230,7 +230,7 @@ func TestAFolderTakenOutWhoseCopySomeoneWatched(t *testing.T) {
 		other := e.another()
 		e.list(w.user, copied, 9)
 		e.list(other, copied, 8)
-		if err := e.db.SetSeriesPrefs(context.Background(), other, copied, db.Prefs{AudioLang: "ja", SubMode: "off"}, db.AllAccess()); err != nil {
+		if err := e.db.SetItemPrefs(context.Background(), other, copied, db.Prefs{AudioLang: "ja", SubMode: "off"}, db.AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 		e.takeOut(first)
@@ -241,8 +241,8 @@ func TestAFolderTakenOutWhoseCopySomeoneWatched(t *testing.T) {
 		if !maps.Equal(e.marks(w.user), w.played) {
 			t.Errorf("played %v, want %v", e.marks(w.user), w.played)
 		}
-		if p, err := e.db.PrefsFor(context.Background(), other, w.series, db.AllAccess()); err != nil || p.AudioLang != "ja" {
-			t.Errorf("the other person's tracks: %+v (%v), want Japanese", p, err)
+		if p := e.tracks(other, w.series); p.AudioLang != "ja" {
+			t.Errorf("the other person's tracks: %+v, want Japanese", p)
 		}
 	})
 
@@ -827,6 +827,19 @@ func TestAFolderTakenOutWaitsForNoOtherBuild(t *testing.T) {
 	})
 }
 
+// tracks is a person's own track choice for a series, if they made one.
+func (e *env) tracks(user, series int64) db.Prefs {
+	e.t.Helper()
+	levels, err := e.db.PrefLevels(context.Background(), user, db.PrefsAt{Series: series}, db.AllAccess())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if levels[0].Level != db.LevelSeries {
+		return db.Prefs{}
+	}
+	return levels[0].Prefs
+}
+
 // TestAFolderTakenOutWithWhatSomeoneTookBack: of a title and the one that
 // its copies made, a person listed and took off My list, or chose tracks
 // for and reset, one or the other. What they did last holds, also where
@@ -890,7 +903,7 @@ func TestAFolderTakenOutWithWhatSomeoneTookBack(t *testing.T) {
 						if w == "off" {
 							p = db.Prefs{}
 						}
-						if err := e.db.SetSeriesPrefs(ctx, user, id, p, db.AllAccess()); err != nil {
+						if err := e.db.SetItemPrefs(ctx, user, id, p, db.AllAccess()); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -925,8 +938,8 @@ func TestAFolderTakenOutWithWhatSomeoneTookBack(t *testing.T) {
 				if got := e.listed(user, s.ID) != 0; got != c.holds {
 					t.Errorf("on My list: %v, want %v", got, c.holds)
 				}
-				if got, err := e.db.PrefsFor(ctx, user, s.ID, db.AllAccess()); err != nil || got.AudioLang != c.by {
-					t.Errorf("track choices: %+v (%v), want %q", got, err, c.by)
+				if got := e.tracks(user, s.ID); got.AudioLang != c.by {
+					t.Errorf("track choices: %+v, want %q", got, c.by)
 				}
 			})
 		}

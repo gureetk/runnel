@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode"
@@ -491,10 +492,20 @@ func TestTrackChoiceCases(t *testing.T) {
 		Forced     *bool  `json:"forced"`
 		ForcedOnly bool   `json:"forced_only"`
 		Comment    bool   `json:"comment"`
+		Default    bool   `json:"default"`
+	}
+	type levelCase struct {
+		Name      string       `json:"name"`
+		Audio     []facts      `json:"audio"`
+		Subtitles []facts      `json:"subtitles"`
+		Levels    []caseChoice `json:"levels"`
+		Audible   *int         `json:"want_audio"`
+		Subtitle  *int         `json:"want_subtitle"`
 	}
 	var file struct {
-		About string `json:"about"`
-		Cases []struct {
+		About  string      `json:"about"`
+		Levels []levelCase `json:"levels"`
+		Cases  []struct {
 			Name   string  `json:"name"`
 			Kind   string  `json:"kind"`
 			Tracks []facts `json:"tracks"`
@@ -507,16 +518,19 @@ func TestTrackChoiceCases(t *testing.T) {
 	if err := dec.Decode(&file); err != nil {
 		t.Fatal(err)
 	}
-	if len(file.Cases) == 0 {
+	if len(file.Cases) == 0 || len(file.Levels) == 0 {
 		t.Fatal("no cases")
 	}
-	for _, c := range file.Cases {
+	tracksOf := func(in []facts) []trackFacts {
 		var tracks []trackFacts
-		for i, tr := range c.Tracks {
+		for i, tr := range in {
 			tracks = append(tracks, trackFacts{idx: i, lang: tr.Lang, title: tr.Title, channels: tr.Channels,
-				forced: tr.Forced != nil && *tr.Forced, comment: tr.Comment})
+				deflt: tr.Default, forced: tr.Forced != nil && *tr.Forced, comment: tr.Comment})
 		}
-		got := startOn(tracks, choiceFacts{lang: c.Choice.Lang, title: c.Choice.Title, channels: c.Choice.Channels,
+		return tracks
+	}
+	for _, c := range file.Cases {
+		got := startOn(tracksOf(c.Tracks), choiceFacts{lang: c.Choice.Lang, title: c.Choice.Title, channels: c.Choice.Channels,
 			forced: c.Choice.Forced, forcedOn: c.Choice.ForcedOnly, subtitle: c.Kind == "subtitle"})
 		switch {
 		case c.Want == nil && got != nil:
@@ -525,4 +539,138 @@ func TestTrackChoiceCases(t *testing.T) {
 			t.Errorf("%s: %+v, want track %d", c.Name, got, *c.Want)
 		}
 	}
+	at := func(tr *trackFacts) string {
+		if tr == nil {
+			return "none"
+		}
+		return strconv.Itoa(tr.idx)
+	}
+	want := func(i *int) string {
+		if i == nil {
+			return "none"
+		}
+		return strconv.Itoa(*i)
+	}
+	// Every level of the document is in a case as the one that is asked first.
+	first := map[string]bool{}
+	for _, c := range file.Levels {
+		audio, subtitle := startOnLevels(tracksOf(c.Audio), tracksOf(c.Subtitles), c.Levels)
+		if at(audio) != want(c.Audible) || at(subtitle) != want(c.Subtitle) {
+			t.Errorf("%s: audio %s and subtitles %s, want %s and %s", c.Name, at(audio), at(subtitle), want(c.Audible), want(c.Subtitle))
+		}
+		first[c.Levels[0].Level] = true
+	}
+	for _, l := range []string{db.LevelSeason, db.LevelSeries, db.LevelLibrary, db.LevelGeneral} {
+		if !first[l] {
+			t.Errorf("no case starts at the level %q", l)
+		}
+	}
+}
+
+// caseChoice is a level's choice, as prefs and prefs_fallback give it.
+type caseChoice struct {
+	Level         string `json:"level"`
+	AudioLang     string `json:"audio_lang"`
+	AudioTitle    string `json:"audio_title"`
+	AudioChannels int    `json:"audio_channels"`
+	SubLang       string `json:"sub_lang"`
+	SubTitle      string `json:"sub_title"`
+	SubForced     *bool  `json:"sub_forced"`
+	SubMode       string `json:"sub_mode"`
+}
+
+// startOnLevels is the second part of the rule, which choice is used, as
+// the document gives its steps: the audio and the subtitle track that a
+// playback starts on, nil for none. It is written from the document, apart
+// from the web player's, so that the cases are held by two readings of it.
+func startOnLevels(audio, subtitles []trackFacts, levels []caseChoice) (*trackFacts, *trackFacts) {
+	pick := func(tracks []trackFacts, fits ...func(trackFacts) bool) *trackFacts {
+		for _, fit := range fits {
+			for i := range tracks {
+				if fit(tracks[i]) {
+					return &tracks[i]
+				}
+			}
+		}
+		return nil
+	}
+	isDefault := func(tr trackFacts) bool { return tr.deflt && !tr.comment }
+	usual := pick(audio, isDefault, func(tr trackFacts) bool { return !tr.comment }, func(trackFacts) bool { return true })
+	plays := usual
+	for _, l := range levels {
+		if tr := startOn(audio, choiceFacts{lang: l.AudioLang, title: l.AudioTitle, channels: l.AudioChannels}); tr != nil {
+			plays = tr
+			break
+		}
+	}
+
+	same := func(a, b string) bool { return strings.TrimPrefix(a, "und") == strings.TrimPrefix(b, "und") }
+	// inTheirs is step 5: whether the audio that plays is in the language
+	// of the first level from this one down that names an audio track, or
+	// else of the first of all that does.
+	inTheirs := func(from int) bool {
+		if plays == nil {
+			return true
+		}
+		for _, l := range slices.Concat(levels[from:], levels[:from]) {
+			if l.AudioLang == "" && l.AudioTitle == "" && l.AudioChannels == 0 {
+				continue
+			}
+			if !same(l.AudioLang, "") {
+				return same(plays.lang, "") || plays.lang == l.AudioLang
+			}
+			break
+		}
+		return plays.idx == usual.idx
+	}
+	forcedIn := func(l caseChoice, lang string) *trackFacts {
+		var forced []trackFacts
+		for _, tr := range subtitles {
+			if tr.forced {
+				forced = append(forced, tr)
+			}
+		}
+		if lang == "" {
+			lang = "und"
+		}
+		return startOn(forced, choiceFacts{lang: lang, title: l.SubTitle, forcedOn: true, subtitle: true})
+	}
+	var decides *caseChoice
+	for i, l := range levels {
+		skipped := l.SubLang == "" && l.SubTitle == "" && l.SubForced == nil
+		switch {
+		case l.SubMode == "forced" && l.SubLang == "":
+			spoken := ""
+			if plays != nil && !same(plays.lang, "") {
+				spoken = plays.lang
+			}
+			tr := forcedIn(l, spoken)
+			if tr == nil && spoken == "" {
+				tr = pick(subtitles, func(tr trackFacts) bool { return tr.forced && isDefault(tr) })
+			}
+			return plays, tr
+		case l.SubMode == "forced":
+			if pick(subtitles, func(tr trackFacts) bool { return !tr.comment && same(tr.lang, l.SubLang) }) != nil {
+				return plays, forcedIn(l, l.SubLang)
+			}
+		case l.SubMode != "on" && l.SubMode != "auto":
+			return plays, nil
+		case skipped:
+			continue
+		case l.SubMode == "auto" && inTheirs(i):
+			return plays, nil
+		default:
+			if tr := startOn(subtitles, choiceFacts{lang: l.SubLang, title: l.SubTitle, forced: l.SubForced, subtitle: true}); tr != nil {
+				return plays, tr
+			}
+		}
+		if decides == nil {
+			decides = &levels[i]
+		}
+	}
+	last := levels[len(levels)-1]
+	if decides == nil && last.SubMode == "auto" && inTheirs(0) || decides != nil && decides.SubMode == "forced" {
+		return plays, nil
+	}
+	return plays, pick(subtitles, isDefault, func(tr trackFacts) bool { return !tr.forced && !tr.comment })
 }

@@ -75,7 +75,19 @@ func TestWhoseAChangeIs(t *testing.T) {
 		{"a film on the list", false, true, false, func() error { return d.SetListed(ctx, ada, 50, true, 12, all) }},
 		{"a film off the list", false, true, false, func() error { return d.SetListed(ctx, ada, 50, false, 13, all) }},
 		{"a series' track choice", false, false, true, func() error {
-			return d.SetSeriesPrefs(ctx, bo, 10, Prefs{AudioLang: "jpn", SubMode: "on"}, all)
+			return d.SetItemPrefs(ctx, bo, 10, Prefs{AudioLang: "jpn", SubMode: "on"}, all)
+		}},
+		{"a season's track choice, which is the series' too", false, true, false, func() error {
+			return d.SetItemPrefs(ctx, ada, 11, Prefs{AudioLang: "jpn", SubMode: "on"}, all)
+		}},
+		{"a season's choice alone", false, false, true, func() error {
+			return d.SetSeasonOnlyPrefs(ctx, bo, 11, Prefs{AudioLang: "eng", SubMode: "off"}, all)
+		}},
+		{"a series' choice reset, and its season's with it", false, false, true, func() error {
+			return d.SetItemPrefs(ctx, bo, 10, Prefs{}, all)
+		}},
+		{"a track default for a library", false, true, false, func() error {
+			return d.SetLibraryPrefs(ctx, ada, 1, Prefs{AudioLang: "jpn", SubMode: "on"}, all)
 		}},
 		{"track defaults", false, true, false, func() error { return d.SetDefaultPrefs(ctx, ada, Prefs{SubMode: "on"}) }},
 		{"library access taken away", false, false, true, func() error {
