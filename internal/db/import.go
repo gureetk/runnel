@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -303,6 +304,203 @@ func (d *DB) importStates(ctx context.Context, in []ImportState, write bool, dry
 	})
 	if err != nil {
 		return 0, fmt.Errorf("db: write watch state: %w", err)
+	}
+	return n, nil
+}
+
+// ImportAdded is the day another server says it added a film, an episode or
+// a home video.
+type ImportAdded struct {
+	ItemID int64
+	FileID int64 // the file that joined
+	At     int64
+}
+
+// ImportAddedDates makes each item as old as the other server says it is,
+// with write set, and returns how many it changed, or would change without
+// it. An item's added_at is the earliest first_seen_at of its files, and a
+// build works it out again from them, so the date is written on the files:
+// on the one that joined, and on every other that is older than it. Writing
+// it on the item alone would last until the next build. The items that play
+// a changed file, and the season and the series that take the date of their
+// newest episode, follow at once, as the build would have them, and each
+// that changes is stamped. An item that has the date already is left alone.
+func (d *DB) ImportAddedDates(ctx context.Context, in []ImportAdded, write bool) (int, error) {
+	changed := func(q rowQuerier) ([]ImportAdded, error) {
+		var out []ImportAdded
+		for _, a := range in {
+			var at int64
+			err := q.QueryRowContext(ctx, `SELECT added_at FROM items WHERE id = ? AND gone_since IS NULL`, a.ItemID).Scan(&at)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if at != a.At {
+				out = append(out, a)
+			}
+		}
+		return out, nil
+	}
+	if !write {
+		out, err := changed(d.r)
+		if err != nil {
+			return 0, fmt.Errorf("db: read when items were added: %w", err)
+		}
+		return len(out), nil
+	}
+	n := 0
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		out, err := changed(tx.tx)
+		if err != nil {
+			return err
+		}
+		n = len(out)
+		if n == 0 {
+			return nil
+		}
+		items := make([]int64, 0, len(out))
+		for _, a := range out {
+			if _, err := tx.tx.ExecContext(ctx, `UPDATE files SET first_seen_at = ?1
+				WHERE id IN (SELECT file_id FROM item_files WHERE item_id = ?2) AND (id = ?3 OR first_seen_at < ?1)`,
+				a.At, a.ItemID, a.FileID); err != nil {
+				return err
+			}
+			items = append(items, a.ItemID)
+		}
+		list, err := json.Marshal(items)
+		if err != nil {
+			return err
+		}
+		// A file may play more than one item, so the items are those of
+		// the files, and not only those asked for.
+		stamp, err := readIDs(tx.tx.QueryContext(ctx, `UPDATE items SET added_at = d.at FROM (
+			   SELECT l.item_id AS id, min(f.first_seen_at) AS at FROM item_files l JOIN files f ON f.id = l.file_id
+			   WHERE l.item_id IN (SELECT o.item_id FROM item_files o WHERE o.file_id IN
+			     (SELECT file_id FROM item_files WHERE item_id IN (SELECT value FROM json_each(?))))
+			   GROUP BY l.item_id) d
+			 WHERE items.id = d.id AND items.added_at <> d.at AND items.gone_since IS NULL RETURNING items.id`, string(list)))
+		if err != nil {
+			return err
+		}
+		if list, err = json.Marshal(stamp); err != nil {
+			return err
+		}
+		for _, parent := range []string{"parent_id", "series_id"} {
+			ids, err := readIDs(tx.tx.QueryContext(ctx, `UPDATE items SET added_at = d.at FROM (
+				   SELECT `+parent+` AS id, max(added_at) AS at FROM items WHERE type = 'episode' AND gone_since IS NULL AND `+parent+` IN
+				     (SELECT `+parent+` FROM items WHERE type = 'episode' AND id IN (SELECT value FROM json_each(?)))
+				   GROUP BY `+parent+`) d
+				 WHERE items.id = d.id AND items.added_at <> d.at AND items.gone_since IS NULL RETURNING items.id`, string(list)))
+			if err != nil {
+				return err
+			}
+			stamp = append(stamp, ids...)
+		}
+		slices.Sort(stamp)
+		return tx.stampItems(ctx, slices.Compact(stamp))
+	})
+	if err != nil {
+		return 0, fmt.Errorf("db: write when items were added: %w", err)
+	}
+	return n, nil
+}
+
+// readIDs reads a query's one column of ids, and closes it.
+func readIDs(rows *sql.Rows, err error) ([]int64, error) {
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []int64
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// ImportListed is a title that another server has as a favourite of one
+// user here.
+type ImportListed struct {
+	UserID, ItemID int64
+	At             int64 // the day it was added there, or 0 when that is not known
+}
+
+// ImportList puts favourites on My list, with write set, and returns how
+// many it put there for each user, or would put there without it. They are
+// listed at the day they were added, there or else here, since no day is
+// known for the favourite itself. A title with a row in user_list is left
+// as it is: it is on the list, or its user took it off, and the row that
+// says so is kept until the change feed has no more use for it
+// (docs/03-data-model.md, section 4). in names a title once for a user.
+func (d *DB) ImportList(ctx context.Context, in []ImportListed, write bool) (map[int64]int, error) {
+	type row struct {
+		ImportListed
+		at int64
+	}
+	decide := func(q rowQuerier) ([]row, error) {
+		var out []row
+		for _, l := range in {
+			r := row{ImportListed: l}
+			err := q.QueryRowContext(ctx, `SELECT i.added_at FROM items i WHERE i.id = ?1 AND i.type IN ('movie', 'series', 'video')
+				AND i.gone_since IS NULL AND NOT EXISTS (SELECT 1 FROM user_list WHERE user_id = ?2 AND item_id = ?1)`,
+				l.ItemID, l.UserID).Scan(&r.at)
+			if errors.Is(err, sql.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return nil, err
+			}
+			if l.At > 0 {
+				r.at = l.At
+			}
+			out = append(out, r)
+		}
+		return out, nil
+	}
+	count := func(rows []row) map[int64]int {
+		n := map[int64]int{}
+		for _, r := range rows {
+			n[r.UserID]++
+		}
+		return n
+	}
+	if !write {
+		out, err := decide(d.r)
+		if err != nil {
+			return nil, fmt.Errorf("db: read My list: %w", err)
+		}
+		return count(out), nil
+	}
+	var n map[int64]int
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		out, err := decide(tx.tx)
+		if err != nil {
+			return err
+		}
+		for i := 0; i < len(out); {
+			seq, room, err := tx.seqFor(ctx, len(out)-i)
+			if err != nil {
+				return err
+			}
+			for _, r := range out[i : i+room] {
+				if _, err := tx.tx.ExecContext(ctx, `INSERT INTO user_list (user_id, item_id, listed_at, updated_seq) VALUES (?, ?, ?, ?)`,
+					r.UserID, r.ItemID, r.at, seq); err != nil {
+					return err
+				}
+			}
+			i += room
+		}
+		n = count(out)
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db: put favourites on My list: %w", err)
 	}
 	return n, nil
 }

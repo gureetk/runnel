@@ -138,6 +138,9 @@ type importReport struct {
 	SeriesNot   int            `json:"series_not_joined"`
 	Matches     int            `json:"matches"`
 	States      map[string]int `json:"states"`
+	Added       int            `json:"added"`
+	Listed      map[string]int `json:"listed"`
+	LeftOut     int            `json:"favorites_left_out"`
 	Missing     []struct{ Type, Path, Reason string }
 	MissingMore int     `json:"missing_more"`
 	Error       *string `json:"error"`
@@ -182,6 +185,7 @@ func importJellyfin(ctx context.Context, c *adminClient, body map[string]any, st
 	fmt.Fprintf(stdout, "Films and episodes: %d joined, %d not (%s joined).\n", rep.Joined, rep.NotJoined, share)
 	fmt.Fprintf(stdout, "Series: %d joined, %d not.\n", rep.Series, rep.SeriesNot)
 	fmt.Fprintf(stdout, "Provider ids for %d films and series.\n", rep.Matches)
+	fmt.Fprintf(stdout, "The day added for %d films, episodes and home videos.\n", rep.Added)
 	names := make([]string, 0, len(rep.States))
 	for n := range rep.States {
 		names = append(names, n)
@@ -189,6 +193,10 @@ func importJellyfin(ctx context.Context, c *adminClient, body map[string]any, st
 	sort.Strings(names)
 	for _, n := range names {
 		fmt.Fprintf(stdout, "Play states for %s: %d.\n", n, rep.States[n])
+		fmt.Fprintf(stdout, "Favourites put on My list for %s: %d.\n", n, rep.Listed[n])
+	}
+	if rep.LeftOut > 0 {
+		fmt.Fprintf(stdout, "Favourites left out, which are no films, series or home videos: %d.\n", rep.LeftOut)
 	}
 	if len(rep.Missing) > 0 {
 		fmt.Fprintf(stdout, "Not joined (%d):\n", len(rep.Missing)+rep.MissingMore)

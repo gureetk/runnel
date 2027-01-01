@@ -199,6 +199,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	importer := jellyfin.NewImporter(database, cfg.DataDir, gate, log)
 	importer.Queued = queue.Wake
 	queue.Register(importer.Kind())
+	if err := importer.Recover(ctx); err != nil {
+		log.Error("cannot end the Jellyfin import that the last stop cut short", "err", err)
+	}
 
 	// The metadata provider's client, with the environment's key or the
 	// one an admin set (docs/06-library-and-metadata.md, section 6.4), and

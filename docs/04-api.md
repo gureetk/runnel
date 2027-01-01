@@ -343,8 +343,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 38,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick"],
+    "revision": 39,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "import_added"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -399,6 +399,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `browser_streams`: `GET /files/{id}/video.mp4` and `audio.mp4`, fragmented MP4 for a page; `GET /files/{id}/external/{external_id}.ass`; `mp4_codecs` on `files[].video` and `files[].audio[]`; and `container` and `extract` in `prepare` (7.9, 2.2, 7.5).
   - `library_access`: per-person library access: `libraries` on `GET /admin/users`, `POST /admin/users` and `PATCH /admin/users/{id}`, enforced across all content, media and change-feed routes (4, 5, 8.6; D99).
   - `home_pick`: `GET /home/pick`, one per-person daily pick of a visible film or series for the top of Home (4.2; D103).
+  - `import_added`: `added`, `listed` and `favorites_left_out` in the report of `GET /admin/import/jellyfin`: the days that items were added there, and the favourites that went onto My list (8.5; D115).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -1241,6 +1242,9 @@ The import itself is in `06-library-and-metadata.md`, section 7.
   "series_not_joined": 1,
   "matches": 3361,
   "states": {"ada": 5120, "noor": 2210},
+  "added": 10391,
+  "listed": {"ada": 48, "noor": 12},
+  "favorites_left_out": 7,
   "missing": [{"type": "movie", "path": "/media/films/Old Film (1999)/Old Film (1999).mkv", "reason": "no file at that path here"}],
   "missing_more": 0,
   "error": null
@@ -1249,9 +1253,11 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 
 - `state` is `running`, `done` or `failed`, and `error` says why a run failed. `missing` holds the first 100 rows that did not join, each with its `type` (`movie`, `series`, `episode` or `video`, Jellyfin's type as named here), Jellyfin's path and the reason.
 - Without `dry_run` the import is a dry run: it writes only with `"dry_run": false`.
-- `joined` and `not_joined` count Jellyfin's films, episodes and videos, the items that are one file each, which exit criterion 2 of stage 2 is about. `series_joined` and `series_not_joined` count its series. `matches` counts the films and series whose provider ids are written. `states` counts, for each person here, the films, episodes and home videos whose play state is written. A dry run counts what the import would write.
+- `joined` and `not_joined` count Jellyfin's films, episodes and videos, the items that are one file each, which exit criterion 2 of stage 2 is about. `series_joined` and `series_not_joined` count its series. `matches` counts the films and series whose provider ids are written. `states` counts, for each person here, the films, episodes and home videos whose play state is written. `added` counts the films, episodes and home videos whose `added_at` becomes the day they were added to Jellyfin. `listed` counts, for each person here, the favourites that go onto their My list, and `favorites_left_out` the favourites of every person mapped that are no film, series or home video. A dry run counts what the import would write.
 - Jellyfin's user names and the names of people here are compared without case. A user Jellyfin does not have, a person who is not here, or a path to rewrite that is not absolute is `400` with code `bad_request`.
 - `full` is `true` or `false`.
+- A run that the server's stop cut short, or that was still queued then, is `failed` after the restart, and is not taken up again: the key was in memory only (`06-library-and-metadata.md`, section 7).
+- A redirect is not followed. It is `502` with code `upstream`, and the message names the scheme and host it points to.
 - `400` with code `bad_key` when Jellyfin refuses the key. `502` with code `upstream` when it cannot be reached, or answers with something the server does not read.
 - `url` is Jellyfin's address, `http` or `https`, with its base path if it has one. `api_key` is a key made in Jellyfin's dashboard: 1 to 200 printable characters, without `"` or `,`. Either one missing or malformed is `400` with code `bad_request`.
 - `version` is the `Version` that Jellyfin's `GET /System/Info/Public` gives. The users are listed by name.

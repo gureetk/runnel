@@ -186,6 +186,9 @@ export interface ImportReport {
   series_not_joined: number
   matches: number
   states: Record<string, number>
+  added: number
+  listed: Record<string, number>
+  favorites_left_out: number
   missing: { type: string; path: string; reason: string }[]
   missing_more: number
   error: string | null

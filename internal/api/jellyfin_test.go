@@ -7,6 +7,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gureetk/runnel/internal/db"
@@ -55,6 +56,15 @@ func TestJellyfinUsers(t *testing.T) {
 			t.Errorf("%v: %d %+v, want %d %s", c.body, rec.Code, e, c.status, c.code)
 		}
 	}
+	// A redirect is not followed: its server is named, and nothing else of
+	// where it points.
+	jf.Redirect = "https://sign-in.invalid/hush?for=" + jf.Key
+	e = apiError{}
+	if rec := ts.call(t, "POST", "/api/v1/admin/import/jellyfin/users", ts.adminToken, local,
+		map[string]string{"url": url, "api_key": jf.Key}, &e); rec.Code != 502 || e.Error.Code != "upstream" ||
+		!strings.Contains(e.Error.Message, "a redirect to https://sign-in.invalid, which is not followed") || strings.Contains(e.Error.Message, "hush") {
+		t.Errorf("a redirect: %d %+v", rec.Code, e)
+	}
 	ts.addUser(t, "ada", "correct horse", true)
 	noor := ts.signIn(t, "noor", false, "tv")
 	if rec := ts.call(t, "POST", "/api/v1/admin/import/jellyfin/users", noor, "", map[string]string{"url": url, "api_key": jf.Key}, nil); rec.Code != 403 {
@@ -65,7 +75,7 @@ func TestJellyfinUsers(t *testing.T) {
 func TestImportAPI(t *testing.T) {
 	ts := newTestServer(t)
 	ctx := context.Background()
-	ts.addUser(t, "ada", "correct horse", true)
+	ada := ts.signIn(t, "ada", true, "tv")
 	gate := tasks.NewGate()
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	im := jellyfin.NewImporter(ts.db, t.TempDir(), gate, log)
@@ -85,8 +95,10 @@ func TestImportAPI(t *testing.T) {
 		Users: []standin.User{{ID: "4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c", Name: "Ada"}},
 		Items: []standin.Item{{ID: "a1", Type: "Movie", Path: "/films/Low Water (2001)/Low Water (2001).mkv",
 			ProviderIDs: map[string]string{"Tmdb": "101"},
-			UserData:    map[string]standin.UserData{"4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c": {Played: true, PlayCount: 1, LastPlayedDate: "2026-10-01T20:00:00Z"}}},
-			{ID: "a2", Type: "Movie", Path: "/films/Gone (2000)/Gone (2000).mkv"}}}
+			DateCreated: "2020-03-01T00:00:00.0000000Z",
+			UserData:    map[string]standin.UserData{"4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c": {Played: true, PlayCount: 1, LastPlayedDate: "2026-10-01T20:00:00Z", IsFavorite: true}}},
+			{ID: "a2", Type: "Movie", Path: "/films/Gone (2000)/Gone (2000).mkv"}},
+		People: map[string]int{"4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c": 2}}
 	url := jf.Start(t).URL
 	body := map[string]any{"url": url, "api_key": jf.Key, "users": map[string]string{"ada": "ada"},
 		"paths": []map[string]string{{"from": "/films", "to": "/srv/films"}}}
@@ -105,6 +117,12 @@ func TestImportAPI(t *testing.T) {
 		len(rep.Missing) != 1 || rep.Missing[0].Reason != "no file at that path here" {
 		t.Fatalf("a dry run, unless asked otherwise: %d %+v", rec.Code, rep)
 	}
+	// The fields by their names, as a client reads them.
+	var raw map[string]any
+	ts.call(t, "GET", "/api/v1/admin/import/jellyfin", ts.adminToken, local, nil, &raw)
+	if listed, _ := raw["listed"].(map[string]any); raw["added"] != 1.0 || listed["ada"] != 1.0 || raw["favorites_left_out"] != 2.0 {
+		t.Fatalf("the days added and the favourites: %v", raw)
+	}
 	body["dry_run"] = false
 	release := gate.Hold()
 	if rec := ts.call(t, "POST", "/api/v1/admin/import/jellyfin", ts.adminToken, local, body, nil); rec.Code != 202 {
@@ -120,8 +138,18 @@ func TestImportAPI(t *testing.T) {
 	release()
 	drain()
 	ts.call(t, "GET", "/api/v1/admin/import/jellyfin?full=true", ts.adminToken, local, nil, &rep)
-	if rep.State != "done" || rep.DryRun || rep.States["ada"] != 1 {
+	if rep.State != "done" || rep.DryRun || rep.States["ada"] != 1 || rep.Added != 1 || rep.Listed["ada"] != 1 || rep.LeftOut != 2 {
 		t.Fatalf("the import: %+v", rep)
+	}
+	var list struct {
+		Items []struct {
+			Title   string `json:"title"`
+			AddedAt int64  `json:"added_at"`
+		} `json:"items"`
+	}
+	if rec := ts.call(t, "GET", "/api/v1/items?list=true", ada, "", nil, &list); rec.Code != 200 || len(list.Items) != 1 ||
+		list.Items[0].Title != "Low Water" || list.Items[0].AddedAt != 1583020800000 {
+		t.Fatalf("Ada's My list: %d %+v", rec.Code, list)
 	}
 
 	for _, c := range []struct {
