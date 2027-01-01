@@ -40,19 +40,19 @@ type ReviewItem struct {
 
 // sameSeries is the id of another series of the library of the series i
 // that shares a provider's id with it, the first made of several, or NULL.
-// Two series of a library with the anime profile that are different
-// entries of the anime files are not the same series, though TMDB has one
-// for both (docs/06-library-and-metadata.md, section 6.5). One that an
-// admin has matched by hand is as they said, whatever another shares with
-// it.
+// In a library with the anime profile one that has an AniDB id is an entry
+// of the anime files, and the same only as another of that entry: TMDB has
+// one series for several (docs/06-library-and-metadata.md, section 6.5),
+// and a match by hand takes the AniDB id off one of them, which says
+// nothing of the others. One that an admin has matched by hand is as they
+// said, whatever another shares with it.
 const sameSeries = `(SELECT min(o.id) FROM external_ids mine
 	JOIN external_ids its ON its.provider = mine.provider AND its.value = mine.value AND its.item_id <> mine.item_id
 	JOIN items o ON o.id = its.item_id AND o.type = 'series' AND o.library_id = i.library_id AND o.gone_since IS NULL
 	WHERE mine.item_id = i.id AND i.type = 'series' AND i.match_state IN ('matched', 'review')
 	  AND mine.provider IN ('tmdb', 'imdb', 'tvdb', 'anidb', 'anilist', 'mal')
-	  AND NOT EXISTS (SELECT 1 FROM libraries al JOIN external_ids ma ON ma.item_id = i.id AND ma.provider = 'anidb'
-	        JOIN external_ids oa ON oa.item_id = o.id AND oa.provider = 'anidb' AND oa.value <> ma.value
-	        WHERE al.id = i.library_id AND al.profile = 'anime'))`
+	  AND (mine.provider = 'anidb' OR NOT EXISTS (SELECT 1 FROM libraries al JOIN external_ids e ON e.item_id = i.id AND e.provider = 'anidb'
+	        WHERE al.id = i.library_id AND al.profile = 'anime')))`
 
 // onReview is true for what is on the review list as unmatched (?1 set)
 // or as review (?2 set): a film or a series by its match_state, a matched

@@ -52,7 +52,7 @@ func TestTheSameSeriesTwice(t *testing.T) {
 	}
 	add(1, "Harbor Lantern (2021) [tmdbid-500]", "Harbour Lantern [tmdbid-500]", "Salt Road (2010) [tmdbid-501]", "Salt Road Again [tvdbid-9]", "Copper Tower [tvdbid-9]")
 	add(2, "Harbor Lantern (2021) [tmdbid-500]")
-	add(3, "Glass Sea [tmdbid-700]", "Glass Sea II [tmdbid-700]", "Ice Bay [tmdbid-701]", "Ice Bay II [tmdbid-701]")
+	add(3, "Glass Sea [tmdbid-700]", "Glass Sea II [tmdbid-700]", "Ice Bay [tmdbid-701]", "Ice Bay II [tmdbid-701]", "Fog Line [tmdbid-702]", "Fog Line Copy [tmdbid-702]")
 	ids := map[string]int64{}
 	rows, err := raw.Query(`SELECT library_id || ' ' || title, id FROM items WHERE type = 'series'`)
 	if err != nil {
@@ -67,9 +67,9 @@ func TestTheSameSeriesTwice(t *testing.T) {
 		ids[k] = id
 	}
 	rows.Close()
-	// The anime files gave the two Glass Seas an entry each, and one of the
-	// two Ice Bays one.
-	for title, anidb := range map[string]string{"3 Glass Sea": "1", "3 Glass Sea II": "2", "3 Ice Bay": "3"} {
+	// The anime files gave the two Glass Seas an entry each, one of the two
+	// Ice Bays one, and the two Fog Lines the same.
+	for title, anidb := range map[string]string{"3 Glass Sea": "1", "3 Glass Sea II": "2", "3 Ice Bay": "3", "3 Fog Line": "4", "3 Fog Line Copy": "4"} {
 		if _, err := raw.Exec(`INSERT INTO external_ids (item_id, provider, value) VALUES (?, 'anidb', ?)`, ids[title], anidb); err != nil {
 			t.Fatal(err)
 		}
@@ -117,27 +117,42 @@ func TestTheSameSeriesTwice(t *testing.T) {
 	}
 	expect("at first", "1 Harbor Lantern", "1 Harbour Lantern", "1 Harbour Lantern", "1 Harbor Lantern",
 		"1 Salt Road Again", "1 Copper Tower", "1 Copper Tower", "1 Salt Road Again",
-		"3 Ice Bay", "3 Ice Bay II", "3 Ice Bay II", "3 Ice Bay")
+		"3 Ice Bay II", "3 Ice Bay", "3 Fog Line", "3 Fog Line Copy", "3 Fog Line Copy", "3 Fog Line")
 
 	// The admin says that one is right: it is off, and stays off through a
 	// build; the other waits for a word of its own.
-	match := func(title, id string) {
+	match := func(libraryID int64, title, id string) {
 		t.Helper()
 		if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(ids[title])+"/match", b.token, "", json.RawMessage(`{"provider":"tmdb","value":"`+id+`"}`), nil); rec.Code != 200 {
 			t.Fatalf("match %s: %d %s", title, rec.Code, rec.Body.String())
 		}
-		if _, err := library.Build(ctx, ts.db, 1, 5); err != nil {
+		if _, err := library.Build(ctx, ts.db, libraryID, 5); err != nil {
 			t.Fatal(err)
 		}
 	}
-	rest := []string{"1 Salt Road Again", "1 Copper Tower", "1 Copper Tower", "1 Salt Road Again", "3 Ice Bay", "3 Ice Bay II", "3 Ice Bay II", "3 Ice Bay"}
-	match("1 Harbor Lantern", "500")
+	rest := []string{"1 Salt Road Again", "1 Copper Tower", "1 Copper Tower", "1 Salt Road Again", "3 Ice Bay II", "3 Ice Bay", "3 Fog Line", "3 Fog Line Copy", "3 Fog Line Copy", "3 Fog Line"}
+	match(1, "1 Harbor Lantern", "500")
 	expect("one confirmed", append(rest, "1 Harbour Lantern", "1 Harbor Lantern")...)
-	match("1 Harbour Lantern", "500")
+	match(1, "1 Harbour Lantern", "500")
 	expect("both confirmed", rest...)
 	// One matched to another title takes its twin off with it.
-	match("1 Copper Tower", "777")
+	match(1, "1 Copper Tower", "777")
 	expect("one corrected", rest[4:]...)
+
+	// A match by hand takes the AniDB id off the series it is made for. Its
+	// sibling is still the entry it was, and is not put on the list: matched
+	// by hand too, it would lose its own.
+	match(3, "3 Glass Sea", "700")
+	var left string
+	if err := raw.QueryRow(`SELECT group_concat(item_id) FROM external_ids WHERE provider = 'anidb' AND item_id IN (?, ?)`,
+		ids["3 Glass Sea"], ids["3 Glass Sea II"]).Scan(&left); err != nil || left != idStr(ids["3 Glass Sea II"]) {
+		t.Fatalf("the AniDB ids left are of %q (%v)", left, err)
+	}
+	expect("one entry matched by hand", rest[4:]...)
+	// Nor is the other folder of one entry, once one is matched by hand.
+	match(3, "3 Fog Line", "702")
+	rest = rest[:6]
+	expect("one folder of an entry matched by hand", rest[4:]...)
 
 	// Something changed: a third folder of the series.
 	add(1, "Harbor Lantern Extended [tmdbid-500]")
@@ -148,7 +163,7 @@ func TestTheSameSeriesTwice(t *testing.T) {
 	ids["1 Harbor Lantern Extended"] = third
 	expect("a third one", append(rest[4:], "1 Harbor Lantern Extended", "1 Harbor Lantern")...)
 	// One whose files are gone is no series of the library.
-	if _, err := raw.Exec(`UPDATE items SET gone_since = 1 WHERE id = ?`, ids["3 Ice Bay II"]); err != nil {
+	if _, err := raw.Exec(`UPDATE items SET gone_since = 1 WHERE id = ?`, ids["3 Ice Bay"]); err != nil {
 		t.Fatal(err)
 	}
 	expect("the other gone", "1 Harbor Lantern Extended", "1 Harbor Lantern")

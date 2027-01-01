@@ -125,8 +125,9 @@
     {@const other = item.why.same_as}
     <p class="t-body-l same">
       It has the id of another series of this library, <a href="/item/{other.id}">{other.title}</a>, in
-      <span class="path">{other.path}</span>. If one of the two is another series, match that one to the right one. If both are right, match this one to
-      the same series again: it then leaves the list.
+      <span class="path">{other.path}</span>. If one of the two is another series, match that one to the right one. If both are right, they can stay
+      as they are. Matching this one to the same series by hand takes it off the list; in an anime library that also ends its numbering by the anime
+      files, so look at how its files map before you confirm it.
     </p>
   {/if}
 
