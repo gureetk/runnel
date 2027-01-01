@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"strconv"
 	"testing"
 )
 
@@ -832,5 +833,47 @@ func TestAKeyThatAPersonsPhotoHasIsInUse(t *testing.T) {
 	set(shared)
 	if gone := set(other); len(gone) != 1 || gone[0] != shared {
 		t.Fatalf("a key that nothing has: %v, want it to go", gone)
+	}
+}
+
+// TestFailuresHaveAShareOfThePlayLog: failures push out only failures, and
+// starts only starts; and a start that takes the place of the row that told
+// of its fall leaves one row (D116).
+func TestFailuresHaveAShareOfThePlayLog(t *testing.T) {
+	d := watchFixture(t)
+	ctx := context.Background()
+	exec(t, d, `WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < ?)
+		INSERT INTO play_log (at, mode, detail) SELECT i, 'direct', '{"title":"a start"}' FROM k`, PlayLogKeep)
+	exec(t, d, `WITH RECURSIVE k(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM k WHERE i < ?)
+		INSERT INTO play_log (at, mode, detail) SELECT i, 'transcode', '{"outcome":"busy"}' FROM k`, PlayFailuresKeep)
+	tried := []TriedRung{{Decode: "hardware", Encoder: "hevc_vaapi", Error: "an invented complaint"}}
+	fell, err := d.LogPlay(ctx, PlayStart{At: 5000, UserID: 1, TokenID: 7, FileID: 1102, Mode: "transcode", Outcome: PlayFell, Reason: "", Tried: tried})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kinds := func() (starts, failures int64) {
+		t.Helper()
+		if err := d.r.QueryRow(`SELECT count(*) FILTER (WHERE json_extract(detail, '$.outcome') IS NULL),
+			count(*) FILTER (WHERE json_extract(detail, '$.outcome') IS NOT NULL) FROM play_log`).Scan(&starts, &failures); err != nil {
+			t.Fatal(err)
+		}
+		return starts, failures
+	}
+	if s, f := kinds(); s != PlayLogKeep || f != PlayFailuresKeep {
+		t.Fatalf("after one more failure: %d starts, %d failures", s, f)
+	}
+	rows, err := d.PlayLog(ctx, 0, 1)
+	if err != nil || rows[0].ID != fell || rows[0].Title != "Harbor Lantern · S1 E2" || rows[0].ItemID != 102 || rows[0].Device != "Living room TV" ||
+		rows[0].Outcome != PlayFell || len(rows[0].Tried) != 1 || rows[0].Tried[0] != tried[0] {
+		t.Fatalf("the failure's row: %+v (%v)", rows, err)
+	}
+	if _, err := d.LogPlay(ctx, PlayStart{At: 6000, UserID: 1, TokenID: 7, ItemID: 102, FileID: 1102, Mode: "transcode", Tried: tried, InPlaceOf: fell}); err != nil {
+		t.Fatal(err)
+	}
+	if s, f := kinds(); s != PlayLogKeep || f != PlayFailuresKeep-1 {
+		t.Fatalf("after the start: %d starts, %d failures", s, f)
+	}
+	if n := count(t, d, `SELECT count(*) FROM play_log WHERE id = `+strconv.FormatInt(fell, 10)); n != 0 {
+		t.Fatal("the row that told of the fall is still there")
 	}
 }

@@ -93,4 +93,20 @@ class DiscoveryTest {
         assertEquals(listeners.toSet(), stopped.toSet())
         listeners.forEach { it.onServiceResolved(NsdServiceInfo()) }
     }
+
+    @Test
+    fun multicastIsAskedForOnlyWhileLooking() = runTest {
+        val wifi = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.content.Context>()
+            .getSystemService(android.net.wifi.WifiManager::class.java)
+        val lock = wifi.createMulticastLock("test")
+        val scan = flow<Int> { awaitCancellation() }.holding(lock).launchIn(this)
+        assertFalse(lock.isHeld)
+        runCurrent()
+        assertTrue(lock.isHeld)
+        scan.cancelAndJoin()
+        assertFalse(lock.isHeld)
+        // A search that fails gives it back too.
+        flow<Int> { error("no network") }.holding(lock).catch { }.collect()
+        assertFalse(lock.isHeld)
+    }
 }

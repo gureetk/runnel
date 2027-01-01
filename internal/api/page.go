@@ -226,6 +226,7 @@ func (s *Server) serveCopy(w http.ResponseWriter, r *http.Request, audio bool) {
 			return
 		}
 		s.startFailed(w, r, id, play.Target{V: play.CopyEncoder}, src.Path, err)
+		s.logNoStart(r, id, "remux", err)
 		return
 	}
 	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: key.session}, child: child, tokenID: c.tokenID, fileID: id,

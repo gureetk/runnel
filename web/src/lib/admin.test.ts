@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { ago, encoders, full, how, mb, position, progress, taskLine, taskName, uptime } from './admin.ts'
+import { ago, encoders, full, how, mb, position, progress, speed, taskLine, taskName, uptime } from './admin.ts'
 
 test('uptime, memory, a position', () => {
   const now = 1_800_000_000_000
@@ -38,6 +38,9 @@ test('how a playback is played', () => {
     'error',
   )
   assert.equal(how({ transcode: { state: 'streaming', v: 'h264', depth: 8, encoder: 'libx264', memory: 1, speed: 1, behind: false } }).tone, 'warn')
+  const at = (x: number | null | undefined) => speed({ transcode: { state: 'streaming', v: 'h264', depth: 8, encoder: 'libx264', memory: 1, speed: x } })
+  assert.deepEqual([1.4, 0.96, 0, null, undefined].map(at), ['1.4× real time', '0.96× real time', '0× real time', '', ''])
+  assert.equal(speed({ transcode: null }), '')
   assert.equal(encoders(['libx264', 'hevc_vaapi', 'libx264', 'libx264']), 'libx264 ×3, hevc_vaapi')
   assert.equal(encoders(['hevc_vaapi']), 'hevc_vaapi')
   assert.equal(full(null), '')
@@ -154,6 +157,9 @@ test('review and match as an admin reads it', async () => {
   assert.equal(why({ reason: 'unnumbered' }), 'An episode without a number')
   assert.equal(why({ reason: 'stray', stray: true }), 'Its folder has no year and no season folder, so it was read as a title of its own')
   assert.equal(why({ reason: 'no_results', candidates: 0, stray: true }), 'No results. Its folder has no year and no season folder, so it was read as a title of its own')
+  const same_as = { id: 30, title: 'Harbor Lantern', path: '/media/shows/Harbor Lantern (2021)' }
+  assert.equal(why({ reason: 'same_series', same_as }), 'Matched as the same series as Harbor Lantern')
+  assert.equal(why({ reason: 'unmapped', files: 1, same_as }), "1 file does not map to TMDB's episodes. Matched as the same series as Harbor Lantern")
   assert.deepEqual(pill('unmatched'), { label: 'Unmatched', tone: 'error' })
   assert.deepEqual(pill('review'), { label: 'Not sure', tone: 'warn' })
   assert.equal(kindName('movie'), 'Film')
@@ -174,7 +180,7 @@ test('review and match as an admin reads it', async () => {
 })
 
 test('an import from Jellyfin as an admin reads it', async () => {
-  const { firstMapping, users, paths, pathProblem, share, statesLine, typeName } = await import('./importadmin.ts')
+  const { firstMapping, users, paths, pathProblem, share, statesLine, leftOut, typeName } = await import('./importadmin.ts')
   assert.deepEqual(firstMapping(['Ada', 'Sam'], ['ada', 'noor']), { Ada: 'ada', Sam: '' })
   assert.deepEqual(users({ Ada: 'ada', Sam: '' }), { Ada: 'ada' })
   assert.deepEqual(paths([{ from: ' /media ', to: '/srv/media' }, { from: '', to: '' }]), [{ from: '/media', to: '/srv/media' }])
@@ -184,6 +190,11 @@ test('an import from Jellyfin as an admin reads it', async () => {
   assert.equal(share({ joined: 10480, not_joined: 11 }), '99% of 10,491')
   assert.equal(statesLine({ ada: 5120, noor: 2210 }), 'ada 5,120 · noor 2,210')
   assert.equal(statesLine({}), 'Nobody mapped')
+  assert.equal(leftOut(0), '')
+  assert.equal(leftOut(undefined), '')
+  assert.match(leftOut(null), /^Jellyfin could not count the favourites that were left out: /)
+  assert.match(leftOut(1), /^1 favourite was left out: /)
+  assert.match(leftOut(1200), /^1,200 favourites were left out: /)
   assert.equal(typeName('episode'), 'Episode')
 })
 
@@ -220,11 +231,15 @@ test('playback and about as an admin reads them', async () => {
   const row = (at: number, total: number | null, first: number | null) => ({
     id: 1, at, user: { id: 1, name: 'ada' }, device: 'Den TV', client: 'runnel-androidtv/1.0.0', item_id: 1, title: 'A',
     mode: 'transcode', warmed: true, server_first_byte_ms: first, client_loaded_ms: null, client_playing_ms: total,
-    decoder: null, hardware: null, dropped_frames: null, encoder: null,
+    decoder: null, hardware: null, dropped_frames: null, encoder: null, outcome: 'played', reason: null, error: null, tried: [],
   })
   const rows = [row(now - 3_600_000, 600, 100), row(now - 7_200_000, 800, 200), row(now - 86_400_000, 5000, 4000)]
   assert.equal(s.today(rows, now).length, 2)
   assert.equal(s.medians(rows, now), "Today, 2 starts. Medians: 700 ms from Play to the picture, the server's first byte in 150 ms.")
+  // What went wrong is no start: it is in neither the count nor the medians.
+  const failed = { ...row(now - 60_000, 9000, 9000), outcome: 'died', reason: 'failed' }
+  assert.equal(s.medians([failed, ...rows], now), "Today, 2 starts. Medians: 700 ms from Play to the picture, the server's first byte in 150 ms.")
+  assert.equal(s.medians([failed], now), 'Nothing started today.')
   assert.equal(s.medians([], now), 'Nothing started today.')
   assert.equal(s.who(rows[0]), 'ada · Den TV')
   assert.equal(s.who({ user: null, device: null, client: 'runnel-web/1' }), 'Someone removed · runnel-web/1')
@@ -357,4 +372,22 @@ test("today's starts, on the days the clocks change", async () => {
     if (was === undefined) delete process.env.TZ
     else process.env.TZ = was
   }
+})
+
+test('what went wrong with a playback', async () => {
+  const { wrong, said } = await import('./serveradmin.ts')
+  const vaapi = { decode: 'hardware', encoder: 'hevc_vaapi', error: 'No usable encoding profile found.' }
+  assert.equal(wrong({ outcome: 'played', reason: null, tried: [] }), null)
+  assert.deepEqual(wrong({ outcome: 'played', reason: null, tried: [vaapi] }), { label: '', tone: 'warn', why: 'After another encoder failed' })
+  assert.deepEqual(wrong({ outcome: 'fell_back', reason: null, tried: [vaapi] }), { label: '', tone: 'warn', why: 'After another encoder failed' })
+  assert.deepEqual(wrong({ outcome: 'busy', reason: 'slots', tried: [] }), { label: 'Refused', tone: 'warn', why: 'Every slot was in use' })
+  assert.equal(wrong({ outcome: 'busy', reason: 'a reason from a newer server', tried: [] })?.why, 'The server was busy')
+  assert.deepEqual(wrong({ outcome: 'start_failed', reason: 'encode_failed', tried: [vaapi] }), { label: 'Did not start', tone: 'error', why: 'ffmpeg failed' })
+  assert.equal(wrong({ outcome: 'died', reason: 'memory', tried: [] })?.why, 'ffmpeg took too much memory')
+  assert.equal(wrong({ outcome: 'an outcome from a newer server', reason: null, tried: [] })?.label, 'Something went wrong')
+  assert.deepEqual(said({ tried: [vaapi, { encoder: 'copy', error: 'x' }], error: 'signal: killed' }), [
+    { title: 'hevc_vaapi, decoding in hardware', text: 'No usable encoding profile found.' },
+    { title: 'copy', text: 'x' },
+    { title: 'What ffmpeg said', text: 'signal: killed' },
+  ])
 })

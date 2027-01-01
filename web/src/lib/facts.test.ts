@@ -2,7 +2,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import type { MediaFile } from './api.ts'
-import { chips, clockTime, details, language, resolution, size, versionName, versions, range } from './facts.ts'
+import { chips, clockTime, details, language, resolution, size, versionName, versions, range, rangeFacts } from './facts.ts'
 
 function file(over: Partial<MediaFile> = {}): MediaFile {
   return {
@@ -31,6 +31,18 @@ test('info chips in the order the pages draw them', () => {
   assert.deepEqual(chips([hdr]), ['4K', 'HEVC', 'HDR10', '5.1'])
   // The server's names for a range (docs/04-api.md, section 4).
   assert.deepEqual(['hdr10', 'hlg', 'dv', '', null].map(range), ['HDR10', 'HLG', 'Dolby Vision', 'SDR', 'SDR'])
+  // What stands behind it, where the server says.
+  const v = (over: object) => ({ ...hdr.video!, ...over })
+  assert.equal(rangeFacts(v({ transfer: 'pq' })), 'HDR10 · PQ')
+  assert.equal(rangeFacts(v({ transfer: 'pq', hdr10plus: true })), 'HDR10+ · PQ')
+  assert.equal(rangeFacts(v({ hdr: 'dv', transfer: 'pq', dv_profile: 5, dv_compat: 0 })), 'Dolby Vision, profile 5 · PQ')
+  assert.equal(rangeFacts(v({ hdr: 'dv', transfer: 'pq', dv_profile: 8, dv_compat: 1, hdr10plus: true })), 'Dolby Vision, profile 8.1 · HDR10+ · PQ')
+  assert.equal(rangeFacts(v({ hdr: 'dv', transfer: 'hlg', dv_profile: 8, dv_compat: 4 })), 'Dolby Vision, profile 8.4 · HLG')
+  assert.equal(rangeFacts(v({ hdr: 'hlg', transfer: 'hlg' })), 'HLG')
+  assert.equal(rangeFacts(v({ hdr: null })), 'SDR')
+  // A server from before the facts sends hdr alone.
+  assert.equal(rangeFacts(v({})), 'HDR10')
+  assert.deepEqual(chips([file({ video: v({ hdr10plus: true }), subtitles: [] })]), ['4K', 'HEVC', 'HDR10+', '5.1'])
   assert.deepEqual(chips([file(), file({ id: 2, label: "Director's cut" })]), ['1080p', 'H.264', 'SDR', '5.1', 'Subtitles', '2 versions'])
   assert.deepEqual(chips([]), [])
   // A file of audio alone has no picture chips.

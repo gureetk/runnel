@@ -28,5 +28,10 @@ LABEL org.opencontainers.image.title=Runnel \
 USER runnel
 VOLUME /var/lib/runnel
 EXPOSE 8610
+# Whether the server answers, asked at its own RUNNEL_LISTEN. A start may
+# check the encoders and migrate the database before it answers: what fails
+# in its first two minutes does not count.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=2m --retries=3 \
+    CMD ["/usr/local/bin/runnel", "health"]
 ENTRYPOINT ["/usr/local/bin/runnel"]
 CMD ["serve"]

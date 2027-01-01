@@ -16,6 +16,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -984,5 +985,47 @@ func TestAFileThatMayNotBeLookedAtIsThere(t *testing.T) {
 	}
 	if missing, failed := c.inputFailed(Source{Path: path}); missing || !failed {
 		t.Errorf("missing %v, failed %v", missing, failed)
+	}
+}
+
+// TestARungTheSystemKilledIsNotBlamed: an ffmpeg that is killed from
+// outside before its first output, as the kernel kills one when memory runs
+// out, leaves its rung in use for the next start, and the next rung plays.
+func TestARungTheSystemKilledIsNotBlamed(t *testing.T) {
+	src := film(t)
+	tr, logs := newTranscoder(t, gpuThatFails, 1)
+	script := filepath.Join(t.TempDir(), "ffmpeg")
+	if err := os.WriteFile(script, []byte("#!/bin/sh\ncase \"$*\" in *vaapi*) echo 'a passing complaint' >&2; kill -9 $$;; esac\nexec '"+
+		tr.ffmpeg+"' \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	tr.ffmpeg = script
+	c, err := tr.Start(context.Background(), src, h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	if c.Rung != Software || len(tr.Failures()) != 0 {
+		t.Errorf("played on %s, remembered %+v", c.Rung, tr.Failures())
+	}
+	if n := strings.Count(logs.String(), "signal: killed: the system killed ffmpeg, as it does when memory runs out"); n != 2 {
+		t.Errorf("the log says so %d times, want 2:\n%s", n, logs)
+	}
+}
+
+// TestATranscodeIsTheFirstToGo: a transcode's ffmpeg is the process the
+// kernel takes first when memory runs out.
+func TestATranscodeIsTheFirstToGo(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("oom_score_adj is Linux's")
+	}
+	tr, _ := newTranscoder(t, softwareOnly, 1)
+	c, err := tr.Start(context.Background(), film(t), h264)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Stop()
+	if b, err := os.ReadFile(fmt.Sprintf("/proc/%d/oom_score_adj", c.PID())); err != nil || strings.TrimSpace(string(b)) != "1000" {
+		t.Errorf("oom_score_adj is %q, %v", b, err)
 	}
 }

@@ -18,8 +18,6 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import ca.gureet.runnel.core.*
@@ -29,10 +27,13 @@ private const val GENRE = "genre"
 private const val UNWATCHED = "unwatched"
 private const val LETTERS = "letters"
 private const val CLEAR = "clear"
+private const val ALL = "all"
+private const val FILMS = "films"
+private const val SHOWS = "shows"
 private fun poster(card: HomeCard) = "poster:${card.card.id}"
 
-internal class GridState(id: Long) {
-    var query by mutableStateOf(GridQuery(id))
+internal class GridState(start: GridQuery) {
+    var query by mutableStateOf(start)
     var page by mutableStateOf<GridPage?>(null)
     var index by mutableIntStateOf(0)
     var jump: Int? = null
@@ -41,15 +42,16 @@ internal class GridState(id: Long) {
     var request by mutableIntStateOf(0)
     var panel by mutableStateOf<String?>(null)
     var opener = SORT
+    private val list = start.listed
     val current get() = page?.let { it.cards.getOrNull(index - it.offset) }
     val anchor get() = current?.card?.id
     // Where to stay when the anchor has left the list. Another sort or filter starts at the top.
     val place get() = if (query == loadedQuery) index else 0
     val row get() = index / 6
-    val chips get() = listOf(SORT, GENRE, UNWATCHED) +
+    val chips get() = if (list) listOf(ALL, FILMS, SHOWS, SORT) else listOf(SORT, GENRE, UNWATCHED) +
         if (query.sort == LibrarySort.TITLE && current != null) listOf(LETTERS) else emptyList()
     val visible get() = page?.let { it.cards.drop(row * 6 - it.offset).take(12) }.orEmpty()
-    val filtered get() = loadedQuery?.genre != null || loadedQuery?.unwatched == true
+    val filtered get() = loadedQuery?.let { it.genre != null || it.unwatched || it.type != null } == true
     val keys get() = when {
         page == null || current == null && !filtered -> emptyList()
         current == null -> chips + CLEAR
@@ -87,13 +89,14 @@ private val LibrarySort.label get() = when (this) {
     LibrarySort.ADDED -> R.string.sort_added
     LibrarySort.DATE -> R.string.sort_date
     LibrarySort.RATING -> R.string.sort_rating
+    LibrarySort.LISTED -> R.string.sort_added
 }
 
 @Composable
 internal fun LibraryContent(
-    home: Home, library: LocalLibrary, grid: GridState, above: FocusRequester,
+    home: Home, name: String, grid: GridState, above: FocusRequester,
     requester: (String) -> FocusRequester, focused: (String) -> Unit,
-    restore: (String) -> Unit, open: (HomeCard) -> Unit,
+    restore: (String) -> Unit, options: (HomeCard) -> Unit, open: (HomeCard) -> Unit,
 ) {
     val c = LocalColors.current
     val page = grid.page ?: return
@@ -102,8 +105,8 @@ internal fun LibraryContent(
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically)) {
             Icon(painterResource(R.drawable.ic_launcher_foreground), null, Modifier.size(64.dp), tint = c.primary)
-            Headline(stringResource(R.string.library_empty))
-            Note(stringResource(R.string.library_help, home.server.address))
+            Headline(stringResource(if (query.listed) R.string.list_empty else R.string.library_empty))
+            Note(if (query.listed) stringResource(R.string.list_help) else stringResource(R.string.library_help, home.server.address))
         }
         return
     }
@@ -113,7 +116,7 @@ internal fun LibraryContent(
         horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(library.name, Modifier.weight(1f, fill = false), color = c.ink, style = TvType.headlineLarge,
+            Text(name, Modifier.weight(1f, fill = false), color = c.ink, style = TvType.headlineLarge,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             Note(pluralStringResource(R.plurals.library_items, page.total, page.total))
         }
@@ -122,9 +125,14 @@ internal fun LibraryContent(
                 SORT -> stringResource(R.string.library_sort, stringResource(query.sort.label))
                 GENRE -> query.genre?.let { stringResource(R.string.genre_choice, it) } ?: stringResource(R.string.genre)
                 UNWATCHED -> stringResource(R.string.unwatched)
+                ALL -> stringResource(R.string.list_all)
+                FILMS -> stringResource(R.string.list_films)
+                SHOWS -> stringResource(R.string.list_shows)
                 else -> stringResource(R.string.jump_letter)
             }
-            val active = key == UNWATCHED && query.unwatched || key == GENRE && query.genre != null
+            val type = when (key) { FILMS -> ItemType.MOVIE; SHOWS -> ItemType.SERIES; else -> null }
+            val narrows = key == ALL || type != null
+            val active = key == UNWATCHED && query.unwatched || key == GENRE && query.genre != null || narrows && query.type == type
             Choice(control(key).height(40.dp).widthIn(max = 194.dp).focusProperties {
                 up = above
                 down = grid.target?.let(requester) ?: FocusRequester.Cancel
@@ -132,6 +140,7 @@ internal fun LibraryContent(
                 right = grid.chips.getOrNull(i + 1)?.let(requester) ?: FocusRequester.Cancel
             }, active, pill = true, click = {
                 if (key == UNWATCHED) grid.query = query.copy(unwatched = !query.unwatched)
+                else if (narrows) grid.query = query.copy(type = type)
                 else {
                     grid.opener = key
                     grid.panel = key
@@ -142,7 +151,7 @@ internal fun LibraryContent(
                     if (active) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(16.dp), tint = color)
                     Text(label, Modifier.widthIn(max = if (key == SORT) 145.dp else 115.dp), style = TvType.labelLarge, color = color,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (key != UNWATCHED) Icon(painterResource(R.drawable.ic_chev_down), null, Modifier.size(16.dp), tint = color)
+                    if (key != UNWATCHED && !narrows) Icon(painterResource(R.drawable.ic_chev_down), null, Modifier.size(16.dp), tint = color)
                 }
             }
         }
@@ -150,17 +159,17 @@ internal fun LibraryContent(
     if (page.total == 0) {
         Column(Modifier.fillMaxSize(), horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically)) {
-            Headline(stringResource(if (query.unwatched) R.string.nothing_unwatched else R.string.no_matches, library.name))
+            Headline(stringResource(if (query.unwatched) R.string.nothing_unwatched else R.string.no_matches, name))
             TvButton(stringResource(R.string.show_everything), control(CLEAR).focusProperties {
-                up = requester(UNWATCHED)
+                up = requester(if (query.listed) SORT else UNWATCHED)
                 down = FocusRequester.Cancel
             }, ButtonKind.Tonal) {
-                grid.query = query.copy(unwatched = false, genre = null)
+                grid.query = query.copy(unwatched = false, genre = null, type = null)
                 grid.go(0)
             }
         }
     } else {
-        PosterRows(home, grid, requester, focused, open)
+        PosterRows(home, grid, requester, focused, options, open)
     }
     if (grid.panel != null) GridPanel(grid) {
         grid.panel = null
@@ -170,7 +179,7 @@ internal fun LibraryContent(
 
 @Composable
 private fun PosterRows(home: Home, grid: GridState, requester: (String) -> FocusRequester,
-    focused: (String) -> Unit, open: (HomeCard) -> Unit) {
+    focused: (String) -> Unit, options: (HomeCard) -> Unit, open: (HomeCard) -> Unit) {
     val page = grid.page ?: return
     val row = grid.row
     val shift = remember { Animatable(0f) }
@@ -196,7 +205,7 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
                         val modifier = if (line * 6 != before) Modifier.focusProperties { canFocus = false } else
                             Modifier.focusRequester(requester(key)).focusProperties {
                                 canFocus = true
-                                up = if (row == 0) requester(SORT) else FocusRequester.Cancel
+                                up = if (row == 0) requester(grid.chips.first()) else FocusRequester.Cancel
                                 down = FocusRequester.Cancel
                                 left = cards.getOrNull(col - 1)?.let { requester(poster(it)) } ?: FocusRequester.Cancel
                                 right = cards.getOrNull(col + 1)?.let { requester(poster(it)) } ?: FocusRequester.Cancel
@@ -220,7 +229,7 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
                         // A recycled slot can still hold focus when the next row replaces it.
                         // Give the new poster its own focus event and restoration key.
                         androidx.compose.runtime.key(key) {
-                            HomeTile(home, entry, HomeRow.Recent, modifier) { open(entry) }
+                            HomeTile(home, entry, HomeRow.Recent, modifier, { options(entry) }) { open(entry) }
                         }
                     }
                 }
@@ -261,90 +270,90 @@ private fun GridPanel(grid: GridState, dismiss: () -> Unit) {
     val back = {
         if (panel == GENRE && grid.opener == SORT) grid.panel = SORT else dismiss()
     }
-    Dialog(back, DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(back), contentAlignment = Alignment.CenterEnd) {
-            Column(Modifier.width(if (letters) 372.dp else 400.dp).fillMaxHeight().background(c.surface2)
-                .padding(if (letters) PaddingValues(start = 24.dp, end = 48.dp, top = 32.dp, bottom = 32.dp) else SafeArea)
-                .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val first = remember(panel) { FocusRequester() }
-                val initialSort = remember { query.sort }
-                val initialGenre = remember(panel) { query.genre }
-                var returning by remember { mutableStateOf(false) }
-                @Composable
-                fun option(text: String, selected: Boolean, initial: Boolean, count: Int? = null,
-                    switch: Boolean = false, menu: Boolean = false, choose: () -> Unit) {
-                    Choice(Modifier.fillMaxWidth().height(44.dp)
-                        .then(if (initial) Modifier.focusRequester(first) else Modifier), selected, click = choose) { ink ->
-                        Text(text, Modifier.weight(1f), color = ink, style = TvType.titleSmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (count != null) Text(count.toString(), color = ink, style = TvType.bodyMedium)
-                        when {
-                            menu -> Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(20.dp), tint = ink)
-                            switch -> Box(Modifier.size(34.dp, 20.dp).border(2.dp, ink, CircleShape).padding(4.dp),
-                                contentAlignment = if (selected) Alignment.CenterEnd else Alignment.CenterStart) {
-                                Box(Modifier.size(12.dp).background(ink, CircleShape))
-                            }
-                            else -> Box(Modifier.size(18.dp).border(2.dp, ink, CircleShape).padding(4.dp)) {
-                                if (selected) Box(Modifier.fillMaxSize().background(ink, CircleShape))
-                            }
-                        }
+    val title = stringResource(when (panel) {
+        LETTERS -> R.string.jump_letter
+        GENRE -> R.string.genre
+        else -> if (query.listed) R.string.sort else R.string.sort_filter
+    })
+    SidePanel(title, back, width = if (letters) 372.dp else 400.dp,
+        padding = if (letters) PaddingValues(start = 24.dp, end = 48.dp, top = 32.dp, bottom = 32.dp) else SafeArea,
+        focus = panel) { first ->
+        val initialSort = remember { query.sort }
+        val initialGenre = remember(panel) { query.genre }
+        var returning by remember { mutableStateOf(false) }
+        @Composable
+        fun option(text: String, selected: Boolean, initial: Boolean, count: Int? = null,
+            switch: Boolean = false, menu: Boolean = false, choose: () -> Unit) {
+            Choice(Modifier.fillMaxWidth().height(44.dp)
+                .then(if (initial) Modifier.focusRequester(first) else Modifier), selected, click = choose) { ink ->
+                Text(text, Modifier.weight(1f), color = ink, style = TvType.titleSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (count != null) Text(count.toString(), color = ink, style = TvType.bodyMedium)
+                when {
+                    menu -> Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(20.dp), tint = ink)
+                    switch -> Box(Modifier.size(34.dp, 20.dp).border(2.dp, ink, CircleShape).padding(4.dp),
+                        contentAlignment = if (selected) Alignment.CenterEnd else Alignment.CenterStart) {
+                        Box(Modifier.size(12.dp).background(ink, CircleShape))
+                    }
+                    else -> Box(Modifier.size(18.dp).border(2.dp, ink, CircleShape).padding(4.dp)) {
+                        if (selected) Box(Modifier.fillMaxSize().background(ink, CircleShape))
                     }
                 }
-                when (panel) {
-                    LETTERS -> {
-                        Headline(stringResource(R.string.jump_letter))
-                        Note(stringResource(R.string.letters_help))
-                        val start = page.letters.entries.lastOrNull { it.value <= grid.index }?.key
-                        val keys = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ" + if ("~" in page.letters) "~" else ""
-                        keys.chunked(6).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                row.forEach { char ->
-                                    val letter = char.toString()
-                                    val offset = page.letters[letter]
-                                    val modifier = Modifier.size(44.dp)
-                                    if (offset == null) {
-                                        Box(modifier.semantics { disabled() }, contentAlignment = Alignment.Center) {
-                                            Text(letter, color = c.muted.copy(alpha = 0.45f), style = TvType.titleMedium)
-                                        }
-                                    } else Choice(if (letter == start) modifier.focusRequester(first) else modifier,
-                                        false, click = { dismiss(); grid.go(offset) }) { ink ->
-                                        Text(letter, color = ink, style = TvType.titleMedium)
-                                    }
+            }
+        }
+        when (panel) {
+            LETTERS -> {
+                Note(stringResource(R.string.letters_help))
+                val start = page.letters.entries.lastOrNull { it.value <= grid.index }?.key
+                val keys = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ" + if ("~" in page.letters) "~" else ""
+                keys.chunked(6).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        row.forEach { char ->
+                            val letter = char.toString()
+                            val offset = page.letters[letter]
+                            val modifier = Modifier.size(44.dp)
+                            if (offset == null) {
+                                Box(modifier.semantics { disabled() }, contentAlignment = Alignment.Center) {
+                                    Text(letter, color = c.muted.copy(alpha = 0.45f), style = TvType.titleMedium)
                                 }
+                            } else Choice(if (letter == start) modifier.focusRequester(first) else modifier,
+                                false, click = { dismiss(); grid.go(offset) }) { ink ->
+                                Text(letter, color = ink, style = TvType.titleMedium)
                             }
-                        }
-                    }
-                    GENRE -> {
-                        Headline(stringResource(R.string.genre))
-                        option(stringResource(R.string.all_genres), query.genre == null, initialGenre !in page.genres) {
-                            grid.query = query.copy(genre = null)
-                        }
-                        page.genres.forEach { (name, count) ->
-                            option(name, query.genre == name, initialGenre == name, count) {
-                                grid.query = query.copy(genre = name)
-                            }
-                        }
-                    }
-                    else -> {
-                        Headline(stringResource(R.string.sort_filter))
-                        Note(stringResource(R.string.sort_by))
-                        LibrarySort.entries.forEach { sort ->
-                            option(stringResource(sort.label), query.sort == sort, !returning && initialSort == sort) {
-                                grid.query = query.copy(sort = sort)
-                            }
-                        }
-                        Note(stringResource(R.string.show_filter))
-                        option(stringResource(R.string.unwatched_only), query.unwatched, false, switch = true) {
-                            grid.query = query.copy(unwatched = !query.unwatched)
-                        }
-                        option(stringResource(R.string.genre_choice, query.genre ?: stringResource(R.string.all_genres)),
-                            false, returning, menu = true) {
-                            returning = true
-                            grid.panel = GENRE
                         }
                     }
                 }
-                LaunchedEffect(panel) { first.requestFocus() }
+            }
+            GENRE -> {
+                option(stringResource(R.string.all_genres), query.genre == null, initialGenre !in page.genres) {
+                    grid.query = query.copy(genre = null)
+                }
+                page.genres.forEach { (name, count) ->
+                    option(name, query.genre == name, initialGenre == name, count) {
+                        grid.query = query.copy(genre = name)
+                    }
+                }
+            }
+            else -> {
+                Note(stringResource(R.string.sort_by))
+                val sorts = if (query.listed) listOf(LibrarySort.LISTED, LibrarySort.TITLE)
+                    else LibrarySort.entries - LibrarySort.LISTED
+                sorts.forEach { sort ->
+                    option(stringResource(sort.label), query.sort == sort, !returning && initialSort == sort) {
+                        grid.query = query.copy(sort = sort)
+                    }
+                }
+                if (!query.listed) {
+                    Note(stringResource(R.string.show_filter))
+                    option(stringResource(R.string.unwatched_only), query.unwatched, false, switch = true) {
+                        grid.query = query.copy(unwatched = !query.unwatched)
+                    }
+                    option(stringResource(R.string.genre_choice, query.genre ?: stringResource(R.string.all_genres)),
+                        false, returning, menu = true) {
+                        returning = true
+                        grid.panel = GENRE
+                    }
+                }
             }
         }
     }

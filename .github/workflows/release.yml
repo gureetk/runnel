@@ -113,6 +113,7 @@ jobs:
           test -n "$ok"
           test "$(docker exec runnel id -u):$(docker exec runnel id -g)" = 8610:8610
           docker exec runnel stat -c '%u:%g %a' /var/lib/runnel | grep -Fx '8610:8610 700'
+          docker exec runnel runnel health
           docker exec runnel runnel doctor
           token=$(docker exec runnel cat /var/lib/runnel/admin.token)
           curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8611/api/v1/admin/update | grep -F '"install":"container"'

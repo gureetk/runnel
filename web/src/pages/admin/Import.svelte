@@ -16,7 +16,7 @@
   import TextField from '../../components/TextField.svelte'
   import { api, ApiError, type ImportReport, type ImportRequest } from '../../lib/api.ts'
   import { n } from '../../lib/admin.ts'
-  import { firstMapping, pathProblem, paths, share, statesLine, typeName, users } from '../../lib/importadmin.ts'
+  import { firstMapping, leftOut, pathProblem, paths, share, statesLine, typeName, users } from '../../lib/importadmin.ts'
   import { day, clock } from '../../lib/words.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { close as closeIcon, plus } from '../../lib/icons.ts'
@@ -47,6 +47,8 @@
   function say(e: unknown): string {
     if (e instanceof ApiError) {
       if (e.code === 'bad_key') return 'Jellyfin refused the key.'
+      // Of a redirect the server says where it points, which is the address to give.
+      if (e.code === 'upstream' && e.message.includes('redirect')) return e.message
       if (e.code === 'upstream') return 'Jellyfin cannot be reached at that address, or answers in a way the server does not read.'
       if (e.code === 'conflict') return 'An import is running already.'
       if (e.status === 0) return "Can't reach the server. Try again."
@@ -159,9 +161,10 @@
 <div class="head">
   <h1 class="t-headline" tabindex="-1">Import from Jellyfin</h1>
   <p class="t-body-l">
-    Brings over what Jellyfin knows: the TMDB, IMDb and other ids of its films and series, and each person's played marks, play counts and
-    where they stopped. Files are joined by their paths. A dry run writes nothing, and the import is safe to repeat: it never undoes a match
-    made by hand, nor a play state that is newer here.
+    Brings over what Jellyfin knows: the TMDB, IMDb and other ids of its films and series, and the day each was added there, and each
+    person's played marks, play counts, where they stopped, and their favourite films, series and home videos, which go onto My list. Files
+    are joined by their paths. A dry run writes nothing, and the import is safe to repeat: it never undoes a match made by hand, nor a play
+    state that is newer here, and what someone took off My list stays off.
   </p>
 </div>
 
@@ -169,7 +172,7 @@
   <h2 class="t-title-m" id="jf-h">Jellyfin</h2>
   <form class="row" onsubmit={(e) => (e.preventDefault(), find())} novalidate>
     <TextField label="Jellyfin's address" bind:value={url} autocomplete="off" error={urlError} />
-    <TextField label="API key" type="password" bind:value={key} autocomplete="off" error={keyError} help="From Jellyfin's Dashboard, API keys. Not kept here." />
+    <TextField label="API key" type="password" bind:value={key} autocomplete="off" error={keyError} help="From Jellyfin's Dashboard, API keys. Kept in the server's memory until the import ends, and nowhere else." />
     <Button type="submit" busy={finding}>Find its people</Button>
   </form>
 
@@ -227,7 +230,10 @@
         <StatTile label="Not joined" value={n(report.not_joined)} line="{n(report.series_not_joined)} series not joined" />
         <StatTile label={report.dry_run ? 'Matches to write' : 'Matches written'} value={n(report.matches)} line="{n(report.series_joined)} series joined" />
         <StatTile label={report.dry_run ? 'Play states to write' : 'Play states written'} value={n(Object.values(report.states).reduce((a, b) => a + b, 0))} line={statesLine(report.states)} />
+        <StatTile label={report.dry_run ? 'Days added to write' : 'Days added written'} value={n(report.added ?? 0)} line="When Jellyfin added them" />
+        <StatTile label={report.dry_run ? 'For My list' : 'Put on My list'} value={n(Object.values(report.listed ?? {}).reduce((a, b) => a + b, 0))} line={statesLine(report.listed ?? {})} />
       </div>
+      {#if leftOut(report.favorites_left_out)}<p class="t-body-m ink2">{leftOut(report.favorites_left_out)}</p>{/if}
       {#if report.missing.length}
         <h3 class="t-title-s">What did not join</h3>
         <DataTable label="What did not join" columns={missingColumns} rows={report.missing}>

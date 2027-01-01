@@ -132,6 +132,14 @@ export function how(s: Pick<Session, 'transcode'>): { label: string; tone: 'ok' 
   return { label: `Re-encoded · ${codec}`, tone: 'warn' }
 }
 
+// speed is how fast a stream is re-encoded, against the playing of it:
+// "1.4× real time", or "" while it is not known. It is what the stream has
+// moved lately, so a player that is paused or well ahead brings it down.
+export function speed(s: Pick<Session, 'transcode'>): string {
+  const x = s.transcode?.speed
+  return typeof x === 'number' ? `${x.toLocaleString('en-GB', { maximumFractionDigits: 2 })}× real time` : ''
+}
+
 // encoders names the encoders at work, each once, with how many streams it
 // encodes when more than one, in the order they first come: "libx264 ×7,
 // hevc_vaapi".

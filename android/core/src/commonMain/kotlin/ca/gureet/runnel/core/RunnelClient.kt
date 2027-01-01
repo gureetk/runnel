@@ -2,10 +2,14 @@
 package ca.gureet.runnel.core
 
 import io.ktor.client.HttpClient
+import io.ktor.client.call.save
 import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.timeout
 import io.ktor.client.request.*
+import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
+import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -29,11 +33,23 @@ sealed class ApiError : Exception() {
     class PlaybackOnly : ApiError()
     class InvalidResponse : ApiError()
     class InstanceChanged : ApiError()
+    /** No room to convert a video now, why, and who is watching where (04-api.md, section 7.3). */
+    class Busy(val reason: String, val holders: List<SlotHolder>, val retryAfterSeconds: Long?) : ApiError()
+    /** The server does not make what was asked for, or makes it no higher than [maxHeight]. [reason] is about the video: no other codec helps. */
+    class Unsupported(val maxHeight: Int?, val reason: String = "") : ApiError()
     class Http(val status: Int, val detail: String?) : ApiError()
 }
 
 @Serializable
-private class Failure(val error: Reason, @SerialName("min_client") val minimum: Map<String, String> = emptyMap())
+private class Failure(val error: Reason, @SerialName("min_client") val minimum: Map<String, String> = emptyMap(),
+    val reason: String = "", val holders: List<SlotHolder> = emptyList(), @SerialName("max_h") val maxHeight: Int? = null)
+
+/** Someone whose video is being converted. What they watch is not told. */
+@Serializable
+data class SlotHolder(val user: String? = null, val device: String? = null, @SerialName("stalled_ms") val stalledMs: Long = 0)
+
+@Serializable
+private class Ticket(val ticket: String)
 
 @Serializable
 private class Reason(val code: String, val message: String? = null)
@@ -170,6 +186,34 @@ class RunnelClient internal constructor(
         return ids
     }
 
+    /** The answer as it came, so a later version of the app can read more of what was kept. */
+    internal suspend fun detail(server: Server, token: String, id: Long): Pair<ItemDetail, String> {
+        val reply = request(server.address, "/items/$id", token)
+        val detail = reply.decode<ItemDetail>()
+        if (detail.id != id) throw ApiError.InvalidResponse()
+        return detail to reply.text
+    }
+
+    /** The ids of what matches, in the server's order. */
+    internal suspend fun search(server: Server, token: String, text: String): List<Long> =
+        call<TitlesAnswer>(server.address, "/search", token, query = {
+            parameters.append("q", text)
+            parameters.append("limit", SEARCH_LIMIT.toString())
+        }).items.map { it.id }
+
+    internal suspend fun person(server: Server, token: String, id: Long): KeptPerson {
+        server.requireFeature("credits")
+        val person = call<PersonAnswer>(server.address, "/people/$id", token)
+        if (person.id != id) throw ApiError.InvalidResponse()
+        // The server's own order, which is the newest first.
+        val titles = call<TitlesAnswer>(server.address, "/items", token, query = {
+            parameters.append("person", id.toString())
+            parameters.append("limit", "1000")
+        })
+        return KeptPerson(id, person.name, person.department, person.image,
+            titles.items.map { KeptTitle(it.id, it.credit?.role.orEmpty(), it.credit?.episodes) })
+    }
+
     internal suspend fun change(server: Server, token: String, id: Long, change: ItemChange, value: Boolean) {
         val action = when (change) {
             ItemChange.LIST -> { server.requireFeature("list"); "list" }
@@ -179,6 +223,72 @@ class RunnelClient internal constructor(
         val reply = request(server.address, "/items/$id/$action", token, method = method)
         if (reply.status != 204) throw ApiError.InvalidResponse()
     }
+
+    internal suspend fun prefs(server: Server, token: String): TrackPrefs =
+        call<PrefsAnswer>(server.address, "/auth/me/prefs", token).defaults
+
+    /** Replaces the whole choice. What a track looked like goes with the language it belonged to (7.8). */
+    internal suspend fun setPrefs(server: Server, token: String, prefs: TrackPrefs) {
+        val reply = request(server.address, "/auth/me/prefs", token,
+            body = json.encodeToJsonElement(prefs).jsonObject, method = HttpMethod.Put)
+        if (reply.status != 204) throw ApiError.InvalidResponse()
+    }
+
+    internal suspend fun setPrefs(server: Server, token: String, series: Long, prefs: TrackPrefs) {
+        val reply = request(server.address, "/items/$series/prefs", token,
+            body = json.encodeToJsonElement(prefs).jsonObject, method = HttpMethod.Put)
+        if (reply.status != 204) throw ApiError.InvalidResponse()
+    }
+
+    internal suspend fun progress(server: Server, token: String, report: ProgressReport) {
+        request(server.address, "/progress", token, body = json.encodeToJsonElement(report).jsonObject)
+    }
+
+    internal suspend fun file(server: Server, token: String, id: Long): MediaFile =
+        call(server.address, "/files/$id", token)
+
+    /** An address under the API for a player that fetches by itself, with the headers a request here has. */
+    internal fun media(server: Server, token: String, path: String, query: List<Pair<String, String>> = emptyList()) = MediaSource(
+        "${server.address}/api/v1$path" + if (query.isEmpty()) "" else "?" + query.formUrlEncode(),
+        mapOf("X-Runnel-Client" to identity.header, HttpHeaders.Authorization to "Bearer $token"))
+
+    /**
+     * Has the server get a file ready. The answer is a ticket for a stream that waits, or null for
+     * a file that plays as it is. It comes once the encoder's first output has.
+     */
+    internal suspend fun prepare(server: Server, token: String, file: Long, body: JsonObject): String? {
+        val reply = request(server.address, "/files/$file/prepare", token, body = body, timeoutMs = 45_000)
+        return if (reply.status == 204) null else reply.decode<Ticket>().ticket
+    }
+
+    /** One of a file's attachments, handed on in pieces as it comes. */
+    internal suspend fun attachment(server: Server, token: String, file: MediaFile, idx: Int, write: (ByteArray, Int) -> Unit) {
+        request(server.address, "/files/${file.id}/attachments/$idx", token, timeoutMs = 120_000, into = write, query = {
+            parameters.append("fp", file.fingerprint.orEmpty())
+        })
+    }
+
+    /** The device that shows [code], or [ApiError.Expired] when none waits with it any more. */
+    internal suspend fun waiting(server: Server, token: String, code: String): WaitingDevice {
+        server.requireFeature("pairing")
+        val waiting = call<WaitingCode>(server.address, "/auth/pair/${code.pairingCode()}", token)
+        return WaitingDevice(waiting.code, waiting.device.name, waiting.device.client)
+    }
+
+    /** Lets the device in to browse and play. [userId] is for an admin who lets it in as someone else. */
+    internal suspend fun approve(server: Server, token: String, code: String, userId: Long?) {
+        val reply = request(server.address, "/auth/pair/approve", token, body = buildJsonObject {
+            put("code", code.pairingCode())
+            if (userId != null) put("user_id", userId)
+        })
+        if (reply.status != 204) throw ApiError.InvalidResponse()
+    }
+
+    internal suspend fun users(server: Server, token: String): List<User> =
+        call<Users>(server.address, "/admin/users", token).users
+
+    // It goes into a path. The server takes nothing else either.
+    private fun String.pairingCode() = also { require(it.matches(Regex("[A-Za-z0-9]{6}"))) { "Not a pairing code" } }
 
     internal suspend fun logout(server: Server, token: String) {
         if (request(server.address, "/auth/logout", token, method = HttpMethod.Post).status != 204) {
@@ -210,20 +320,35 @@ class RunnelClient internal constructor(
     private suspend fun request(
         base: String, path: String, token: String? = null, body: JsonObject? = null,
         method: HttpMethod = if (body != null) HttpMethod.Post else HttpMethod.Get,
+        timeoutMs: Long? = null, into: ((ByteArray, Int) -> Unit)? = null,
         query: URLBuilder.() -> Unit = {},
     ): Reply {
         stopped.value?.let { throw it }
-        val response = try {
-            http.request("$base/api/v1$path") {
-                this.method = method
-                header("X-Runnel-Client", identity.header)
-                if (token != null) bearerAuth(token)
-                if (body != null) {
-                    contentType(ContentType.Application.Json)
-                    setBody(body.toString())
-                }
-                url(query)
+        val request: HttpRequestBuilder.() -> Unit = {
+            url("$base/api/v1$path")
+            this.method = method
+            if (timeoutMs != null) timeout { requestTimeoutMillis = timeoutMs }
+            header("X-Runnel-Client", identity.header)
+            if (token != null) bearerAuth(token)
+            if (body != null) {
+                contentType(ContentType.Application.Json)
+                setBody(body.toString())
             }
+            url(query)
+        }
+        val response = try {
+            if (into == null) http.request(request) else http.prepareRequest(request).execute { response ->
+                if (response.status.isSuccess()) {
+                    val channel = response.bodyAsChannel()
+                    val buffer = ByteArray(64 * 1024)
+                    while (true) {
+                        val read = channel.readAvailable(buffer)
+                        if (read < 0) break
+                        into(buffer, read)
+                    }
+                    null
+                } else response.call.save().response
+            } ?: return Reply(200, "")
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -257,7 +382,10 @@ class RunnelClient internal constructor(
             status == 401 && path == "/auth/login" -> ApiError.WrongPassword()
             status == 429 -> ApiError.TooMany(response.headers[HttpHeaders.RetryAfter]?.toLongOrNull())
             status == 403 && code == "playback_only" -> ApiError.PlaybackOnly()
-            path == "/auth/pair/poll" && (status == 410 || (status == 404 && code == "not_found")) ->
+            status == 503 && code == "busy" -> ApiError.Busy(failure.reason, failure.holders,
+                response.headers[HttpHeaders.RetryAfter]?.toLongOrNull())
+            status == 409 && code == "unsupported" -> ApiError.Unsupported(failure.maxHeight, failure.reason)
+            path.startsWith("/auth/pair/") && (status == 410 || (status == 404 && code == "not_found")) ->
                 ApiError.Expired()
             path == "/server" && status < 500 && failure == null -> ApiError.NotRunnel()
             else -> ApiError.Http(status, failure?.error?.message)
