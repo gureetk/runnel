@@ -953,6 +953,13 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	free := func(o *existing) bool {
 		return !wantedEpisode[strconv.FormatInt(o.seriesID, 10)+"|"+keyOfExisting(o)]
 	}
+	// How many items of a series that are there have one key.
+	alike := map[string]int{}
+	for _, e := range b.items {
+		if e.typ == "episode" && !e.gone {
+			alike[strconv.FormatInt(e.seriesID, 10)+"|"+keyOfExisting(e)]++
+		}
+	}
 	episodeItems := make([][]*existing, len(series))
 	for i, s := range series {
 		episodeItems[i] = make([]*existing, len(s.Episodes))
@@ -961,7 +968,8 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		// gives most of them one that another file had. So its episodes go
 		// with their files first, and what was watched with them. So do,
 		// at every build, two that an offset gives one number, which does
-		// not tell them apart.
+		// not tell them apart, and the one that is left when the file of
+		// the other has gone.
 		si := seriesItems[i]
 		if si == nil {
 			continue
@@ -971,7 +979,8 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			numbered[keyOfDesired(ep)]++
 		}
 		for j, ep := range s.Episodes {
-			if !si.awaits && numbered[keyOfDesired(ep)] < 2 {
+			k := keyOfDesired(ep)
+			if !si.awaits && numbered[k] < 2 && alike[strconv.FormatInt(si.id, 10)+"|"+k] < 2 {
 				continue
 			}
 			if e := b.successor("episode", idsOf(ep.Files), func(o *existing) bool { return o.seriesID == si.id }); e != nil {

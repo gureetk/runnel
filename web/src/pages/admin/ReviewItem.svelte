@@ -2,18 +2,20 @@
 <!-- One item of Review and match: what was read from its name, the
      candidates TMDB offers, a search of one's own, a match by TMDB id, and
      leaving it unmatched; for an episode without a number, leaving it as it
-     is (docs/04-api.md, section 8.4). A series that waits though it is
-     matched begins from the match it has. -->
+     is (docs/04-api.md, section 8.4). Nothing can be done about a film or
+     a series until the match it has is read: one that waits though it is
+     matched begins from it, and Undo puts it back. -->
 <script lang="ts">
-  import { onMount } from 'svelte'
+  import { onMount, untrack } from 'svelte'
   import Banner from '../../components/Banner.svelte'
   import Button from '../../components/Button.svelte'
   import Status from '../../components/Status.svelte'
   import FindMatch from './FindMatch.svelte'
   import MatchDialog from './MatchDialog.svelte'
-  import { api, ApiError, type MatchChoice, type MatchNow, type ReviewItem } from '../../lib/api.ts'
+  import { api, ApiError, type MatchChoice, type ReviewItem } from '../../lib/api.ts'
   import { handMade, kindName, matchProblem, pill, why, type Choice } from '../../lib/reviewadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
+  import { MatchRead } from '../../lib/matchread.svelte.ts'
 
   let {
     item,
@@ -32,20 +34,15 @@
   let busy = $state(false)
   let series = $state<Choice | null>(null)
   let seriesOpen = $state(false)
-  // The match of an item that waits though it has one.
-  let current = $state<MatchNow | null>(null)
-  let asked: Promise<unknown> | undefined
+  // The pane is made anew for each item, so neither of them changes.
+  const match = untrack(() => new MatchRead(token, item.id))
+  const current = $derived(match.now)
   onMount(() => {
-    if (item.type !== 'episode' && (item.why.reason === 'unmapped' || item.why.stray))
-      asked = api
-        .matchNow(token, item.id)
-        .then((m) => (current = m))
-        .catch(() => {})
+    if (item.type !== 'episode') match.read()
   })
 
   async function choose(c: Choice) {
     if (item.type === 'series') {
-      await asked
       series = c
       seriesOpen = true
       return
@@ -103,8 +100,12 @@
       <Button {busy} onclick={leave}>Leave it as it is</Button>
       {#if item.series_id}<Button variant="text" onclick={() => here.go(`/item/${item.series_id}`)}>Open the series</Button>{/if}
     </div>
+  {:else if match.problem}
+    <Banner kind="error" action="Try again" onaction={() => match.read()}>The match it has could not be read. {match.problem}</Banner>
+  {:else if !current}
+    <p class="t-body-m ink2">Reading the match it has…</p>
   {:else}
-    <FindMatch {item} {token} {busy} bind:problem current={current?.value} onchoose={choose}>
+    <FindMatch {item} {token} {busy} bind:problem current={current.value} onchoose={choose}>
       {#snippet more()}<Button variant="text" {busy} onclick={leave}>Leave it unmatched</Button>{/snippet}
     </FindMatch>
   {/if}
