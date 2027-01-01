@@ -347,10 +347,9 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if s.LastEpisode != nil {
 		last = s.LastEpisode.Season
 	}
-	// A season that TMDB cannot answer for holds none of the others up. After
-	// two in a row it is TMDB that is away, and the rest is not tried.
+	// A season that TMDB fails on holds none of the others up. When TMDB
+	// cannot be reached, the rest is not tried.
 	var failed error
-	missed := 0
 	for _, n := range target.Seasons {
 		if !s.HasSeason(n) {
 			// The provider lists no such season: the season and its
@@ -368,16 +367,12 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			seasonAge = 0
 		}
 		se, err := f.season(ctx, tmdbID, n, seasonAge)
-		if down := (*tmdb.UpstreamError)(nil); errors.As(err, &down) {
+		if down := (*tmdb.UpstreamError)(nil); errors.As(err, &down) && !down.Away {
 			failed = errors.Join(failed, err)
-			if missed++; missed == 2 {
-				return failed
-			}
 			continue
 		} else if err != nil {
 			return errors.Join(err, failed)
 		}
-		missed = 0
 		written, err := f.db.ApplySeason(ctx, id, seasonMetadata(n, se), parse.SortTitle, now, of)
 		if err != nil {
 			return err
