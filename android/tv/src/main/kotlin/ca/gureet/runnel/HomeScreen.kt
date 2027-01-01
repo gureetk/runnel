@@ -58,12 +58,15 @@ internal fun HomeScreen(
     rebuildCopy: () -> Unit = {},
     restoreAvatar: Boolean = false,
     revision: Int = 0,
-    loadGrid: suspend (GridQuery, Int, Long?) -> GridPage = { _, _, _ -> GridPage() },
+    loadGrid: suspend (GridQuery, Int, Long?) -> GridPage? = { _, _, _ -> GridPage() },
+    loadPage: suspend (HomeCard) -> ItemPage? = { ItemPage(it) },
+    refresh: () -> Unit = {},
+    change: (PageChange) -> Unit = {},
 ) {
     val colors = LocalColors.current
     var libraryId by rememberSaveable { mutableStateOf<Long?>(null) }
     var more by rememberSaveable { mutableStateOf(false) }
-    var detail by remember { mutableStateOf<HomeCard?>(null) }
+    var detail by remember(home.person.id, home.server.id) { mutableStateOf<HomeCard?>(null) }
     var focused by rememberSaveable { mutableStateOf<String?>(null) }
     var returnTo by rememberSaveable { mutableStateOf<String?>(null) }
     var navigated by rememberSaveable { mutableStateOf(false) }
@@ -91,7 +94,7 @@ internal fun HomeScreen(
         ?: showing.firstOrNull { it.kind == HomeRow.Picks } ?: showing.firstOrNull()
     val default = if (restoreAvatar) AVATAR else start?.let { target(it) } ?: selected
     val library = home.libraries.firstOrNull { it.id == libraryId }
-    val grid = remember(libraryId) { GridState(libraryId ?: 0L) }
+    val grid = remember(home.person.id, home.server.id, libraryId) { GridState(libraryId ?: 0L) }
     val gridKeys = grid.keys
     LaunchedEffect(library, revision, grid.query, grid.request) {
         if (library == null) return@LaunchedEffect
@@ -99,11 +102,11 @@ internal fun HomeScreen(
         val jump = grid.jump
         val result = jump?.let { grid.cached(it, revision) }
             ?: loadGrid(grid.query, jump ?: 0, if (jump == null) grid.anchor else null)
+        if (result == null) return@LaunchedEffect
         grid.update(result, revision)
         if ((entering && !restoreAvatar || focused?.startsWith("poster:") == true || jump != null) && !more) {
             returnTo = grid.target ?: selected
         }
-        if (detail != null) detail = result.cards.find { it.card.id == detail?.card?.id }
     }
     val activeKeys = tabKeys + bannerKeys + gridKeys + showing.flatMap { shelf -> shelf.cards.map { shelf.key(it) } }
     activeKeys.forEach { requester(it) }
@@ -133,9 +136,6 @@ internal fun HomeScreen(
             return@LaunchedEffect
         }
         if (more && !collapsed) more = false
-        if (detail != null && libraryId == null && shelves.none { shelf -> shelf.cards.any { it.card.id == detail?.card?.id } }) {
-            detail = null
-        }
         if (detail == null && !more && grid.panel == null && (library == null || gridKeys.isNotEmpty() || grid.page?.total == 0)) {
             val key = returnTo?.takeIf { it in activeKeys }
                 ?: if (restoreAvatar) AVATAR
@@ -159,14 +159,18 @@ internal fun HomeScreen(
         }
     }
 
-    if (detail != null) {
-        // No detail actions until that stage. Back restores the very card, not the row start.
-        val placeholder = remember { FocusRequester() }
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text(detail!!.card.title, Modifier.focusRequester(placeholder).focusProperties { canFocus = true }.focusable(),
-                color = colors.ink, style = TvType.headlineLarge, textAlign = TextAlign.Center)
+    detail?.let { opener ->
+        // A change can take the card out of My list or the filtered grid without removing
+        // the item. Resolve by id, independently of the opener's current window.
+        var page by remember(opener) { mutableStateOf<ItemPage?>(null) }
+        val visible = home.libraries.any { it.id == opener.card.libraryId }
+        LaunchedEffect(opener, visible, revision) {
+            page = if (visible) loadPage(opener) else null
+            if (page == null) detail = null
         }
-        LaunchedEffect(Unit) { placeholder.requestFocus() }
+        if (visible) page?.let {
+            DetailScreen(home, it, opener.card.id.takeIf { opener.card.type == ItemType.EPISODE }, change)
+        }
         return
     }
 
@@ -244,6 +248,7 @@ internal fun HomeScreen(
                 ::requester, { focused = it }, { returnTo = it }, { entry ->
                     returnTo = grid.target
                     detail = entry
+                    refresh()
                 })
         } else if (shelves.isEmpty()) {
             Column(Modifier.fillMaxWidth().height(180.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -289,7 +294,7 @@ internal fun HomeScreen(
                                             last[shelf.kind] = key
                                         }
                                     },
-                                    open = { navigated = true; returnTo = key; detail = entry })
+                                    open = { navigated = true; returnTo = key; detail = entry; refresh() })
                             }
                         }
                     }
@@ -406,15 +411,9 @@ internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modi
 private fun wideSubtitle(entry: HomeCard, kind: HomeRow): String {
     val item = entry.card
     val prefix = if (item.type == ItemType.EPISODE) {
-        val season = item.season
-        val episode = item.episode
-        if (season != null && episode != null) stringResource(R.string.episode_number, season, episode)
-        else item.title
+        episodeNumber(item.season, item.episode, item.episodeEnd, item.absolute) ?: item.title
     } else stringResource(if (item.type == ItemType.VIDEO) R.string.video_kind else R.string.film_kind)
-    if (kind == HomeRow.Next) return "$prefix · ${item.title}"
+    if (kind == HomeRow.Next) return if (prefix == item.title) prefix else "$prefix · ${item.title}"
     val runtime = item.runtimeMs ?: return prefix
-    val minutes = ((runtime - (entry.state?.positionMs ?: 0)).coerceAtLeast(0) + 59_999) / 60_000
-    val remaining = if (minutes >= 60) stringResource(R.string.hours_left, minutes / 60, minutes % 60)
-        else stringResource(R.string.minutes_left, minutes)
-    return "$prefix · $remaining"
+    return "$prefix · ${remaining(runtime, entry.state?.positionMs ?: 0L)}"
 }

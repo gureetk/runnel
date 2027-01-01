@@ -91,6 +91,43 @@ class LocalCopyTest {
         }
     }
 
+    @Test
+    fun detailKeepsTheResumeEpisodeWhenItsFolderGoesAwayAndDropsRemovedIds() = runBlocking {
+        newStore().open(7).use { copy ->
+            val series = seriesItem(10)
+            val first = episode(11, 10, 1, 1).copy(seasonId = 15)
+            val second = episode(12, 10, 1, 2).copy(seasonId = 15)
+            val special = episode(13, 10, 0, 3).copy(seasonId = 16)
+            val extra = episode(14, 10, 1, null).copy(seasonId = 15)
+            val shows = library(2, LibraryKind.SHOWS)
+            copy.applyPage(page(upto = 20, libraries = listOf(shows, library(1)), items = listOf(
+                movie(3), video(4), series, season(15, 10), season(16, 10).copy(season = 0),
+                second, extra, special, first,
+            ), state = listOf(
+                ChangedState(11, positionMs = 4, lastPlayedAt = 5, seq = 17),
+                ChangedState(12, positionMs = 5, lastPlayedAt = 5, seq = 18),
+                ChangedState(13, positionMs = 6, lastPlayedAt = 6, seq = 19),
+            )))
+            suspend fun detail() = checkNotNull(copy.itemPage("instance-one", 10))
+            assertEquals(listOf(11L, 12L, 14L, 13L), detail().episodes.map { it.id })
+            assertEquals(13L, detail().resume?.id)
+            assertEquals(2, detail().unplayed)
+            assertEquals(3, detail().seasons.first().unplayed)
+            assertEquals(ItemType.VIDEO, copy.itemPage("instance-one", 4)?.item?.card?.type)
+            copy.applyPage(page(since = 20, upto = 21, libraries = listOf(
+                shows.copy(roots = listOf(LibraryRoot(2, false)), seq = 21))))
+            assertEquals(13L, detail().resume?.id)
+            assertTrue(detail().episodes.none { it.available })
+            copy.applyPage(page(since = 21, upto = 22, deleted = listOf(13, 3)))
+            assertEquals(12L, detail().resume?.id)
+            assertNull(copy.itemPage("instance-one", 3))
+            copy.applyPage(page(since = 22, upto = 23, libraryIds = listOf(1)))
+            assertNull(copy.itemPage("instance-one", 10))
+            copy.reset("instance-one")
+            assertNull(copy.itemPage("instance-one", 4))
+        }
+    }
+
     // ---- builders -----------------------------------------------------------
 
     private fun newStore(): FileCopyStore =

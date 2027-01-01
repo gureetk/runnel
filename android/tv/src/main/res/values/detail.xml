@@ -1,0 +1,51 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="letters_help">Letters with no titles are skipped.</string>
+    <string name="play">Play</string>
+    <string name="resume">Resume</string>
+    <string name="play_episode">Play %1$s</string>
+    <string name="play_start">Play from start</string>
+    <string name="play_later">Playing comes in a later version.</string>
+    <string name="not_available">Not available</string>
+    <string name="film_away">The disk holding this film is away.</string>
+    <string name="video_away">The disk holding this video is away.</string>
+    <string name="episode_away">This episode is not available.</string>
+    <string name="item_gone">This item is no longer in your library.</string>
+    <string name="password_required">Sign in with a password to make this change.</string>
+    <string name="dismiss_notice">OK</string>
+    <string name="add_list">Add to My list</string>
+    <string name="remove_list">Remove from My list</string>
+    <string name="played">Played</string>
+    <string name="mark_played">Mark as played</string>
+    <string name="mark_unplayed">Mark as unplayed</string>
+    <string name="series_played">Mark the series as played</string>
+    <string name="series_unplayed">Mark the series as unplayed</string>
+    <string name="confirm_series">%1$s?</string>
+    <string name="confirm_episodes">This changes every episode of %1$s, including specials.</string>
+    <string name="season_played">Mark season %1$d as played</string>
+    <string name="season_unplayed">Mark season %1$d as unplayed</string>
+    <string name="specials_played">Mark specials as played</string>
+    <string name="specials_unplayed">Mark specials as unplayed</string>
+    <string name="season">Season %1$d</string>
+    <string name="specials">Specials</string>
+    <string name="special">Special %1$d</string>
+    <string name="absolute_episode">E %1$d</string>
+    <string name="number_range">%1$s–%2$d</string>
+    <string name="episode_range">%1$s–E%2$d</string>
+    <string name="episode_title">%1$s. %2$s</string>
+    <string name="episode_options">Episode options</string>
+    <string name="minutes">%1$d min</string>
+    <string name="hours">%1$d h %2$d min</string>
+    <plurals name="unplayed_count">
+        <item quantity="one">%1$d unwatched</item>
+        <item quantity="other">%1$d unwatched</item>
+    </plurals>
+    <plurals name="season_count">
+        <item quantity="one">%1$d season</item>
+        <item quantity="other">%1$d seasons</item>
+    </plurals>
+    <plurals name="episode_count">
+        <item quantity="one">%1$d episode</item>
+        <item quantity="other">%1$d episodes</item>
+    </plurals>
+</resources>

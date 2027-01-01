@@ -239,6 +239,23 @@ fun ProgressRing(progress: Float) {
     }
 }
 
+// A panel opened by a long press can receive that key's repeats and release in its own window.
+@Composable
+internal fun Modifier.ignoreHeldOk(): Modifier {
+    var waitingForPress by remember { mutableStateOf(true) }
+    return onPreviewKeyEvent { event ->
+        when (event.key) {
+            Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                if (event.type == KeyEventType.KeyDown && event.nativeKeyEvent.repeatCount == 0) {
+                    waitingForPress = false
+                }
+                waitingForPress
+            }
+            else -> false
+        }
+    }
+}
+
 // A remote may deliver Back to the focused Compose tree inside the dialog window.
 internal fun Modifier.dismissOnBack(dismiss: () -> Unit) = onPreviewKeyEvent {
     if (it.key != Key.Back) return@onPreviewKeyEvent false

@@ -268,7 +268,7 @@ class SignInTest : TvTest() {
         press(Key.DirectionUp)
         ui.onNode(isFocused()).assertTextContains("Marble Garden")
         press(Key.DirectionCenter)
-        ui.onNodeWithText("Marble Garden").assertIsFocused()
+        ui.onNodeWithText("Resume · 47 min left").assertIsFocused()
         ui.onNodeWithText("Home").assertDoesNotExist()
         back()
         ui.onNode(isFocused()).assertTextContains("Marble Garden")
@@ -398,6 +398,54 @@ class SignInTest : TvTest() {
         }.coerceAtLeast(0), cards, mapOf("Drama" to 3), letters)
     }
 
+    @Test
+    fun gridCrossesWindowsAndRecoversFromAFailedReadOnTheShortLastRow() {
+        val cards = (1L..44L).map { tile(it, "Poster $it", "#426574") }
+        var revision by mutableIntStateOf(0)
+        var failed = false
+        val offsets = mutableListOf<Int>()
+        ui.setContent { RunnelTheme { Frame(true) {
+            HomeScreen(home, open = {}, revision = revision, loadGrid = { _, index, anchor ->
+                val position = anchor?.let { it.toInt() - 1 } ?: index
+                val offset = (position / 6 - 1).coerceAtLeast(0) * 6
+                offsets.add(offset)
+                if (position == 35 && !failed) {
+                    failed = true
+                    null
+                } else GridPage(cards.size, offset, position, cards.drop(offset).take(24))
+            })
+        } } }
+        back()
+        press(Key.DirectionRight)
+        press(Key.DirectionCenter)
+        repeat(5) { press(Key.DirectionRight) }
+        for (i in listOf(12, 18, 24, 30)) {
+            press(Key.DirectionDown)
+            ui.onNode(isFocused()).assertTextContains("Poster $i").assertIsDisplayed()
+        }
+        press(Key.DirectionDown)
+        assertTrue(failed)
+        ui.onNodeWithText("This library is empty").assertDoesNotExist()
+        ui.onNode(isFocused()).assertTextContains("Poster 30")
+        ui.runOnIdle { revision++ }
+        ui.onNode(isFocused()).assertTextContains("Poster 36")
+        press(Key.DirectionDown)
+        ui.onNode(isFocused()).assertTextContains("Poster 42")
+        press(Key.DirectionDown)
+        ui.onNode(isFocused()).assertTextContains("Poster 44").assertIsDisplayed()
+        assertTrue(offsets.distinct().size >= 3)
+        press(Key.DirectionDown)
+        ui.onNode(isFocused()).assertTextContains("Poster 44")
+        press(Key.DirectionCenter)
+        ui.onNodeWithText("Play").assertIsFocused()
+        back()
+        ui.onNode(isFocused()).assertTextContains("Poster 44")
+        for (i in listOf(38, 32, 26, 20, 14, 8, 2)) {
+            press(Key.DirectionUp)
+            ui.onNode(isFocused()).assertTextContains("Poster $i").assertIsDisplayed()
+        }
+    }
+
     @Test fun paperLibrary() = library(Colorway.Paper)
     @Test fun lagoonLibrary() = library(Colorway.Lagoon)
 
@@ -516,8 +564,8 @@ class SignInTest : TvTest() {
         ui.onNode(isFocused()).assertTextContains("Horizon Notes")
         screenshot(prefix + "listed").recycle()
         press(Key.DirectionCenter)
-        ui.onNodeWithText("Horizon Notes").assertIsFocused()
-        screenshot(prefix + "placeholder").recycle()
+        ui.onNodeWithText("Play").assertIsFocused()
+        screenshot(prefix + "film").recycle()
         ui.runOnIdle { mode = "more" }
         ui.waitForIdle()
         back()

@@ -47,6 +47,9 @@ internal sealed class Page(val back: Page? = null) {
         var home by mutableStateOf(initialHome)
         var panel by mutableStateOf<PanelItem?>(null)
         var copyRevision by mutableIntStateOf(0)
+        var pendingChanges by mutableIntStateOf(0)
+        val changing get() = pendingChanges > 0
+        var changeError by mutableStateOf<Int?>(null)
         var syncAttempt by mutableIntStateOf(0)
     }
     class ServerDetails(val dashboard: Dashboard) : Page(dashboard)
@@ -398,44 +401,51 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     }
 
     fun ensureDashboardRefresh(page: Page.Dashboard, attempt: Int) {
-        if (this.page !== page || !hasSession) return
+        if (this.page !== page || !hasSession || page.changing) return
         if (refreshTarget === page && refreshAttemptSeen == attempt) return
-        // A retry during an in-flight refresh (including optional picks) must not be lost.
-        // Cancel and join before starting again, just as on resume.
-        val previous = refreshJob
-        previous?.cancel()
-        refreshTarget = page
         refreshAttemptSeen = attempt
-        refreshJob = viewModelScope.launch {
-            previous?.join()
-            if (this@SignInFlow.page === page) refreshDashboard(page)
-        }
+        refresh(page)
     }
 
-    fun refreshOnResume(page: Page.Dashboard) {
+    fun refreshOnResume(page: Page.Dashboard) = refresh(page)
+
+    fun refresh(page: Page.Dashboard, change: PageChange? = null) {
         if (this.page !== page || !hasSession) return
+        // Each change syncs before the next one starts. Only a plain refresh can be interrupted.
+        if (page.changing && change == null) return
         val previous = refreshJob
-        previous?.cancel()
+        if (!page.changing) previous?.cancel()
         refreshTarget = page
+        if (change != null) page.pendingChanges++
         refreshJob = viewModelScope.launch {
-            previous?.join()
-            refreshDashboard(page)
+            try {
+                previous?.join()
+                if (this@SignInFlow.page === page) refreshDashboard(page, change)
+            } finally {
+                if (change != null) page.pendingChanges--
+            }
         }
     }
 
-    suspend fun grid(page: Page.Dashboard, query: GridQuery, index: Int, anchor: Long?): GridPage {
+    suspend fun grid(page: Page.Dashboard, query: GridQuery, index: Int, anchor: Long?): GridPage? =
+        readCopy(page) { sync.grid(it.person.id, it.server.id, query, index, anchor) }
+
+    suspend fun itemPage(page: Page.Dashboard, id: Long): ItemPage? =
+        readCopy(page) { sync.itemPage(it.person.id, it.server.id, id) }
+
+    private suspend fun <T> readCopy(page: Page.Dashboard, read: suspend (Home) -> T): T? {
         val home = page.home
         return try {
-            sync.grid(home.person.id, home.server.id, query, index, anchor)
+            read(home)
         } catch (e: CopyStorageException) {
             if (this.page === page) {
                 handleDashboardCopyFailure(page, home.person.id, home.server.id, e.kind) { this.page === page }
             }
-            GridPage()
+            null
         }
     }
 
-    suspend fun refreshDashboard(page: Page.Dashboard) {
+    suspend fun refreshDashboard(page: Page.Dashboard, change: PageChange? = null) {
         if (!hasSession) return
         val userId = page.home.person.id
         val expectedServerId = page.home.server.id
@@ -482,6 +492,17 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             people = activePeople
             if (isStillActive()) {
                 page.home = page.home.copy(person = refreshedPerson.user, people = activePeople, server = server)
+            }
+
+            // Verify the destination before sending a write from an offline or long-open page.
+            // Never replay it on retry. A missing item also needs a feed refresh (D99).
+            if (change != null && isStillActive()) {
+                try {
+                    accounts.change(userId, expectedServerId, change.id, change.kind, change.value)
+                } catch (e: ApiError.Http) {
+                    if (e.status != 404) throw e
+                    page.changeError = R.string.item_gone
+                }
             }
 
             // Apply incremental updates on IO without blocking personMutex on Dispatchers.Main;
@@ -531,6 +552,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                     copyFailure = null,
                 )
             }
+            if (change != null) return
             // The copy is already on screen. Picking is optional artwork discovery, not a
             // prerequisite for Home; a failed request leaves the last remembered picks intact.
             try {
@@ -580,6 +602,14 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 }
             }
         } catch (e: ApiError) {
+            if (change != null && isStillActive()) {
+                page.changeError = when {
+                    e.isTemporaryOutage() -> R.string.server_away
+                    e is ApiError.PlaybackOnly -> R.string.password_required
+                    else -> R.string.server_error
+                }
+                if (!e.isTemporaryOutage()) return
+            }
             if (e is ApiError.NoAnswer) connected = false
             keepUsableCopyOrLeave(page, userId, expectedServerId, targetAddress, e, ::isStillActive)
         }
@@ -615,6 +645,9 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
         if (readable != null) {
             if (isStillActive()) {
+                // Re-read a displayed window once after reopening the copy. Do not loop on a
+                // persistent error. A successful subsequent sync also advances the revision.
+                if (page.home.copyFailure == null) page.copyRevision++
                 page.home = page.home.copy(libraries = readable.first, rows = readable.second, copyFailure = failure)
             }
         } else {
@@ -656,6 +689,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 return
             }
             if (isStillActive()) {
+                page.copyRevision++
                 page.home = page.home.copy(libraries = committed.first, rows = committed.second, serverAway = true, copyFailure = null)
             }
         } else {
