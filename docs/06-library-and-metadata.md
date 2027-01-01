@@ -90,10 +90,10 @@ What it does not reach, and what goes with the folder as it always did:
 
 | Files | All 4 processors | A quarter of one | An eighth of one |
 |---|---|---|---|
-| 15,000 | 3.5 s | 15.9 s | not run |
-| 50,000 | 10.5 s | 54 s | 110 s |
+| 15,000 | 2.6 s | 14.7 s | 30 s |
+| 50,000 | 9 s | 42 s | 87 s |
 
-The time grows with the files. So the call has 4 minutes (`02-architecture.md`, section 9), half of it for reading files that are not probed yet. In the 15 seconds that most calls have, a folder of 15,000 files could never be taken out on a slow machine. What else is written waits for as long, as it does while a library of that size is built: a player's progress may fail meanwhile, and is saved with its next report. Untested: a library on spinning disks, where reading the fingerprints of many files that are not probed yet may take longer than the call has; it then changes nothing and says to try again.
+The time grows with the files. So the call has 4 minutes (`02-architecture.md`, section 9), half of it for reading files that are not probed yet. In the 15 seconds that most calls have, a folder of 50,000 files, or of 15,000 on a slower machine, could never be taken out. What else is written waits for as long, as it does while a library of that size is built: a player's progress may fail meanwhile, and is saved with its next report. Untested: a library on spinning disks, where reading the fingerprints of many files that are not probed yet may take longer than the call has; it then changes nothing and says to try again.
 
 **What this does not reach.**
 

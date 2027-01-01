@@ -48,8 +48,8 @@ const (
 	LibraryLimit = 2 * time.Minute
 	// ChangeLimit is for a change to a library. A folder that is taken out
 	// is looked for file by file elsewhere first, and its titles follow
-	// their files: 50,000 files took 10 s in a development sandbox, and
-	// 110 s on an eighth of one of its processors
+	// their files: 50,000 files took 9 s in a development sandbox, and
+	// 87 s on an eighth of one of its processors
 	// (docs/06-library-and-metadata.md, section 2.1). Browsers give a call
 	// up after 5 minutes.
 	ChangeLimit = 4 * time.Minute
