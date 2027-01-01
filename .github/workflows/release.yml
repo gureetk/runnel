@@ -21,7 +21,8 @@ permissions:
 
 jobs:
   # Gradle and its plugins are other projects' code, so the app is built in a
-  # job that never has the key.
+  # job that never has the key. It also refuses a tag that is not v1.2.3 or
+  # v1.2.3-rc.4.
   tv-build:
     runs-on: ubuntu-latest
     env:
@@ -48,7 +49,7 @@ jobs:
           name: runnel-tv-unsigned
           path: android/tv/build/outputs/apk/release/tv-release-unsigned.apk
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30 # for a late approval, or jobs run again
 
   # The key is in the environment "release", which gives it to tags v… alone
   # (docs/19-tv-app.md, "The key"). So no pull request can read it, whatever it
@@ -63,9 +64,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      # Not over the checkout: what Gradle's job hands on is a file to sign, and
+      # cannot take the script's place.
       - uses: actions/download-artifact@v8
         with:
           name: runnel-tv-unsigned
+          path: ${{ runner.temp }}/unsigned
       - name: Sign with a key made for this run
         if: github.ref_type != 'tag'
         run: |
@@ -74,7 +78,7 @@ jobs:
           keytool -genkeypair -keystore "$RUNNER_TEMP/key.p12" -storetype PKCS12 -storepass:env ANDROID_RELEASE_KEYSTORE_PASSWORD \
             -alias runnel -keyalg RSA -keysize 4096 -validity 2 -dname "CN=Not a release"
           export ANDROID_RELEASE_KEYSTORE_BASE64="$(base64 "$RUNNER_TEMP/key.p12")"
-          sign() { android/sign-release.sh tv-release-unsigned.apk runnel-tv.apk "$1"; }
+          sign() { android/sign-release.sh "$RUNNER_TEMP/unsigned/tv-release-unsigned.apk" runnel-tv.apk "$1"; }
           refused() {
             if "$@"; then echo "this was to fail" >&2; exit 1; fi
             test ! -e runnel-tv.apk
@@ -97,7 +101,7 @@ jobs:
             echo "::warning title=No TV app in this release::The environment \"release\" holds no signing key (docs/19-tv-app.md, \"The key\")."
             exit 0
           fi
-          android/sign-release.sh tv-release-unsigned.apk runnel-tv.apk "$GITHUB_REF_NAME"
+          android/sign-release.sh "$RUNNER_TEMP/unsigned/tv-release-unsigned.apk" runnel-tv.apk "$GITHUB_REF_NAME"
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
         if: steps.sign.outputs.signed == 'true'
@@ -105,7 +109,7 @@ jobs:
           name: runnel-tv
           path: runnel-tv.apk
           if-no-files-found: error
-          retention-days: 1
+          retention-days: 30 # for a late approval, or jobs run again
 
   linux-amd64:
     # It publishes, so it waits for the app.

@@ -39,7 +39,7 @@ git push origin v0.5.0-rc.2
 
 Push the tag with git. A release made on GitHub's own page has the tag's name already, and the workflow then cannot make its own.
 
-`.github/workflows/release.yml` builds the release APK, signs it, and attaches it to the release as `runnel-tv.apk`. Its version is the tag's. The number that Android orders versions by comes from the tag too: `v0.5.0-rc.2` is 50002 and `v0.5.0` is 50099, so a release follows its candidates. A tag of any other form fails the run before anything is published. The app's tests are not run again there: look that the Android workflow has passed on the commit.
+`.github/workflows/release.yml` builds the release APK, signs it, and attaches it to the release as `runnel-tv.apk`. Its version is the tag's. The number that Android orders versions by comes from the tag too: `v0.5.0-rc.2` is 50002 and `v0.5.0` is 50099, so a release follows its candidates. A tag of any other form, such as `v0.5.0-beta.1`, fails the run before anything is published. The minor and the patch number have at most two digits, and candidates go up to `-rc.98`. The app's tests are not run again there: look that the Android workflow has passed on the commit.
 
 `android/sign-release.sh` signs, in a job of its own, and then checks the signature, the alignment, the app's id and its version, and that it is neither a debug build nor signed with a debug key. It prints the certificate's SHA-256, which is public and is the same for every release. A pull request that changes the workflow signs with a key made for that run, and keeps no signed app.
 
@@ -49,14 +49,14 @@ Install it with `adb install -r runnel-tv.apk`. A debug build has another key, s
 
 The key is made once and kept for as long as the app exists. Android takes an update only when it is signed with the key of the app that is installed.
 
-1. Make it, with a JDK's `keytool`, on a computer of your own. It asks for a password; take a long one from a password manager.
+1. Make it, with a JDK's `keytool`, on a computer of your own and outside any checkout. It asks for a password; take a long one from a password manager.
 
    ```
    keytool -genkeypair -keystore runnel-release.p12 -storetype PKCS12 -alias runnel -keyalg RSA -keysize 4096 -validity 10000 -dname "CN=Runnel"
    ```
 
 2. Keep `runnel-release.p12` and its password in two places that do not fail together, outside the repository. GitHub does not show a secret again, so it is no backup.
-3. On GitHub, in the repository's **Settings**, **Environments**, make an environment named `release`. Under **Deployment branches and tags** choose **Selected branches and tags**, and add one rule: ref type **Tag**, pattern `v*`. That rule is what keeps the key from a pull request. With **Required reviewers** set to yourself, a run also waits for your word before it gets the key, whoever pushed the tag.
+3. On GitHub, in the repository's **Settings**, **Environments**, make an environment named `release`, or open it if a tag's run has made it already, without any rule. Under **Deployment branches and tags** choose **Selected branches and tags**, and add one rule: ref type **Tag**, pattern `v*`. That rule is what keeps the key from a pull request, so set it before the secrets. Set **Required reviewers** to yourself as well. The rule looks only at a tag's name, so without this, anyone or anything that can push to the repository could tag a changed workflow and read the key. With it, each release waits until you approve it on its run's page.
 4. In that environment, not under the repository's own secrets, add two environment secrets. `ANDROID_RELEASE_KEYSTORE_PASSWORD` is the password. `ANDROID_RELEASE_KEYSTORE_BASE64` is the whole text that this prints:
 
    ```
