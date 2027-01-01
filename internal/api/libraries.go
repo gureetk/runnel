@@ -384,6 +384,7 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var c db.LibraryChange
+	var folders []string // that it adds or moves to, opened together
 	field := func(k string, v any) bool {
 		if err := json.Unmarshal(req[k], v); err != nil {
 			s.fail(w, r, http.StatusBadRequest, "bad_request", k+" is not what this call takes")
@@ -410,9 +411,10 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		case "add_roots":
-			if !field(k, &c.AddRoots) || !s.validFolders(w, r, c.AddRoots) {
+			if !field(k, &c.AddRoots) {
 				return
 			}
+			folders = append(folders, c.AddRoots...)
 		case "remove_roots":
 			if !field(k, &c.RemoveRoots) {
 				return
@@ -425,16 +427,12 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 			if !field(k, &moves) {
 				return
 			}
-			var paths []string
 			for _, m := range moves {
 				if m.ID == nil || m.Path == nil {
 					s.fail(w, r, http.StatusBadRequest, "bad_request", "move_roots lists folders, each by its id, with the path it is at now")
 					return
 				}
-				c.MoveRoots, paths = append(c.MoveRoots, db.RootMove{ID: *m.ID, Path: *m.Path}), append(paths, *m.Path)
-			}
-			if !s.validFolders(w, r, paths) {
-				return
+				c.MoveRoots, folders = append(c.MoveRoots, db.RootMove{ID: *m.ID, Path: *m.Path}), append(folders, *m.Path)
 			}
 		case "new_on_home":
 			if !field(k, &c.NewOnHome) {
@@ -456,6 +454,9 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "a library's changes are name, kind, profile, new_on_home, add_roots, remove_roots and move_roots")
 			return
 		}
+	}
+	if !s.validFolders(w, r, folders) {
+		return
 	}
 	var before model.Library
 	if c.Kind != nil || c.Profile != nil {

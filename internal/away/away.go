@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"sync"
+	"time"
 )
 
 // Most is how many pieces of work run at once, and so how many threads dead
@@ -18,6 +19,15 @@ import (
 // (db.MaxRoots), so that the folders of a server that is gone do not take the
 // place of one that is well.
 const Most = 64
+
+// again is how long a piece of work must have been left by everyone before the
+// next who asks begins another beside it, and attempts how many there can be
+// for one folder. A call that hangs on a mount goes on hanging after another
+// mount has taken its place, and would answer for it for ever.
+const (
+	again    = time.Minute
+	attempts = 3
+)
 
 // ErrFull is Do's answer when the time ran out before the work could begin,
 // because as much as may run was running: nothing is known of the folder.
@@ -29,14 +39,18 @@ type Folders struct {
 	room chan struct{} // one for each that runs
 
 	mu sync.Mutex
-	by map[string]*work // what runs or waits for room, by key
+	by map[string]*work // what runs or waits for room, the newest of each key
+
+	again time.Duration // again, shorter in tests
 }
 
 type work struct {
 	ctx     context.Context // ends when nobody waits any more
 	leave   context.CancelFunc
-	waiting int  // how many wait for it
-	began   bool // it had room
+	waiting int       // how many wait for it
+	began   bool      // it had room
+	left    time.Time // when the last who waited left
+	attempt int       // 1 for the first of its key
 	done    chan struct{}
 	value   any
 	err     error
@@ -44,13 +58,14 @@ type work struct {
 
 // New is a Folders with nothing running.
 func New() *Folders {
-	return &Folders{room: make(chan struct{}, Most), by: map[string]*work{}}
+	return &Folders{room: make(chan struct{}, Most), by: map[string]*work{}, again: again}
 }
 
 // Do runs fn and returns its answer, or ctx's error, or ErrFull, once ctx
 // ends. key says what is done and to which folder: whoever asks for the same
 // while it runs waits for the one that runs, so that trying a dead mount again
-// holds no more than the first try did. The context that fn is given ends when
+// holds no more than the first try did, or the first few of them (again). The
+// context that fn is given ends when
 // the last who waited has left.
 func Do[T any](ctx context.Context, f *Folders, key string, fn func(context.Context) (T, error)) (T, error) {
 	var none T
@@ -83,8 +98,12 @@ func (f *Folders) join(key string, fn func(context.Context) (any, error)) *work 
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	w := f.by[key]
-	if w == nil {
-		w = &work{done: make(chan struct{})}
+	if w == nil || (w.waiting == 0 && w.attempt < attempts && time.Since(w.left) > f.again) {
+		n := 1
+		if w != nil {
+			n = w.attempt + 1
+		}
+		w = &work{done: make(chan struct{}), attempt: n}
 		w.ctx, w.leave = context.WithCancel(context.Background())
 		f.by[key] = w
 		go f.run(key, w, fn)
@@ -99,6 +118,7 @@ func (f *Folders) part(w *work) (began bool) {
 	defer f.mu.Unlock()
 	if w.waiting--; w.waiting == 0 {
 		w.leave()
+		w.left = time.Now()
 	}
 	return w.began
 }
@@ -114,7 +134,9 @@ func (f *Folders) run(key string, w *work, fn func(context.Context) (any, error)
 	case <-w.ctx.Done():
 	}
 	f.mu.Lock()
-	delete(f.by, key)
+	if f.by[key] == w {
+		delete(f.by, key)
+	}
 	f.mu.Unlock()
 	close(w.done)
 }

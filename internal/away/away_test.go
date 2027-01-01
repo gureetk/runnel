@@ -86,6 +86,34 @@ func TestOneOfAKind(t *testing.T) {
 	}
 }
 
+// TestAMountThatIsReplaced: a call that hangs for good, as on a mount that
+// another took the place of, does not answer for the folder for ever. But no
+// more than a few hang for one folder.
+func TestAMountThatIsReplaced(t *testing.T) {
+	f := New()
+	f.again = 0
+	var ran atomic.Int32
+	hang := make(chan struct{})
+	defer close(hang)
+	dead := func(context.Context) (int, error) { ran.Add(1); <-hang; return 0, nil }
+	for range 5 {
+		if _, err := Do(short(t), f, "a", dead); !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("a dead folder: %v", err)
+		}
+	}
+	if n := ran.Load(); n != attempts {
+		t.Errorf("%d calls hang, want %d", n, attempts)
+	}
+	f = New()
+	f.again = 0
+	if _, err := Do(short(t), f, "a", dead); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("a dead folder: %v", err)
+	}
+	if n, err := Do(short(t), f, "a", func(context.Context) (int, error) { return 7, nil }); n != 7 || err != nil {
+		t.Errorf("the folder that took its place: %d, %v", n, err)
+	}
+}
+
 // TestFull: no more than Most run at once. Who finds no room in their time is
 // told so, and leaves nothing behind.
 func TestFull(t *testing.T) {
