@@ -44,7 +44,7 @@ class NavigationTest : TvTest() {
     @Volatile private var changesWithAuth: ((String?, String?) -> Pair<Int, String>)? = null
     @Volatile private var serverHandler: (String?) -> Pair<Int, String> = {
         200 to """{"product":"runnel","name":"Juniper","version":"dev","instance_id":"alpha",
-            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,"features":["token_scope","pairing","changes","epoch"]}}"""
+            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,"features":["credits","token_scope","pairing","changes","epoch"]}}"""
     }
     @Volatile private var meHandler: (String?) -> Pair<Int, String> = { auth ->
         val id = if (auth == "Bearer example1") 1 else 2
@@ -52,6 +52,7 @@ class NavigationTest : TvTest() {
     }
     @Volatile private var pairPollHandler: (() -> Pair<Int, String>)? = null
     @Volatile private var playedHandler: ((String, String, String?) -> Pair<Int, String>)? = null
+    @Volatile private var detailHandler: ((String, String?) -> Pair<Int, String>?)? = null
     @Volatile private var pickHandler: (() -> Pair<Int, String>)? = null
     @Volatile private var copyDriver: androidx.sqlite.SQLiteDriver = AndroidSQLiteDriver()
     @Volatile private var blockCopyDelete: ((Long) -> Boolean)? = null
@@ -121,7 +122,7 @@ class NavigationTest : TvTest() {
                         playedHandler?.invoke(path, it.requestMethod, auth) ?: (404 to "{}")
                     "home/pick" -> pickHandler?.invoke() ?: (404 to "{}")
                     "changes" -> changesWithAuth?.invoke(it.requestURI.rawQuery, auth) ?: changesHandler(it.requestURI.rawQuery)
-                    else -> 404 to "{}"
+                    else -> detailHandler?.invoke(path, auth) ?: (404 to "{}")
                 }
                 if (status == 204) {
                     it.sendResponseHeaders(204, -1)
@@ -1078,6 +1079,109 @@ class NavigationTest : TvTest() {
         }
         ui.waitUntil(15_000) { ui.runOnIdle { !page.changing } }
         assertEquals(listOf("PUT items/101/played", "sync", "PUT items/201/played", "sync"), calls)
+    }
+
+    private fun detail(id: Int, seq: Int, height: Int) = """{"id":$id,"seq":$seq,"match":{"state":"matched"},
+        "files":[{"id":7$id,"available":true,"container":"matroska","size":900000000,
+        "video":{"idx":0,"codec":"hevc","width":${height * 16 / 9},"height":$height,"bit_depth":8,"fps":24,"hdr":null}}],
+        "credits":{"cast":[{"person_id":501,"name":"Maren Ostrova","role":"Ida","episodes":null}],"crew":[]}}"""
+
+    private fun chipRow(facts: String) = ui.waitUntil(15_000) {
+        ui.onAllNodesWithContentDescription("File details: $facts").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun openFirstFilm() {
+        ui.onNodeWithText("Films").performClick()
+        awaitFocus("Amber")
+        press(Key.DirectionCenter)
+        awaitFocus("Play")
+    }
+
+    @Test
+    fun theFactsAreKeptForWhenTheServerGoesAndAskedForAgainWhenTheFilmMoves() {
+        val asked = CopyOnWriteArrayList<String>()
+        val moved = AtomicBoolean(false)
+        detailHandler = { path, auth ->
+            asked.add("$path $auth")
+            when (path) {
+                "items/101" -> 200 to detail(101, if (moved.get()) 9 else 2, if (moved.get()) 2160 else 1080)
+                "people/501" -> 200 to """{"id":501,"name":"Maren Ostrova","department":"Acting","titles":1}"""
+                "items" -> 200 to """{"items":[{"id":101,"credit":{"kind":"cast","role":"Ida"}}],"next":null}"""
+                else -> null
+            }
+        }
+        fun page(since: Long, upto: Int, items: String) = """{"instance_id":"alpha","epoch":"epoch-one","since":$since,
+            "upto":$upto,"latest":$upto,"reset":false,"items":[$items],"state":[],"prefs":[],"list":[],"deleted":[],
+            "libraries":[${if (since == 0L) """{"id":1,"name":"Films","kind":"movies","new_on_home":true,
+            "roots":[{"id":10,"available":true}],"seq":1}""" else ""}],"library_ids":[1]}"""
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> page(0, 2, movie(101, "Amber", 2))
+                moved.get() && since < 9 -> page(since, 9, movie(101, "Amber", 9))
+                else -> page(since, since.toInt(), "")
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        openFirstFilm()
+        chipRow("1080p, HEVC, SDR")
+        assertEquals(listOf("items/101 Bearer example1"), asked.distinct())
+        press(Key.DirectionDown)
+        awaitFocus("Maren Ostrova")
+        press(Key.DirectionCenter)
+        awaitFocus("Amber")
+        ui.onNodeWithText("Acting · 1 title in this library").assertExists()
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        awaitFocus("Maren Ostrova")
+
+        moved.set(true)
+        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+        press(Key.DirectionUp)
+        chipRow("4K, HEVC, SDR")
+
+        // A new start with the server away has them from the copy.
+        server.stop(0)
+        asked.clear()
+        recreate(newProcess = true)
+        awaitHome()
+        awaitText("The server is away")
+        openFirstFilm()
+        chipRow("4K, HEVC, SDR")
+        press(Key.DirectionDown)
+        awaitFocus("Maren Ostrova")
+        press(Key.DirectionCenter)
+        awaitFocus("Ida")
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    @Test
+    fun aRevokedSignInFoundByTheFactsLeavesThePageAndItsCopy() {
+        val revoked = AtomicBoolean(false)
+        detailHandler = { path, _ ->
+            if (path == "items/101") {
+                revoked.set(true)
+                401 to "{}"
+            } else null
+        }
+        changesHandler = { query ->
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        val usual = meHandler
+        meHandler = { auth -> if (revoked.get() && auth == "Bearer example1") 401 to "{}" else usual(auth) }
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        ui.onNodeWithText("Iris").performClick()
+        awaitHome()
+        ui.onNodeWithText("Films").performClick()
+        ui.waitUntil(15_000) { ui.onAllNodes(hasText("Amber") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(hasText("Amber") and hasClickAction()).performClick()
+        ui.waitUntil(15_000) { ui.runOnIdle { revoked.get() && flow.page !is Page.Dashboard } }
+        ui.waitUntil(15_000) { savedNames() == listOf("Sage") }
+        assertFalse(directory.resolve("copies/user_1.db").exists())
+        ui.onNodeWithText("Cast and crew").assertDoesNotExist()
     }
 
     @Test

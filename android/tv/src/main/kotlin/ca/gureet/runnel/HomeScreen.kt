@@ -50,6 +50,11 @@ private const val MORE = "libraries"
 private const val RETRY = "retry"
 private const val REBUILD = "rebuild"
 
+/** A page opened from a card: an item's, or a person's. Pages stack, and each keeps its place. */
+internal class OpenPage(val card: HomeCard? = null, val credit: Credit? = null) {
+    val place = DetailPlace(card?.card?.id?.takeIf { card.card.type == ItemType.EPISODE })
+}
+
 @Composable
 internal fun HomeScreen(
     home: Home,
@@ -61,18 +66,29 @@ internal fun HomeScreen(
     loadGrid: suspend (GridQuery, Int, Long?) -> GridPage? = { _, _, _ -> GridPage() },
     loadPage: suspend (HomeCard) -> ItemPage? = { ItemPage(it) },
     refresh: () -> Unit = {},
+    details: Details = NoDetails,
     change: (PageChange) -> Unit = {},
 ) {
     val colors = LocalColors.current
     var libraryId by rememberSaveable { mutableStateOf<Long?>(null) }
     var more by rememberSaveable { mutableStateOf(false) }
-    var detail by remember(home.person.id, home.server.id) { mutableStateOf<HomeCard?>(null) }
+    val pages = remember(home.person.id, home.server.id) { mutableStateListOf<OpenPage>() }
+    val browsing = pages.isEmpty()
     var focused by rememberSaveable { mutableStateOf<String?>(null) }
     var returnTo by rememberSaveable { mutableStateOf<String?>(null) }
     var navigated by rememberSaveable { mutableStateOf(false) }
     val last = remember { mutableStateMapOf<HomeRow, String>() }
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
+    fun show(page: OpenPage) {
+        pages.add(page)
+        refresh()
+    }
+    val actions = rememberCardActions(home, details, change) { card ->
+        navigated = true
+        returnTo = focused
+        show(OpenPage(card.copy(card = card.card.copy(type = ItemType.SERIES))))
+    }
     val shelves = listOf(
         Shelf(HomeRow.Picks, home.rows.picks),
         Shelf(HomeRow.Continuing, home.rows.continuing),
@@ -130,8 +146,8 @@ internal fun HomeScreen(
     var homeTop by remember { mutableIntStateOf(0) }
     val focusedRow = showing.firstOrNull { shelf -> shelf.cards.any { shelf.key(it) == focused } }?.kind
     // Move the focused lower shelf's heading to the top, not just the last visible pixel of its card.
-    LaunchedEffect(focusedRow, detail, more, focusedRow?.let { rowTops[it] }) {
-        if (detail == null && !more && focusedRow in listOf(HomeRow.Next, HomeRow.Recent, HomeRow.Listed)) {
+    LaunchedEffect(focusedRow, browsing, more, focusedRow?.let { rowTops[it] }) {
+        if (browsing && !more && focusedRow in listOf(HomeRow.Next, HomeRow.Recent, HomeRow.Listed)) {
             val top = focusedRow?.let { rowTops[it] } ?: return@LaunchedEffect
             columnScroll.animateScrollTo(top.coerceIn(0, columnScroll.maxValue))
         }
@@ -139,17 +155,17 @@ internal fun HomeScreen(
 
     // Reconcile a grant being withdrawn, a card going away, or a banner clearing during sync.
     val pendingFocus = returnTo
-    LaunchedEffect(activeKeys, detail, more, libraryId, restoreAvatar, returnTo, grid.panel) {
+    LaunchedEffect(activeKeys, browsing, more, libraryId, restoreAvatar, returnTo, grid.panel) {
         // A local read can finish before this effect runs. Wait for its controls to be composed.
         if (pendingFocus != returnTo || gridKeys != grid.keys) return@LaunchedEffect
         if (libraryId != null && library == null) {
             libraryId = null
-            detail = null
+            pages.clear()
             returnTo = HOME
             return@LaunchedEffect
         }
         if (more && !collapsed) more = false
-        if (detail == null && !more && grid.panel == null && (library == null || gridKeys.isNotEmpty() || grid.page?.total == 0)) {
+        if (browsing && !more && grid.panel == null && (library == null || gridKeys.isNotEmpty() || grid.page?.total == 0)) {
             val key = returnTo?.takeIf { it in activeKeys }
                 ?: if (restoreAvatar) AVATAR
                 else if (!navigated) default else focused?.takeIf { it in activeKeys } ?: default
@@ -159,10 +175,10 @@ internal fun HomeScreen(
         requesters.keys.retainAll(activeKeys.toSet())
     }
 
-    BackHandler(detail != null || more || focused !in tabKeys || libraryId != null) {
+    BackHandler(!browsing || more || focused !in tabKeys || libraryId != null) {
         navigated = true
         when {
-            detail != null -> detail = null
+            !browsing -> pages.removeAt(pages.lastIndex)
             more -> more = false
             focused !in tabKeys -> move(selected)
             libraryId != null -> {
@@ -173,17 +189,9 @@ internal fun HomeScreen(
         }
     }
 
-    detail?.let { opener ->
-        // A change can take the card out of My list or the filtered grid without removing
-        // the item. Resolve by id, independently of the opener's current window.
-        var page by remember(opener) { mutableStateOf<ItemPage?>(null) }
-        val visible = home.libraries.any { it.id == opener.card.libraryId }
-        LaunchedEffect(opener, visible, revision) {
-            page = if (visible) loadPage(opener) else null
-            if (page == null) detail = null
-        }
-        if (visible) page?.let {
-            DetailScreen(home, it, opener.card.id.takeIf { opener.card.type == ItemType.EPISODE }, change)
+    pages.lastOrNull()?.let { top ->
+        key(top) {
+            OpenedPage(home, top, revision, loadPage, details, ::show, { pages.remove(top) }, change)
         }
         return
     }
@@ -259,10 +267,9 @@ internal fun HomeScreen(
 
         if (library != null) {
             LibraryContent(home, library, grid, requester(bannerKeys.firstOrNull() ?: selected),
-                ::requester, { focused = it }, { returnTo = it }, { entry ->
+                ::requester, { focused = it }, { returnTo = it }, { actions.menu = it }, { entry ->
                     returnTo = grid.target
-                    detail = entry
-                    refresh()
+                    show(OpenPage(entry))
                 })
         } else if (shelves.isEmpty()) {
             Column(Modifier.fillMaxWidth().height(180.dp), horizontalAlignment = Alignment.CenterHorizontally,
@@ -308,7 +315,8 @@ internal fun HomeScreen(
                                             last[shelf.kind] = key
                                         }
                                     },
-                                    open = { navigated = true; returnTo = key; detail = entry; refresh() })
+                                    options = { actions.menu = entry },
+                                    open = { navigated = true; returnTo = key; show(OpenPage(entry)) })
                             }
                         }
                     }
@@ -316,12 +324,44 @@ internal fun HomeScreen(
             }
         }
     }
+    CardPanels(actions)
     if (more) LibraryPanel(home.libraries, libraryId, dismiss = { more = false }, select = {
         returnTo = if (libraryId == it) grid.target else null
         libraryId = it
         more = false
         refresh()
     })
+}
+
+/** Draws what the copy has at once, then asks the server for what is missing or out of date. */
+@Composable
+private fun OpenedPage(home: Home, top: OpenPage, revision: Int, loadPage: suspend (HomeCard) -> ItemPage?,
+    details: Details, show: (OpenPage) -> Unit, close: () -> Unit, change: (PageChange) -> Unit) {
+    val open = { card: HomeCard -> show(OpenPage(card)) }
+    top.credit?.let { credit ->
+        var page by remember { mutableStateOf<PersonPage?>(null) }
+        var asked by remember { mutableStateOf(false) }
+        LaunchedEffect(revision) {
+            page = details.person(credit.personId)
+            if (details.fetchPerson(credit.personId)) page = details.person(credit.personId)
+            asked = true
+        }
+        PersonScreen(home, credit, page, asked, top.place, details, open, change)
+        return
+    }
+    // A change can take the card out of My list or the filtered grid without removing
+    // the item. Resolve by id, independently of the opener's current window.
+    val opener = top.card ?: return
+    var page by remember { mutableStateOf<ItemPage?>(null) }
+    val visible = home.libraries.any { it.id == opener.card.libraryId }
+    LaunchedEffect(visible, revision) {
+        page = if (visible) loadPage(opener) else null
+        val stale = page?.stale ?: return@LaunchedEffect close()
+        for (id in stale) if (details.fetch(id)) page = loadPage(opener) ?: page
+    }
+    if (visible) page?.let {
+        DetailScreen(home, it, null, top.place, details, open, { credit -> show(OpenPage(credit = credit)) }, change)
+    }
 }
 
 @Composable
@@ -343,7 +383,8 @@ private fun LibraryPanel(libraries: List<LocalLibrary>, selected: Long?, dismiss
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val first = remember { FocusRequester() }
         val initial = libraries.firstOrNull { it.id == selected } ?: libraries.firstOrNull()
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss), contentAlignment = Alignment.CenterEnd) {
+        val title = stringResource(R.string.libraries)
+        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss).semantics { paneTitle = title }, contentAlignment = Alignment.CenterEnd) {
             Column(Modifier.width(400.dp).fillMaxHeight().background(c.surface2)
                 .padding(SafeArea).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Headline(stringResource(R.string.libraries))
@@ -356,79 +397,4 @@ private fun LibraryPanel(libraries: List<LocalLibrary>, selected: Long?, dismiss
         }
         LaunchedEffect(Unit) { if (initial != null) first.requestFocus() }
     }
-}
-
-@Composable
-internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modifier, open: () -> Unit) {
-    val c = LocalColors.current
-    val item = entry.card
-    val hero = kind == HomeRow.Picks
-    val wide = kind == HomeRow.Continuing || kind == HomeRow.Next
-    val width = when { hero -> 520.dp; wide -> 220.dp; else -> 132.dp }
-    val height = when { hero -> 180.dp; wide -> 124.dp; else -> 198.dp }
-    val image = when {
-        hero -> item.images["backdrop"]
-        wide -> item.images["thumb"] ?: item.images["backdrop"]
-        else -> item.images["poster"] ?: item.images["thumb"]
-    }
-    val title = if (wide) item.seriesTitle ?: item.title else item.title
-    val subtitle = if (wide) wideSubtitle(entry, kind) else item.year?.toString().orEmpty()
-    var focused by remember { mutableStateOf(false) }
-    Column(modifier.width(width).onFocusChanged { focused = it.isFocused }
-        .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null,
-            role = Role.Button, onClick = open).semantics(mergeDescendants = true) {}) {
-        Box(Modifier.fillMaxWidth().height(height)) {
-            Artwork(home, image, width, Modifier.fillMaxSize())
-            if (hero) {
-                Box(Modifier.fillMaxSize().clip(ControlShape).background(
-                    Brush.horizontalGradient(listOf(Color(0xe608151a), Color(0x4408151a), Color.Transparent))))
-                Column(Modifier.align(Alignment.CenterStart).width(300.dp).padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(title, color = Color.White, style = TvType.titleLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    val metadata = listOfNotNull(item.year?.toString(), item.genres.firstOrNull()).joinToString(" · ")
-                    if (metadata.isNotEmpty()) Text(metadata, color = Color.White, style = TvType.bodyMedium)
-                    item.overview?.takeIf { it.isNotBlank() }?.let {
-                        Text(it, color = Color.White, style = TvType.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-            }
-            if (kind == HomeRow.Continuing) {
-                val runtime = item.runtimeMs ?: 0
-                val progress = if (runtime > 0) ((entry.state?.positionMs ?: 0).toFloat() / runtime).coerceIn(0f, 1f) else 0f
-                Box(Modifier.align(Alignment.BottomCenter).padding(8.dp).fillMaxWidth().height(3.dp)
-                    .background(Color(0x9908151a), CircleShape)) {
-                    Box(Modifier.fillMaxWidth(progress).fillMaxHeight().background(Color(0xff8fdde9), CircleShape))
-                }
-            }
-            val newCount = entry.newEpisodes ?: 0
-            if (newCount > 0) {
-                Text(pluralStringResource(R.plurals.new_episodes, newCount, newCount),
-                    Modifier.align(Alignment.TopEnd).padding(8.dp).background(c.primaryContainer, CircleShape).padding(6.dp),
-                    color = c.onPrimaryContainer, style = TvType.labelMedium)
-            }
-            if (!entry.available) {
-                Icon(painterResource(R.drawable.ic_disk_off), stringResource(R.string.unavailable),
-                    Modifier.align(Alignment.TopStart).padding(8.dp).size(24.dp).background(c.warningContainer, CircleShape),
-                    tint = c.onWarningContainer)
-            }
-            if (focused) Box(Modifier.fillMaxSize().border(4.dp, c.focus, ControlShape))
-        }
-        if (!hero) {
-            Text(title, Modifier.padding(top = 8.dp), color = c.ink, style = TvType.titleSmall,
-                maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotEmpty()) Text(subtitle, color = c.muted, style = TvType.bodyMedium,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-        }
-    }
-}
-
-@Composable
-private fun wideSubtitle(entry: HomeCard, kind: HomeRow): String {
-    val item = entry.card
-    val prefix = if (item.type == ItemType.EPISODE) {
-        episodeNumber(item.season, item.episode, item.episodeEnd, item.absolute) ?: item.title
-    } else stringResource(if (item.type == ItemType.VIDEO) R.string.video_kind else R.string.film_kind)
-    if (kind == HomeRow.Next) return if (prefix == item.title) prefix else "$prefix · ${item.title}"
-    val runtime = item.runtimeMs ?: return prefix
-    return "$prefix · ${remaining(runtime, entry.state?.positionMs ?: 0L)}"
 }
