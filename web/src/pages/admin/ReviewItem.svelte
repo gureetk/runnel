@@ -121,6 +121,14 @@
   </div>
   <p class="t-body-m ink2">{kindName(item.type)} · {item.library} · {why(item.why)}</p>
   <p class="t-body-m path">{item.path}</p>
+  {#if item.why.same_as}
+    {@const other = item.why.same_as}
+    <p class="t-body-l same">
+      It has the id of another series of this library, <a href="/item/{other.id}">{other.title}</a>, in
+      <span class="path">{other.path}</span>. If one of the two is another series, match that one to the right one. If both are right, match this one to
+      the same series again: it then leaves the list.
+    </p>
+  {/if}
 
   {#if item.type === 'episode'}
     <p class="t-body-l">
@@ -222,6 +230,13 @@
   .path {
     overflow-wrap: anywhere;
     color: var(--ink-2);
+  }
+  .same a {
+    color: var(--primary);
+  }
+  .same a:focus-visible {
+    outline: var(--focus-web) solid var(--focus);
+    outline-offset: var(--focus-web-gap);
   }
   .search {
     display: flex;
