@@ -241,8 +241,10 @@ func (b *builder) hold(leaving []*existing, films []DesiredFilm, filmItems []*ex
 	going := map[topFolder][]*existing{}
 	for _, e := range leaving {
 		// What goes of a series that came from another library is not
-		// held: its folder there is no folder of this library.
-		if !counted(e) || e.foreign {
+		// held: its folder there is no folder of this library. A title that
+		// gives its folder up to the one it was copied from is no loss, and
+		// neither are its episodes.
+		if !counted(e) || e.foreign || b.yields[e.id] || b.yields[e.seriesID] {
 			continue
 		}
 		t := b.titleOf(e)
@@ -435,6 +437,11 @@ func (b *builder) taken(films []DesiredFilm, series []DesiredSeries) (map[topFol
 	for _, id := range slices.Sorted(maps.Keys(b.items)) {
 		e := b.items[id]
 		if !e.foreign || e.gone || e.typ == "series" || e.typ == "season" {
+			continue
+		}
+		// What a folder that is about to go loses is not counted: an admin
+		// asked for it.
+		if t := b.titleOf(e); t != nil && b.leaving[t.rootID] {
 			continue
 		}
 		var to topFolder

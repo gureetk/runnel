@@ -212,7 +212,10 @@ func (a *Artwork) Sync(ctx context.Context, libraryID, rootID int64, inScope fun
 			// Unchanged, and its files are there: a deleted images folder
 			// is made again by the next scan.
 			kept[s] = true
-		case !wanted && im.Source.Root == rootID && inScope(im.Source.Path):
+		case !wanted && im.Source.Root == rootID && inScope(im.Source.Path),
+			!wanted && im.Orphan && im.Root == rootID && inScope(im.Folder+"/"):
+			// Its file went, or the folder that held it was taken out of
+			// the library and the item followed its files here without it.
 			gone = append(gone, im.ID)
 		}
 	}

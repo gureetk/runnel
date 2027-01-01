@@ -139,15 +139,28 @@ type RootMove struct {
 // or lies inside one that a library scans, other than those removed and
 // the moved folder itself.
 func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now int64) (model.Library, error) {
+	lib, _, err := d.ChangeLibraryFollowing(ctx, id, c, Follow{}, now)
+	return lib, err
+}
+
+// ChangeLibraryFollowing is ChangeLibrary with the files of the folders
+// it removes that were found elsewhere (library.Change): the titles that
+// play them follow them there, in the same transaction, before the
+// folders go. ErrFollowHeld: a build is held where they would go to, and
+// nothing is changed; nor is it with ErrFollowAstray. The caller holds the build locks of the libraries
+// it reads (LockBuild).
+func (d *DB) ChangeLibraryFollowing(ctx context.Context, id int64, c LibraryChange, f Follow, now int64) (model.Library, Followed, error) {
+	var followed Followed
 	asked := slices.Clone(c.AddRoots)
 	for _, m := range c.MoveRoots {
 		asked = append(asked, m.Path)
 	}
 	to, err := d.folderLinks(ctx, asked)
 	if err != nil {
-		return model.Library{}, err
+		return model.Library{}, followed, err
 	}
 	err = d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		followed = Followed{}
 		var name, kind, profile string
 		var onHome bool
 		err := tx.tx.QueryRowContext(ctx, `SELECT name, kind, profile, new_on_home FROM libraries WHERE id = ?`, id).
@@ -282,6 +295,11 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 			for rid := range removed {
 				ids = append(ids, rid)
 			}
+			if f.Plan != nil {
+				if followed, err = tx.follow(ctx, id, ids, f, now); err != nil {
+					return err
+				}
+			}
 			if err := tx.removeRoots(ctx, id, ids, now); err != nil {
 				return err
 			}
@@ -315,12 +333,13 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 	})
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNameTaken), errors.Is(err, ErrKindChange), errors.Is(err, ErrNoSuchRoot),
-		errors.Is(err, ErrRootCount), errors.Is(err, ErrRootOverlap):
-		return model.Library{}, err
+		errors.Is(err, ErrRootCount), errors.Is(err, ErrRootOverlap), errors.Is(err, ErrFollowHeld), errors.Is(err, ErrFollowAstray):
+		return model.Library{}, Followed{}, err
 	case err != nil:
-		return model.Library{}, fmt.Errorf("db: change library %d: %w", id, err)
+		return model.Library{}, Followed{}, fmt.Errorf("db: change library %d: %w", id, err)
 	}
-	return d.Library(ctx, id, AllAccess())
+	lib, err := d.Library(ctx, id, AllAccess())
+	return lib, followed, err
 }
 
 // removeRoots deletes folders of a library with their files and what was

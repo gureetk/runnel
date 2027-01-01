@@ -332,3 +332,52 @@ func TestOnePictureForTwoItems(t *testing.T) {
 		t.Fatalf("%d image tasks failed or wait to be tried again", n)
 	}
 }
+
+// TestImagesOfAFolderTakenOut: a film follows its file out of a folder
+// that is taken out of the library. A poster that was moved with it is
+// read where it is now. One that was not has no file in the library any
+// more, and goes, so that the provider's can take its place.
+func TestImagesOfAFolderTakenOut(t *testing.T) {
+	for _, moved := range []bool{true, false} {
+		e := newEnv(t, "movies")
+		ctx := context.Background()
+		more := filepath.Join(t.TempDir(), "more")
+		os.MkdirAll(more, 0o755)
+		if _, err := e.db.ChangeLibrary(ctx, e.lib.ID, db.LibraryChange{AddRoots: []string{more}}, 1); err != nil {
+			t.Fatal(err)
+		}
+		const folder = "Paper Comets (2019)"
+		e.video(folder + "/" + folder + ".mkv")
+		e.image(folder+"/poster.png", 600, 900)
+		e.scan()
+		for _, r := range []int64{e.lib.Roots[0].ID} {
+			known, _ := e.db.KnownFiles(ctx, r)
+			for _, k := range known {
+				fp, _ := scan.Fingerprint(filepath.Join(e.root, k.RelPath))
+				e.db.SaveProbe(ctx, db.ProbeTarget{FileID: k.ID, Size: k.Size, MtimeNS: k.MtimeNS}, model.Probe{}, fp, 1, 1)
+			}
+		}
+		if len(e.images()) != 1 {
+			t.Fatalf("images %v", e.images())
+		}
+		os.MkdirAll(filepath.Join(more, folder), 0o755)
+		files := []string{folder + ".mkv"}
+		if moved {
+			files = append(files, "poster.png")
+		}
+		for _, f := range files {
+			if err := os.Rename(filepath.Join(e.root, folder, f), filepath.Join(more, folder, f)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		os.RemoveAll(filepath.Join(e.root, folder))
+		e.scan()
+		if _, _, err := library.Change(ctx, e.db, e.lib.ID, db.LibraryChange{RemoveRoots: []int64{e.lib.Roots[0].ID}}, scan.FindCopies, 2); err != nil {
+			t.Fatal(err)
+		}
+		e.scan()
+		if got := e.images(); (len(got) == 1) != moved {
+			t.Errorf("the poster moved: %v; images %v", moved, got)
+		}
+	}
+}

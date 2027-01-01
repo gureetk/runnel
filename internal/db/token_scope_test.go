@@ -123,7 +123,7 @@ func TestOlderTokensStayFull(t *testing.T) {
 			`ALTER TABLE users DROP COLUMN sub_title`, `ALTER TABLE users DROP COLUMN sub_forced`,
 			`ALTER TABLE items DROP COLUMN awaits_build`,
 			`DELETE FROM meta WHERE key = 'last_file_id'`,
-			`DROP TABLE user_libraries`,
+			`DROP INDEX user_state_file`, `DROP TABLE user_libraries`,
 			`ALTER TABLE users DROP COLUMN all_libraries`, `ALTER TABLE users DROP COLUMN access_gen`,
 			`INSERT INTO tokens (id, hash, user_id, device_id, created_at) VALUES (7, CAST('made before' AS BLOB), 1, 'phone', 2)`,
 			`INSERT INTO pairings (code, secret_hash, device_id, created_at, expires_at) VALUES ('AAAAAA', CAST('secret a' AS BLOB), 'tv a', 2, 1000)`,

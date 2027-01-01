@@ -646,3 +646,81 @@ func TestAFolderRemovedAndAddedAgain(t *testing.T) {
 		t.Errorf("folders watched no more: %v", scans.forgot)
 	}
 }
+
+// TestRemoveAFolderWhoseFilesWereMoved: a folder is taken out after its
+// film was moved into another library. The film goes there with its id,
+// what was watched of it and its place on My list; a client's copy that
+// is brought up to date is the one a client makes anew; and both
+// libraries are scanned. Another film of the folder, found nowhere else,
+// is deleted.
+func TestRemoveAFolderWhoseFilesWereMoved(t *testing.T) {
+	ts := newTestServer(t)
+	scans := &scansAsked{}
+	ts.scans = scans
+	ctx := context.Background()
+	local := "127.0.0.1:40000"
+	films, err := ts.db.CreateLibrary(ctx, "Films", "movies", "default", []string{t.TempDir(), t.TempDir()}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kids, err := ts.db.CreateLibrary(ctx, "Kids", "movies", "default", []string{t.TempDir()}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &browse{testServer: ts}
+	ts.addUser(t, "ada", "correct horse", true)
+	var a loginAnswer
+	ts.call(t, "POST", "/api/v1/auth/login", "", "", login("ada", "correct horse", "d"), &a)
+	b.token = a.Token
+
+	seen := []db.SeenFile{
+		{RelPath: "Salt Road (2005)/Salt Road (2005).mkv", Kind: "video", Size: 1001, MtimeNS: 1},
+		{RelPath: "Amber Atlas (1969)/Amber Atlas (1969).mkv", Kind: "video", Size: 1002, MtimeNS: 1},
+	}
+	b.applyAndBuild(t, films, db.ScanChanges{New: seen}, 0)
+	b.applyAndBuild(t, kids, db.ScanChanges{New: seen[:1]}, 0)
+	for _, root := range []int64{films.Roots[0].ID, kids.Roots[0].ID} {
+		known, _ := ts.db.KnownFiles(ctx, root)
+		for _, k := range known {
+			if _, err := ts.db.SaveProbe(ctx, db.ProbeTarget{FileID: k.ID, Size: k.Size, MtimeNS: k.MtimeNS}, model.Probe{},
+				fmt.Sprintf("%d-invented", k.Size), 1, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var film int64
+	items, _ := ts.db.LibraryItems(ctx, films.ID)
+	for _, it := range items {
+		if it.Title == "Salt Road" {
+			film = it.ID
+		}
+		b.call(t, "PUT", "/api/v1/items/"+idStr(it.ID)+"/played", b.token, "", nil, nil)
+		b.call(t, "PUT", "/api/v1/items/"+idStr(it.ID)+"/list", b.token, "", nil, nil)
+	}
+	kept := newCopy()
+	b.sync(t, b.token, 500, kept)
+	if len(kept.items) != 3 || len(kept.state) != 2 || len(kept.list) != 2 {
+		t.Fatalf("%d items, %d states, %d on My list", len(kept.items), len(kept.state), len(kept.list))
+	}
+
+	if rec := ts.call(t, "PATCH", "/api/v1/admin/libraries/"+idStr(films.ID), ts.adminToken, local,
+		map[string]any{"remove_roots": []int64{films.Roots[0].ID}}, nil); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got := scans.got(); !slices.Equal(got, []int64{films.ID, kids.ID}) {
+		t.Errorf("scans asked for: %v, want both libraries", got)
+	}
+	items, _ = ts.db.LibraryItems(ctx, kids.ID)
+	if left, _ := ts.db.LibraryItems(ctx, films.ID); len(left) != 0 || len(items) != 1 || items[0].ID != film {
+		t.Fatalf("Films holds %+v and Kids %+v, want film %d in Kids", left, items, film)
+	}
+	b.sync(t, b.token, 500, kept)
+	fresh := newCopy()
+	b.sync(t, b.token, 500, fresh)
+	if d := kept.diff(fresh); d != "" {
+		t.Fatalf("the copy kept up to date differs from a fresh one: %s", d)
+	}
+	if len(fresh.items) != 1 || len(fresh.state) != 1 || len(fresh.list) != 1 {
+		t.Errorf("%d items, %d states, %d on My list, want the one film with its own", len(fresh.items), len(fresh.state), len(fresh.list))
+	}
+}

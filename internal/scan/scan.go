@@ -1076,69 +1076,9 @@ func (s *Scanner) reunite(ctx context.Context, lib model.Library) error {
 	if err != nil {
 		return err
 	}
-	bySize := map[int64][]*db.FileCopy{}
-	for i := range copies {
-		bySize[copies[i].Size] = append(bySize[copies[i].Size], &copies[i])
-	}
-	type onDisk struct {
-		ok            bool
-		size, mtimeNS int64
-	}
-	disk := map[int64]onDisk{}
-	taken, paired := map[int64]bool{}, map[int64]bool{}
-	var pairs []db.Reunion
-	// Of several copies a missing file takes the nearest: one in its own
-	// folder of the library, then one in its library, then one of
-	// another library, and of those the one found last (FileCopy.Nearer).
-	// The nearest are given out first over all the missing files, so
-	// that of two identical files which are missing in two libraries,
-	// each takes the copy in its own.
-	for near := db.SameRoot; near <= db.Elsewhere; near++ {
-		for _, o := range orphans {
-			if paired[o.ID] {
-				continue
-			}
-			var as []*db.FileCopy // the copies that are as near as this
-			for _, c := range bySize[o.Size] {
-				if !taken[c.ID] && c.Nearness(o) == near && !bound(o.ID, c.ID) {
-					as = append(as, c)
-				}
-			}
-			slices.SortFunc(as, func(a, b *db.FileCopy) int {
-				switch {
-				case a.Nearer(b, o):
-					return -1
-				case b.Nearer(a, o):
-					return 1
-				}
-				return 0
-			})
-			for _, c := range as {
-				p := filepath.Join(c.RootPath, filepath.FromSlash(c.RelPath))
-				d, asked := disk[c.ID]
-				if !asked {
-					if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
-						d = onDisk{true, info.Size(), info.ModTime().UnixNano()}
-					}
-					disk[c.ID] = d
-				}
-				if !d.ok || d.size != o.Size {
-					continue
-				}
-				// A file not probed yet has no fingerprint: it is read now.
-				if c.Fingerprint == "" {
-					if c.Fingerprint, err = Fingerprint(p); err != nil {
-						c.Fingerprint = "unreadable"
-					}
-				}
-				if c.Fingerprint != o.Fingerprint {
-					continue
-				}
-				taken[c.ID], paired[o.ID] = true, true
-				pairs = append(pairs, db.Reunion{Missing: o.ID, Copy: c.ID, Size: d.size, MtimeNS: d.mtimeNS})
-				break
-			}
-		}
+	pairs, err := pair(ctx, orphans, copies, bound)
+	if err != nil {
+		return err
 	}
 	now := s.now()
 	res, err := s.db.Reunite(ctx, pairs, now.Add(-settleFor).UnixMilli())
@@ -1184,4 +1124,167 @@ func (s *Scanner) reunite(ctx context.Context, lib model.Library) error {
 		s.poke()
 	}
 	return nil
+}
+
+// unread stands for the fingerprint of a file that could not be read.
+const unread = "unreadable"
+
+// pair finds for each missing file the copy of it that it takes the place
+// of: one that is on disk, with its size and its fingerprint, and that is
+// not bound to a title of its own. The copies' fingerprints that were not
+// known are read, and kept in copies.
+func pair(ctx context.Context, orphans []db.Orphan, copies []db.FileCopy, bound func(missing, copied int64) bool) ([]db.Reunion, error) {
+	bySize := map[int64][]*db.FileCopy{}
+	for i := range copies {
+		bySize[copies[i].Size] = append(bySize[copies[i].Size], &copies[i])
+	}
+	type onDisk struct {
+		ok            bool
+		size, mtimeNS int64
+	}
+	disk := map[int64]onDisk{}
+	taken, paired := map[int64]bool{}, map[int64]bool{}
+	var pairs []db.Reunion
+	// Of several copies a missing file takes the nearest: one in its own
+	// folder of the library, then one in its library, then one of
+	// another library, and of those the one found last (FileCopy.Nearer).
+	// The nearest are given out first over all the missing files, so
+	// that of two identical files which are missing in two libraries,
+	// each takes the copy in its own.
+	for near := db.SameRoot; near <= db.Elsewhere; near++ {
+		for _, o := range orphans {
+			if paired[o.ID] {
+				continue
+			}
+			var as []*db.FileCopy // the copies that are as near as this
+			for _, c := range bySize[o.Size] {
+				if (c.Fingerprint == "" || c.Fingerprint == o.Fingerprint) && !taken[c.ID] && c.Nearness(o) == near && !bound(o.ID, c.ID) {
+					as = append(as, c)
+				}
+			}
+			slices.SortFunc(as, func(a, b *db.FileCopy) int {
+				switch {
+				case a.Nearer(b, o):
+					return -1
+				case b.Nearer(a, o):
+					return 1
+				}
+				return 0
+			})
+			for _, c := range as {
+				p := filepath.Join(c.RootPath, filepath.FromSlash(c.RelPath))
+				d, asked := disk[c.ID]
+				if !asked {
+					if info, err := os.Stat(p); err == nil && info.Mode().IsRegular() {
+						d = onDisk{true, info.Size(), info.ModTime().UnixNano()}
+					}
+					disk[c.ID] = d
+				}
+				if !d.ok || d.size != o.Size {
+					continue
+				}
+				// A file not probed yet has no fingerprint: it is read now.
+				if c.Fingerprint == "" {
+					if err := ctx.Err(); err != nil {
+						return nil, err
+					}
+					var err error
+					if c.Fingerprint, err = Fingerprint(p); err != nil {
+						c.Fingerprint = unread
+					}
+				}
+				if c.Fingerprint != o.Fingerprint {
+					continue
+				}
+				taken[c.ID], paired[o.ID] = true, true
+				pairs = append(pairs, db.Reunion{Missing: o.ID, Copy: c.ID, Size: d.size, MtimeNS: d.mtimeNS})
+				break
+			}
+		}
+	}
+	return pairs, nil
+}
+
+// FindCopies finds the same files elsewhere for files whose folders, the
+// roots of leaving, are about to be taken out of their library: as
+// reunite does for missing files, the nearest first. A file that has no
+// copy goes for good, with what hangs on its item, so more is taken for a
+// copy than there: one that is not on disk now, but that a scan found with
+// that fingerprint, or with its name and size where it was never read. Its
+// folder may be away, or it was moved again since, and the next scan tells. One that a library of another sort
+// holds, home videos beside films and shows, comes last. Of more identical
+// files than are left elsewhere, those that got none are told of one that
+// another got. moved are the paths that folders are given in the same
+// change, by root.
+func FindCopies(ctx context.Context, d *db.DB, files []db.Orphan, leaving []int64, moved map[int64]string) ([]db.Reunion, error) {
+	copies, err := d.CopiesOf(ctx, files, leaving...)
+	if err != nil || len(copies) == 0 {
+		return nil, err
+	}
+	video := map[int64]bool{}
+	for _, o := range files {
+		video[o.ID] = o.Video
+	}
+	home := map[int64]bool{}
+	for i, c := range copies {
+		home[c.ID] = c.Video
+		if p, ok := moved[c.RootID]; ok {
+			copies[i].RootPath = p
+		}
+	}
+	found, taken := map[int64]bool{}, map[int64]bool{}
+	var pairs []db.Reunion
+	for _, sameSort := range []bool{true, false} {
+		rest := slices.DeleteFunc(slices.Clone(files), func(o db.Orphan) bool { return found[o.ID] })
+		if len(rest) == 0 {
+			break
+		}
+		more, err := pair(ctx, rest, copies, func(missing, copied int64) bool {
+			return taken[copied] || (video[missing] == home[copied]) != sameSort
+		})
+		if err != nil {
+			return nil, err
+		}
+		for _, p := range more {
+			found[p.Missing], taken[p.Copy] = true, true
+		}
+		pairs = append(pairs, more...)
+	}
+	// The rest are looked for among the copies that were not seen: known by
+	// their fingerprint, those that the last scan found before those that it
+	// did not; or, where they were never read, by their size and their name;
+	// and last, those that another file got.
+	bySize := map[int64][]*db.FileCopy{}
+	for i := range copies {
+		bySize[copies[i].Size] = append(bySize[copies[i].Size], &copies[i])
+	}
+	for _, is := range []func(o db.Orphan, c *db.FileCopy) bool{
+		func(o db.Orphan, c *db.FileCopy) bool {
+			return !taken[c.ID] && c.Fingerprint == o.Fingerprint && !c.Missing
+		},
+		func(o db.Orphan, c *db.FileCopy) bool { return !taken[c.ID] && c.Fingerprint == o.Fingerprint },
+		func(o db.Orphan, c *db.FileCopy) bool {
+			return !taken[c.ID] && (c.Fingerprint == "" || c.Fingerprint == unread) && path.Base(c.RelPath) == path.Base(o.RelPath)
+		},
+		func(o db.Orphan, c *db.FileCopy) bool { return taken[c.ID] && c.Fingerprint == o.Fingerprint },
+	} {
+		for near := db.SameRoot; near <= db.Elsewhere; near++ {
+			for _, o := range files {
+				if found[o.ID] {
+					continue
+				}
+				var best *db.FileCopy
+				for _, c := range bySize[o.Size] {
+					if is(o, c) && c.Nearness(o) == near && (best == nil || c.Nearer(best, o)) {
+						best = c
+					}
+				}
+				if best != nil {
+					found[o.ID], taken[best.ID] = true, true
+					pairs = append(pairs, db.Reunion{Missing: o.ID, Copy: best.ID, Size: best.Size, MtimeNS: best.MtimeNS})
+				}
+			}
+		}
+	}
+	return pairs, nil
 }

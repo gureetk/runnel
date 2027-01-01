@@ -618,6 +618,12 @@ CREATE TABLE user_libraries (
 ) WITHOUT ROWID;
 ```
 
+Migration `0018_user_state_file.sql`, for taking a deleted file off the watch state that names it (section 4): the delete looks each file up there, and read every row of it for each. Taking out a folder of 15,000 files whose files were all found elsewhere took 29.6 s without the index and 4.6 s with it, in a development sandbox on 1 January 2027, on generated rows with one person's watch state for every episode:
+
+```sql
+CREATE INDEX user_state_file ON user_state(file_id) WHERE file_id IS NOT NULL;
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -659,7 +665,7 @@ CREATE TABLE user_libraries (
 - **The sweep deletes a gone item for good** once `gone_since` is 30 days old (`db.KeptFor`), with everything that references it, after the walk of every library at start and each night has built their items, so that what a walk takes back is back before it runs. A gone series' or season's seasons and episodes are deleted with it, whenever they went. A gone item with a season or an episode that is there is left alone: no build makes one, and the delete would take the child with it. It writes no tombstone and takes no sequence value: the item's tombstone was written when it went.
 - **A held build** (D59) is kept on its library as `libraries.held`, JSON: when it was first held, how many items would go below each top folder of the library's roots that it held, and up to 5 titles with where their files would go. A held build writes nothing else below those top folders, and writes this only when it differs, without a sequence value; what it read outside them it builds (`06-library-and-metadata.md`, section 5). A later build that reads a held top folder and holds it no more takes the folder out of the record, and the record is NULL when none is left. A record that cannot be read counts as none. `GET /admin/libraries` reads it (`04-api.md`, section 8.2).
 - `items.stray` is 1 on a film or a series whose folder, in a grouping folder, fits none of its rules (`06-library-and-metadata.md`, section 4.9). The build sets and clears it, without a sequence value: only the review list reads it.
-- Taking a folder out of a library, and removing a library, delete the items built from it, gone or not, as before: a tombstone for each item of a folder that was there, none for a library (section 5). A held build of a folder that is taken out goes with it.
+- Taking a folder out of a library first looks for each of its files that an item plays elsewhere, by size and fingerprint: the file's row takes the root and the path of the one found, whose row goes. It builds the libraries that hold those, so that the items follow (D110; `06-library-and-metadata.md`, section 2.1, "A folder taken out"). Then it deletes the folder with the items still built from it, gone or not: a tombstone for each that was there. It is one transaction. Removing a library deletes its items too, with no tombstone (section 5), and nothing follows. A held build of a folder that is taken out goes with it.
 - An item's id is never given again once the item is gone, and neither is the id of a file, a library, a library folder, a user, a token or a person. SQLite gives a new row the highest id plus one, so the id of a row that had the highest would come back. A client that missed the removal, work queued for the old row, or a call made from a page loaded before would take the new one for it. `meta.last_item_id`, `last_file_id`, `last_library_id`, `last_root_id`, `last_user_id`, `last_token_id` and `last_person_id` hold the highest ids given. They are rows of the database, so they go back with it when a copy is put back (section 7), or when a power cut takes its last transactions. So a start whose epoch carries on from none (below) raises each of them to the time in milliseconds, before anything is given from it: an id given since the state the database went back to is not given again, and an id that a client kept names the same thing or nothing (D92). A new database, and every clean stop and start, count on from where they were. It rests on the server's clock: a copy put back on a machine whose clock is behind the time the lost ids were given can give one of them again.
 - A collection is an item of type `collection`. It has a library and no folder: its `root_id` and `path_key` are NULL.
 

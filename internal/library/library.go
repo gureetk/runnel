@@ -118,11 +118,21 @@ func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions
 			return db.BuildResult{}, err
 		}
 	}
-	p := plan(lib, files)
-	if err := keepTogether(ctx, d, files, &p, now); err != nil {
+	films, series, err := planItems(lib, files, func(files []int64) (map[int64][]int64, error) { return d.FilmsPlaying(ctx, files) }, now)
+	if err != nil {
 		return db.BuildResult{}, err
 	}
-	return d.BuildItemsWith(ctx, libraryID, db.BuildOptions{Scope: scope, Allow: o.Allow}, p.films, p.series, parse.SortTitle, now)
+	return d.BuildItemsWith(ctx, libraryID, db.BuildOptions{Scope: scope, Allow: o.Allow}, films, series, parse.SortTitle, now)
+}
+
+// planItems says what a library's files make (db.Planner). playing gives
+// the films that play some files, each with every file it plays.
+func planItems(lib model.Library, files []db.LibraryFile, playing func([]int64) (map[int64][]int64, error), now int64) ([]db.DesiredFilm, []db.DesiredSeries, error) {
+	p := plan(lib, files)
+	if err := keepTogether(files, &p, playing, now); err != nil {
+		return nil, nil, err
+	}
+	return p.films, p.series, nil
 }
 
 // keepTogether puts the files of a film that have long been missing with
@@ -132,7 +142,7 @@ func BuildWith(ctx context.Context, d *db.DB, libraryID int64, o db.BuildOptions
 // is gone would hold it at its old folder and leave a new, unwatched film
 // at the other (docs/06-library-and-metadata.md, section 5). The missing
 // files stay the film's until their rows go.
-func keepTogether(ctx context.Context, d *db.DB, files []db.LibraryFile, p *planned, now int64) error {
+func keepTogether(files []db.LibraryFile, p *planned, playing func([]int64) (map[int64][]int64, error), now int64) error {
 	at := make(map[int64]int, len(files))
 	var long []int64
 	missingLong := func(f db.LibraryFile) bool {
@@ -147,7 +157,7 @@ func keepTogether(ctx context.Context, d *db.DB, files []db.LibraryFile, p *plan
 	if len(long) == 0 {
 		return nil
 	}
-	played, err := d.FilmsPlaying(ctx, long)
+	played, err := playing(long)
 	if err != nil {
 		return err
 	}

@@ -15,7 +15,9 @@ import (
 	"strings"
 
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/library"
 	"github.com/gureetk/runnel/internal/model"
+	"github.com/gureetk/runnel/internal/scan"
 )
 
 // Scans is what the API asks of the scanner.
@@ -430,7 +432,15 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	lib, err := s.db.ChangeLibrary(r.Context(), id, c, s.now().UnixMilli())
+	// Files that were not probed yet are read to know them by. Half of the
+	// call's time is for that, so that there is time left for the change,
+	// or to say that there was none.
+	find := func(ctx context.Context, d *db.DB, files []db.Orphan, leaving []int64, moved map[int64]string) ([]db.Reunion, error) {
+		ctx, cancel := context.WithTimeout(ctx, s.deadline/2)
+		defer cancel()
+		return scan.FindCopies(ctx, d, files, leaving, moved)
+	}
+	lib, followed, err := library.Change(r.Context(), s.db, id, c, find, s.now().UnixMilli())
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such library")
@@ -453,9 +463,25 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, db.ErrRootCount):
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "a library has 1 to 32 folders")
 		return
+	case errors.Is(err, db.ErrFollowHeld):
+		s.fail(w, r, http.StatusConflict, "conflict",
+			"files of this folder were moved to where a scan's changes are held for you: put that right, or let it through, and take the folder out after")
+		return
+	case errors.Is(err, db.ErrFollowAstray):
+		s.fail(w, r, http.StatusConflict, "conflict",
+			"files of this folder were moved to where they are not read as the titles they were: several as one, as when a video lies beside their folders, or as none, as episodes in no folder of their own. Nothing was changed. Put that right, scan, and take the folder out after. If several are one title, put any file into the folder that goes and scan first")
+		return
+	case errors.Is(err, context.DeadlineExceeded) && len(c.RemoveRoots) > 0:
+		w.Header().Set("Retry-After", "60")
+		s.fail(w, r, http.StatusServiceUnavailable, "busy",
+			"the files that were moved out of this folder are still being read, or a library is still being built: nothing was changed. Try again in a few minutes")
+		return
 	case err != nil:
 		s.internal(w, r, err)
 		return
+	}
+	if followed.Files > 0 {
+		s.log.Info("the titles of a folder that was taken out followed their files", "library", id, "files", followed.Files, "to", followed.Libraries)
 	}
 	// A folder that was removed is watched no more, and neither is the
 	// path a moved folder had: the scan that follows watches it where it
@@ -477,6 +503,13 @@ func (s *Server) handleChangeLibrary(w http.ResponseWriter, r *http.Request) {
 	profile := c.Profile != nil && lib.Profile != before.Profile
 	if s.scans != nil && (len(c.AddRoots) > 0 || len(c.MoveRoots) > 0 || len(c.RemoveRoots) > 0 || (before.Kind != "" && lib.Kind != before.Kind) || profile) {
 		s.scans.Request(id)
+	}
+	// So is another library that the titles of a removed folder followed
+	// their files to.
+	for _, l := range followed.Libraries {
+		if s.scans != nil && l != id {
+			s.scans.Request(l)
+		}
 	}
 	if profile && lib.Profile == "anime" {
 		s.searchAnime(r.Context(), id)

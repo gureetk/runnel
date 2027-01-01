@@ -877,78 +877,124 @@ func TestAFileThatMovedTakesTheNearestCopy(t *testing.T) {
 	}
 }
 
+// takeOut takes a folder out of the library as the server does
+// (PATCH /admin/libraries/{id}), and scans what it asks to scan.
+func (e *env) takeOut(root int64, others ...*env) db.Followed {
+	e.t.Helper()
+	lib, followed, err := Change(context.Background(), e.db, e.lib.ID, db.LibraryChange{RemoveRoots: []int64{root}}, scan.FindCopies, 5)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	e.lib = lib
+	before := e.seq()
+	e.scan()
+	for _, o := range others {
+		o.scan()
+	}
+	if e.seq() != before {
+		e.t.Errorf("the scan after folder %d was taken out took the sequence from %d to %d, want nothing left to change", root, before, e.seq())
+	}
+	return followed
+}
+
 // TestAFolderEmptiedIntoAnother: a folder of a library whose every file
-// was moved into another folder lists empty, and a folder that held
-// files and lists empty is one that is away, as a disk that is not
-// mounted is: nothing is taken from it. The files are new files where
-// they are now, and make new titles without history, beside the watched
-// ones, which stay as files of the folder that is away. Removing that
-// folder then removes them at once, with what hangs on them
-// (docs/06-library-and-metadata.md, section 2.1, "What this does not
-// reach"). The way out is in the same section: with anything put into
-// the emptied folder it is a folder that is there, its files are
-// missing, and they take the places of their copies, so the watched
-// titles follow them. The folder can be removed after that.
+// was moved into another folder, as when a disk is retired, lists empty,
+// and a folder that held files and lists empty is one that is away, as a
+// disk that is not mounted is: a scan takes nothing from it. The files
+// are new files where they are now, and make new titles without history,
+// beside the watched ones, which stay as files of the folder that is
+// away. When an admin takes that folder out of the library, its files
+// take the places of those that were found elsewhere, and the watched
+// titles follow them, before the folder goes
+// (docs/06-library-and-metadata.md, section 2.1, "A folder taken out").
+// Before, they were deleted at once, with everything that hung on them.
 func TestAFolderEmptiedIntoAnother(t *testing.T) {
-	emptied := func(t *testing.T) (e *env, w watched, first, second int64) {
-		t.Helper()
-		e = newEnv(t, "shows")
-		first = e.lib.Roots[0].ID
-		second, more := e.folder()
-		w = e.watch("Tidewater")
-		rename(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
-		if err := os.Remove(filepath.Join(e.root, "notes.txt")); err != nil {
-			t.Fatal(err)
-		}
-		e.scan()
-		series := 0
+	series := func(e *env) (n int) {
 		for _, it := range e.items() {
 			if it.Type == "series" {
-				series++
+				n++
 			}
 		}
-		if got := byTitle(e.items(), "series", "Tidewater"); series != 2 || !maps.Equal(e.marks(w.user), w.played) {
-			t.Fatalf("with the first folder emptied: %d series, the first found %+v, played %v; want the watched one where it was, and a new one", series, got, e.marks(w.user))
-		}
-		return e, w, first, second
+		return n
 	}
-	remove := func(e *env, root int64) {
-		e.t.Helper()
-		lib, err := e.db.ChangeLibrary(context.Background(), e.lib.ID, db.LibraryChange{RemoveRoots: []int64{root}}, 5)
-		if err != nil {
-			e.t.Fatal(err)
-		}
-		e.lib = lib
-		e.scan()
+	for _, how := range []string{"renamed", "copied, and then deleted", "copied, and the files not probed yet"} {
+		t.Run(how, func(t *testing.T) {
+			e := newEnv(t, "shows")
+			first := e.lib.Roots[0].ID
+			second, more := e.folder()
+			w := e.watch("Tidewater")
+			from, to := filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater")
+			if how == "renamed" {
+				rename(t, from, to)
+			} else {
+				copyTree(t, from, to)
+				e.scan()
+				if how == "copied, and then deleted" {
+					e.probed()
+				}
+				os.RemoveAll(from)
+			}
+			if err := os.Remove(filepath.Join(e.root, "notes.txt")); err != nil {
+				t.Fatal(err)
+			}
+			e.scan()
+			// A disk that is not mounted looks the same: the folder keeps
+			// every file it held, until an admin takes it out.
+			if got := byTitle(e.items(), "series", "Tidewater"); series(e) != 2 || got == nil || got.ID != w.series || got.RootID != first ||
+				!maps.Equal(e.marks(w.user), w.played) || len(e.gone()) != 0 {
+				t.Fatalf("with the first folder emptied: %d series, the first found %+v, played %v; want the watched one where it was, and a new one",
+					series(e), got, e.marks(w.user))
+			}
+
+			if f := e.takeOut(first); f.Files != 3 || !reflect.DeepEqual(f.Libraries, []int64{e.lib.ID}) {
+				t.Fatalf("what followed: %+v, want the 3 files, in this library", f)
+			}
+			// What went is the series that the files made as new files.
+			for _, g := range e.gone() {
+				if _, was := w.played[g.ID]; was || g.ID == w.series {
+					t.Fatalf("an item of the watched series is gone: %+v", g)
+				}
+			}
+			if n, err := e.db.SweepGone(context.Background(), 1<<62); err != nil || n != 5 {
+				t.Fatalf("the sweep removed %d (%v), want the 5 items the moved files had made", n, err)
+			}
+			e.same(w, second, "with the emptied folder taken out")
+		})
 	}
 
-	t.Run("removed as it is", func(t *testing.T) {
-		e, w, first, _ := emptied(t)
-		remove(e, first)
-		if got := e.marks(w.user); len(got) != 0 {
-			t.Errorf("played %v: the watched series followed its files after all, and section 2.1 of the library document says it does not", got)
+	// What was found nowhere else goes with its folder, as it always did.
+	t.Run("its files nowhere else", func(t *testing.T) {
+		e := newEnv(t, "shows")
+		first := e.lib.Roots[0].ID
+		e.folder()
+		w := e.watch("Tidewater")
+		if f := e.takeOut(first); f.Files != 0 {
+			t.Errorf("what followed: %+v, want nothing", f)
 		}
-		if at := e.listed(w.user, w.series); at != 0 {
-			t.Errorf("the watched series is on My list since %d: it was kept after all", at)
+		if got := e.marks(w.user); len(got) != 0 || len(e.items()) != 0 || len(e.gone()) != 0 || e.listed(w.user, w.series) != 0 {
+			t.Errorf("played %v, %d items, %d gone: want nothing left of the folder", got, len(e.items()), len(e.gone()))
 		}
 	})
 
+	// The way out of before still does what it did: with anything put into
+	// the emptied folder, it is there, its files are missing, and a scan
+	// gives them their places.
 	t.Run("something put into it first", func(t *testing.T) {
-		e, w, first, second := emptied(t)
+		e := newEnv(t, "shows")
+		first := e.lib.Roots[0].ID
+		second, more := e.folder()
+		w := e.watch("Tidewater")
+		rename(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
+		os.Remove(filepath.Join(e.root, "notes.txt"))
+		e.scan()
 		keep(t, e.root)
 		e.scan()
-		// What goes is the series that the files made as new files.
-		for _, g := range e.gone() {
-			if _, was := w.played[g.ID]; was || g.ID == w.series {
-				t.Fatalf("an item of the watched series is gone: %+v", g)
-			}
-		}
 		if n, err := e.db.SweepGone(context.Background(), 1<<62); err != nil || n != 5 {
 			t.Fatalf("the sweep removed %d (%v), want the 5 items the moved files had made", n, err)
 		}
 		e.same(w, second, "with something put into the emptied folder")
-		remove(e, first)
-		e.same(w, second, "with the emptied folder removed after that")
+		e.takeOut(first)
+		e.same(w, second, "with the emptied folder taken out after that")
 	})
 }
 

@@ -153,7 +153,7 @@ func (b *builder) number(s *DesiredSeries) (int, error) {
 			o, manual = b.overrides[keyOfOverride(f.rootID, f.key)]
 		}
 	}
-	if e == nil || e.empty() {
+	if e == nil || b.givesWay(e) {
 		for _, ep := range s.Episodes {
 			files = append(files, idsOf(ep.Files)...)
 		}

@@ -27,14 +27,21 @@ type LocalImage struct {
 	Key    string
 	Widths []int
 	Source LocalSource
+	// Orphan says that the root the file was in is no library's any more:
+	// the item followed its files out of a folder that was taken out. Root
+	// and Folder are where the item's film or series is now.
+	Orphan bool
+	Root   int64
+	Folder string
 }
 
 // LocalImages lists the local images of a library's items. Those of an
 // item that is gone are left as they are, and not listed (D59).
 func (d *DB) LocalImages(ctx context.Context, libraryID int64) ([]LocalImage, error) {
 	rows, err := d.r.QueryContext(ctx,
-		`SELECT im.id, im.item_id, im.kind, im.key, im.widths, COALESCE(im.source_ref, '')
-		 FROM images im JOIN items i ON i.id = im.item_id WHERE i.library_id = ? AND im.source = 'local' AND i.gone_since IS NULL`, libraryID)
+		`SELECT im.id, im.item_id, im.kind, im.key, im.widths, COALESCE(im.source_ref, ''),
+		   NOT EXISTS (SELECT 1 FROM roots r WHERE r.id = json_extract(im.source_ref, '$.root')), COALESCE(t.root_id, 0), COALESCE(t.path_key, '')
+		 FROM images im JOIN items i ON i.id = im.item_id JOIN items t ON t.id = COALESCE(i.series_id, i.id) WHERE i.library_id = ? AND im.source = 'local' AND i.gone_since IS NULL`, libraryID)
 	if err != nil {
 		return nil, fmt.Errorf("db: read images: %w", err)
 	}
@@ -43,7 +50,7 @@ func (d *DB) LocalImages(ctx context.Context, libraryID int64) ([]LocalImage, er
 	for rows.Next() {
 		var im LocalImage
 		var widths, ref string
-		if err := rows.Scan(&im.ID, &im.ItemID, &im.Kind, &im.Key, &widths, &ref); err != nil {
+		if err := rows.Scan(&im.ID, &im.ItemID, &im.Kind, &im.Key, &widths, &ref, &im.Orphan, &im.Root, &im.Folder); err != nil {
 			return nil, err
 		}
 		json.Unmarshal([]byte(widths), &im.Widths)
