@@ -148,13 +148,13 @@ func (b *builder) otherTitle(e *existing, root int64, key string, names map[stri
 
 // forgetEpisode drops what was fetched for an episode that now has another
 // number, with its picture: the provider said it of another episode.
-func (b *builder) forgetEpisode(id int64) error {
+func forgetEpisode(ctx context.Context, tx *Tx, id int64) error {
 	for _, q := range []string{
 		`UPDATE items SET overview = NULL, release_date = NULL, runtime_ms = NULL, rating = NULL, refreshed_at = NULL WHERE id = ?`,
 		`DELETE FROM images WHERE item_id = ? AND source NOT IN ('local', 'frame')`,
 		`DELETE FROM tasks WHERE kind = 'image' AND state <> 'running' AND key = 'tmdb:' || ? || ':thumb'`,
 	} {
-		if _, err := b.tx.tx.ExecContext(b.ctx, q, id); err != nil {
+		if _, err := tx.tx.ExecContext(ctx, q, id); err != nil {
 			return err
 		}
 	}

@@ -359,6 +359,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			return err
 		}
 	}
+	read := map[int]db.SeasonMetadata{} // the seasons read, by number
 	last := 0
 	if s.LastEpisode != nil {
 		last = s.LastEpisode.Season
@@ -394,7 +395,8 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 				}
 			}
 		}
-		written, err := f.db.ApplySeason(ctx, id, seasonMetadata(n, se), parse.SortTitle, now, of)
+		read[n] = seasonMetadata(n, se)
+		written, err := f.db.ApplySeason(ctx, id, read[n], parse.SortTitle, now, of)
 		if err != nil {
 			return err
 		}
@@ -407,7 +409,32 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			}
 		}
 	}
-	return nil
+	all, err := f.db.Decimals(ctx, id)
+	if err != nil || len(all) == 0 {
+		return err
+	}
+	rebuild, err := f.decimals(ctx, target.LibraryID, all, target.Numbering == "absolute", func(n int) (db.SeasonMetadata, error) {
+		m, ok := read[n]
+		if ok || !s.HasSeason(n) {
+			return m, nil
+		}
+		seasonAge := Every
+		switch {
+		case force:
+			seasonAge = 0
+		case s.Airing():
+			seasonAge = Airing
+		}
+		se, _, err := f.season(ctx, tmdbID, n, seasonAge)
+		if err == nil {
+			read[n] = seasonMetadata(n, se)
+		}
+		return read[n], err
+	}, now, of)
+	if err == nil && rebuild && f.Remap != nil {
+		err = f.Remap(ctx, target.LibraryID, id)
+	}
+	return err
 }
 
 // season reads a season's details, or nothing where the provider has none,

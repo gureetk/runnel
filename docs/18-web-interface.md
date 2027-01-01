@@ -428,7 +428,7 @@ Where it differs from the design, and why:
 
 ### Review and match
 
-The films and series that could not be matched, or not surely, the matched series with episodes that TMDB does not list, and the episodes without a number, for admins, at `/server/review` (`04-api.md`, section 8.4; `06-library-and-metadata.md`, sections 6.2, 6.5, 6.7 and 6.8).
+The films and series that could not be matched, or not surely, the matched series with episodes that TMDB does not list, and the episodes with neither a number nor a decimal, for admins, at `/server/review` (`04-api.md`, section 8.4; `06-library-and-metadata.md`, sections 6.2, 6.5, 6.7 and 6.8).
 
 - **The heading,** a line on what is here, and chips with the counts, "All · 12", "Unmatched · 4", "Not sure · 8", which choose what is listed (`state` in the address).
 - **Two panes.** On the left, 400 px, the list, in the server's order (by library, then title): each item's title and year as its name gave them, its kind and library, why it waits ("No results", "2 candidates, best 0.86", "2 candidates too close to tell apart, 0.90 and 0.90", "2 episodes that TMDB does not list", "3 files do not map to TMDB's episodes", "An episode without a number", and, for a title whose folder fits no rule of the folder of titles it is in (D59; `06-library-and-metadata.md`, section 4.9), "Its folder has no year and no season folder, so it was read as a title of its own", alone or after the matcher's reason), and a pill, Unmatched in `error-c` or Not sure in `warn-c`; the one chosen in `primary-c`. Each is a link, `/server/review/{id}`, with the chips' choice kept. On the right the one chosen: its title, pill, kind, library, why, and its folder or file on the server.
@@ -454,7 +454,7 @@ Where it differs from the design, and why:
 
 - **How its files are numbered** has a third chip, As the names say, the default: a match then leaves the numbering as the build reads it (`06-library-and-metadata.md`, section 5), and By season stops a series from ever being read as a running count.
 - **Why** says what the server gives; the design's "numbered 1–112 in one run" is not among its reasons.
-- **An episode without a number** is on the list, as the server lists it (D51), with its own pane; the design does not draw it.
+- **An episode without a number** is on the list, as the server lists it (D51; one that a decimal places is not, D110), with its own pane; the design does not draw it.
 
 ### Import from Jellyfin
 

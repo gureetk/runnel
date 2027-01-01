@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 )
 
@@ -191,7 +192,9 @@ func (b *builder) number(s *DesiredSeries) (int, error) {
 // seasons' counts read as one running count too; a running count mapped
 // to the provider's seasons by counting, once the series' counts are
 // known, its unmapped episodes left where they are shown until then; and
-// a manual match's offsets on a series numbered by season. It returns
+// a manual match's offsets on a series numbered by season. An episode
+// without a number whose name gives a decimal (D51) goes with the episode
+// that it comes after. It returns
 // how many episodes of a running count could not be mapped, or -1 when
 // there is nothing to map them with.
 func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
@@ -242,6 +245,11 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 		}
 		for i := range s.Episodes {
 			ep := &s.Episodes[i]
+			if n := int(ep.Order); ep.Unnumbered && n > 0 && ep.Season >= 1 && ep.Season+o.SeasonOffset >= 1 && n+o.EpisodeOffset >= 1 {
+				// A decimal goes with the episode that it comes after.
+				ep.Season, ep.Order = ep.Season+o.SeasonOffset, ep.Order+float64(o.EpisodeOffset)
+				continue
+			}
 			if ep.Season < 1 || ep.Unnumbered || ep.Season+o.SeasonOffset < 1 || ep.Episode+o.EpisodeOffset < 1 {
 				continue
 			}
@@ -257,8 +265,22 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 		return -1
 	}
 	unmapped, held := 0, counts.held()
+	// A decimal beside a running number is of the count, and goes with the
+	// episode that it comes after.
+	runs := map[[2]int]bool{}
+	for _, ep := range s.Episodes {
+		if ep.Absolute > 0 {
+			runs[[2]int{ep.Season, ep.Absolute}] = true
+		}
+	}
 	for i := range s.Episodes {
 		ep := &s.Episodes[i]
+		if n := int(ep.Order); ep.Unnumbered && n > 0 && ep.Season >= 1 && (runs[[2]int{ep.Season, n}] || runs[[2]int{ep.Season, n + 1}]) {
+			if season, episode, ok := MapRunning(counts, n, o.SeasonOffset, o.EpisodeOffset); ok {
+				ep.Season, ep.Order = season, math.Round((float64(episode-n)+ep.Order)*1000)/1000
+			}
+			continue
+		}
 		if ep.Absolute == 0 {
 			continue
 		}

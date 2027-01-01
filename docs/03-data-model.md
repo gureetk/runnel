@@ -732,11 +732,11 @@ WHERE type = 'episode' AND episode_number IS NOT NULL AND refreshed_at IS NOT NU
 
 **Episodes that the provider does not list**
 
-- `items.listed` is written on a numbered episode when its season is fetched: 1 where the provider lists one of its numbers, and 0 where it lists none, or where its running number maps to none of the provider's episodes (`06-library-and-metadata.md`, section 6.8). It is NULL until then, and for what is no numbered episode. An admin who leaves one as it is writes -1, which a fetch keeps until the provider lists the episode.
-- A matched series with an episode outside the specials that has 0 is on the review list. Nothing is written on the series for it, so the entry goes with the last such episode, and a gone episode does not count.
+- `items.listed` is written on a numbered episode when its season is fetched: 1 where the provider lists one of its numbers, and 0 where it lists none, or where its running number maps to none of the provider's episodes (`06-library-and-metadata.md`, section 6.8). It is NULL until then. On an episode outside the specials that a decimal places it is 1 where a special gave it its details, and 0 where none or several could (D110; section 6.9 there), and only says that this was looked for. It is NULL for every other item. An admin who leaves one as it is writes -1, which a fetch keeps until the provider lists the episode.
+- A matched series with a numbered episode outside the specials that has 0 is on the review list. Nothing is written on the series for it, so the entry goes with the last such episode, and a gone episode does not count.
 - An episode that gets another number, or another series, has NULL again, and so has one that had 0 when it went and is back. So have all of a series whose match is changed to another title, or forgotten. A match by hand that keeps the title makes every 0 NULL, and leaves -1 on an episode that keeps its number.
 - D53's drop makes it NULL, unless it is -1.
-- A series with a numbered episode outside the specials whose `listed` is NULL is fetched as one with an episode that was never fetched is: that is how a library from before 0018 learns it.
+- A series with an episode outside the specials, numbered or placed by a decimal, whose `listed` is NULL is fetched as one with an episode that was never fetched is: that is how a library from before 0018 learns it.
 - No change of it takes a sequence value: only the review list reads it.
 
 **The anime profile's files**
@@ -753,7 +753,7 @@ WHERE type = 'episode' AND episode_number IS NOT NULL AND refreshed_at IS NOT NU
 - A row with provider `none` means the item was left unmatched on purpose. Matching skips that folder, and the item's `match_state` is `ignored`.
 - Every build applies a folder's row to the film or the series it makes there, before the ids in its names: a row with a provider's id makes the item `manual` with that id as its only provider's id; `none` makes it `ignored` without any. An item that already says so is left alone. When a film or a series takes a new key, as when its folder is renamed, its folder's row moves with it, unless the new folder has one.
 - Writing a row replaces the item's providers' ids (`tmdb`, `imdb`, `tvdb`, `anidb`, `anilist`, `mal`, `tmdb_collection`) and stamps it; `none`, and forgetting a match, also clear what was fetched for it, as D53's drop does, its seasons' and episodes' too. Forgetting deletes the row and makes the item `unmatched`.
-- An episode without a number (D51) takes no row: `ignored` on the episode itself takes it off the review list, and forgetting makes it `unmatched` again.
+- An episode without a number (D51) takes no row: `ignored` on the episode itself takes it off the review list, and forgetting makes it `unmatched` again. One with a decimal is never on that list (D110).
 
 **Watch state**
 

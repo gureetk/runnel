@@ -1504,11 +1504,11 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	// episode now has another number: what the provider said of the old
 	// one goes, and its name titles it until its season is read again.
 	renumbered := e.typ == "episode" && (e.season != f.season || e.episode != f.episode || e.end != f.end ||
-		e.absolute != f.absolute || e.unnumbered != f.unnumbered)
+		e.absolute != f.absolute || e.unnumbered != f.unnumbered || e.order != f.order)
 	if e.refreshed {
 		if !renumbered {
 			f.title, f.sort, f.year = e.title, e.sort, e.year
-		} else if err := b.forgetEpisode(e.id); err != nil {
+		} else if err := forgetEpisode(b.ctx, b.tx, e.id); err != nil {
 			return 0, err
 		}
 	}
