@@ -40,15 +40,16 @@ internal class TvSession(val accounts: SignIns, val sync: LibrarySync, fonts: Fo
 // Android may take it away when it needs the room. It is fetched again then.
 private fun fontsDir(context: Context) = context.cacheDir.resolve("fonts")
 
-private suspend fun clearKept(context: Context) {
+private suspend fun clearKept(context: Context, person: Long? = null) {
     clearArtwork(context)
+    WatchNextRow.clear(context, person)
     withContext(Dispatchers.IO) { fontsDir(context).deleteRecursively() }
 }
 
-/** A person's artwork goes with their copy, and so do the fonts. A reset empties the copy in place and keeps them. */
+/** A person's artwork goes with their copy, and so do the fonts and what the TV's own home screen shows. A reset empties the copy in place and keeps them. */
 private class ArtworkClearingStore(private val context: Context, private val copies: LocalCopyStore) :
     LocalCopyStore by copies {
-    override suspend fun remove(userId: Long) = copies.remove(userId).also { clearKept(context) }
+    override suspend fun remove(userId: Long) = copies.remove(userId).also { clearKept(context, userId) }
     override suspend fun removeAll() = copies.removeAll().also { clearKept(context) }
 }
 

@@ -1,20 +1,22 @@
 # Android TV
 
-The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). Sign-in, the per-person local copy and sync, the First Sync screen and copy-backed Home with random picks and local shelves, library grids, film and series pages with their file facts and cast, people, collections, card menus, search, genres, My list, Settings, letting a device sign in, and a player, which has the server convert what the TV cannot decode, are in place (D104 to D109, D111). The TV's own home screen and a release build are not built yet.
+The Gradle build in `android/` stands on its own. `:core` has no screens. Its Kotlin common source runs on Android and the JVM so that future clients can share it (D43). `:tv` owns Android resources and the launcher activity. The app requires API 26 and carries the two ARM builds of libmpv (D100). Sign-in, the per-person local copy and sync, the First Sync screen and copy-backed Home with random picks and local shelves, library grids, film and series pages with their file facts and cast, people, collections, card menus, search, genres, My list, Settings, letting a device sign in, and a player, which has the server convert what the TV cannot decode, are in place (D104 to D109, D111). Continue watching is also on the TV's own home screen.
 
 ## Build and test
 
 Use JDK 21, set `ANDROID_HOME` to an SDK with platform 37.2 and build tools 36.0.0, then run from `android/`:
 
 ```
-./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:compileReleaseKotlin
+./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:checkReleaseApk
 ```
 
-`checkDebugApk` assembles the debug APK, then checks for the engine, JNI bridge and bundled SQLite library (`libsqliteJni.so`) under both `arm64-v8a` and `armeabi-v7a`. The build verifies the SHA-256 of the [release AAR](https://github.com/gureetk/plasma-libmpv/releases/tag/v0.42.0-plasma.1) before packaging. When updating it, check the new release digest and change the pin and digest together.
+`checkDebugApk` and `checkReleaseApk` assemble an APK, then check in it that the engine's libraries and the bundled SQLite library (`libsqliteJni.so`) are there for both `arm64-v8a` and `armeabi-v7a`, and that the classes those call by name still have their names. The build verifies the SHA-256 of the [release AAR](https://github.com/gureetk/plasma-libmpv/releases/tag/v0.42.0-plasma.1) before packaging. When updating it, check the new release digest and change the pin and digest together.
 
 The TV tests use Robolectric on the JVM. They drive focus with key presses and compare the screens against 1920 × 1080 images at xhdpi. Review both palettes when changing the UI. Production keeps each local copy with `androidx.sqlite:sqlite-bundled`, while `:tv` unit tests use `androidx.sqlite:sqlite-framework` under Robolectric (D107). The navigation tests also use a loopback HTTP server, an encrypted file with a temporary key, activity recreation and a fresh view model to simulate losing process memory. These checks cannot establish how the remote, keyboard or native libraries behave on a TV.
 
 The debug APK is `tv/build/outputs/apk/debug/tv-debug.apk`. Android's build tools sign it with the local debug key. CI restores the debug keystore from `ANDROID_DEBUG_KEYSTORE_BASE64` when available and otherwise uses the generated key. Keep keys out of Git. Download and unzip the Android workflow's APK artifact and run `adb install -r tv-debug.apk` with the TV connected. Updating in place requires the same signing key. Uninstalling first removes the app's data. No release key is configured.
+
+The release APK is `tv/build/outputs/apk/release/tv-release-unsigned.apk`, with the code and the resources that nothing uses left out. The rules for that come with the libraries, libmpv's among them, and the app adds none. It is not signed, so no TV installs it as it is. It has never been started: a fault that only shrinking makes shows on a TV alone.
 
 To include the live-server sign-in and sync tests against this checkout, start at the repository root with the Go toolchain, a C compiler and `ffmpeg` on `PATH` (required by `SyncIntegrationTest` to generate tiny test videos):
 
@@ -102,6 +104,18 @@ Focus starts on the first Continue watching card, otherwise the first available 
 When the server is away, the banner and Try again sit under the tabs, the copy still supplies the rows, and cached artwork remains available. A server with no items shows Nothing here yet and its web address; a nonempty library with no Home rows offers the library tabs. A full or unavailable copy keeps its existing retry and rebuild actions.
 
 The Android workflow exercises the live Runnel Home comparisons using the server built at that checkout and small 64 × 64 synthetic videos made by ffmpeg. It compares ordered ids and the displayed row data to the four rows of `GET /home` for two users, one restricted to a library, and checks the pick order and offline persistence. JVM focus and 1920 × 1080 screenshots cover Home, scrolled rows, the library picker, the film page, an empty Home and the server-away state in Paper and Lagoon; no device result is implied.
+
+## The TV's own home screen
+
+The launcher shows the app's banner, and Runnel's part of Android's Watch Next row, which most TVs call Continue watching (TV2). In it are the films and episodes that Home's Continue watching and Next up show, a series once, the last watched first and ten at most. They come from the TV's copy. What is not available is left out, and so are home videos: the row is for films and episodes.
+
+**Whose they are.** The person who is in the app, or was last. When another opens their Home, their entries take the place of these. Each entry names its server and its person. OK on one starts the player at the saved place for that person, and asks nobody who is watching. When that person is signed in no more, it only opens the app. Back from the player goes to that person's Home.
+
+**When it changes.** After each sync, and when the app is left from the player, once the server has the last place. An entry leaves when its title is finished or marked as played. Android lets a person take one out of the row. It stays out until they watch more of it, or the series has another episode to go on with. Signing a person out takes theirs away, with what the app kept of them. So does another server.
+
+`WatchNextRow` compares what Android's table holds with what should be there, and writes only what differs. The table asks for the permissions `READ_EPG_DATA` and `WRITE_EPG_DATA`, which Android grants without a question. A TV that has no such table, or refuses, goes without the row. The launcher cannot be relied on to fetch a picture over plain `http`, so the app keeps the pictures of these entries and hands them out itself (`Pictures`). It hands out nothing else. Any app can ask, but the names of the pictures cannot be guessed.
+
+**To try on a TV:** that the row shows Runnel's entries at all, with pictures and progress; opening one with the app closed, and with something else playing; taking one out of the row; switching person; signing out. Some launchers let a person hide an app's entries in their own settings.
 
 ## Library grids
 

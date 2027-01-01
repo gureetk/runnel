@@ -62,6 +62,20 @@ internal class HomeFlow(private val flow: SignInFlow) {
         if (last == null || SystemClock.elapsedRealtime() - last > REFRESH_AFTER_MS) refreshOnResume(page)
     }
 
+    /** The app was left from the player. The TV's own home screen is in front now, and is to say where the person got to. */
+    fun leftPlaying(home: Home) = flow.kept {
+        try {
+            flow.player.settled(home)
+            flow.sync.sync(home.person.id) { if (it.reset) throw CancellationException("Home asks for the whole copy") }
+        } catch (_: ApiError) {
+        } catch (_: CopyStorageException) {
+        } catch (_: SignInStorageUnavailable) {
+        }
+        // Somebody else may be back in the app by now, and the row is theirs.
+        val now = flow.page.let { (it as? Page.Player)?.dashboard ?: it as? Page.Dashboard }?.home ?: home
+        if (now.person.id == home.person.id) flow.tellTvHome(home)
+    }
+
     /** Null when the copy could not be read. An empty page means an empty library. */
     suspend fun grid(page: Page.Dashboard, query: GridQuery, index: Int, anchor: Long?): GridPage? =
         readCopy(page) { flow.sync.grid(it.person.id, it.server.id, query, index, anchor) }

@@ -76,6 +76,13 @@ class NavigationTest : TvTest() {
         override fun stop() { calls += "stop" }
         override fun release() { calls += "release" }
     }
+    /** What the TV's own home screen was last told. */
+    private val told = CopyOnWriteArrayList<String>()
+    private val tvHome = object : TvHome {
+        override suspend fun show(home: Home, entries: List<WatchNext>, cleared: Int) {
+            told += home.person.name + entries.joinToString("") { " ${it.card.card.title} ${it.card.state?.positionMs}" }
+        }
+    }
     private var theme = Colorway.Paper
     private val logins = AtomicInteger()
     @Volatile private var logoutStatus = 401
@@ -207,7 +214,7 @@ class NavigationTest : TvTest() {
 
     private fun attach() {
         ui.activityRule.scenario.onActivity { activity ->
-            flow = activity.signInFlow(settings, makePlayer = { TvPlayer(engine) }) { open() }
+            flow = activity.signInFlow(settings, makePlayer = { TvPlayer(engine) }, tvHome) { open() }
             activity.setContent { RunnelTheme(theme) { Routes(flow, true, {}) } }
         }
     }
@@ -2640,6 +2647,8 @@ class NavigationTest : TvTest() {
         // Home on the remote leaves the app. The picture waits there.
         ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         assertEquals("pause", engine.calls.last())
+        // The TV's own home screen is in front now, and hears where the person got to.
+        idle { heard.lastOrNull() == "changes" && heard.contains("paused 660000") }
         ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         ui.waitForIdle()
         press(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
@@ -2648,13 +2657,70 @@ class NavigationTest : TvTest() {
         press(android.view.KeyEvent.KEYCODE_BACK)
         press(android.view.KeyEvent.KEYCODE_BACK)
         idle { heard.lastOrNull() == "changes" }
-        assertEquals(listOf("playing 600000", "paused 660000", "playing 660000", "stopped 660000", "changes"), heard.dropWhile { it == "changes" })
+        assertEquals(listOf("playing 600000", "paused 660000", "changes", "playing 660000", "stopped 660000", "changes"), heard.dropWhile { it == "changes" })
         assertEquals("stop", engine.calls.last())
         // The player leaves the film's own page behind, on its main button.
         awaitText("Resume")
         ui.onNodeWithText("Resume", substring = true).assertIsFocused()
         press(android.view.KeyEvent.KEYCODE_BACK)
         ui.onNode(isFocused()).assertTextContains("Amber")
+    }
+
+    @Test
+    fun theTvsHomeScreenShowsWhatThePersonInTheAppCanGoOnWith() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        assertEquals("nobody has said who they are", emptyList<String>(), told)
+        ui.onNodeWithText("Sage").performClick()
+        awaitHome()
+        idle { told.lastOrNull() == "Sage Amber 600000" }
+        // A film that is finished leaves it with the next sync.
+        val before = changesHandler
+        changesHandler = { query -> if (queryLong(query, "since") == 2L) 200 to unchangedTwoLibrariesPage.replace(""""upto":2,"latest":2""", """"upto":3,"latest":3""")
+            .replace(""""state":[]""", """"state":[{"item_id":101,"position_ms":0,"played":true,"play_count":1,"last_played_at":9,"seq":3}]""") else before(query) }
+        ui.runOnUiThread { flow.home.refresh(flow.page as Page.Dashboard) }
+        idle { told.lastOrNull() == "Sage" }
+    }
+
+    @Test
+    fun anEntryOfTheTvsHomeScreenPlaysForThePersonWhoseItIs() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        // The app was closed. Nobody is asked who is watching.
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        idle { engine.load == 1 }
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
+        assertEquals("Sage", (flow.page as Page.Player).dashboard.home.person.name)
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+        // Another is chosen while this one waits behind the TV's home screen.
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { engine.load == 2 }
+        assertEquals("Iris", (flow.page as Page.Player).dashboard.home.person.name)
+        // Somebody who is not signed in here, and another server, change nothing.
+        val playing = flow.page
+        ui.runOnUiThread { flow.play(Link("alpha", 3, 101)) }
+        ui.runOnUiThread { flow.play(Link("beta", 1, 101)) }
+        ui.waitForIdle()
+        assertSame(playing, flow.page)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        awaitHome()
+        idle { told.lastOrNull() == "Iris Amber 600000" }
+    }
+
+    @Test
+    fun anEntryForSomeoneWhoSignedOutOnlyOpensTheApp() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris")
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        awaitHome()
+        ui.waitForIdle()
+        assertEquals(0, engine.load)
     }
 
     @Test

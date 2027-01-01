@@ -257,6 +257,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
     LaunchedEffect(page, page.syncAttempt) {
         flow.home.ensureRefresh(page, page.syncAttempt)
     }
+    LaunchedEffect(page, page.copyRevision, page.home.rows.continuing, page.home.rows.nextUp) { flow.tellTvHome(page.home) }
     DisposableEffect(page, lifecycle) {
         var stopped = false
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->

@@ -66,6 +66,7 @@ internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
                 lent.value = false
                 page.behind = true
                 playback?.pause(true)
+                flow.home.leftPlaying(home)
             }
         }
         lifecycle.addObserver(observer)

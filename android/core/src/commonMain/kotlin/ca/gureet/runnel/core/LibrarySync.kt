@@ -309,12 +309,19 @@ class LibrarySync(
 
     /** Read Home only from this person's matching copy. */
     suspend fun homeRows(userId: Long, expectedInstanceId: String, recentSince: Long): HomeRows =
+        fromCopy(userId, expectedInstanceId) { it.homeRows(recentSince) } ?: HomeRows()
+
+    /** What the TV's own home screen is to show for the person. */
+    suspend fun watchNext(userId: Long, expectedInstanceId: String): List<WatchNext> =
+        fromCopy(userId, expectedInstanceId) { it.watchNext() }.orEmpty()
+
+    private suspend fun <T : Any> fromCopy(userId: Long, expectedInstanceId: String, read: suspend (LocalCopy) -> T): T? =
         withPersonLock(userId) {
             ensureNotPendingDelete(userId)
-            if (!store.exists(userId)) return@withPersonLock HomeRows()
+            if (!store.exists(userId)) return@withPersonLock null
             try {
                 val copy = openUnderLock(userId)
-                if (copy.state().instanceId != expectedInstanceId) HomeRows() else copy.homeRows(recentSince)
+                if (copy.state().instanceId != expectedInstanceId) null else read(copy)
             } catch (e: CopyStorageException) {
                 evictHandleUnderLock(userId)
                 throw e
