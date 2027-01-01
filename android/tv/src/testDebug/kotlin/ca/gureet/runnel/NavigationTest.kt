@@ -50,6 +50,7 @@ class NavigationTest : TvTest() {
         200 to """{"user":${user(id)},"device":{"scope":"playback"}}"""
     }
     @Volatile private var pairPollHandler: (() -> Pair<Int, String>)? = null
+    @Volatile private var playedHandler: ((String, String?) -> Pair<Int, String>)? = null
     @Volatile private var pickHandler: (() -> Pair<Int, String>)? = null
     @Volatile private var copyDriver: androidx.sqlite.SQLiteDriver = AndroidSQLiteDriver()
     @Volatile private var blockCopyDelete: ((Long) -> Boolean)? = null
@@ -115,6 +116,7 @@ class NavigationTest : TvTest() {
                         logoutStatus to "{}"
                     }
                     "libraries" -> 200 to """{"libraries":[]}"""
+                    "items/101/played" -> playedHandler?.invoke(it.requestMethod, auth) ?: (404 to "{}")
                     "home/pick" -> pickHandler?.invoke() ?: (404 to "{}")
                     "changes" -> changesWithAuth?.invoke(it.requestURI.rawQuery, auth) ?: changesHandler(it.requestURI.rawQuery)
                     else -> 404 to "{}"
@@ -866,6 +868,75 @@ class NavigationTest : TvTest() {
             ui.onAllNodesWithText("Storage is full", substring = true).fetchSemanticsNodes().isEmpty() &&
                 hasCounts(103, 103)
         }
+    }
+
+    @Test
+    fun gridReadRetriesAndAnOpenFilmWaitsForTheFeedBeforeShowingPlayed() {
+        val reads = AtomicInteger()
+        val driver = AndroidSQLiteDriver()
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val db = driver.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by db {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        if (sql.startsWith("SELECT kind FROM libraries WHERE id=") && reads.incrementAndGet() == 1) {
+                            throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
+                        }
+                        return db.prepare(sql)
+                    }
+                }
+            }
+        }
+        val marked = AtomicBoolean(false)
+        val feed = CountDownLatch(1)
+        val releaseFeed = CountDownLatch(1)
+        playedHandler = { method, auth ->
+            if (auth == "Bearer example1" && method == "PUT") {
+                marked.set(true)
+                204 to ""
+            } else 503 to "{}"
+        }
+        changesHandler = { query ->
+            when (queryLong(query, "since")) {
+                0L -> 200 to twoLibrariesPage
+                2L -> if (!marked.get()) 200 to unchangedTwoLibrariesPage else {
+                    feed.countDown()
+                    releaseFeed.await(15, TimeUnit.SECONDS)
+                    200 to unchangedTwoLibrariesPage.replace(""""upto":2,"latest":2""", """"upto":3,"latest":3""")
+                        .replace(""""state":[]""", """"state":[{"item_id":101,"position_ms":0,"played":true,"play_count":1,"last_played_at":123,"file_id":null,"seq":3}]""")
+                }
+                else -> 200 to unchangedTwoLibrariesPage.replace(":2,", ":3,")
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.onNodeWithText("Films").performClick()
+        awaitText("Amber")
+        assertTrue(reads.get() >= 2)
+        ui.onNodeWithText("This library is empty").assertDoesNotExist()
+        ui.onNodeWithText("Amber").performKeyInput { pressKey(Key.DirectionCenter) }
+        awaitText("Play")
+        ui.onNodeWithText("Play").assertIsFocused()
+        press(Key.DirectionRight)
+        press(Key.DirectionRight)
+        ui.onNodeWithContentDescription("Mark as played").assertIsFocused()
+        try {
+            press(Key.DirectionCenter)
+            ui.waitUntil(15_000) { ui.runOnIdle { feed.count == 0L || !(flow.page as Page.Dashboard).changing } }
+            assertTrue("Expected authenticated PUT", marked.get())
+            assertEquals("Expected /changes after PUT", 0L, feed.count)
+            ui.onNodeWithContentDescription("Mark as played").assertIsFocused()
+        } finally {
+            releaseFeed.countDown()
+        }
+        ui.waitUntil(15_000) { ui.onAllNodesWithContentDescription("Mark as unplayed").fetchSemanticsNodes().isNotEmpty() }
+        ui.onNodeWithContentDescription("Mark as unplayed").assertIsFocused()
+        ui.waitUntil(15_000) { ui.runOnIdle { !(flow.page as Page.Dashboard).changing } }
+        press(Key.DirectionCenter)
+        awaitText("The server is away")
+        ui.onNodeWithText("OK").performKeyInput { pressKey(Key.Back) }
+        ui.onNodeWithContentDescription("Mark as unplayed").assertIsFocused()
     }
 
     @Test

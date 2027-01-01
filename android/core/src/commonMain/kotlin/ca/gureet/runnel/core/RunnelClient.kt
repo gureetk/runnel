@@ -170,8 +170,18 @@ class RunnelClient internal constructor(
         return ids
     }
 
+    internal suspend fun change(server: Server, token: String, id: Long, change: ItemChange, value: Boolean) {
+        val action = when (change) {
+            ItemChange.LIST -> { server.requireFeature("list"); "list" }
+            ItemChange.PLAYED -> "played"
+        }
+        val method = if (value) HttpMethod.Put else HttpMethod.Delete
+        val reply = request(server.address, "/items/$id/$action", token, method = method)
+        if (reply.status != 204) throw ApiError.InvalidResponse()
+    }
+
     internal suspend fun logout(server: Server, token: String) {
-        if (request(server.address, "/auth/logout", token, post = true).status != 204) {
+        if (request(server.address, "/auth/logout", token, method = HttpMethod.Post).status != 204) {
             throw ApiError.InvalidResponse()
         }
     }
@@ -199,12 +209,13 @@ class RunnelClient internal constructor(
 
     private suspend fun request(
         base: String, path: String, token: String? = null, body: JsonObject? = null,
-        post: Boolean = body != null, query: URLBuilder.() -> Unit = {},
+        method: HttpMethod = if (body != null) HttpMethod.Post else HttpMethod.Get,
+        query: URLBuilder.() -> Unit = {},
     ): Reply {
         stopped.value?.let { throw it }
         val response = try {
             http.request("$base/api/v1$path") {
-                method = if (post) HttpMethod.Post else HttpMethod.Get
+                this.method = method
                 header("X-Runnel-Client", identity.header)
                 if (token != null) bearerAuth(token)
                 if (body != null) {

@@ -28,6 +28,8 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.decodeFromJsonElement
 import kotlinx.serialization.json.int
 import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
@@ -429,7 +431,7 @@ class SyncIntegrationTest {
     }
 
     @Test
-    fun gridsHomeRowsAndPicksMatchTheLiveServerForTwoPeople() {
+    fun gridsPagesHomeRowsAndPicksMatchTheLiveServerForTwoPeople() {
         val binary = System.getenv("RUNNEL_TEST_BINARY")
         assumeNotNull(binary)
         runBlocking {
@@ -446,6 +448,10 @@ class SyncIntegrationTest {
                 makeSeedVideo(seed, seconds = 65)
                 plant(seed, movies, movieFiles)
                 plant(seed, shows, showFiles + listOf(
+                    "Harbor Lantern (2021)/Season 01/Harbor Lantern - S01E03-E04.mkv",
+                    "Harbor Lantern (2021)/Season 01/Harbor Lantern - 02.5.mkv",
+                    "Long Crossing (2018)/Long Crossing - 113.mkv",
+                    "Long Crossing (2018)/Long Crossing - 114.mkv",
                     "Copper Meadow (2022)/Season 01/Copper Meadow - S01E01.mkv",
                     "Copper Meadow (2022)/Season 01/Copper Meadow - S01E02.mkv",
                     "Copper Meadow (2022)/Season 00/Copper Meadow - S00E01.mkv",
@@ -458,7 +464,7 @@ class SyncIntegrationTest {
                     token = admin.token, body = """{"name":"Films","kind":"movies","roots":["${movies.absolutePath}"]}"""))
                 val showLibrary = json.decodeFromString<MadeLibrary>(call("POST", server.address, "admin/libraries", 201,
                     token = admin.token, body = """{"name":"Shows","kind":"shows","roots":["${shows.absolutePath}"]}"""))
-                awaitSettled(client, server.address, admin.token, mapOf("Films" to 3, "Shows" to 2))
+                awaitSettled(client, server.address, admin.token, mapOf("Films" to 3, "Shows" to 3))
                 // Seed provider fields offline before the first /changes, without a provider key.
                 server.stopCleanly()
                 BundledSQLiteDriver().open(data.resolve("runnel.db").path).use { db ->
@@ -584,6 +590,53 @@ class SyncIntegrationTest {
                 call("GET", server.address, "items?library=${showLibrary.id}", 404, token = other.token)
                 assertEquals(GridPage(), sync.grid(sage.id, instance, GridQuery(showLibrary.id)))
 
+                // Use a real paired token for both kinds of write. The separate admin sign-in
+                // reads the result, so the comparison cannot be satisfied by a local edit.
+                val pair = accounts.startPairing()
+                call("POST", server.address, "auth/pair/approve", 204, body = """{"code":"${pair.code}"}""", token = admin.token)
+                assertEquals(Scope.PLAYBACK, assertNotNull(accounts.poll(pair)).accept().scope)
+                val harbor = film("Harbor Lantern")
+                suspend fun page(id: Long) = comparePage(sync, instance, server.address, userId, admin.token, id)
+                suspend fun write(id: Long, kind: ItemChange, value: Boolean) {
+                    accounts.change(userId, instance, id, kind, value)
+                    sync.sync(userId, limit = 2)
+                }
+                assertEquals(40_000L, page(paper.id).item.state?.positionMs)
+                write(paper.id, ItemChange.LIST, true)
+                assertNotNull(page(paper.id).item.listedAt)
+                write(paper.id, ItemChange.LIST, false)
+                assertEquals(null, page(paper.id).item.listedAt)
+                write(paper.id, ItemChange.PLAYED, true)
+                assertTrue(page(paper.id).played)
+                write(paper.id, ItemChange.PLAYED, false)
+                assertFalse(page(paper.id).played)
+                assertTrue(page(film("Long Crossing").id).absolute)
+                assertEquals(0, page(copperSeries.id).seasons.last().number)
+                assertEquals(harborNext.id, page(harbor.id).resume?.id)
+                write(harborNext.id, ItemChange.PLAYED, true)
+                val next = page(harbor.id)
+                assertEquals(4, next.resume?.end)
+                val recap = next.episodes.single { it.number == null }
+                assertEquals(2.5, recap.order)
+                started(all.items.single { it.card.id == recap.id }.card, admin.token)
+                sync.sync(userId)
+                assertEquals(recap.id, page(harbor.id).resume?.id)
+                write(recap.seasonId, ItemChange.PLAYED, true)
+                assertEquals(2, page(harbor.id).resume?.season)
+                write(recap.seasonId, ItemChange.PLAYED, false)
+                assertTrue(page(harbor.id).seasons.first().episodes.none { it.played })
+                write(harbor.id, ItemChange.LIST, true)
+                assertNotNull(page(harbor.id).item.listedAt)
+                write(harbor.id, ItemChange.PLAYED, true)
+                assertTrue(page(harbor.id).played)
+                assertEquals(harborFirst.id, page(harbor.id).resume?.id)
+                write(harbor.id, ItemChange.PLAYED, false)
+                assertTrue(page(harbor.id).episodes.none { it.played })
+                assertEquals(null, sync.itemPage(sage.id, instance, harbor.id))
+                call("GET", server.address, "items/${harbor.id}", 404, token = other.token)
+                assertNotNull(comparePage(sync, instance, server.address, sage.id, other.token, paper.id).item.listedAt)
+                assertEquals(null, sync.itemPage(userId, "another-instance", paper.id))
+
                 server.stopCleanly()
                 sync.close(userId)
                 sync.close(sage.id)
@@ -597,6 +650,51 @@ class SyncIntegrationTest {
                 temporary.deleteRecursively()
             }
         }
+    }
+
+    private suspend fun comparePage(sync: LibrarySync, instance: String, address: String,
+        user: Long, token: String, id: Long): ItemPage {
+        fun get(path: String) = json.decodeFromString<JsonObject>(call("GET", address, path, 200, token = token))
+        val wire = get("items/$id")
+        val actual = assertNotNull(sync.itemPage(user, instance, id))
+        assertEquals(json.decodeFromJsonElement<ItemCard>(wire), actual.item.card)
+        assertEquals(wire["listed_at"]?.jsonPrimitive?.longOrNull, actual.item.listedAt)
+        fun checkState(item: JsonObject, played: Boolean, position: Long) {
+            val state = item.getValue("state").jsonObject
+            assertEquals(state.getValue("played").jsonPrimitive.boolean, played)
+            assertEquals(state.getValue("position_ms").jsonPrimitive.long, position)
+        }
+        if (actual.item.card.type != ItemType.SERIES) {
+            checkState(wire, actual.played, actual.item.state?.positionMs ?: 0)
+            return actual
+        }
+        val resume = wire.getValue("resume").jsonObject
+        assertEquals(resume.getValue("id").jsonPrimitive.long, actual.resume?.id)
+        assertEquals(resume.getValue("position_ms").jsonPrimitive.long, actual.resume?.positionMs)
+        assertEquals(wire.getValue("numbering").jsonPrimitive.content == "absolute", actual.absolute)
+        assertEquals(wire.getValue("counts").jsonObject.getValue("unplayed").jsonPrimitive.int, actual.unplayed)
+        val seasons = wire.getValue("seasons").jsonArray.map { it.jsonObject }
+        assertEquals(seasons.map { it.getValue("id").jsonPrimitive.long }, actual.seasons.map { it.id })
+        for ((expected, season) in seasons.zip(actual.seasons)) {
+            assertEquals(expected.getValue("season").jsonPrimitive.int, season.number)
+            assertEquals(expected.getValue("counts").jsonObject.getValue("unplayed").jsonPrimitive.int, season.unplayed)
+            val episodes = get("items?parent=${season.id}").getValue("items").jsonArray.map { it.jsonObject }
+            assertEquals(episodes.map { it.getValue("id").jsonPrimitive.long }, season.episodes.map { it.id })
+            for ((entry, episode) in episodes.zip(season.episodes)) {
+                val card = json.decodeFromJsonElement<ItemCard>(entry)
+                assertEquals(card.title, episode.title)
+                assertEquals(card.episode, episode.number)
+                assertEquals(card.episodeEnd, episode.end)
+                assertEquals(card.absolute, episode.absolute)
+                assertEquals(card.date, episode.date)
+                assertEquals(card.runtimeMs, episode.runtimeMs)
+                assertEquals(card.overview, episode.overview)
+                assertEquals(card.images["thumb"], episode.thumb)
+                assertEquals(card.available, episode.available)
+                checkState(entry, episode.played, episode.positionMs)
+            }
+        }
+        return actual
     }
 
     // ---- the tiny videos the libraries serve ---------------------------------

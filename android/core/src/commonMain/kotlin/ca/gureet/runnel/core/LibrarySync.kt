@@ -238,12 +238,21 @@ class LibrarySync(
             }
         }
 
+    suspend fun itemPage(userId: Long, instance: String, id: Long): ItemPage? {
+        val copy = openCopy(userId)
+        return withContext(ioDispatcher) { copy.itemPage(instance, id) }
+    }
+
+    private suspend fun openCopy(userId: Long): LocalCopy =
+        guard.withLock { copies[userId]?.takeUnless { userId in pendingDeletes } }
+            ?: throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
+
     // Home already opened this handle. The copy mutex serializes reads with commits and close.
     // Taking personMutex here would wait for the entire sync or the network fetch of picks.
     suspend fun grid(userId: Long, instance: String, query: GridQuery, index: Int = 0, anchor: Long? = null): GridPage {
-        val copy = guard.withLock { copies[userId]?.takeUnless { userId in pendingDeletes } }
+        val copy = openCopy(userId)
         // Release the copy mutex on IO even if the UI is paused or being torn down.
-        return withContext(ioDispatcher) { copy?.grid(instance, query, index, anchor) ?: GridPage() }
+        return withContext(ioDispatcher) { copy.grid(instance, query, index, anchor) }
     }
 
     /** Read Home only from this person's matching copy. */

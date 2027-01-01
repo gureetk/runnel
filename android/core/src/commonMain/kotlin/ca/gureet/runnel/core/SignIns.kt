@@ -282,6 +282,13 @@ class SignIns private constructor(
         remember(server, SignIn(me.user, account.token, me.device.scope), account)
     }
 
+    /** The copy is updated exclusively by the next sync, including for a playback sign-in. */
+    suspend fun change(userId: Long, instance: String, id: Long, change: ItemChange, value: Boolean) =
+        withToken(userId) { server, token ->
+            if (server.info.instanceId != instance) throw ApiError.InstanceChanged()
+            client.change(server, token, id, change, value)
+        }
+
     suspend fun libraries(userId: Long): List<Library> = authenticated(userId) { server, account ->
         client.libraries(server, account.token)
     }

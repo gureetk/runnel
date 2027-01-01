@@ -26,7 +26,7 @@ jobs:
       - name: Build the server for the core integration tests
         working-directory: .
         run: go build -tags sqlite_fts5 ./cmd/runnel
-      - name: ffmpeg, for the core sync, Home and grid tests
+      - name: ffmpeg, for the core sync, Home, grid and detail page tests
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg

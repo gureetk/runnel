@@ -292,8 +292,12 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         rebuildCopy = { prompt(Confirmation.RebuildCopy(page.home.person)) },
         restoreAvatar = page.panel != null,
         revision = page.copyRevision,
+        loadPage = { flow.itemPage(page, it.card.seriesId ?: it.card.id) },
+        refresh = { flow.refreshOnResume(page) },
+        change = { flow.refresh(page, it) },
         loadGrid = { query, index, anchor -> flow.grid(page, query, index, anchor) },
     )
+    page.changeError?.let { Notice(stringResource(it)) { page.changeError = null } }
     page.panel?.let { initial ->
         PersonPanel(page.home, initial, { page.panel = null }) { item ->
             page.panel = item

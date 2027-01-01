@@ -213,7 +213,11 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
                                 }
                                 true
                             }
-                        HomeTile(home, entry, HomeRow.Recent, modifier) { open(entry) }
+                        // A recycled slot can still hold focus when the next row replaces it.
+                        // Give the new poster its own focus event and restoration key.
+                        androidx.compose.runtime.key(key) {
+                            HomeTile(home, entry, HomeRow.Recent, modifier) { open(entry) }
+                        }
                     }
                 }
             }
@@ -222,7 +226,7 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
 }
 
 @Composable
-private fun Choice(modifier: Modifier, checked: Boolean, pill: Boolean = false, click: () -> Unit,
+internal fun Choice(modifier: Modifier, checked: Boolean, pill: Boolean = false, click: () -> Unit,
     content: @Composable RowScope.(androidx.compose.ui.graphics.Color) -> Unit) {
     val c = LocalColors.current
     var focused by remember { mutableStateOf(false) }
@@ -255,8 +259,8 @@ private fun GridPanel(grid: GridState, dismiss: () -> Unit) {
     }
     Dialog(back, DialogProperties(usePlatformDefaultWidth = false)) {
         Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(back), contentAlignment = Alignment.CenterEnd) {
-            Column(Modifier.width(if (letters) 360.dp else 400.dp).fillMaxHeight().background(c.surface2)
-                .padding(start = if (letters) 8.dp else 48.dp, end = 48.dp, top = 27.dp, bottom = 27.dp)
+            Column(Modifier.width(if (letters) 372.dp else 400.dp).fillMaxHeight().background(c.surface2)
+                .padding(if (letters) PaddingValues(start = 24.dp, end = 48.dp, top = 32.dp, bottom = 32.dp) else SafeArea)
                 .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val first = remember(panel) { FocusRequester() }
                 val initialSort = remember { query.sort }
@@ -285,10 +289,11 @@ private fun GridPanel(grid: GridState, dismiss: () -> Unit) {
                 when (panel) {
                     LETTERS -> {
                         Headline(stringResource(R.string.jump_letter))
+                        Note(stringResource(R.string.letters_help))
                         val start = page.letters.entries.lastOrNull { it.value <= grid.index }?.key
                         val keys = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ" + if ("~" in page.letters) "~" else ""
                         keys.chunked(6).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 row.forEach { char ->
                                     val letter = char.toString()
                                     val offset = page.letters[letter]

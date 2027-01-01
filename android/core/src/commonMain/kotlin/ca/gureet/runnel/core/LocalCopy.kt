@@ -106,16 +106,16 @@ private fun itemTypeOf(text: String): ItemType =
 private fun libraryKindOf(text: String): LibraryKind =
     LibraryKind.entries.firstOrNull { it.name.lowercase() == text } ?: LibraryKind.OTHER
 
-private fun nullableLong(row: SQLiteStatement, column: Int): Long? =
+internal fun nullableLong(row: SQLiteStatement, column: Int): Long? =
     if (row.isNull(column)) null else row.getLong(column)
 
-private fun nullableInt(row: SQLiteStatement, column: Int): Int? =
+internal fun nullableInt(row: SQLiteStatement, column: Int): Int? =
     nullableLong(row, column)?.toInt()
 
-private fun nullableText(row: SQLiteStatement, column: Int): String? =
+internal fun nullableText(row: SQLiteStatement, column: Int): String? =
     if (row.isNull(column)) null else row.getText(column)
 
-private fun nullableDouble(row: SQLiteStatement, column: Int): Double? =
+internal fun nullableDouble(row: SQLiteStatement, column: Int): Double? =
     if (row.isNull(column)) null else row.getDouble(column)
 
 /**
@@ -244,8 +244,19 @@ class LocalCopy(
      */
     suspend fun libraries(): List<LocalLibrary> = onIo { readLibraries() }
 
+    internal suspend fun itemPage(instance: String, id: Long): ItemPage? = onIo {
+        if (closed || meta("instance_id") != instance) return@onIo null
+        val item = homeCard(id) ?: return@onIo null
+        when (item.card.type) {
+            ItemType.MOVIE, ItemType.VIDEO -> ItemPage(item)
+            ItemType.SERIES -> ItemPage(item, connection.episodes(item))
+            else -> null
+        }
+    }
+
     internal suspend fun grid(instance: String, query: GridQuery, index: Int, anchor: Long?): GridPage = onIo {
-        if (closed || meta("instance_id") != instance) GridPage()
+        if (closed) throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
+        if (meta("instance_id") != instance) GridPage()
         else connection.grid(query, index, anchor) { homeCard(it) }
     }
 
