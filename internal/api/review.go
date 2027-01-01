@@ -620,7 +620,10 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 			rw.order = [2]int{0, ep.Absolute}
 			_, _, rw.mapped = db.MapRunning(counts, ep.Absolute, o.SeasonOffset, o.EpisodeOffset)
 		} else {
-			rw.mapped = held[ep.Season] >= max(ep.Episode, ep.EpisodeEnd) && ep.Episode >= 1
+			// One whose number an offset would take below 1 is left where
+			// it was, and is no episode of the provider's.
+			stays := o.Numbering != "counted" && (was.Season+o.SeasonOffset < 1 || was.Episode+o.EpisodeOffset < 1)
+			rw.mapped = !stays && held[ep.Season] >= max(ep.Episode, ep.EpisodeEnd) && ep.Episode >= 1
 		}
 		rows = append(rows, rw)
 	}

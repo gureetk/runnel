@@ -957,12 +957,21 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		// After its match was changed by hand, the numbers of a series'
 		// files can have moved with nothing about the files new: an offset
 		// gives most of them one that another file had. So its episodes go
-		// with their files first, and what was watched with them.
+		// with their files first, and what was watched with them. So do,
+		// at every build, two that an offset gives one number, which does
+		// not tell them apart.
 		si := seriesItems[i]
-		if si == nil || !si.awaits {
+		if si == nil {
 			continue
 		}
+		numbered := map[string]int{}
+		for _, ep := range s.Episodes {
+			numbered[keyOfDesired(ep)]++
+		}
 		for j, ep := range s.Episodes {
+			if !si.awaits && numbered[keyOfDesired(ep)] < 2 {
+				continue
+			}
 			if e := b.successor("episode", idsOf(ep.Files), func(o *existing) bool { return o.seriesID == si.id }); e != nil {
 				e.matched, episodeItems[i][j] = true, e
 			}

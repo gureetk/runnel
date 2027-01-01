@@ -113,6 +113,10 @@
       ? { provider: 'tmdb', value: picked?.id ?? '', numbering, season_offset: so, episode_offset: eo }
       : { provider: 'tmdb', value: picked?.id ?? '' },
   )
+  // Whether what would be saved is a match that Runnel made, as it is.
+  const untouched = $derived(
+    same && current?.match.state === 'matched' && numbering === (current.numbering ?? '') && so === current.season_offset && eo === current.episode_offset,
+  )
   const showOptions = $derived(showNumbering(numberingOpen, preview))
 
   const say = (e: unknown) => (e instanceof ApiError && e.status === 400 ? `TMDB has no ${series ? 'series' : 'film'} with that id.` : matchProblem(e))
@@ -240,7 +244,10 @@
     {:else if problem}
       <p class="t-body-m error" role="alert">{problem}</p>
     {/if}
-    <p class="t-body-m ink2">A match is kept by folder: rescans never undo it, and nothing overwrites it.</p>
+    <p class="t-body-m ink2">
+      {untouched ? 'Runnel made this match itself. Once you change it, it' : 'A match'} is kept by folder: rescans never undo it, and nothing overwrites
+      it.
+    </p>
   {:else}
     <FindMatch {item} {token} action="Choose" focus current={was?.id} onchoose={pick} />
   {/if}

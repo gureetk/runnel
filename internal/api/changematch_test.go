@@ -96,6 +96,29 @@ func TestChangeAMatch(t *testing.T) {
 	}
 }
 
+// TestPreviewBelowTheFirstEpisode: a file that an offset would number
+// below 1 stays where it was, so the preview says that it does not map,
+// though the provider has an episode of its old number.
+func TestPreviewBelowTheFirstEpisode(t *testing.T) {
+	b := newBrowseWith(t, "Salt Road (2010)/Season 01/Salt Road - S01E01.mkv", "Salt Road (2010)/Season 01/Salt Road - S01E02.mkv")
+	b.fetches, b.matches = &fakeFetches{}, &fakeMatches{}
+	key := "0000invented0000key0000"
+	if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+		t.Fatal(err)
+	}
+	var p struct {
+		Mapped, Unmapped int
+		Samples          []previewSample
+	}
+	if rec := b.call(t, "PUT", "/api/v1/admin/items/"+idStr(b.series(t).ID)+"/match?dry_run=true", b.token, "",
+		json.RawMessage(`{"provider":"tmdb","value":"700","episode_offset":-1}`), &p); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if p.Mapped != 1 || p.Unmapped != 1 || p.Samples[0].Season != nil {
+		t.Errorf("the preview: %+v", p)
+	}
+}
+
 // TestChangeAMatchNumberedByAnimeLists: a series that Anime-Lists numbers
 // says so, and the preview of what it has already is numbered by it, as
 // saving that leaves it.

@@ -11,8 +11,8 @@
   import Status from '../../components/Status.svelte'
   import FindMatch from './FindMatch.svelte'
   import MatchDialog from './MatchDialog.svelte'
-  import { api, ApiError, type MatchNow, type ReviewItem } from '../../lib/api.ts'
-  import { choiceOf, kindName, matchOf, matchProblem, pill, why, type Choice } from '../../lib/reviewadmin.ts'
+  import { api, ApiError, type MatchChoice, type MatchNow, type ReviewItem } from '../../lib/api.ts'
+  import { handMade, kindName, matchProblem, pill, why, type Choice } from '../../lib/reviewadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
 
   let {
@@ -22,9 +22,9 @@
   }: {
     item: ReviewItem
     token: string
-    // The item left the list: what to say, and how that is undone, where
-    // it is not by forgetting the match.
-    onmatched: (item: ReviewItem, label: string, undo?: () => Promise<unknown>) => void
+    // The item left the list: what to say, and the match by hand that it
+    // had before, which Undo puts back; without one, Undo forgets the match.
+    onmatched: (item: ReviewItem, label: string, before: MatchChoice | null) => void
   } = $props()
 
   const p = $derived(pill(item.state))
@@ -43,12 +43,6 @@
         .catch(() => {})
   })
 
-  // A match made by hand comes back as it was, rather than being forgotten.
-  const undo = $derived.by(() => {
-    const was = current
-    return was && was.match.state === 'manual' && choiceOf(was) ? () => api.match(token, item.id, matchOf(was)) : undefined
-  })
-
   async function choose(c: Choice) {
     if (item.type === 'series') {
       await asked
@@ -60,7 +54,7 @@
     busy = true
     try {
       await api.match(token, item.id, { provider: 'tmdb', value: c.id })
-      onmatched(item, `${item.title} matched to ${c.title || `TMDB ${c.id}`}`, undo)
+      onmatched(item, `${item.title} matched to ${c.title || `TMDB ${c.id}`}`, handMade(current))
     } catch (e) {
       problem = e instanceof ApiError && e.status === 400 ? `TMDB has no film with the id ${c.id}.` : matchProblem(e)
     } finally {
@@ -73,7 +67,7 @@
     busy = true
     try {
       await api.match(token, item.id, { provider: 'none' })
-      onmatched(item, item.type === 'episode' ? `${item.title} left as it is` : `${item.title} left unmatched`, undo)
+      onmatched(item, item.type === 'episode' ? `${item.title} left as it is` : `${item.title} left unmatched`, handMade(current))
     } catch (e) {
       problem = matchProblem(e)
     } finally {
@@ -109,7 +103,7 @@
 
 {#if series}
   {#key series.id}
-    <MatchDialog bind:open={seriesOpen} {item} choice={series} {current} {token} onmatched={(label) => onmatched(item, label, undo)} />
+    <MatchDialog bind:open={seriesOpen} {item} choice={series} {current} {token} onmatched={(label) => onmatched(item, label, handMade(current))} />
   {/key}
 {/if}
 

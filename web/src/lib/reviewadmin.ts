@@ -98,9 +98,11 @@ export function choiceOf(m: Pick<MatchNow, 'provider' | 'value' | 'title' | 'yea
   return m.provider === 'tmdb' && m.value ? { id: m.value, title: m.title, year: m.year, poster: m.poster } : null
 }
 
-// matchOf is what a match by hand says of itself, to be saved again.
-export function matchOf(m: Pick<MatchNow, 'value' | 'numbering' | 'season_offset' | 'episode_offset'>): MatchChoice {
-  return { provider: 'tmdb', value: m.value ?? '', numbering: m.numbering ?? '', season_offset: m.season_offset, episode_offset: m.episode_offset }
+// handMade is the match by hand that an item has, to be saved again when a
+// change of it is undone, or null for an item without one.
+export function handMade(m: Pick<MatchNow, 'match' | 'provider' | 'value' | 'numbering' | 'season_offset' | 'episode_offset'> | null): MatchChoice | null {
+  if (m?.match.state !== 'manual' || m.provider !== 'tmdb' || !m.value) return null
+  return { provider: 'tmdb', value: m.value, numbering: m.numbering ?? '', season_offset: m.season_offset, episode_offset: m.episode_offset }
 }
 
 // numbered says how the match an item has numbers its files: "Numbered as
