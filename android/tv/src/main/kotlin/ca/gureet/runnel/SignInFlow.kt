@@ -11,6 +11,8 @@ import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 // How old the last sync may be before opening a library, a page or Home asks the server again.
 private const val REFRESH_AFTER_MS = 60_000L
@@ -41,7 +43,7 @@ internal sealed class Page(val back: Page? = null) {
     }
     class Manage(val people: List<User>, back: Problem) : Page(back)
     class Removed(val name: String, val next: Page) : Page(next)
-    class Watching(val people: List<User>, val last: Long?, val from: Dashboard? = null) : Page(from) {
+    class Watching(val people: List<User>, val last: Long?, val from: Page? = null) : Page(from) {
         var focused = last
     }
     class FirstSync(val person: Person, val server: Destination, initial: SyncProgress? = null) : Page() {
@@ -55,13 +57,45 @@ internal sealed class Page(val back: Page? = null) {
         val changing get() = pendingChanges > 0
         var changeError by mutableStateOf<Int?>(null)
         var syncAttempt by mutableIntStateOf(0)
+        /** Kept here so that opening Settings, or a new activity, does not lose the person's place. */
+        val place = HomePlace()
         var refreshedAt: Long? = null
     }
-    class ServerDetails(val dashboard: Dashboard) : Page(dashboard)
+    class Settings(val dashboard: Dashboard) : Page(dashboard) {
+        var entry by mutableStateOf(SettingsEntry.Person)
+        /** The list that an entry's page has opened in its own place. */
+        var open by mutableStateOf<SettingsList?>(null)
+        /** Whether the focus is in the entry's page, and on which of its items. */
+        var inside by mutableStateOf(false)
+        var row by mutableIntStateOf(0)
+        var prefs by mutableStateOf<TrackPrefs?>(null)
+        var savedPrefs: TrackPrefs? = null
+        var saves = 0
+        var away by mutableStateOf(false)
+        var loading by mutableStateOf(false)
+    }
+    class Licences(back: Page, val heading: String? = null) : Page(back)
+    /** Letting another device in with the code that it shows. */
+    class Approve(back: Page, val dashboard: Dashboard) : Page(back) {
+        var code by mutableStateOf("")
+        var error by mutableStateOf<Int?>(null)
+        /** Counts the answers that leave the code to be changed, so that each moves the focus. */
+        var refused by mutableIntStateOf(0)
+        var retry by mutableStateOf(false)
+        var device by mutableStateOf<WaitingDevice?>(null)
+        var busy by mutableStateOf(false)
+        var people by mutableStateOf<List<User>>(emptyList())
+        var person by mutableStateOf(dashboard.home.person)
+        val keyboard = KeyboardPlace()
+    }
 }
 
+/** Shown for a moment at the bottom of whatever page is open. */
+internal class Toast(val text: Int, vararg val names: String)
+
 /** Only a Loading page runs its operation. Leaving the page cancels the operation. */
-internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : ViewModel() {
+internal class SignInFlow(val settings: TvSettings = TvSettings(), private val open: suspend (Boolean) -> TvSession) :
+    ViewModel() {
     lateinit var accounts: SignIns
         private set
     lateinit var sync: LibrarySync
@@ -81,6 +115,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     private var pickerVerifyJob: Job? = null
     private var pickerVerifyTarget: Page.Watching? = null
     var prompt by mutableStateOf<Confirmation?>(null)
+    var toast by mutableStateOf<Toast?>(null)
     private var current by mutableStateOf<Page>(start())
     var page: Page
         get() = current
@@ -117,6 +152,26 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         private set
     val hasAccounts get() = people.isNotEmpty()
     private var connected = false
+    private val checking = Mutex()
+
+    /**
+     * Checks the server again. Settings can still be saving something while Home or another page
+     * checks it too. One waits for the other, so that neither takes the connection from under it.
+     */
+    private suspend fun check(address: String, id: String? = null): Server = checking.withLock { checkLocked(address, id) }
+
+    private suspend fun checkLocked(address: String, id: String? = null): Server {
+        connected = false
+        val checked = accounts.connect(address, id)
+        server = checked.destination()
+        connected = true
+        return checked
+    }
+
+    private suspend fun disconnect() = checking.withLock {
+        accounts.disconnect()
+        connected = false
+    }
 
     private fun SavedServer.cachedDestination() = Destination(
         serverName?.ifEmpty { address } ?: address,
@@ -182,15 +237,12 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         back: Page? = Page.Choose,
         offlineCapable: Boolean = false,
     ): Page.Loading = Page.Loading(input, back) {
-        connected = false
         val checked = try {
-            accounts.connect(input, id)
+            check(input, id)
         } catch (e: ApiError) {
             if (!offlineCapable || !e.isTemporaryOutage()) throw e
             return@Loading cachedPageAfterOutage() ?: throw e
         }
-        server = checked.destination()
-        connected = true
         if (!checked.info.setupDone) {
             Page.Problem(R.string.setup_needed, server.address, connect(input, id, back, offlineCapable), back)
         } else {
@@ -276,9 +328,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         val expectedInstance = server.id
         val targetAddress = server.address
         return Page.Loading(targetAddress, from) {
-            val checked = accounts.connect(targetAddress)
-            server = checked.destination()
-            connected = true
+            val checked = check(targetAddress)
             checkVerifiedServer(checked, expectedInstance, targetAddress, addPerson(from), from)
                 ?.let { return@Loading it }
             people = accounts.read()?.people.orEmpty().map { it.user }
@@ -361,10 +411,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         val targetAddress = server.address
         pickerVerifyJob = viewModelScope.launch {
             try {
-                val checked = accounts.connect(targetAddress)
+                val checked = check(targetAddress)
                 if (this@SignInFlow.page !== page) return@launch
-                server = checked.destination()
-                connected = true
                 val redirected = checkVerifiedServer(
                     checked,
                     expectedInstance,
@@ -401,11 +449,16 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
     }
 
-    internal suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?): Page? {
-        if (connected && accounts.connectedServer()?.info?.instanceId == expected.id) return null
-        val checked = accounts.connect(expected.address)
-        server = checked.destination()
-        connected = true
+    internal suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?, again: Boolean = false,
+        person: Long? = null): Page? {
+        val checked = checking.withLock {
+            // Work that outlived its page must not bring back a server or a sign-in that was left since.
+            if (person != null) accounts.read().let { saved ->
+                if (saved?.instanceId != expected.id || saved.people.none { it.user.id == person }) throw ApiError.SignedOut()
+            }
+            if (!again && connected && accounts.connectedServer()?.info?.instanceId == expected.id) return null
+            checkLocked(expected.address)
+        }
         return checkVerifiedServer(checked, expected.id, expected.address, retry, back)
     }
 
@@ -414,6 +467,37 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         if (refreshTarget === page && refreshAttemptSeen == attempt) return
         refreshAttemptSeen = attempt
         refresh(page)
+    }
+
+    /** Work that ends with the open page. */
+    fun onPage(work: suspend () -> Unit) = refreshes.launch { work() }
+
+    /** Work that is finished even when the page is left. */
+    fun kept(work: suspend () -> Unit) = viewModelScope.launch { work() }
+
+    /**
+     * A call as [dashboard]'s person from a page above it. Null means that the page is being left:
+     * what ended the sign-in or changed the server is found again, and handled, by Home's own refresh.
+     */
+    suspend fun <T : Any> askFrom(origin: Page, dashboard: Page.Dashboard, call: suspend (User, String) -> T): T? {
+        val home = dashboard.home
+        val next = try {
+            ensureConnected(home.server, connect(home.server.address, back = null), null, person = home.person.id)
+                ?: return call(home.person, home.server.id)
+        } catch (_: ApiError.SignedOut) {
+            dashboard
+        } catch (_: ApiError.InstanceChanged) {
+            dashboard
+        } catch (_: SignInStorageUnavailable) {
+            Page.Storage
+        } catch (e: ApiError.AppTooOld) {
+            Page.Update(e.minimum)
+        }
+        if (page === origin) {
+            page = next
+            if (next === dashboard) dashboard.syncAttempt++
+        }
+        return null
     }
 
     private fun pageScope() = with(viewModelScope.coroutineContext) { CoroutineScope(this + SupervisorJob(this[Job])) }
@@ -452,11 +536,22 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     suspend fun itemPage(page: Page.Dashboard, id: Long): ItemPage? =
         readCopy(page) { sync.itemPage(it.person.id, it.server.id, id) }
 
+    fun browse(page: Page.Dashboard) = object : Browse {
+        override fun catchUp(): Boolean {
+            if (page.home.serverAway) return false
+            // A sync under way may have asked for the changes before the title was there.
+            refresh(page)
+            return true
+        }
+        override suspend fun search(text: String) = ask(page) { sync.search(it.person.id, it.server.id, text) }
+        override suspend fun genres() = readCopy(page) { sync.genres(it.person.id, it.server.id) }.orEmpty()
+    }
+
     fun details(page: Page.Dashboard) = object : Details {
         override suspend fun of(id: Long) = readCopy(page) { sync.detail(it.person.id, it.server.id, id) }
         override suspend fun person(id: Long) = readCopy(page) { sync.person(it.person.id, it.server.id, id) }
-        override suspend fun fetch(id: Long) = ask(page) { sync.fetchDetail(it.person.id, it.server.id, id) }
-        override suspend fun fetchPerson(id: Long) = ask(page) { sync.fetchPerson(it.person.id, it.server.id, id) }
+        override suspend fun fetch(id: Long) = ask(page) { sync.fetchDetail(it.person.id, it.server.id, id) } != null
+        override suspend fun fetchPerson(id: Long) = ask(page) { sync.fetchPerson(it.person.id, it.server.id, id) } != null
         override suspend fun choose(id: Long, fileId: Long) {
             // A sync can hold the copy for a moment. Closing the panel meanwhile keeps the choice.
             viewModelScope.launch {
@@ -467,21 +562,21 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     }
 
     // What the server does not answer is asked for again after the next sync. The page stays as it is.
-    private suspend fun ask(page: Page.Dashboard, call: suspend (Home) -> Unit): Boolean {
-        if (!hasSession || page.home.serverAway) return false
+    private suspend fun <T : Any> ask(page: Page.Dashboard, call: suspend (Home) -> T): T? {
+        if (!hasSession || page.home.serverAway) return null
         return try {
-            readCopy(page, call) != null
+            readCopy(page, call)
         } catch (e: ApiError) {
             when {
                 // The refresh finds the same and leaves the page, as it does for every other call.
                 e is ApiError.SignedOut || e is ApiError.InstanceChanged -> refresh(page)
                 e is ApiError.Http && e.status == 404 -> refreshOnOpen(page)
             }
-            false
+            null
         } catch (_: SignInStorageUnavailable) {
             // The token was refused, and its removal could not be written.
             if (this.page === page) this.page = Page.Storage
-            false
+            null
         }
     }
 
@@ -509,10 +604,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
 
         try {
             // Verify server identity before sending saved credentials during foreground refresh.
-            connected = false
-            val checked = accounts.connect(targetAddress)
-            server = checked.destination()
-            connected = true
+            val checked = check(targetAddress)
             if (checked.info.instanceId != expectedServerId) {
                 // Server at this address was replaced; old accounts and copies are gone.
                 page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
@@ -769,11 +861,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         retry: Page,
         back: Page?,
     ): Page {
-        connected = false
         // Recheck /server without credentials before trusting the address again.
-        val checked = accounts.connect(targetAddress)
-        server = checked.destination()
-        connected = true
+        val checked = check(targetAddress)
         if (checked.info.instanceId == previousInstanceId) {
             // /server contradicted /changes; report an invalid response rather than looping.
             return Page.Problem(R.string.invalid_response, "", retry, back)
@@ -794,9 +883,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             try {
                 perform(form, form, form.pair.server.address, previousInstanceId = form.pair.server.id) {
                     if (!connected || accounts.connectedServer()?.info?.instanceId != form.pair.server.id) {
-                        val checked = accounts.connect(form.pair.server.address)
-                        server = checked.destination()
-                        connected = true
+                        val checked = check(form.pair.server.address)
                         if (checked.info.instanceId != form.pair.server.id) {
                             people = emptyList()
                             return@perform Page.Pair(server, addingFrom = null)
@@ -831,8 +918,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         val remaining = accounts.read()?.people.orEmpty().map { it.user }
         people = remaining
         if (remaining.isEmpty()) {
-            accounts.disconnect()
-            connected = false
+            disconnect()
             address = ""
             if (result == SignOut.LOCAL_ONLY) Page.Removed(person.name, Page.Choose) else Page.Choose
         } else {
@@ -857,6 +943,24 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
     }
 
+    /** Nothing is dropped until the server has answered, so that a server that is away costs nobody their library. */
+    fun getAgain(settings: Page.Settings): Page.Loading {
+        val home = settings.dashboard.home
+        return Page.Loading(home.server.address, settings, copyUser = home.person) {
+            ensureConnected(home.server, getAgain(settings), settings, again = true)?.let { return@Loading it }
+            val person = accounts.select(home.person.id)
+            // From here the copy is going, and there is nothing to go back to.
+            Page.Loading(home.server.address, null, copyUser = home.person) {
+                sync.rebuild(person.user.id)
+                openHomeOrSync(person)
+            }
+        }
+    }
+
+    /** What the server at [address] calls itself, where that is known. */
+    fun nameOf(address: String) =
+        if (::server.isInitialized && server.address == address) server.name else address.removePrefix("http://")
+
     fun logout(person: User) = Page.Loading(if (connected) server.address else address, null) {
         val result = accounts.logout(person.id)
         people = accounts.read()?.people.orEmpty().map { it.user }
@@ -875,9 +979,8 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                 }
             }
         }
-        accounts.disconnect()
+        disconnect()
         people = emptyList()
-        connected = false
         address = ""
         Page.Choose
     }

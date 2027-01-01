@@ -34,6 +34,9 @@ internal class DetailPlace(episode: Long? = null) {
     var season by mutableStateOf<Long?>(null)
     var person by mutableStateOf<String?>(null)
     var film by mutableStateOf<String?>(null)
+    /** On a genre's page: the library whose row has the focus, and the card last focused in each. */
+    var library by mutableStateOf<Long?>(null)
+    val rows = mutableStateMapOf<Long, String>()
 }
 
 @Composable
@@ -226,8 +229,10 @@ private fun DetailHeader(home: Home, page: ItemPage, actions: CardActions, facts
         }
         Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             val focusable = Modifier.focusProperties { canFocus = area == Area.Actions }
+            val spoken = page.actionLabel(spoken = true)
             val disabled = if (page.playable) Modifier else Modifier.semantics { disabled() }
-            TvButton(page.actionLabel(), focusable.focusRequester(main).widthIn(max = 440.dp).then(disabled),
+            TvButton(page.actionLabel(), focusable.focusRequester(main).widthIn(max = 440.dp).then(disabled)
+                .semantics { contentDescription = spoken },
                 if (page.playable) ButtonKind.Primary else ButtonKind.Tonal, R.drawable.ic_play) {
                 if (page.playable) actions.play(true)
             }
@@ -296,7 +301,8 @@ internal fun Notice(message: String, dismiss: () -> Unit) {
     val c = LocalColors.current
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val focus = remember { FocusRequester() }
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss), contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss).semantics { paneTitle = message },
+            contentAlignment = Alignment.Center) {
             Column(Modifier.width(480.dp).background(c.surface3, DialogShape).padding(32.dp),
                 verticalArrangement = Arrangement.spacedBy(20.dp)) {
                 Text(message, style = TvType.bodyLarge, color = c.ink)

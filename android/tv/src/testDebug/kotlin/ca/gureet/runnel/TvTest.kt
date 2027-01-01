@@ -10,6 +10,10 @@ import android.view.View
 import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsNode
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.v2.createAndroidComposeRule
 import java.io.File
@@ -60,7 +64,23 @@ abstract class TvTest {
         }
     }
 
+    /** What a screen reader needs of every screen: a name for all that takes the focus, and a title for a panel. */
+    private fun assertSpoken(name: String) {
+        fun List<SemanticsNode>.within(): Sequence<SemanticsNode> = asSequence().flatMap { sequenceOf(it) + it.children.within() }
+        for (node in ui.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsActions.RequestFocus)).fetchSemanticsNodes()) {
+            val spoken = listOf(node).within().any {
+                (it.config.getOrNull(SemanticsProperties.ContentDescription).orEmpty() +
+                    it.config.getOrNull(SemanticsProperties.Text).orEmpty().map { text -> text.text }).any(String::isNotBlank)
+            }
+            assertTrue("$name: nothing to say at ${node.boundsInRoot}", spoken)
+        }
+        val windows = WindowInspector.getGlobalWindowViews().count { it.isShown }
+        val titles = ui.onAllNodes(SemanticsMatcher.keyIsDefined(SemanticsProperties.PaneTitle)).fetchSemanticsNodes().size
+        assertTrue("$name: a panel opens without its title", titles >= windows - 1)
+    }
+
     protected fun screenshot(name: String): Bitmap {
+        assertSpoken(name)
         val bitmap = ui.runOnIdle {
             val root = ui.activity.findViewById<View>(android.R.id.content)!!
             Bitmap.createBitmap(root.width, root.height, Bitmap.Config.ARGB_8888).also {

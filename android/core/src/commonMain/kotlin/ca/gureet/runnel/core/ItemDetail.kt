@@ -142,7 +142,7 @@ internal class PersonAnswer(
 )
 
 @Serializable
-internal class PersonTitles(val items: List<TitleAnswer>)
+internal class TitlesAnswer(val items: List<TitleAnswer>)
 
 @Serializable
 internal class TitleAnswer(val id: Long, val credit: CreditAnswer? = null)

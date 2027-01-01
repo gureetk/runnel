@@ -51,6 +51,45 @@ internal class SignIn(val user: User, val token: String, val scope: Scope = Scop
     val person get() = Person(user, scope)
 }
 
+/**
+ * A choice of languages for everything a person watches (7.8). [subMode] is one of [SUB_MODES], or
+ * a way of showing subtitles that a newer server has. A null language is the file's own default.
+ */
+@Serializable
+data class TrackPrefs(
+    @SerialName("audio_lang") val audio: String? = null,
+    @SerialName("sub_lang") val subtitles: String? = null,
+    @SerialName("sub_mode") val subMode: String,
+    // What the chosen tracks looked like. They go with the language they belong to.
+    @SerialName("audio_title") val audioTitle: String? = null,
+    @SerialName("audio_channels") val audioChannels: Int? = null,
+    @SerialName("sub_title") val subTitle: String? = null,
+    @SerialName("sub_forced") val subForced: Boolean? = null,
+) {
+    fun withAudio(language: String?) =
+        if (language == audio) this else copy(audio = language, audioTitle = null, audioChannels = null)
+    fun withSubtitles(language: String?) =
+        if (language == subtitles) this else copy(subtitles = language, subTitle = null, subForced = null)
+}
+
+/** Never, only what is in another language, when the audio is in another language, and always. */
+val SUB_MODES = listOf("off", "forced", "auto", "on")
+
+@Serializable
+internal class PrefsAnswer(val defaults: TrackPrefs)
+
+/** A device that shows a pairing code and waits to be let in. */
+class WaitingDevice(val code: String, val name: String, val client: String)
+
+@Serializable
+internal class WaitingCode(val code: String, val device: WaitingCodeDevice)
+
+@Serializable
+internal class WaitingCodeDevice(val name: String, val client: String = "")
+
+@Serializable
+internal class Users(val users: List<User>)
+
 @Serializable
 internal class Account(val user: User, val device: AccountDevice)
 

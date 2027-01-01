@@ -178,12 +178,19 @@ class RunnelClient internal constructor(
         return detail to reply.text
     }
 
+    /** The ids of what matches, in the server's order. */
+    internal suspend fun search(server: Server, token: String, text: String): List<Long> =
+        call<TitlesAnswer>(server.address, "/search", token, query = {
+            parameters.append("q", text)
+            parameters.append("limit", SEARCH_LIMIT.toString())
+        }).items.map { it.id }
+
     internal suspend fun person(server: Server, token: String, id: Long): KeptPerson {
         server.requireFeature("credits")
         val person = call<PersonAnswer>(server.address, "/people/$id", token)
         if (person.id != id) throw ApiError.InvalidResponse()
         // The server's own order, which is the newest first.
-        val titles = call<PersonTitles>(server.address, "/items", token, query = {
+        val titles = call<TitlesAnswer>(server.address, "/items", token, query = {
             parameters.append("person", id.toString())
             parameters.append("limit", "1000")
         })
@@ -200,6 +207,38 @@ class RunnelClient internal constructor(
         val reply = request(server.address, "/items/$id/$action", token, method = method)
         if (reply.status != 204) throw ApiError.InvalidResponse()
     }
+
+    internal suspend fun prefs(server: Server, token: String): TrackPrefs =
+        call<PrefsAnswer>(server.address, "/auth/me/prefs", token).defaults
+
+    /** Replaces the whole choice. What a track looked like goes with the language it belonged to (7.8). */
+    internal suspend fun setPrefs(server: Server, token: String, prefs: TrackPrefs) {
+        val reply = request(server.address, "/auth/me/prefs", token,
+            body = json.encodeToJsonElement(prefs).jsonObject, method = HttpMethod.Put)
+        if (reply.status != 204) throw ApiError.InvalidResponse()
+    }
+
+    /** The device that shows [code], or [ApiError.Expired] when none waits with it any more. */
+    internal suspend fun waiting(server: Server, token: String, code: String): WaitingDevice {
+        server.requireFeature("pairing")
+        val waiting = call<WaitingCode>(server.address, "/auth/pair/${code.pairingCode()}", token)
+        return WaitingDevice(waiting.code, waiting.device.name, waiting.device.client)
+    }
+
+    /** Lets the device in to browse and play. [userId] is for an admin who lets it in as someone else. */
+    internal suspend fun approve(server: Server, token: String, code: String, userId: Long?) {
+        val reply = request(server.address, "/auth/pair/approve", token, body = buildJsonObject {
+            put("code", code.pairingCode())
+            if (userId != null) put("user_id", userId)
+        })
+        if (reply.status != 204) throw ApiError.InvalidResponse()
+    }
+
+    internal suspend fun users(server: Server, token: String): List<User> =
+        call<Users>(server.address, "/admin/users", token).users
+
+    // It goes into a path. The server takes nothing else either.
+    private fun String.pairingCode() = also { require(it.matches(Regex("[A-Za-z0-9]{6}"))) { "Not a pairing code" } }
 
     internal suspend fun logout(server: Server, token: String) {
         if (request(server.address, "/auth/logout", token, method = HttpMethod.Post).status != 204) {
@@ -278,7 +317,7 @@ class RunnelClient internal constructor(
             status == 401 && path == "/auth/login" -> ApiError.WrongPassword()
             status == 429 -> ApiError.TooMany(response.headers[HttpHeaders.RetryAfter]?.toLongOrNull())
             status == 403 && code == "playback_only" -> ApiError.PlaybackOnly()
-            path == "/auth/pair/poll" && (status == 410 || (status == 404 && code == "not_found")) ->
+            path.startsWith("/auth/pair/") && (status == 410 || (status == 404 && code == "not_found")) ->
                 ApiError.Expired()
             path == "/server" && status < 500 && failure == null -> ApiError.NotRunnel()
             else -> ApiError.Http(status, failure?.error?.message)

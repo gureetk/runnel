@@ -134,7 +134,7 @@ class SignInsTest {
             val first = accounts.login("Iris", "example")
             val reopened = SignIns.open(client, storage, "é".repeat(51))
             assertEquals(SavedServer(ADDRESS, "alpha", listOf(first), "Orchid", "dev"), reopened.read())
-            assertFailsWith<IllegalStateException> { reopened.select(1) }
+            assertFailsWith<ApiError.NoAnswer> { reopened.select(1) }
             reopened.connect(ADDRESS)
             val pairing = reopened.startPairing()
             assertEquals(2000L, pairing.pollEveryMs)

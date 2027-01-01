@@ -208,14 +208,11 @@ class SignInTest : TvTest() {
         flow.page = Page.Dashboard(home)
         ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
         back()
-        repeat(4) { press(Key.DirectionRight) }
+        repeat(5) { press(Key.DirectionRight) }
         ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
         press(Key.DirectionCenter)
         ui.onNodeWithText("Switch person").assertIsFocused()
-        ui.onNodeWithText("Switch person").performKeyInput {
-            pressKey(Key.DirectionDown)
-            pressKey(Key.DirectionDown)
-        }
+        ui.onNodeWithText("Switch person").performKeyInput { repeat(3) { pressKey(Key.DirectionDown) } }
         ui.onNodeWithText("Sign Jules out of this TV").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         ui.onNodeWithText("Cancel").assertIsFocused().performKeyInput { pressKey(Key.Back) }
         ui.onNodeWithText("Cancel").assertDoesNotExist()
@@ -312,10 +309,18 @@ class SignInTest : TvTest() {
         ui.onNode(isFocused()).assertTextContains("Films")
         back()
         ui.onNodeWithText("Home").assertIsFocused()
-        repeat(4) { press(Key.DirectionRight) }
+        repeat(5) { press(Key.DirectionRight) }
         ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
         press(Key.DirectionCenter)
         assertTrue(opened)
+    }
+
+    @Test
+    fun aCardSaysItsEpisodeAndTimeInWords() {
+        ui.setContent { RunnelTheme { HomeScreen(home, open = {}) } }
+        ui.onNode(hasText("Estuary Road")).assertContentDescriptionContains("season 1 episode 4 · 16 minutes left")
+        ui.onNode(hasText("Blue Meridian")).assertContentDescriptionContains("season 1 episode 2", substring = true)
+        ui.onNode(hasText("Marble Garden")).assertContentDescriptionContains("Film · 47 minutes left")
     }
 
     @Test
@@ -760,12 +765,12 @@ class SignInTest : TvTest() {
     @Test
     fun signedInStates() = render(
         "who", "first-sync", "stop-sync", "home", "server-away", "empty", "panel", "one-person", "sign-out",
-        "server", "measuring", "unavailable", "change",
+        "change",
     )
 
     @Test
     fun lagoon() = render(
-        "choose", "pair", "password", "who", "first-sync", "home", "server-away", "panel", "server",
+        "choose", "pair", "password", "who", "first-sync", "home", "server-away", "panel",
         theme = Colorway.Lagoon,
     )
 
@@ -777,7 +782,7 @@ class SignInTest : TvTest() {
                     Frame(
                         screen in setOf(
                             "who", "first-sync", "stop-sync", "home", "server-away", "empty", "panel", "one-person",
-                            "sign-out",
+                            "sign-out", "change",
                         )
                     ) {
                         Example(screen)
@@ -789,7 +794,6 @@ class SignInTest : TvTest() {
             ui.runOnIdle { screen = name }
             val image = screenshot(if (theme == Colorway.Paper) name else "lagoon-$name")
             if (name == "pair") assertEquals(server.address + "/pair?code=" + code.code, readQr(image))
-            if (name == "server") assertEquals(server.address, readQr(image))
             image.recycle()
         }
     }
@@ -820,7 +824,8 @@ class SignInTest : TvTest() {
                     "setup" -> stringResource(R.string.setup_needed, server.address)
                     else -> stringResource(R.string.storage_failure)
                 }
-                Failure(message, screen == "storage" || screen == "erase", {}, {}, if (screen == "no-access") ({}) else null)
+                Failure(message, screen == "storage" || screen == "erase", {}, {}, if (screen == "no-access") ({}) else null,
+                    title = if (screen == "no-answer" || screen == "no-access") stringResource(R.string.cant_reach, server.name) else null)
                 if (screen == "erase") Confirm(Confirmation.Erase, {}, {})
             }
             "update" -> Update("1.2.0")
@@ -855,14 +860,9 @@ class SignInTest : TvTest() {
                     if (screen == "sign-out") PanelItem.SignOut else PanelItem.People, {}, {})
                 if (screen == "sign-out") Confirm(Confirmation.Logout(home.person), {}, {})
             }
-            "server", "measuring", "unavailable", "change" -> {
-                val time = when (screen) {
-                    "measuring" -> null
-                    "unavailable" -> Double.NaN
-                    else -> 3.25
-                }
-                ServerScreen(server, time, "mpv 0.42.0") {}
-                if (screen == "change") Confirm(Confirmation.Change, {}, {})
+            "change" -> {
+                HomeScreen(home, open = {})
+                Confirm(Confirmation.Change, {}, {})
             }
             else -> error(screen)
         }
