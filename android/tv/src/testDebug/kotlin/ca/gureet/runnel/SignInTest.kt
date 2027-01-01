@@ -2,7 +2,9 @@
 package ca.gureet.runnel
 
 import android.graphics.Bitmap
+import android.os.SystemClock
 import android.view.KeyEvent
+import android.view.inspector.WindowInspector
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
@@ -511,6 +513,29 @@ class SignInTest : TvTest() {
         }
         ui.waitForIdle()
         assertEquals(1, focusedPoster())
+    }
+
+    @Test
+    fun anArrowPressedAsASyncsReadEndsStillMoves() {
+        var revision by mutableIntStateOf(0)
+        val gate = CompletableDeferred<Unit>()
+        openLongLibrary({ revision }) { _, index, anchor ->
+            if (revision == 1 && anchor != null) gate.await()
+            window(index)
+        }
+        press(Key.DirectionDown)
+        assertEquals(7, focusedPoster())
+        ui.runOnIdle { revision = 1 }
+        ui.waitForIdle()
+        // The sync's page arrives after the press and before the screen has drawn it.
+        ui.runOnUiThread {
+            val now = SystemClock.uptimeMillis()
+            WindowInspector.getGlobalWindowViews().last { it.isShown }
+                .dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0))
+            gate.complete(Unit)
+        }
+        ui.waitForIdle()
+        assertEquals(13, focusedPoster())
     }
 
     @Test

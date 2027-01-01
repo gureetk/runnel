@@ -67,9 +67,8 @@ internal class GridState(id: Long) {
         return data.copy(index = to)
     }
 
-    // The query can change while its page is read, so the page says which one it answers.
-    fun update(result: GridPage, read: GridQuery, revision: Int) {
-        loadedQuery = read
+    fun update(result: GridPage, revision: Int) {
+        loadedQuery = query
         loadedRevision = revision
         page = result
         index = result.index

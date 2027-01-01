@@ -100,10 +100,13 @@ internal fun HomeScreen(
         if (library == null) return@LaunchedEffect
         val entering = grid.page == null
         val query = grid.query
+        val request = grid.request
         val jump = grid.jump
         val anchor = grid.anchor
         val result = jump?.let { grid.cached(it, revision) }
             ?: loadGrid(query, jump ?: grid.place, if (jump == null) anchor else null)
+        // A filter or a move chosen during the read has its own read coming. This one is out of date.
+        if (grid.query != query || grid.request != request) return@LaunchedEffect
         if (result == null) {
             grid.jump = null
             return@LaunchedEffect
@@ -113,7 +116,7 @@ internal fun HomeScreen(
             grid.request++
             return@LaunchedEffect
         }
-        grid.update(result, query, revision)
+        grid.update(result, revision)
         if ((entering && !restoreAvatar || focused?.startsWith("poster:") == true || jump != null) && !more) {
             returnTo = grid.target ?: selected
         }
