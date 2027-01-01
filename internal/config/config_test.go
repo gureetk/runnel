@@ -137,6 +137,10 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_LANGUAGE": "deu-DE"},
 		{"RUNNEL_LANGUAGE": "de-DE-x"},
 		{"RUNNEL_LANGUAGE": "d3-DE"},
+		{"RUNNEL_LANGUAGE": "en-UK"},
+		{"RUNNEL_LANGUAGE": "en-EN"},
+		{"RUNNEL_LANGUAGE": "cn-CN"},
+		{"RUNNEL_LANGUAGE": "s -SE"},
 		{"RUNNEL_NIGHTLY_BACKUP": "0"},
 		{"RUNNEL_INSTALL": "docker"},
 		{"RUNNEL_FOLLOW_LINKS": "yes"},
@@ -155,5 +159,22 @@ func TestRejects(t *testing.T) {
 		} else if strings.Contains(err.Error(), "invented") {
 			t.Errorf("the error holds the key: %v", err)
 		}
+	}
+}
+
+// TestLanguageCodes: a code that no standard has is refused, since TMDB
+// would have no text or no age rating of it, and the one that is often
+// written for the United Kingdom is told apart.
+func TestLanguageCodes(t *testing.T) {
+	for _, v := range []string{"en-US", "en-GB", "uk-UA", "zh-HK", "da-DK", "aa-AD", "zu-ZW"} {
+		if c, err := FromEnv(env(map[string]string{"RUNNEL_LANGUAGE": v})); err != nil || c.Language != v {
+			t.Errorf("%s: %q, %v", v, c.Language, err)
+		}
+	}
+	if _, err := FromEnv(env(map[string]string{"RUNNEL_LANGUAGE": "en-uk"})); err == nil || !strings.Contains(err.Error(), "want en-GB") {
+		t.Errorf("en-uk: %v", err)
+	}
+	if n, m := len(strings.Fields(languages)), len(strings.Fields(countries)); n != 184 || m != 249 {
+		t.Errorf("%d languages and %d countries", n, m)
 	}
 }

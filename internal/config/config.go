@@ -141,10 +141,14 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	}
 	if v := strings.TrimSpace(getenv("RUNNEL_LANGUAGE")); v != "" {
 		language, country, _ := strings.Cut(v, "-")
-		if !twoLetters(language) || !twoLetters(country) {
-			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: want a language and a country, two letters each, such as en-US or de-DE", v)
+		language, country = strings.ToLower(language), strings.ToUpper(country)
+		switch {
+		case country == "UK":
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: the United Kingdom's code is GB: want %s-GB", v, language)
+		case !isCode(languages, language) || !isCode(countries, country):
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: want a language of ISO 639-1 and a country of ISO 3166-1, such as en-US or de-DE", v)
 		}
-		c.Language = strings.ToLower(language) + "-" + strings.ToUpper(country)
+		c.Language = language + "-" + country
 	}
 	c.FFprobe = getenv("RUNNEL_FFPROBE")
 	c.FFmpeg = getenv("RUNNEL_FFMPEG")
@@ -247,12 +251,6 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	}
 
 	return c, nil
-}
-
-// twoLetters reports whether s is two letters of the alphabet, as the codes
-// of languages (ISO 639-1) and of countries (ISO 3166-1) are.
-func twoLetters(s string) bool {
-	return len(s) == 2 && strings.Trim(strings.ToLower(s), "abcdefghijklmnopqrstuvwxyz") == ""
 }
 
 // proxies reads a list of addresses and CIDR ranges, separated by commas. An
