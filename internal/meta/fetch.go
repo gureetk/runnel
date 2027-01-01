@@ -389,6 +389,25 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			return err
 		}
 	}
+	read := map[int]db.SeasonMetadata{} // the seasons read, by number
+	missed := map[int]error{}           // and those that TMDB failed on
+	decimals, err := f.db.Decimals(ctx, id)
+	if err != nil {
+		return err
+	}
+	// A decimal without a place may be of a build from before places were
+	// kept: its folder is built once more to see.
+	if !remap && f.Remap != nil && slices.ContainsFunc(decimals, func(d db.Decimal) bool { return d.Unplaced && !d.Asked }) {
+		if err := f.Remap(ctx, target.LibraryID, id); err != nil {
+			return err
+		}
+		if target, err = f.db.FetchTargetOf(ctx, id); err != nil {
+			return err
+		}
+		if decimals, err = f.db.Decimals(ctx, id); err != nil {
+			return err
+		}
+	}
 	last := 0
 	if s.LastEpisode != nil {
 		last = s.LastEpisode.Season
@@ -405,7 +424,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			continue
 		}
 		seasonAge := Every
-		if s.Airing() && n >= last {
+		if s.Airing() && (n >= last || (n == 0 && len(decimals) > 0)) {
 			seasonAge = Airing
 		}
 		if force {
@@ -413,7 +432,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		}
 		se, fetched, err := f.season(ctx, tmdbID, n, seasonAge)
 		if down := (*tmdb.UpstreamError)(nil); errors.As(err, &down) && !down.Away {
-			failed = errors.Join(failed, err)
+			failed, missed[n] = errors.Join(failed, err), err
 			continue
 		} else if err != nil {
 			return errors.Join(err, failed)
@@ -430,6 +449,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			return err
 		}
 		m.Old = oldDetails || oldSeason
+		read[n] = m
 		written, err := f.db.ApplySeason(ctx, id, m, parse.SortTitle, now, of)
 		if err != nil {
 			return err
@@ -442,6 +462,36 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 				return err
 			}
 		}
+	}
+	if len(decimals) == 0 {
+		return failed
+	}
+	rebuild, err := f.decimals(ctx, target.LibraryID, decimals, func(n int) (db.SeasonMetadata, error) {
+		if err := missed[n]; err != nil {
+			return db.SeasonMetadata{}, err
+		}
+		m, ok := read[n]
+		if ok || !s.HasSeason(n) {
+			return m, nil
+		}
+		seasonAge := Every
+		switch {
+		case force:
+			seasonAge = 0
+		case s.Airing():
+			seasonAge = Airing
+		}
+		se, _, err := f.season(ctx, tmdbID, n, seasonAge)
+		if err != nil {
+			missed[n] = err
+			return m, err
+		}
+		read[n] = seasonMetadata(n, se)
+		return read[n], nil
+	}, now, of)
+	failed = errors.Join(failed, err)
+	if rebuild && f.Remap != nil {
+		failed = errors.Join(failed, f.Remap(ctx, target.LibraryID, id))
 	}
 	return failed
 }

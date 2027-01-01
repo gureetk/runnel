@@ -148,17 +148,26 @@ func (b *builder) otherTitle(e *existing, root int64, key string, names map[stri
 
 // forgetEpisode drops what was fetched for an episode that now has another
 // number, with its picture: the provider said it of another episode.
-func (b *builder) forgetEpisode(id int64) error {
-	for _, q := range []string{
-		`UPDATE items SET overview = NULL, release_date = NULL, runtime_ms = NULL, rating = NULL, refreshed_at = NULL WHERE id = ?`,
-		`DELETE FROM images WHERE item_id = ? AND source NOT IN ('local', 'frame')`,
-		`DELETE FROM tasks WHERE kind = 'image' AND state <> 'running' AND key = 'tmdb:' || ? || ':thumb'`,
-	} {
-		if _, err := b.tx.tx.ExecContext(b.ctx, q, id); err != nil {
-			return err
-		}
+func forgetEpisode(ctx context.Context, tx *Tx, id int64) error {
+	if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET overview = NULL, release_date = NULL, runtime_ms = NULL, rating = NULL, refreshed_at = NULL WHERE id = ?`, id); err != nil {
+		return err
 	}
-	return nil
+	_, err := forgetStill(ctx, tx, id)
+	return err
+}
+
+// forgetStill drops the provider's picture of an episode, and the download
+// of one that waits. It reports whether there was one.
+func forgetStill(ctx context.Context, tx *Tx, id int64) (bool, error) {
+	r, err := tx.tx.ExecContext(ctx, `DELETE FROM images WHERE item_id = ? AND source NOT IN ('local', 'frame')`, id)
+	if err != nil {
+		return false, err
+	}
+	if _, err := tx.tx.ExecContext(ctx, `DELETE FROM tasks WHERE kind = 'image' AND state <> 'running' AND key = 'tmdb:' || ? || ':thumb'`, id); err != nil {
+		return false, err
+	}
+	n, err := r.RowsAffected()
+	return n > 0, err
 }
 
 // ItemFolder is the root and the folder, or lone file, that a film or a

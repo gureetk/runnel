@@ -73,14 +73,14 @@ const sameSeries = `(SELECT min(o.id) FROM external_ids mine
 // admin has matched it or left it unmatched, a matched series that is the
 // same as another of its library (sameSeries) until then too, a matched
 // series with an episode that the provider does not list, until an admin
-// leaves it so (06 §6.8), and an episode without a number that is not left
-// as it is, as review. An item that is gone is not on the list (D59).
+// leaves it so (06 §6.8), and an episode with neither a number nor a
+// decimal (D122) that is not left as it is, as review. An item that is gone is not on the list (D59).
 const onReview = `(i.gone_since IS NULL AND ((i.type IN ('movie', 'series') AND ((?1 AND i.match_state = 'unmatched') OR (?2 AND i.match_state = 'review')))
 	OR (?2 AND i.type IN ('movie', 'series') AND i.match_state = 'matched' AND i.stray = 1)
 	OR (?2 AND i.type = 'series' AND i.match_state IN ('matched', 'manual') AND (EXISTS (SELECT 1 FROM items x WHERE ` + unlisted + ` = 0)
 	  OR (json_extract(i.match_note, '$.reason') = 'unmapped' AND NOT EXISTS (SELECT 1 FROM items x WHERE ` + unlisted + ` = -1))))
 	OR (?2 AND i.type = 'series' AND i.match_state = 'matched' AND ` + sameSeries + ` IS NOT NULL)
-	OR (?2 AND i.type = 'episode' AND i.episode_number IS NULL AND i.match_state <> 'ignored')))`
+	OR (?2 AND i.type = 'episode' AND i.episode_number IS NULL AND i.episode_order IS NULL AND i.match_state <> 'ignored')))`
 
 // ReviewAfter is where a page of the review list starts: after the item
 // of this library, sort title and id.

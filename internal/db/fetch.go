@@ -88,8 +88,9 @@ func (d *DB) FetchTargetOf(ctx context.Context, id int64) (FetchTarget, error) {
 // every library with ?2 = 0, that has never been fetched, was fetched
 // before ?3, or before ?4 while it airs, or is a series with a season or a
 // numbered episode not fetched yet, or with an episode outside the
-// specials of which it is not known whether the provider lists it, as of
-// one fetched before that was kept, or with a season left older than ?3: a
+// specials, numbered or placed by a decimal, of which it is not known
+// whether the provider lists it, as of one fetched before that was kept,
+// or with a season left older than ?3: a
 // fetch writes the series first, and its seasons may have failed. Such a
 // season counts for as long as a series that airs waits (?1 less ?4), so
 // that one that always fails is not asked for every night without end: then
@@ -101,7 +102,7 @@ const needsFetch = `i.gone_since IS NULL AND i.awaits_build IS NULL AND i.type I
 	  OR (i.type = 'series' AND EXISTS (SELECT 1 FROM items c
 	        WHERE c.series_id = i.id AND c.gone_since IS NULL
 	          AND ((c.refreshed_at IS NULL AND (c.type = 'season' OR c.episode_number IS NOT NULL))
-	            OR (c.type = 'episode' AND c.season_number >= 1 AND c.episode_number IS NOT NULL AND c.listed IS NULL))))
+	            OR (c.type = 'episode' AND c.season_number >= 1 AND COALESCE(c.episode_number, c.episode_order) IS NOT NULL AND c.listed IS NULL))))
 	  OR (i.type = 'series' AND EXISTS (SELECT 1 FROM items c
 	        WHERE c.series_id = i.id AND c.type = 'season' AND c.gone_since IS NULL
 	          AND c.refreshed_at < ?3 AND c.refreshed_at >= ?3 - (?1 - ?4))))`

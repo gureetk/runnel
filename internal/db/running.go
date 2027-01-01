@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 )
 
@@ -191,7 +192,9 @@ func (b *builder) number(s *DesiredSeries) (int, error) {
 // seasons' counts read as one running count too; a running count mapped
 // to the provider's seasons by counting, once the series' counts are
 // known, its unmapped episodes left where they are shown until then; and
-// a manual match's offsets on a series numbered by season. It returns
+// a manual match's offsets on a series numbered by season. An episode
+// without a number whose name gives a decimal (D51) goes with the episode
+// that it comes after, and Placed says how its place is read. It returns
 // how many episodes of a running count could not be mapped, or -1 when
 // there is nothing to map them with.
 func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
@@ -237,12 +240,27 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 	if !s.Absolute {
 		// Anime-Lists' offsets are its entry's, which an explicit SxxEyy
 		// does not take.
-		if o.Numbering == "counted" || (o.SeasonOffset == 0 && o.EpisodeOffset == 0) {
-			return -1
-		}
+		still := o.Numbering == "counted" || (o.SeasonOffset == 0 && o.EpisodeOffset == 0)
 		for i := range s.Episodes {
 			ep := &s.Episodes[i]
-			if ep.Season < 1 || ep.Unnumbered || ep.Season+o.SeasonOffset < 1 || ep.Episode+o.EpisodeOffset < 1 {
+			if ep.Unnumbered {
+				// A decimal goes with the episode that it comes after: 1.5
+				// to 0.5, before the first, with an offset of -1. One that
+				// would fall below that has no place.
+				if ep.Order <= 0 || ep.Season < 1 {
+					continue
+				}
+				if still {
+					ep.Placed = "seasons"
+				} else if order := ep.Order + float64(o.EpisodeOffset); order > 0 && ep.Season+o.SeasonOffset >= 1 {
+					ep.Season, ep.Order, ep.Placed = ep.Season+o.SeasonOffset, thousandths(order), "seasons"
+				}
+				continue
+			}
+			if still {
+				continue
+			}
+			if ep.Season < 1 || ep.Season+o.SeasonOffset < 1 || ep.Episode+o.EpisodeOffset < 1 {
 				continue
 			}
 			ep.Season += o.SeasonOffset
@@ -253,12 +271,44 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 		}
 		return -1
 	}
-	if len(counts) == 0 {
-		return -1
+	// A decimal is of the count where its neighbour is, or where nothing in
+	// its season is numbered otherwise, unless its name writes its season
+	// and the count is not a match's word, and goes with the episode that
+	// it comes after. Any other is one of its season's.
+	type at struct{ season, n int }
+	runs, otherwise := map[at]bool{}, map[int]bool{}
+	for _, ep := range s.Episodes {
+		if ep.Absolute > 0 {
+			for n := range max(ep.EpisodeEnd-ep.Episode, 0) + 1 {
+				runs[at{ep.Season, ep.Absolute + n}] = true
+			}
+		} else if !ep.Unnumbered {
+			otherwise[ep.Season] = true
+		}
 	}
 	unmapped, held := 0, counts.held()
 	for i := range s.Episodes {
 		ep := &s.Episodes[i]
+		if ep.Unnumbered {
+			n := int(ep.Order)
+			if ep.Order <= 0 || ep.Season < 1 {
+				continue
+			}
+			beside := runs[at{ep.Season, n}] || runs[at{ep.Season, n + 1}]
+			if !beside && (otherwise[ep.Season] || (ep.Token && o.Numbering != "absolute")) {
+				ep.Placed = "seasons"
+				continue
+			}
+			// Before the count's first, it goes with the one after it.
+			after := n
+			if n+o.EpisodeOffset == 0 {
+				after = n + 1
+			}
+			if season, episode, ok := MapRunning(counts, after, o.SeasonOffset, o.EpisodeOffset); ok {
+				ep.Season, ep.Order, ep.Placed = season, thousandths(float64(episode-after)+ep.Order), "absolute"
+			}
+			continue
+		}
 		if ep.Absolute == 0 {
 			continue
 		}
@@ -278,8 +328,14 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 			}
 		}
 	}
+	if len(counts) == 0 {
+		return -1
+	}
 	return unmapped
 }
+
+// thousandths rounds what a sum of a decimal leaves past its own digits.
+func thousandths(n float64) float64 { return math.Round(n*1000) / 1000 }
 
 // pastCounts reports whether an episode of a series, numbered without a
 // season token, runs past the number of episodes its season holds in
