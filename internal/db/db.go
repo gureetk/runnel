@@ -43,7 +43,12 @@ type DB struct {
 	// SQLite never has two of this process's writers waiting on each other.
 	lock chan struct{}
 
-	closed bool // set by Close, read and written only while holding lock
+	// copies is held while a copy of the database is made, so that there is
+	// one at a time and Close waits for it. Who takes lock too takes it after
+	// this one.
+	copies chan struct{}
+
+	closed bool // set by Close while it holds lock and copies, read while holding either
 
 	// Links is the rule for a file of a library that is reached through a
 	// link (D78). The server sets it once, before anything else uses the
@@ -112,7 +117,7 @@ func Open(ctx context.Context, path string) (*DB, error) {
 	w.SetConnMaxLifetime(0)
 	w.SetConnMaxIdleTime(0)
 
-	d := &DB{w: w, lock: make(chan struct{}, 1), path: path, Loose: loose,
+	d := &DB{w: w, lock: make(chan struct{}, 1), copies: make(chan struct{}, 1), path: path, Loose: loose,
 		Away: away.New(), followLinks: filepath.EvalSymlinks, linksLimit: LinksLimit}
 
 	if err := checkFTS5(ctx, w); err != nil {
@@ -172,7 +177,7 @@ func private(path string) (loose []string, err error) {
 	return loose, nil
 }
 
-// Close waits for a write in progress to finish, then closes every
+// Close waits for a write and a copy in progress to finish, then closes every
 // connection. A write after Close returns ErrClosed. Closing twice is
 // harmless.
 //
@@ -182,6 +187,8 @@ func private(path string) (loose []string, err error) {
 // before a checkpoint has put it in the database file, the database says
 // that a server was running, and the next start carries on from nothing.
 func (d *DB) Close() error {
+	d.copies <- struct{}{}
+	defer func() { <-d.copies }()
 	d.lock <- struct{}{}
 	defer func() { <-d.lock }()
 	if d.closed {

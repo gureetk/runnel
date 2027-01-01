@@ -1397,7 +1397,7 @@ From D65. The server copies its whole database file into `backup/` in its data d
 ```
 
 - `path` is where the copy is, on the server's disk, and `size` its size in bytes. `schema` is the schema version it holds: a release that knows it opens the copy, put in place of `runnel.db` with the server stopped and the `-wal` and `-shm` files removed.
-- The copy is the whole database, written before the answer, while writes wait for it; reads go on. It is readable by the server's own user only. The newest three copies asked for are kept, and the ones made before a migration and each night are kept apart from them.
+- The copy is the whole database, written before the answer, as it was when the copy began. Reads and writes go on meanwhile. It is readable by the server's own user only. The newest three copies asked for are kept, and the ones made before a migration and each night are kept apart from them.
 - Without room for the copy and as much again in the data directory it answers `507` with `no_room` (section 9), and makes nothing.
 
 ## 9. Status and error codes

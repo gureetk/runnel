@@ -36,7 +36,7 @@ const jsonDeadline = 15 * time.Second
 // The subcommands wait as long (cmd/runnel/client.go).
 const (
 	// BackupLimit is for a copy of the whole database, read back to check
-	// it, which also waits for the write before it.
+	// it, which also waits for a copy that is being made.
 	BackupLimit = 10 * time.Minute
 	// EncodersLimit is for the check of the encoders: a listing and twelve
 	// encodes of at most 3 s each, and as much for a check before it.
