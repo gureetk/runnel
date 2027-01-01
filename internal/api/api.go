@@ -28,6 +28,18 @@ const Prefix = "/api/v1"
 // (docs/02-architecture.md, section 9).
 const jsonDeadline = 15 * time.Second
 
+// changeDeadline is how long a change to a library has, and changeAnswer
+// how long it has after that to say that there was no time. Taking a
+// folder out looks for its files elsewhere, builds what they make there
+// and moves its titles, all at once or not at all: 50,000 files took 10 s
+// in a development sandbox, and 110 s on an eighth of one of its
+// processors (docs/06-library-and-metadata.md, section 2.1). Browsers give
+// a call up after 5 minutes.
+const (
+	changeDeadline = 4 * time.Minute
+	changeAnswer   = 15 * time.Second
+)
+
 // Info holds the facts about this server that do not change while it runs.
 type Info struct {
 	// Name is shown by clients: the environment's, or the host name, which
@@ -150,6 +162,7 @@ type Server struct {
 	mux        *http.ServeMux
 	patterns   []string      // the routes, as added
 	deadline   time.Duration // for JSON routes: jsonDeadline, shorter in tests
+	changing   time.Duration // for a library's change: changeDeadline, shorter in tests
 
 	minClient     map[string]clientMin // the oldest version of each official client that is served
 	minClientText map[string]string    // the same, as GET /server gives it
@@ -221,6 +234,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		posters:       cmp.Or(c.ProviderImages, tmdb.ImageBase),
 		mux:           http.NewServeMux(),
 		deadline:      jsonDeadline,
+		changing:      changeDeadline,
 		warm:          warmups{by: map[int64]*warmup{}, last: map[int64]int64{}},
 		sessions:      sessions{by: map[sessionKey]*session{}},
 		firstByteHold: firstByteHold,
@@ -304,7 +318,7 @@ func (s *Server) routes() {
 	s.handle("PATCH "+Prefix+"/admin/settings", s.json(s.admin(s.handlePatchSettings)))
 	s.handle("GET "+Prefix+"/admin/libraries", s.json(s.admin(s.handleAdminLibraries)))
 	s.handle("POST "+Prefix+"/admin/libraries", s.json(s.admin(s.handleCreateLibrary)))
-	s.handle("PATCH "+Prefix+"/admin/libraries/{id}", s.json(s.admin(s.handleChangeLibrary)))
+	s.handle("PATCH "+Prefix+"/admin/libraries/{id}", s.jsonWithin(func() time.Duration { return s.changing }, changeAnswer, s.admin(s.handleChangeLibrary)))
 	s.handle("DELETE "+Prefix+"/admin/libraries/{id}", s.json(s.admin(s.handleDeleteLibrary)))
 	s.handle("GET "+Prefix+"/admin/fs", s.json(s.admin(s.handleFS)))
 	s.handle("GET "+Prefix+"/admin/tasks", s.json(s.admin(s.handleTasks)))

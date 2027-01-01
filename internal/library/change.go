@@ -4,6 +4,7 @@ package library
 
 import (
 	"context"
+	"errors"
 	"path/filepath"
 	"slices"
 
@@ -54,26 +55,34 @@ func Change(ctx context.Context, d *db.DB, id int64, c db.LibraryChange, find Fi
 				return model.Library{}, db.Followed{}, err
 			}
 		}
-		// No build of a library may have read its files before this and
-		// write after it. Which libraries the files lie in is read again in
-		// the transaction; every library is locked, in id order, so that
-		// two changes never wait for each other.
-		libs, err := d.Libraries(ctx, db.AllAccess())
+	}
+	// Where titles follow their files, no build of a library that this
+	// writes to may have read its files before it and write after it. Which
+	// libraries those are is known inside the transaction, which changes
+	// nothing and names them while one of them is not locked. They are
+	// locked in id order, so that two changes never wait for each other, and
+	// what the files are is read again then. Where nothing follows, nothing
+	// waits for a build.
+	f := db.Follow{Found: found, Plan: planItems, SortTitle: parse.SortTitle}
+	for {
+		lib, followed, err := changeLocked(ctx, d, id, c, f, now)
+		var need db.NotLocked
+		if !errors.As(err, &need) {
+			return lib, followed, err
+		}
+		// What was locked already stays on the list, so that this ends.
+		f.Locked = slices.Compact(slices.Sorted(slices.Values(append(f.Locked, need.Libraries...))))
+	}
+}
+
+// changeLocked makes the change with the build locks of f.Locked held.
+func changeLocked(ctx context.Context, d *db.DB, id int64, c db.LibraryChange, f db.Follow, now int64) (model.Library, db.Followed, error) {
+	for _, l := range f.Locked {
+		unlock, err := d.LockBuild(ctx, l)
 		if err != nil {
 			return model.Library{}, db.Followed{}, err
 		}
-		ids := make([]int64, len(libs))
-		for i, l := range libs {
-			ids[i] = l.ID
-		}
-		slices.Sort(ids)
-		for _, l := range ids {
-			unlock, err := d.LockBuild(ctx, l)
-			if err != nil {
-				return model.Library{}, db.Followed{}, err
-			}
-			defer unlock()
-		}
+		defer unlock()
 	}
-	return d.ChangeLibraryFollowing(ctx, id, c, db.Follow{Found: found, Plan: planItems, SortTitle: parse.SortTitle}, now)
+	return d.ChangeLibraryFollowing(ctx, id, c, f, now)
 }

@@ -10,7 +10,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/scan"
@@ -703,6 +705,185 @@ func TestAFolderTakenOutWhileItsTitlesWaitInIt(t *testing.T) {
 		}
 		e.same(w, second, "taken out between the scan and the build")
 	})
+}
+
+// TestAFolderTakenOutWhoseMovedFilesAreMissing: a scan found the files of
+// a series where they were moved to, no build has run since, and the next
+// scan does not find them there. The title is in the folder still when it
+// is taken out. It is kept with its missing files at the folder they were
+// moved to, as it is when a build runs between the two scans, and has
+// everything back once the files are.
+func TestAFolderTakenOutWhoseMovedFilesAreMissing(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "shows")
+	first := e.lib.Roots[0].ID
+	second, more := e.folder()
+	keep(t, e.root)
+	keep(t, more)
+	w := e.watch("Tidewater")
+	rename(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
+	built := e.s.Built
+	e.s.Built = func(context.Context, int64, db.Scope, db.Allowed) error { return nil }
+	e.scan()
+	elsewhere := filepath.Join(t.TempDir(), "Tidewater")
+	rename(t, filepath.Join(more, "Tidewater"), elsewhere)
+	e.scan()
+	e.s.Built = built
+	if all, missing := e.files(); missing != 3 {
+		t.Fatalf("%d of %d files are missing, want the 3 that were moved twice", missing, all)
+	}
+	e.takeOut(first)
+	if _, err := e.db.SweepGone(ctx, 1<<62); err != nil {
+		t.Fatal(err)
+	}
+	rename(t, elsewhere, filepath.Join(more, "Tidewater"))
+	e.scan()
+	e.same(w, second, "taken out while its files were missing where they went")
+}
+
+// TestAFolderTakenOutWaitsForNoOtherBuild: taking a folder out waits for
+// the builds of the libraries that its titles can follow into and for its
+// own, and for none where nothing follows.
+func TestAFolderTakenOutWaitsForNoOtherBuild(t *testing.T) {
+	setup := func(t *testing.T) (e, other, third *env, user int64, played map[int64]bool) {
+		e = newEnv(t, "movies")
+		e.folder()
+		other, third = e.library("Other", "movies"), e.library("Third", "movies")
+		e.films("films", 3)
+		e.probed()
+		user = e.user()
+		return e, other, third, user, e.playAll(user)
+	}
+	locked := func(t *testing.T, e *env, libs ...*env) func() {
+		t.Helper()
+		var all []func()
+		for _, l := range libs {
+			unlock, err := e.db.LockBuild(context.Background(), l.lib.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			all = append(all, unlock)
+		}
+		return func() {
+			for _, f := range all {
+				f()
+			}
+		}
+	}
+	change := func(e *env, wait time.Duration) (db.Followed, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), wait)
+		defer cancel()
+		_, f, err := Change(ctx, e.db, e.lib.ID, db.LibraryChange{RemoveRoots: []int64{e.lib.Roots[0].ID}}, scan.FindCopies, 5)
+		return f, err
+	}
+	t.Run("nothing follows", func(t *testing.T) {
+		e, other, third, _, _ := setup(t)
+		defer locked(t, e, e, other, third)()
+		if f, err := change(e, 10*time.Second); err != nil || f.Files != 0 || len(e.items()) != 0 {
+			t.Fatalf("with every library being built: %+v (%v), %d films left", f, err, len(e.items()))
+		}
+	})
+	t.Run("its films follow", func(t *testing.T) {
+		e, other, third, user, played := setup(t)
+		rename(t, filepath.Join(e.root, "films"), filepath.Join(other.root, "films"))
+		e.drained()
+		e.scan()
+		other.scan()
+		other.probed()
+		for _, l := range []*env{e, other} {
+			unlock := locked(t, e, l)
+			if f, err := change(e, 300*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf("with %s being built: %+v (%v), want it to wait", l.lib.Name, f, err)
+			}
+			unlock()
+		}
+		if got := e.marks(user); !maps.Equal(got, played) {
+			t.Fatalf("played %v, were %v", got, played)
+		}
+		defer locked(t, e, third)()
+		if f, err := change(e, 10*time.Second); err != nil || f.Files != 3 || !reflect.DeepEqual(f.Libraries, []int64{other.lib.ID}) {
+			t.Fatalf("with a third library being built: %+v (%v), want the 3 films to follow", f, err)
+		}
+		if got := other.marks(user); !maps.Equal(got, played) || len(other.items()) != 3 {
+			t.Errorf("played %v, were %v, %d films in the other library", got, played, len(other.items()))
+		}
+	})
+}
+
+// TestAFolderTakenOutWithWhatSomeoneTookBack: of a title and the one that
+// its copies made, a person listed and took off My list, or chose tracks
+// for and reset, one or the other. What they did last holds.
+func TestAFolderTakenOutWithWhatSomeoneTookBack(t *testing.T) {
+	ctx := context.Background()
+	prefs := db.Prefs{AudioLang: "ja", SubMode: "off"}
+	for _, c := range []struct {
+		name            string
+		old, new        string // what is done with each: "on" and "off"
+		newFirst, holds bool
+	}{
+		{name: "the copies' listed and taken off", old: "on", new: "on off"},
+		{name: "the title's taken off after the copies' was listed", old: "on off", new: "on", newFirst: true},
+		{name: "the title's listed after the copies' was taken off", old: "on", new: "on off", newFirst: true, holds: true},
+		{name: "the copies' listed after the title's was taken off", old: "on off", new: "on", holds: true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newEnv(t, "shows")
+			first := e.lib.Roots[0].ID
+			_, more := e.folder()
+			for _, f := range []string{"Tidewater S01E01.mkv", "Tidewater S01E02.mkv"} {
+				e.put("Tidewater/Season 01/" + f)
+			}
+			e.scan()
+			e.probed()
+			user := e.user()
+			old := byTitle(e.items(), "series", "Tidewater").ID
+			rename(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
+			e.drained()
+			e.scan()
+			e.probed()
+			var now int64
+			for _, it := range e.items() {
+				if it.Type == "series" && it.ID != old {
+					now = it.ID
+				}
+			}
+			if now == 0 {
+				t.Fatalf("no series of the copies: %+v", e.items())
+			}
+			do := func(id int64, what string) {
+				for _, w := range strings.Fields(what) {
+					if err := e.db.SetListed(ctx, user, id, w == "on", 7, db.AllAccess()); err != nil {
+						t.Fatal(err)
+					}
+					p := prefs
+					if w == "off" {
+						p = db.Prefs{}
+					}
+					if err := e.db.SetSeriesPrefs(ctx, user, id, p, db.AllAccess()); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if c.newFirst {
+				do(now, c.new)
+				do(old, c.old)
+			} else {
+				do(old, c.old)
+				do(now, c.new)
+			}
+			e.takeOut(first)
+			s := byTitle(e.items(), "series", "Tidewater")
+			if s == nil {
+				t.Fatalf("no series: %+v", e.items())
+			}
+			if got := e.listed(user, s.ID) != 0; got != c.holds {
+				t.Errorf("on My list: %v, want %v", got, c.holds)
+			}
+			if got, err := e.db.PrefsFor(ctx, user, s.ID, db.AllAccess()); err != nil || (got == prefs) != c.holds {
+				t.Errorf("track choices: %+v (%v), want them kept: %v", got, err, c.holds)
+			}
+		})
+	}
 }
 
 // TestAFolderTakenOutWhoseTitlesGoAstray: where the files are now they are

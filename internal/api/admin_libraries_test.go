@@ -3,14 +3,18 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
@@ -722,5 +726,66 @@ func TestRemoveAFolderWhoseFilesWereMoved(t *testing.T) {
 	}
 	if len(fresh.items) != 1 || len(fresh.state) != 1 || len(fresh.list) != 1 {
 		t.Errorf("%d items, %d states, %d on My list, want the one film with its own", len(fresh.items), len(fresh.state), len(fresh.list))
+	}
+}
+
+// TestAFolderThatCannotBeTakenOutInTime: a change that runs out of time is
+// answered, over a real connection: 503 busy, with when to try again, and
+// nothing is changed. Before, the connection's writes ended at the same
+// moment as the change did, so it was closed without an answer. And a
+// change has longer than another call, since a large folder takes longer
+// (docs/04-api.md, section 8.2).
+func TestAFolderThatCannotBeTakenOutInTime(t *testing.T) {
+	ts := newTestServer(t)
+	ctx := context.Background()
+	films, err := ts.db.CreateLibrary(ctx, "Films", "movies", "default", []string{t.TempDir(), t.TempDir()}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts.deadline, ts.changing = 100*time.Millisecond, time.Second
+	srv := httptest.NewServer(ts.Handler())
+	defer srv.Close()
+	takeOut := func(root int64) (*http.Response, apiError, error) {
+		body, _ := json.Marshal(map[string]any{"remove_roots": []int64{root}})
+		req, _ := http.NewRequest("PATCH", srv.URL+"/api/v1/admin/libraries/"+idStr(films.ID), bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+ts.adminToken)
+		resp, err := http.DefaultClient.Do(req)
+		var e apiError
+		if err == nil {
+			defer resp.Body.Close()
+			json.NewDecoder(resp.Body).Decode(&e)
+		}
+		return resp, e, err
+	}
+	// writing holds the one writing connection, as a build of a large
+	// library does, until the function it returns is called.
+	writing := func() func() {
+		began, end, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			ts.db.Write(ctx, func(context.Context, *db.Tx) error { close(began); <-end; return nil })
+		}()
+		<-began
+		return func() { close(end); <-done }
+	}
+
+	release := writing()
+	resp, e, err := takeOut(films.Roots[0].ID)
+	release()
+	if err != nil {
+		t.Fatalf("out of time: no answer: %v", err)
+	}
+	if resp.StatusCode != 503 || e.Error.Code != "busy" || resp.Header.Get("Retry-After") != "60" {
+		t.Fatalf("out of time: %d %+v, Retry-After %q, want 503 busy", resp.StatusCode, e, resp.Header.Get("Retry-After"))
+	}
+	if lib, err := ts.db.Library(ctx, films.ID, db.AllAccess()); err != nil || len(lib.Roots) != 2 {
+		t.Fatalf("%+v (%v), want the library as it was", lib, err)
+	}
+
+	release = writing()
+	time.AfterFunc(5*ts.deadline, release)
+	resp, e, err = takeOut(films.Roots[0].ID)
+	if err != nil || resp.StatusCode != 200 {
+		t.Fatalf("with more time than another call: %v, %+v, %v", resp, e, err)
 	}
 }

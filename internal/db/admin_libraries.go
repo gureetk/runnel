@@ -146,20 +146,28 @@ func (d *DB) ChangeLibrary(ctx context.Context, id int64, c LibraryChange, now i
 // ChangeLibraryFollowing is ChangeLibrary with the files of the folders
 // it removes that were found elsewhere (library.Change): the titles that
 // play them follow them there, in the same transaction, before the
-// folders go. ErrFollowHeld: a build is held where they would go to, and
-// nothing is changed; nor is it with ErrFollowAstray. The caller holds the build locks of the libraries
-// it reads (LockBuild).
+// folders go. ErrFollowHeld: a build is held where they would go to. A
+// NotLocked names the libraries whose build locks the caller is to hold
+// (LockBuild, Follow.Locked) before it asks again.
+//
+// With any error nothing is changed: the library is read inside the
+// transaction, so that nothing that fails after the commit can hide a
+// change that was made.
 func (d *DB) ChangeLibraryFollowing(ctx context.Context, id int64, c LibraryChange, f Follow, now int64) (model.Library, Followed, error) {
 	var followed Followed
 	asked := slices.Clone(c.AddRoots)
 	for _, m := range c.MoveRoots {
 		asked = append(asked, m.Path)
 	}
-	to, err := d.folderLinks(ctx, asked)
-	if err != nil {
-		return model.Library{}, followed, err
+	var to links
+	if len(asked) > 0 {
+		var err error
+		if to, err = d.folderLinks(ctx, asked); err != nil {
+			return model.Library{}, followed, err
+		}
 	}
-	err = d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+	var lib model.Library
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		followed = Followed{}
 		var name, kind, profile string
 		var onHome bool
@@ -327,19 +335,23 @@ func (d *DB) ChangeLibraryFollowing(ctx context.Context, id int64, c LibraryChan
 		if err != nil {
 			return err
 		}
-		_, err = tx.tx.ExecContext(ctx, `UPDATE libraries SET name = ?, kind = ?, profile = ?, new_on_home = ?, updated_seq = ? WHERE id = ?`,
-			name, kind, profile, onHome, seq, id)
+		if _, err := tx.tx.ExecContext(ctx, `UPDATE libraries SET name = ?, kind = ?, profile = ?, new_on_home = ?, updated_seq = ? WHERE id = ?`,
+			name, kind, profile, onHome, seq, id); err != nil {
+			return err
+		}
+		lib, err = library(ctx, tx.tx, id, AllAccess())
 		return err
 	})
+	var locks NotLocked
 	switch {
 	case errors.Is(err, ErrNotFound), errors.Is(err, ErrNameTaken), errors.Is(err, ErrKindChange), errors.Is(err, ErrNoSuchRoot),
-		errors.Is(err, ErrRootCount), errors.Is(err, ErrRootOverlap), errors.Is(err, ErrFollowHeld), errors.Is(err, ErrFollowAstray):
+		errors.Is(err, ErrRootCount), errors.Is(err, ErrRootOverlap), errors.Is(err, ErrFollowHeld), errors.Is(err, ErrFollowAstray),
+		errors.As(err, &locks):
 		return model.Library{}, Followed{}, err
 	case err != nil:
 		return model.Library{}, Followed{}, fmt.Errorf("db: change library %d: %w", id, err)
 	}
-	lib, err := d.Library(ctx, id, AllAccess())
-	return lib, followed, err
+	return lib, followed, nil
 }
 
 // removeRoots deletes folders of a library with their files and what was
