@@ -360,6 +360,10 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		}
 	}
 	read := map[int]db.SeasonMetadata{} // the seasons read, by number
+	decimals, err := f.db.Decimals(ctx, id)
+	if err != nil {
+		return err
+	}
 	last := 0
 	if s.LastEpisode != nil {
 		last = s.LastEpisode.Season
@@ -374,7 +378,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			continue
 		}
 		seasonAge := Every
-		if s.Airing() && n >= last {
+		if s.Airing() && (n >= last || (n == 0 && len(decimals) > 0)) {
 			seasonAge = Airing
 		}
 		if force {
@@ -409,11 +413,10 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			}
 		}
 	}
-	all, err := f.db.Decimals(ctx, id)
-	if err != nil || len(all) == 0 {
-		return err
+	if len(decimals) == 0 {
+		return nil
 	}
-	rebuild, err := f.decimals(ctx, target.LibraryID, all, target.Numbering == "absolute", func(n int) (db.SeasonMetadata, error) {
+	rebuild, err := f.decimals(ctx, target.LibraryID, decimals, func(n int) (db.SeasonMetadata, error) {
 		m, ok := read[n]
 		if ok || !s.HasSeason(n) {
 			return m, nil

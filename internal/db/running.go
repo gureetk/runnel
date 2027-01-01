@@ -245,7 +245,8 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 		}
 		for i := range s.Episodes {
 			ep := &s.Episodes[i]
-			if n := int(ep.Order); ep.Unnumbered && n > 0 && ep.Season >= 1 && ep.Season+o.SeasonOffset >= 1 && n+o.EpisodeOffset >= 1 {
+			if n := int(ep.Order); ep.Unnumbered && ep.Order > 0 && ep.Season >= 1 && ep.Season+o.SeasonOffset >= 1 &&
+				(n+o.EpisodeOffset >= 1 || (n == 0 && o.EpisodeOffset == 0)) {
 				// A decimal goes with the episode that it comes after.
 				ep.Season, ep.Order = ep.Season+o.SeasonOffset, ep.Order+float64(o.EpisodeOffset)
 				continue
@@ -265,17 +266,30 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 		return -1
 	}
 	unmapped, held := 0, counts.held()
-	// A decimal beside a running number is of the count, and goes with the
-	// episode that it comes after.
-	runs := map[[2]int]bool{}
+	// A decimal is of the count where its neighbour is, or where nothing in
+	// its season is numbered otherwise, and goes with the episode that it
+	// comes after.
+	type at struct{ season, n int }
+	runs, only := map[at]bool{}, map[int]bool{}
 	for _, ep := range s.Episodes {
 		if ep.Absolute > 0 {
-			runs[[2]int{ep.Season, ep.Absolute}] = true
+			for n := range max(ep.EpisodeEnd-ep.Episode, 0) + 1 {
+				runs[at{ep.Season, ep.Absolute + n}] = true
+			}
+			if _, ok := only[ep.Season]; !ok {
+				only[ep.Season] = true
+			}
+		} else if !ep.Unnumbered {
+			only[ep.Season] = false
 		}
 	}
 	for i := range s.Episodes {
 		ep := &s.Episodes[i]
-		if n := int(ep.Order); ep.Unnumbered && n > 0 && ep.Season >= 1 && (runs[[2]int{ep.Season, n}] || runs[[2]int{ep.Season, n + 1}]) {
+		if ep.Unnumbered {
+			n := int(ep.Order)
+			if n < 1 || ep.Season < 1 || !(only[ep.Season] || runs[at{ep.Season, n}] || runs[at{ep.Season, n + 1}]) {
+				continue
+			}
 			if season, episode, ok := MapRunning(counts, n, o.SeasonOffset, o.EpisodeOffset); ok {
 				ep.Season, ep.Order = season, math.Round((float64(episode-n)+ep.Order)*1000)/1000
 			}

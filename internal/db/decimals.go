@@ -18,11 +18,23 @@ type Decimal struct {
 	ID     int64
 	Season int
 	Order  float64 // 8.5 comes after episode 8 of its season
+	// Running is an episode of a series in one running count, whose season
+	// and place are those the count maps to, unless Unmapped: it is then
+	// where its name puts it, which says nothing of the provider's.
+	Running, Unmapped bool
 }
 
 // Decimals lists a series' episodes that a decimal places, outside the
 // specials, in order.
 func (d *DB) Decimals(ctx context.Context, seriesID int64) ([]Decimal, error) {
+	counts, seasonOffset, episodeOffset, err := runningOf(ctx, d.r, seriesID)
+	if err != nil {
+		if err == sql.ErrNoRows {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("db: read the running count of item %d: %w", seriesID, err)
+	}
+	held := counts.held()
 	rows, err := d.r.QueryContext(ctx, `SELECT id, season_number, episode_order FROM items WHERE series_id = ? AND type = 'episode'
 		AND season_number >= 1 AND episode_number IS NULL AND episode_order IS NOT NULL AND gone_since IS NULL
 		ORDER BY season_number, episode_order, id`, seriesID)
@@ -35,6 +47,14 @@ func (d *DB) Decimals(ctx context.Context, seriesID int64) ([]Decimal, error) {
 		var e Decimal
 		if err := rows.Scan(&e.ID, &e.Season, &e.Order); err != nil {
 			return nil, err
+		}
+		if e.Running = counts != nil; e.Running {
+			// A number that the count does not map runs past its season,
+			// is in a season before the count begins, or is one that a
+			// negative offset takes below 1. The last can also be another's
+			// place, and is then given nothing rather than what is not its.
+			n := int(e.Order)
+			e.Unmapped = e.Season < 1+seasonOffset || n > held[e.Season] || (e.Season == 1+seasonOffset && n <= -episodeOffset)
 		}
 		out = append(out, e)
 	}
@@ -68,6 +88,14 @@ func (d *DB) ApplyDecimal(ctx context.Context, e Decimal, special *EpisodeMetada
 		if special != nil {
 			if changed, err = writeShown(ctx, tx, e.ID, special.Title, sortTitle, special.Overview, special.Date, 0, 0, now); err != nil {
 				return err
+			}
+			if special.Still == "" {
+				// A picture that it has is of another special.
+				gone, err := forgetStill(ctx, tx, e.ID)
+				if err != nil {
+					return err
+				}
+				changed = changed || gone
 			}
 		} else if had {
 			untitled = true

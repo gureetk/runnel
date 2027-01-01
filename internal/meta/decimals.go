@@ -16,10 +16,9 @@ import (
 // details of the provider's special that was shown where they are, where
 // one alone was (D110; docs/06-library-and-metadata.md, section 6.9).
 // season reads one of the series' seasons as the provider lists it, or an
-// empty one; running is whether the series is one running count, whose
-// episodes take the provider's by their places. It reports whether a build
+// empty one. It reports whether a build
 // has to title one from its name again.
-func (f *Fetcher) decimals(ctx context.Context, libraryID int64, all []db.Decimal, running bool, season func(int) (db.SeasonMetadata, error), now int64, of db.Title) (rebuild bool, err error) {
+func (f *Fetcher) decimals(ctx context.Context, libraryID int64, all []db.Decimal, season func(int) (db.SeasonMetadata, error), now int64, of db.Title) (rebuild bool, err error) {
 	specials, err := season(0)
 	if err != nil {
 		return false, err
@@ -29,12 +28,12 @@ func (f *Fetcher) decimals(ctx context.Context, libraryID int64, all []db.Decima
 	chosen := make([]*db.EpisodeMetadata, len(all))
 	if len(specials.Episodes) > 0 {
 		for i, d := range all {
-			if slices.ContainsFunc(all, func(o db.Decimal) bool {
+			if d.Unmapped || slices.ContainsFunc(all, func(o db.Decimal) bool {
 				return o.Season == d.Season && o.Order != d.Order && math.Floor(o.Order) == math.Floor(d.Order)
 			}) {
 				continue
 			}
-			from, to, err := around(d, running, season)
+			from, to, err := around(d, season)
 			if err != nil {
 				return false, err
 			}
@@ -60,13 +59,13 @@ func (f *Fetcher) decimals(ctx context.Context, libraryID int64, all []db.Decima
 // empty where the provider lists none or gives it no date: by their
 // numbers in its season, or in a running count by their places there, the
 // last of a season being followed by the first of the next.
-func around(d db.Decimal, running bool, season func(int) (db.SeasonMetadata, error)) (from, to string, err error) {
+func around(d db.Decimal, season func(int) (db.SeasonMetadata, error)) (from, to string, err error) {
 	s, err := season(d.Season)
 	if err != nil {
 		return "", "", err
 	}
 	n := int(d.Order)
-	if !running {
+	if !d.Running {
 		return dateOf(s.Episodes, n), dateOf(s.Episodes, n+1), nil
 	}
 	in := inOrder(s.Episodes)

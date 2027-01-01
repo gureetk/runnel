@@ -246,3 +246,83 @@ func TestDecimalInAnExistingLibrary(t *testing.T) {
 		t.Errorf("%+v", d)
 	}
 }
+
+// TestDecimalNotOfTheCount: a decimal of a running count is given a
+// special only where the count maps it, and is mapped beside a file of two
+// episodes and without a neighbour too.
+func TestDecimalNotOfTheCount(t *testing.T) {
+	// A special between every two episodes, so that a wrong place shows.
+	dates := [][]string{{"2010-01-01", "2010-01-08", "2010-01-15", "2010-01-22"}, {"2010-04-02", "2010-04-09", "2010-04-16", "2010-04-23"}}
+	specials := []string{"2010-01-02", "2010-01-09", "2010-01-16", "2010-02-10", "2010-04-03", "2010-04-10", "2010-04-17"}
+	for _, c := range []struct {
+		name   string
+		files  []string
+		o      db.Override
+		season int
+		place  float64
+		title  string
+	}{
+		{"past the last", []string{"01", "05", "05.5", "06"}, db.Override{SeasonOffset: 1}, 1, 5.5, "Salt Road - 05.5"},
+		{"past the last, with a place before the count", []string{"01", "02", "02.5"}, db.Override{SeasonOffset: 1, EpisodeOffset: 3}, 1, 2.5, "Salt Road - 02.5"},
+		{"below the first", []string{"01", "01.5", "02", "05"}, db.Override{EpisodeOffset: -2}, 1, 1.5, "Salt Road - 01.5"},
+		{"without a neighbour", []string{"01", "02.5", "04"}, db.Override{SeasonOffset: 1}, 2, 2.5, "Invented S0E6"},
+		{"after two in one file", []string{"01", "02", "03", "04", "05-06", "06.5"}, db.Override{}, 2, 2.5, "Invented S0E6"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e := newFetchEnv(t, "shows")
+			e.withRemap()
+			for _, f := range c.files {
+				e.put(saltRoad + "[Grp] Salt Road - " + f + ".mkv")
+			}
+			e.dated(false, specials, dates...)
+			e.scan()
+			c.o.Provider, c.o.Value, c.o.Numbering = "tmdb", "700", "absolute"
+			if _, err := e.db.SetOverride(context.Background(), e.itemIn("Salt Road (2010) [tmdbid-700]").ID, c.o, 1); err != nil {
+				t.Fatal(err)
+			}
+			e.scan()
+			if d := e.decimal(); d.Season != c.season || d.Place != c.place || d.Title != c.title {
+				t.Errorf("S%d at %v, %q; want S%d at %v, %q", d.Season, d.Place, d.Title, c.season, c.place, c.title)
+			}
+		})
+	}
+}
+
+// TestDecimalTakesAnotherSpecial: when another special is the one between
+// the two episodes, and has no picture, that of the first goes.
+func TestDecimalTakesAnotherSpecial(t *testing.T) {
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	for _, n := range []string{"01", "01.5", "02"} {
+		e.put(saltRoad + "Season 01/Salt Road - " + n + ".mkv")
+	}
+	week := []string{"2010-01-01", "2010-01-08"}
+	e.dated(false, []string{"2010-01-03"}, week)
+	e.scan()
+	d := e.decimal()
+	e.exec(`INSERT INTO images (item_id, kind, source, source_ref, key, widths, rank) VALUES (?, 'thumb', 'tmdb', '/special1.jpg', 'invented', '[440]', 1)`, d.ID)
+	e.exec(`INSERT INTO images (item_id, kind, source, source_ref, key, widths, rank) VALUES (?, 'backdrop', 'local', 'x', 'own', '[440]', 0)`, d.ID)
+	e.page(tmdb.SeasonPath("700", 0), tmdb.SeasonQuery(), `{"season_number":0,"episodes":[{"episode_number":2,"name":"Another","air_date":"2010-01-04"}]}`)
+	e.refresh(e.itemIn("Salt Road (2010) [tmdbid-700]").ID)
+	d = e.decimal()
+	if _, ok := d.Images["thumb"]; d.Title != "Another" || d.Overview != "" || ok || len(d.Images) != 1 {
+		t.Errorf("%+v", d)
+	}
+}
+
+// TestDecimalAmongTheSpecials: a decimal in the specials' folder is placed
+// among them by its number: it is not on the review list, and keeps the
+// title from its name.
+func TestDecimalAmongTheSpecials(t *testing.T) {
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	e.put(saltRoad + "Season 01/Salt Road - 01.mkv")
+	e.put(saltRoad + "Season 01/Salt Road - 02.mkv")
+	e.put(saltRoad + "Specials/Salt Road - 01.5.mkv")
+	e.dated(false, []string{"2010-01-03"}, []string{"2010-01-01", "2010-01-08"})
+	e.scan()
+	d := e.decimal()
+	if _, on := e.onReview(d.ID); on || d.Season != 0 || d.Place != 1.5 || d.Title != "Salt Road - 01.5" {
+		t.Errorf("on the review list %v: %+v", on, d)
+	}
+}
