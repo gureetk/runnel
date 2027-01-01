@@ -93,6 +93,8 @@ class Playback(
     private var reporter: Reporter? = null
     private var prefs: TrackPrefs? = null
     private var prefsOf: Long? = null
+    /** What was last asked for. The server may not have said anything of it yet. */
+    private var asked: (() -> Unit)? = null
     private var opening: Job? = null
     private var steering: Job? = null
     private var load = 0
@@ -106,6 +108,7 @@ class Playback(
 
     fun open(id: Long, fromStart: Boolean = false, file: Long? = null, atMs: Long? = null) {
         finish()
+        asked = { open(id, fromStart, file, atMs) }
         pressedAt = clock()
         loadedMs = null
         retriedAt = null
@@ -254,9 +257,8 @@ class Playback(
 
     /** Tries again from where it stopped, as a playback of its own. */
     fun retry() {
-        val id = now.detail?.id ?: return
-        val at = now.positionMs.takeIf { now.version != null }
-        open(id, atMs = at, file = now.file?.id)
+        val id = now.detail?.id
+        if (id == null || now.version == null) asked?.invoke() else open(id, file = now.file?.id, atMs = now.positionMs)
     }
 
     fun pause(paused: Boolean) {

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.*
 import androidx.compose.ui.focus.*
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.*
@@ -18,6 +20,7 @@ import androidx.tv.material3.Text
  * [content] puts the focus requester it is given on the control that [focus] starts at, and the
  * focus goes there again when [focus] changes. Null leaves a panel with nothing to focus alone.
  * With [toEdge], what scrolls is seen up to the edge of the screen and not only to the [padding].
+ * With [clear], what is behind stays as bright as it was.
  */
 @Composable
 internal fun SidePanel(
@@ -26,6 +29,7 @@ internal fun SidePanel(
     width: Dp = 400.dp,
     padding: PaddingValues = SafeArea,
     toEdge: Boolean = false,
+    clear: Boolean = false,
     focus: Any? = Unit,
     header: @Composable () -> Unit = { Headline(title) },
     content: @Composable ColumnScope.(FocusRequester) -> Unit,
@@ -33,7 +37,8 @@ internal fun SidePanel(
     val c = LocalColors.current
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val first = remember(focus) { FocusRequester() }
-        Box(Modifier.fillMaxSize().background(c.scrim).ignoreHeldOk().dismissOnBack(dismiss)
+        if (clear) (LocalView.current.parent as? DialogWindowProvider)?.window?.let { SideEffect { it.setDimAmount(0f) } }
+        Box(Modifier.fillMaxSize().background(if (clear) Color.Transparent else c.scrim).ignoreHeldOk().dismissOnBack(dismiss)
             .semantics { paneTitle = title }, contentAlignment = Alignment.CenterEnd) {
             val scroll = Modifier.verticalScroll(rememberScrollState())
             Column(Modifier.width(width).fillMaxHeight().background(c.surface2)

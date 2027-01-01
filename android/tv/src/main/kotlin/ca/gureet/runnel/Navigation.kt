@@ -59,6 +59,11 @@ internal sealed class Page(val back: Page? = null) {
         var away by mutableStateOf(false)
         var loading by mutableStateOf(false)
     }
+    /** The player, above whatever was open in Home. */
+    class Player(val dashboard: Dashboard, val item: Long, val fromStart: Boolean) : Page(dashboard) {
+        var playback by mutableStateOf<Playback?>(null)
+        val place = PlayerPlace()
+    }
     class Licences(back: Page, val heading: String? = null) : Page(back)
     /** Letting another device in with the code that it shows. */
     class Approve(back: Page, val dashboard: Dashboard) : Page(back) {

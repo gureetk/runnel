@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel.core
 
+import kotlin.math.abs
 import kotlin.math.roundToLong
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
@@ -79,7 +80,10 @@ class MpvEngine(
         // The load that mpv is at, which can be behind the one last asked for. Each load puts its
         // number in the title, which mpv keeps with the file, so it is read as the file starts.
         private var at = 0
+        // mpv tells of every frame. Four times a second is enough for a clock and a bar.
+        private val told = mutableMapOf<String, Long>()
         override fun fileStarted() {
+            told.clear()
             at = mpv.get("force-media-title")?.toIntOrNull() ?: 0
         }
         override fun fileLoaded() {
@@ -87,14 +91,22 @@ class MpvEngine(
             work.trySend { settle(load) }
             send(EngineEvent.Loaded(load))
         }
-        override fun playbackRestarted() = send(EngineEvent.Arrived(at))
+        override fun playbackRestarted() {
+            told.clear()
+            send(EngineEvent.Arrived(at))
+        }
         override fun fileEnded(failed: Boolean) = send(EngineEvent.Ended(at, failed))
         override fun changed(property: String, value: Double?) {
             when (property) {
-                "time-pos" -> if (value != null) send(EngineEvent.Position(at, millis(value)))
-                "demuxer-cache-time" -> if (value != null) send(EngineEvent.Buffered(at, millis(value)))
+                "time-pos" -> if (value != null && moved(property, millis(value))) send(EngineEvent.Position(at, millis(value)))
+                "demuxer-cache-time" -> if (value != null && moved(property, millis(value))) send(EngineEvent.Buffered(at, millis(value)))
                 "paused-for-cache" -> send(EngineEvent.Waiting(at, value == 1.0))
             }
+        }
+        private fun moved(property: String, ms: Long): Boolean {
+            if (told[property]?.let { abs(ms - it) < 250 } == true) return false
+            told[property] = ms
+            return true
         }
         private fun send(event: EngineEvent) {
             if (event.load > 0) events.trySend(event)

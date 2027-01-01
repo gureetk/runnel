@@ -5,7 +5,6 @@
     <string name="resume">Resume</string>
     <string name="play_episode">Play %1$s</string>
     <string name="play_start">Play from start</string>
-    <string name="play_later">Playing comes in a later version.</string>
     <string name="not_available">Not available</string>
     <string name="film_away">The disk holding this film is away.</string>
     <string name="video_away">The disk holding this video is away.</string>

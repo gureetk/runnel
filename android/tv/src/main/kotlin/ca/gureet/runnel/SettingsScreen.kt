@@ -27,7 +27,9 @@ import kotlinx.coroutines.withContext
 
 internal enum class SettingsEntry(val label: Int?, val icon: Int) {
     Person(null, R.drawable.ic_person),
-    Languages(R.string.languages, R.drawable.ic_subtitles),
+    Languages(R.string.languages, R.drawable.ic_audio),
+    Subtitles(R.string.subtitle_look, R.drawable.ic_subtitles),
+    Playback(R.string.playback, R.drawable.ic_play),
     Theme(R.string.theme, R.drawable.ic_theme),
     Device(R.string.let_in, R.drawable.ic_pair),
     Server(R.string.server, R.drawable.ic_server),
@@ -43,6 +45,7 @@ internal interface SettingsActions {
     fun retry() {}
     fun choose(change: (TrackPrefs) -> TrackPrefs) {}
     fun choose(colorway: Colorway) {}
+    fun choose(watching: Watching) {}
     fun letIn() {}
     fun getAgain() {}
     fun otherServer() {}
@@ -67,7 +70,7 @@ private fun List<*>.start(current: Any?) = indexOf(current).coerceAtLeast(0)
  */
 @Composable
 internal fun SettingsScreen(page: Page.Settings, home: Home, colorway: Colorway, time: Double?, engine: String?,
-    actions: SettingsActions) {
+    actions: SettingsActions, watching: Watching = Watching()) {
     val c = LocalColors.current
     val entries = remember { SettingsEntry.entries.associateWith { FocusRequester() } }
     val rows = remember { mutableMapOf<Int, FocusRequester>() }
@@ -127,10 +130,13 @@ internal fun SettingsScreen(page: Page.Settings, home: Home, colorway: Colorway,
     Box(Modifier.offset(x = 302.dp, y = (-27).dp).width(1.dp).requiredHeight(540.dp).background(c.divider))
 
     @Composable
+    fun here(index: Int) = Modifier.focusRequester(row(index)).focusProperties { canFocus = page.inside }
+        .onFocusChanged { if (it.isFocused) page.row = index }
+
+    @Composable
     fun item(index: Int, title: String, detail: String? = null, icon: Int? = null, chosen: Boolean? = null,
         act: () -> Unit) {
-        val here = Modifier.focusRequester(row(index)).focusProperties { canFocus = page.inside }
-            .onFocusChanged { if (it.isFocused) page.row = index }
+        val here = here(index)
         if (chosen == null && page.entry == SettingsEntry.Server) TvListItem(title, icon, here, detail, trail = null, onClick = act)
         else if (chosen == null) TvListItem(title, icon, here, detail, onClick = act)
         else TvListItem(title, icon, here.semantics { selected = chosen }, detail, role = Role.RadioButton,
@@ -140,7 +146,8 @@ internal fun SettingsScreen(page: Page.Settings, home: Home, colorway: Colorway,
     Box(Modifier.offset(x = 342.dp, y = 73.dp).width(522.dp).height(413.dp)) {
         key(page.entry, open) {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).onPreviewKeyEvent {
-                if (it.key != Key.DirectionLeft) return@onPreviewKeyEvent false
+                // Two settings of the subtitles take Left for themselves.
+                if (it.key != Key.DirectionLeft || page.entry == SettingsEntry.Subtitles && page.row < 2) return@onPreviewKeyEvent false
                 if (it.type == KeyEventType.KeyDown && it.nativeKeyEvent.repeatCount == 0) leave()
                 true
             }, verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -166,6 +173,12 @@ internal fun SettingsScreen(page: Page.Settings, home: Home, colorway: Colorway,
                         }
                         else -> Note(stringResource(R.string.wait), Modifier.padding(start = 16.dp, top = 12.dp))
                     }
+                    SettingsEntry.Subtitles -> {
+                        Box(Modifier.padding(bottom = 8.dp)) { SubtitlePreview(watching, 400.dp) }
+                        LookRows(watching, ::here, actions::choose)
+                    }
+                    SettingsEntry.Playback -> TvSwitch(stringResource(R.string.next_by_itself), stringResource(R.string.next_by_itself_detail),
+                        watching.nextByItself, here(0)) { actions.choose(watching.copy(nextByItself = !watching.nextByItself)) }
                     SettingsEntry.Theme -> Colorway.entries.forEach {
                         val (name, detail) = when (it) {
                             Colorway.Paper -> R.string.paper to R.string.paper_detail

@@ -51,8 +51,8 @@ private const val ALL_LISTED = "see-all"
 private const val LIBRARY = "library:"
 
 /** A page opened from a card: an item's, a person's or a genre's. Pages stack, and each keeps its place. */
-internal class OpenPage(val card: HomeCard? = null, val credit: Credit? = null, val genre: Genre? = null) {
-    val place = DetailPlace(card?.card?.id?.takeIf { card.card.type == ItemType.EPISODE })
+internal class OpenPage(val card: HomeCard? = null, val credit: Credit? = null, val genre: Genre? = null, atEpisode: Boolean = true) {
+    val place = DetailPlace(card?.card?.id?.takeIf { atEpisode && card.card.type == ItemType.EPISODE })
 }
 
 /** Where a person is in Home. It outlives the screen, which goes while Settings is open. */
@@ -390,7 +390,14 @@ internal fun HomeScreen(
                                         }
                                     },
                                     options = { actions.menu = entry },
-                                    open = { navigated = true; returnTo = key; show(OpenPage(entry)) })
+                                    open = {
+                                        navigated = true
+                                        returnTo = key
+                                        // These two rows play at once. Leaving the player shows the title's page.
+                                        val plays = (shelf.kind == HomeRow.Continuing || shelf.kind == HomeRow.Next) && entry.available
+                                        if (plays && !home.serverAway) pages.add(OpenPage(entry, atEpisode = false))
+                                        if (plays) actions.play(entry.card.id) else show(OpenPage(entry))
+                                    })
                             }
                         }
                         if (overflows(shelf)) SeeAll(Modifier.focusRequester(requester(ALL_LISTED)).focusProperties {

@@ -83,6 +83,13 @@ internal val ItemPage.playable get() = when (item.card.type) {
     else -> item.available
 }
 
+/** What the main button plays, and from the start when all of it has been seen. */
+internal val ItemPage.playTarget: Pair<Long, Boolean>? get() = when (item.card.type) {
+    ItemType.SERIES -> resume?.let { it.id to it.played }
+    ItemType.COLLECTION -> first?.let { it.card.id to it.played }
+    else -> item.card.id to false
+}
+
 /** The line under the title, without the rating. */
 @Composable
 internal fun ItemPage.meta(): List<String> {

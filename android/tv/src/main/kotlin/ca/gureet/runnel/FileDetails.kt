@@ -62,7 +62,7 @@ private fun VideoTrack.resolution() = when {
 private fun VideoTrack.range() = if (hdr == null) "SDR" else RANGES[hdr] ?: hdr!!.uppercase()
 
 @Composable
-private fun channels(count: Int?, layout: String?): String? = when (count) {
+internal fun channels(count: Int?, layout: String?): String? = when (count) {
     null, 0 -> null
     1 -> stringResource(R.string.mono)
     2 -> stringResource(R.string.stereo)

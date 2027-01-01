@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -93,6 +94,7 @@ fun TvButton(
 fun TvListItem(
     title: String, icon: Int?, modifier: Modifier = Modifier, detail: String? = null,
     enabled: Boolean = true, selected: Boolean = false, role: Role = Role.Button,
+    lead: (@Composable (Color) -> Unit)? = null,
     trail: (@Composable (Color) -> Unit)? = {
         Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(24.dp), tint = it)
     },
@@ -112,12 +114,28 @@ fun TvListItem(
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (icon != null) Icon(painterResource(icon), null, Modifier.size(24.dp), tint = secondary)
+        lead?.invoke(ink)
         Column(Modifier.weight(1f)) {
             Text(title, color = ink, style = TvType.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (detail != null) Text(detail, color = secondary, style = TvType.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (enabled) trail?.invoke(secondary)
     }
+}
+
+/** A list item that is on or off. */
+@Composable
+internal fun TvSwitch(title: String, detail: String, on: Boolean, modifier: Modifier = Modifier, flip: () -> Unit) {
+    val c = LocalColors.current
+    TvListItem(title, null, modifier.semantics { toggleableState = ToggleableState(on) }, detail, role = Role.Switch, trail = { ink ->
+        // On and off differ in place and in filling, not by colour alone.
+        val focused = ink == c.onFocus
+        val line = if (on && !focused) c.primary else ink
+        Box(Modifier.size(44.dp, 24.dp).then(if (on) Modifier.background(line, CircleShape) else Modifier.border(2.dp, line, CircleShape))
+            .padding(5.dp), contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+            Box(Modifier.size(14.dp).background(if (!on) line else if (focused) c.focus else c.onPrimary, CircleShape))
+        }
+    }, onClick = flip)
 }
 
 @Composable
