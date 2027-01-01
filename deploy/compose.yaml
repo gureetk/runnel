@@ -50,6 +50,10 @@ services:
       # holds proxies only: a client in it could choose the address it is
       # counted under. For one on this machine:
       # RUNNEL_TRUSTED_PROXIES: 127.0.0.1,::1
+      # The language of titles and descriptions, and the country of age
+      # ratings, where they are not to be en-US (docs/02-architecture.md,
+      # section 6):
+      # RUNNEL_LANGUAGE: de-DE
     volumes:
       - runnel-data:/var/lib/runnel
       # Each media folder, read-only, at the same path as on this machine.

@@ -319,6 +319,9 @@ export interface Settings {
   server_name: { value: string | null; locked: boolean }
   tmdb_key: { set: boolean; hint: string | null; ok: boolean | null; checked_at: number | null; locked: boolean }
   anime_files: { enabled: boolean; files?: AnimeFile[] }
+  // The language of titles and details, and the country of age ratings,
+  // such as "de-DE": the server's environment alone sets it.
+  metadata_language?: string
 }
 
 // AnimeFile is one of the anime profile's two files, as GET /admin/settings

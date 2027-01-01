@@ -237,6 +237,14 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 	matcher.Matched = fetcher.Fetch
 	queue.Register(matcher.Kind())
 	fetcher.Match = matcher
+	// The language of titles and details, and the country of age ratings
+	// (section 6.3 there; D121). Where it changed, everything fetched is
+	// due again.
+	fetcher.Locale = tmdb.Locale(cfg.Language)
+	matcher.Locale = fetcher.Locale
+	if err := fetcher.SetLanguage(ctx); err != nil {
+		return err
+	}
 	// A running count whose seasons' counts changed is built again, which
 	// maps it to the provider's seasons (section 6.5 there).
 	fetcher.Remap = func(ctx context.Context, libraryID, seriesID int64) error {
@@ -455,6 +463,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 		Extracts:       extracts,
 		Metadata:       metadata,
 		TMDBKey:        cfg.TMDBKey,
+		Language:       cfg.Language,
 		Fetches:        fetcher,
 		Matches:        matcher,
 		Anime:          anime,

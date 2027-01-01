@@ -119,7 +119,7 @@ An episode without a number whose name gives a decimal, `08.5`, shortened:
 |---|---|
 | `type` | `movie`, `series`, `season`, `episode`, `collection` (2.3) or `video`, a home video (D49). |
 | `sort_title` | Every card: the title as it sorts, in lower case and without a leading `the`, `a` or `an` (`06-library-and-metadata.md`, section 5). A list by title goes by it, then by `id`. It is compared byte by byte as UTF-8, as SQLite's default collation compares text, which puts characters in the order of their code points; its first character gives the letter of 4.3. So a client with a local copy sorts, and finds a letter, as the server does. |
-| `overview`, `date`, `runtime_ms`, `rating`, `content_rating` | The same values as on the detail. Absent until metadata has arrived (`06-library-and-metadata.md`, section 6.3), and absent again when it is dropped after 180 days without a refresh (D53). A home video's `date` and `runtime_ms` come from its file instead: the day it was recorded, which its container says, or else the day its file was last modified, in UTC, and its duration once it is probed (6 there, section 4.11). `rating` is the provider's average of its users' votes, out of 10. `content_rating` is the certification of one country (6.3 there). |
+| `overview`, `date`, `runtime_ms`, `rating`, `content_rating` | The same values as on the detail. Absent until metadata has arrived (`06-library-and-metadata.md`, section 6.3), and absent again when it is dropped after 180 days without a refresh (D53). A home video's `date` and `runtime_ms` come from its file instead: the day it was recorded, which its container says, or else the day its file was last modified, in UTC, and its duration once it is probed (6 there, section 4.11). `rating` is the provider's average of its users' votes, out of 10. `content_rating` is the certification of one country, the one that the server's language is set with (6.3 there). |
 | `genres` | Films and series only, by name. Absent until metadata has arrived. |
 | `series_id`, `series_title`, `season_id`, `season`, `episode`, `episode_end`, `absolute` | Seasons and episodes only, except `season_id`, which is an episode's alone: the season that holds it, whose episodes are `GET /items?parent={season_id}` (4.3), so that a client with a local copy finds a season's episodes and an episode's season without asking. A season's card has `series_id` and no `season_id`. `episode_end` is set when one file holds several episodes. `absolute` is set for series numbered in one running count. `episode` is null for an episode without a number (D51): a file whose name gives none, or only a decimal such as `08.5`, titled from its name. |
 | `episode_order` | Episodes without a number only, whose name gives a decimal: the decimal, such as `8.5` for `08.5`. Absent on every other card. An episode's place in its season is its `episode`, or else its `episode_order`, or else after every number; episodes at one place go by `sort_title`, then `id`. That is the order of a season's list, of `prev` and `next` (2.2) and of `03-data-model.md`, section 4, so a client with a local copy puts 8.5 after 8 as the server does, specials last. |
@@ -345,8 +345,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 43,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "import_added", "play_failures", "server_log", "hdr_facts", "dolby_vision"],
+    "revision": 44,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "import_added", "play_failures", "server_log", "hdr_facts", "dolby_vision", "meta_language"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -406,6 +406,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `server_log`: `GET /admin/log`, the server's last log lines (8.7).
   - `hdr_facts`: `transfer`, `dv_profile`, `dv_compat` and `hdr10plus` on `files[].video` (2.2).
   - `dolby_vision`: `reason` `"dolby_vision"` in a `409 unsupported`, for a Dolby Vision video that the server cannot map and does not re-encode (7.3; D117).
+  - `meta_language`: `metadata_language` in `GET /admin/settings`, the language of titles and details and the country of age ratings (8.1; D121).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -1071,7 +1072,8 @@ Three settings can be changed while the server runs, and are kept in the databas
     {"name": "anime-list-master.xml", "url": "https://raw.githubusercontent.com/Anime-Lists/anime-lists/master/anime-list-master.xml",
      "source": "https://github.com/Anime-Lists/anime-lists", "licence": null,
      "every_days": 1, "version": null, "entries": 0, "fetched_at": null, "error": null}
-  ]}
+  ]},
+  "metadata_language": "en-US"
 }
 ```
 
@@ -1082,6 +1084,7 @@ Three settings can be changed while the server runs, and are kept in the databas
 - The key is TMDB's API read access token or its API key, either of them as TMDB's account settings show it: 1 to 1000 characters, printable, without spaces (`06-library-and-metadata.md`, section 6.4).
 - A new key is checked against TMDB before it is stored, with one request. `400` with code `bad_key` when TMDB refuses it, or when it is not of that form. `502` with code `upstream` when TMDB cannot be reached, answers with something else, or has asked the server to wait. Neither stores it. `"tmdb_key": null` removes the key. A key is sent nowhere but to TMDB, and never back.
 - `ok` and `checked_at` come from the last request the server made with the key: of the key stored here, or of the environment's. `ok` is null, and `checked_at` too, before any request. Without a key, `set` is false and `hint`, `ok` and `checked_at` are null.
+- **`metadata_language`** is the language that titles and details are fetched in, and the country whose age ratings are kept (`RUNNEL_LANGUAGE`; D121; `06-library-and-metadata.md`, section 6.3). Only the server's environment sets it: a `PATCH` that names it is `400`, as for any other field.
 - A server name has 1 to 40 characters, no control characters and no space at either end. `"server_name": null` removes it, and the host name is shown again. Any other field is `400`.
 - **`anime_files`** is an admin's agreement to the download of the anime profile's two files (D54; `06-library-and-metadata.md`, sections 6.4 and 6.5). It is off until it is set. Each file is named with where it is downloaded from, the project that publishes it, its licence (null when it names none), and how often it is fetched at most; and with what the server holds of it: the release or the version read (`version`), how many entries it kept, when it was last read whole or found unchanged, and the last failure's message. `true` queues their download (`GET /admin/tasks`, kind `anime`); `false` stops it and drops everything read from them, and the anime libraries' series are numbered again without Anime-Lists; matches made by the files stay (`06-library-and-metadata.md`, section 6.5). Anything but `true` or `false` is `400`.
 

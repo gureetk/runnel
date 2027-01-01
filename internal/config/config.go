@@ -31,6 +31,10 @@ type Config struct {
 	// TMDBKey is the metadata key, which replaces the one an admin sets.
 	// Empty means the one an admin sets, if any. It is never logged.
 	TMDBKey string
+	// Language is the language of titles and descriptions and the country
+	// of age ratings, as the provider is asked for them, such as "de-DE"
+	// (D121).
+	Language string
 	// FFprobe and FFmpeg are the paths of ffprobe and ffmpeg. Empty means
 	// the ones found on PATH.
 	FFprobe string
@@ -77,6 +81,7 @@ type Config struct {
 const (
 	DefaultListen      = ":8610"
 	DefaultDataDir     = "/var/lib/runnel"
+	DefaultLanguage    = "en-US"
 	DefaultHWAccel     = "auto"
 	DefaultVAAPIDevice = "/dev/dri/renderD128"
 )
@@ -95,6 +100,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	c := Config{
 		Listen:         DefaultListen,
 		DataDir:        DefaultDataDir,
+		Language:       DefaultLanguage,
 		HWAccel:        DefaultHWAccel,
 		VAAPIDevice:    DefaultVAAPIDevice,
 		TranscodeSlots: 0,
@@ -132,6 +138,13 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if !printable(c.TMDBKey) {
 		// The error never holds the key.
 		return Config{}, fmt.Errorf("RUNNEL_TMDB_KEY: want TMDB's API read access token or API key: up to 1000 printable characters, without spaces")
+	}
+	if v := strings.TrimSpace(getenv("RUNNEL_LANGUAGE")); v != "" {
+		language, country, _ := strings.Cut(v, "-")
+		if !twoLetters(language) || !twoLetters(country) {
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: want a language and a country, two letters each, such as en-US or de-DE", v)
+		}
+		c.Language = strings.ToLower(language) + "-" + strings.ToUpper(country)
 	}
 	c.FFprobe = getenv("RUNNEL_FFPROBE")
 	c.FFmpeg = getenv("RUNNEL_FFMPEG")
@@ -234,6 +247,12 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	}
 
 	return c, nil
+}
+
+// twoLetters reports whether s is two letters of the alphabet, as the codes
+// of languages (ISO 639-1) and of countries (ISO 3166-1) are.
+func twoLetters(s string) bool {
+	return len(s) == 2 && strings.Trim(strings.ToLower(s), "abcdefghijklmnopqrstuvwxyz") == ""
 }
 
 // proxies reads a list of addresses and CIDR ranges, separated by commas. An
