@@ -79,6 +79,8 @@ class MpvEngine(
     /** The last load that was a stream made as it is sent. */
     @Volatile private var piped = 0
     @Volatile private var drawnOn = 0
+    /** The last load that was handed to mpv. */
+    @Volatile private var issued = 0
 
     private fun queue(task: suspend () -> Unit) {
         work.trySend { if (running) task() }
@@ -92,7 +94,8 @@ class MpvEngine(
         private val told = mutableMapOf<String, Long>()
         override fun fileStarted() {
             told.clear()
-            at = mpv.get("force-media-title")?.toIntOrNull() ?: 0
+            // A server that refuses at once can have ended the file by now, and its title is gone with it.
+            at = mpv.get("force-media-title")?.toIntOrNull() ?: issued
         }
         override fun fileLoaded() {
             val load = at
@@ -166,6 +169,7 @@ class MpvEngine(
             mpv.set("hwdec", if (hardware) options["hwdec"] ?: "auto" else "no")
             mpv.set("aid", (audio as? EngineTrack.Inside)?.order?.toString() ?: if (audio == null) "no" else "auto")
             mpv.set("sid", (subtitles as? EngineTrack.Inside)?.order?.toString() ?: "no")
+            issued = load
             mpv.command("loadfile", source.url, "replace", "-1", "force-media-title=$load")
             started = Triple(load, audio, subtitles)
         }
