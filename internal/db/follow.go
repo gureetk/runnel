@@ -323,7 +323,8 @@ type player struct {
 	item, title int64
 	typ         string // the title's
 	root        int64  // the title's
-	name        string // the title's name and year, and an episode's number
+	named       string // the title's name and year
+	name        string // those, and an episode's number
 }
 
 // playersAt gives the items that play some files.
@@ -346,7 +347,8 @@ func (t *Tx) playersAt(ctx context.Context, files iter.Seq[int64]) (map[int64]pl
 		if err := rows.Scan(&file, &p.item, &p.title, &p.typ, &p.root, &title, &year, &number); err != nil {
 			return nil, err
 		}
-		p.name = fmt.Sprintf("%s (%d) %s", strings.ToLower(title), year, number)
+		p.named = fmt.Sprintf("%s (%d)", strings.ToLower(title), year)
+		p.name = p.named + " " + number
 		out[file] = p
 	}
 	return out, rows.Err()
@@ -442,7 +444,14 @@ func (t *Tx) inherit(ctx context.Context, before map[int64]player, at map[int64]
 	if err := t.inheritStates(ctx, most(items), after); err != nil {
 		return err
 	}
-	return t.inheritTitles(ctx, most(titles), acts)
+	was, is := map[int64]string{}, map[int64]string{}
+	for _, p := range before {
+		was[p.title] = p.named
+	}
+	for _, p := range after {
+		is[p.title] = p.named
+	}
+	return t.inheritTitles(ctx, most(titles), acts, was, is)
 }
 
 // inheritStates adds the watch state of each item to that of another: the
@@ -554,15 +563,18 @@ func (t *Tx) actsOnTitles(ctx context.Context) (titleActs, error) {
 // title to another. Of what one person did with several, the last holds,
 // also where that was to take the title off My list, or to reset their
 // choice. Of several places on the list the title keeps the newest. acts
-// say what was last, from before the builds.
-func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64, acts titleActs) error {
+// say what was last, from before the builds. Where another title goes into
+// one, as a second film that was put into its folder, what was taken off
+// or reset was that other title, and says nothing of this one: was has the
+// titles' names before the builds, and is those they have now.
+func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64, acts titleActs, was, is map[int64]string) error {
 	ids := map[int64]bool{}
 	for from, title := range to {
 		ids[from], ids[title] = true, true
 	}
 	type row struct {
 		user, item, seq int64
-		at              sql.NullInt64 // on My list since, or not
+		at              sql.NullInt64 // on My list since, or a choice, or neither
 	}
 	// last gives the row that holds for each person and title that is kept,
 	// and whether it is another title's.
@@ -585,6 +597,9 @@ func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64, acts titleAc
 			k := key{r.item, r.user}
 			if title, ok := to[r.item]; ok {
 				k.title = title
+			}
+			if name, ok := was[r.item]; ok && !r.at.Valid && name != is[k.title] {
+				continue
 			}
 			was, ok := out[k]
 			if ok && was.seq > r.seq {
@@ -624,7 +639,7 @@ func (t *Tx) inheritTitles(ctx context.Context, to map[int64]int64, acts titleAc
 		}
 	}
 
-	chosen, err := last(acts.prefs, `SELECT user_id, series_id, updated_seq, NULL FROM series_prefs
+	chosen, err := last(acts.prefs, `SELECT user_id, series_id, updated_seq, CASE WHEN sub_mode IS NOT NULL THEN 1 END FROM series_prefs
 		WHERE series_id IN (SELECT value FROM json_each(?)) ORDER BY user_id, series_id`)
 	if err != nil {
 		return err
