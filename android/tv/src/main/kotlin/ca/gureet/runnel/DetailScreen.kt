@@ -38,7 +38,6 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?, cha
     var confirm by remember { mutableStateOf<Boolean?>(null) }
     var notice by remember { mutableStateOf<Int?>(null) }
     val main = remember { FocusRequester() }
-    val chip = remember { FocusRequester() }
     val row = remember { FocusRequester() }
     // Follow resume until the viewer chooses a season or an episode. Keep that id through
     // insertions, reordering and edits. A removed episode cannot leave an orphaned panel.
@@ -62,10 +61,7 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?, cha
         when {
             area == Area.Actions -> Unit
             target == null -> { episodeId = null; area = Area.Actions }
-            area == Area.Seasons && !page.absolute && season != null -> {
-                seasonId = season.id
-                chip.requestFocus()
-            }
+            area == Area.Seasons && !page.absolute && season != null -> seasonId = season.id
             else -> {
                 area = Area.Episodes
                 episodeId = target.id
@@ -118,7 +114,7 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?, cha
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         if (season != null && showChips) {
-            SeasonBar(page, season, chip, top, select = {
+            SeasonBar(page, season, top, focusChips = area == Area.Seasons, select = {
                 seasonId = it.id
                 episodeId = null
                 area = Area.Seasons
@@ -166,15 +162,16 @@ private fun DetailHeader(home: Home, page: ItemPage, main: FocusRequester, mark:
         Row(Modifier.padding(top = 14.dp).height(24.dp), horizontalArrangement = Arrangement.spacedBy(14.dp),
             verticalAlignment = Alignment.CenterVertically) {
             val meta = listOfNotNull(card.year?.toString(), card.runtimeMs?.takeUnless { series }?.let { duration(it) },
-                card.counts?.seasons?.let { pluralStringResource(R.plurals.season_count, it, it) },
-                card.counts?.episodes?.let { pluralStringResource(R.plurals.episode_count, it, it) }, card.contentRating)
+                card.counts?.seasons?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.season_count, it, it) },
+                card.counts?.episodes?.takeIf { it > 0 }?.let { pluralStringResource(R.plurals.episode_count, it, it) }, card.contentRating)
             meta.forEach { Text(it, style = TvType.bodyLarge.tabular, color = c.ink, maxLines = 1) }
             card.rating?.let {
                 Icon(painterResource(R.drawable.ic_star), null, Modifier.size(16.dp), tint = c.primary)
                 Text(it.toString(), style = TvType.bodyLarge.tabular, color = c.ink)
             }
         }
-        val count = if (series) pluralStringResource(R.plurals.unplayed_count, page.unplayed, page.unplayed) else null
+        val count = if (series && page.unplayed > 0)
+            pluralStringResource(R.plurals.unplayed_count, page.unplayed, page.unplayed) else null
         Text((card.genres + listOfNotNull(count)).joinToString(" · "), Modifier.padding(top = 14.dp).height(24.dp),
             color = c.muted, style = TvType.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
         // Reserve the file facts row even before the server supplies them.
@@ -197,7 +194,8 @@ private fun DetailHeader(home: Home, page: ItemPage, main: FocusRequester, mark:
             RoundAction(label, if (listed) R.drawable.ic_list_on else R.drawable.ic_list_add, listed, list)
             RoundAction(mark, R.drawable.ic_check, page.played, played)
         }
-        Box(Modifier.height(34.dp), contentAlignment = Alignment.CenterStart) {
+        // Keep the bar above the round buttons' captions even when the action is short.
+        Box(Modifier.height(34.dp).padding(top = 6.dp)) {
             val position = page.resume?.positionMs ?: page.item.state?.positionMs ?: 0
             val runtime = page.resume?.runtimeMs ?: card.runtimeMs
             if (runtime != null && position > 0 && runtime > 0) {
@@ -220,7 +218,7 @@ private fun RoundAction(label: String, icon: Int, checked: Boolean, click: () ->
             role = Role.Button, onClick = click), contentAlignment = Alignment.Center) {
         Icon(painterResource(icon), label, Modifier.size(22.dp),
             tint = if (active) c.onFocus else if (checked) c.onPrimaryContainer else c.ink)
-        if (active) Text(label, Modifier.offset(y = 37.dp).wrapContentWidth(unbounded = true)
+        if (active) Text(label, Modifier.offset(y = 42.dp).wrapContentWidth(unbounded = true)
             .clearAndSetSemantics {}, color = c.primary, style = TvType.bodyMedium, maxLines = 1)
     }
 }

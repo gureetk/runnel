@@ -19,7 +19,13 @@ internal fun episodeNumber(season: Int?, number: Int?, end: Int?, absolute: Int?
         season == 0 -> stringResource(R.string.special, number)
         else -> stringResource(R.string.episode_number, season, number)
     }
-    return if (end == null) start else stringResource(R.string.episode_range, start, end)
+    if (end == null || number == null) return start
+    // A matched running count keeps its absolute start, but both endpoints are season-relative.
+    return when {
+        absolute != null -> stringResource(R.string.number_range, start, absolute + (end - number))
+        season == 0 -> stringResource(R.string.number_range, start, end)
+        else -> stringResource(R.string.episode_range, start, end)
+    }
 }
 
 @Composable

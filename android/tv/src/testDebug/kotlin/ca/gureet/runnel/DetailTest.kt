@@ -150,6 +150,7 @@ class DetailTest : TvTest() {
         up()
         ui.runOnIdle { current = series.copy(episodes = episodes.map { it.copy(played = true, positionMs = 0) }) }
         focused("Play from start")
+        ui.onNodeWithText("0 unwatched", substring = true).assertDoesNotExist()
         shot("complete")
         down()
         focused("Season 1")
@@ -173,6 +174,64 @@ class DetailTest : TvTest() {
         ui.runOnIdle { current = series.copy(episodes = episodes.map { it.copy(available = false) }) }
         focused("Not available").assertIsNotEnabled()
         shot("series-away")
+        // A short episode title puts the list caption over the end of the bar horizontally.
+        ui.runOnIdle {
+            current = series.copy(episodes = episodes.map {
+                if (it.number == null) it.copy(title = "I", positionMs = 1_410_000) else it.copy(positionMs = 0)
+            })
+        }
+        focused("Play I · 1 min left")
+        right()
+        ui.onNodeWithContentDescription("Remove from My list").assertIsFocused()
+        shot("short-resume")
+    }
+
+    @Test
+    fun seasonFocusSurvivesOtherChangesAndFallsBackWhenItsChipDisappears() {
+        var current by mutableStateOf(series)
+        ui.setContent { RunnelTheme { Frame(true) { DetailScreen(home, current, null) {} } } }
+        down()
+        focused("Season 1 · 2 unwatched")
+        right()
+        focused("Season 2 · 1 unwatched")
+        // Moving between chips does not select one. Removing Specials must not steal focus.
+        ui.runOnIdle { current = series.copy(episodes = episodes.filter { it.season != 0 }) }
+        focused("Season 2 · 1 unwatched")
+        ui.runOnIdle { current = series.copy(episodes = episodes.filter { it.season != 2 }) }
+        focused("Season 1 · 2 unwatched")
+        right()
+        focused("Specials")
+        press(Key.DirectionLeft)
+        down()
+        focused("2. A Silver Thread")
+    }
+
+    @Test
+    fun zeroCountsAreOmitted() {
+        val item = series.item.copy(card = series.item.card.copy(counts = CardCounts(0, 0)))
+        ui.setContent { RunnelTheme { Frame(true) { DetailScreen(home, ItemPage(item), null) {} } } }
+        for (count in listOf("0 seasons", "0 episodes", "0 unwatched")) {
+            ui.onNodeWithText(count, substring = true).assertDoesNotExist()
+        }
+        ui.onNodeWithText("Drama").assertIsDisplayed()
+    }
+
+    @Test
+    fun doubleEpisodesUseTheSeriesNumberingInActionsAndRows() {
+        var current by mutableStateOf(series.copy(episodes = listOf(episodes[3])))
+        ui.setContent { RunnelTheme { Frame(true) { DetailScreen(home, current, null) {} } } }
+        focused("Play S2 E1–E2")
+        // The first season holds 100 episodes. The server keeps the absolute start only.
+        ui.runOnIdle { current = series.copy(episodes = listOf(episodes[3].copy(number = 13, end = 14, absolute = 113))) }
+        focused("Play E 113–114")
+        down()
+        focused("E 113–114. On the Water")
+        up()
+        ui.runOnIdle { current = series.copy(episodes = listOf(episodes[4].copy(number = 1, end = 2, available = true))) }
+        focused("Play Special 1–2")
+        down()
+        down()
+        focused("Special 1–2. The Long Day")
     }
 
     @Test

@@ -23,8 +23,19 @@ import androidx.tv.material3.Text
 import ca.gureet.runnel.core.*
 
 @Composable
-internal fun SeasonBar(page: ItemPage, selected: Season, focus: FocusRequester, top: Boolean,
+internal fun SeasonBar(page: ItemPage, selected: Season, top: Boolean, focusChips: Boolean,
     select: (Season) -> Unit, mark: () -> Unit) {
+    val focus = remember { FocusRequester() }
+    var focusedChip by remember { mutableStateOf<Long?>(null) }
+    LaunchedEffect(focusChips) {
+        if (focusChips) focus.requestFocus()
+    }
+    // Arrows move focus without selecting. Leave a surviving chip or the mark button alone.
+    LaunchedEffect(page.seasons) {
+        if (focusChips && focusedChip != null && page.seasons.none { it.id == focusedChip }) {
+            focus.requestFocus()
+        }
+    }
     Row(Modifier.fillMaxWidth().padding(top = if (top) 423.dp else 48.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -35,7 +46,8 @@ internal fun SeasonBar(page: ItemPage, selected: Season, focus: FocusRequester, 
                 val count = if (season.number == 0 || season.unplayed == 0) "" else
                     " · " + pluralStringResource(R.plurals.unplayed_count, season.unplayed, season.unplayed)
                 val modifier = if (active) Modifier.focusRequester(focus) else Modifier
-                Choice(modifier.height(40.dp), active, pill = true, click = { select(season) }) { ink ->
+                Choice(modifier.height(40.dp).onFocusChanged { if (it.isFocused) focusedChip = season.id },
+                    active, pill = true, click = { select(season) }) { ink ->
                     if (active) Icon(painterResource(R.drawable.ic_check), null, Modifier.size(18.dp), tint = ink)
                     Text(title + count, style = TvType.labelLarge, color = ink)
                 }
@@ -48,7 +60,8 @@ internal fun SeasonBar(page: ItemPage, selected: Season, focus: FocusRequester, 
                 selected.unplayed == 0 -> R.string.season_unplayed
                 else -> R.string.season_played
             }
-            TvButton(stringResource(label, selected.number), kind = ButtonKind.Tonal,
+            TvButton(stringResource(label, selected.number),
+                Modifier.onFocusChanged { if (it.isFocused) focusedChip = null }, kind = ButtonKind.Tonal,
                 icon = R.drawable.ic_check, onClick = mark)
         }
     }
@@ -86,7 +99,7 @@ private fun EpisodeItem(home: Home, episode: Episode, modifier: Modifier, play: 
                 val away = !episode.available
                 Icon(painterResource(if (away) R.drawable.ic_disk_off else R.drawable.ic_check),
                     stringResource(if (away) R.string.unavailable else R.string.played),
-                    Modifier.padding(8.dp).size(24.dp).background(
+                    Modifier.align(Alignment.TopEnd).padding(8.dp).size(24.dp).background(
                         if (away) c.warningContainer else c.primaryContainer, CircleShape).padding(3.dp),
                     tint = if (away) c.onWarningContainer else c.onPrimaryContainer)
             }
