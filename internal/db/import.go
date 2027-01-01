@@ -483,18 +483,15 @@ func (d *DB) ImportList(ctx context.Context, in []ImportListed, write bool) (map
 		if err != nil {
 			return err
 		}
-		for i := 0; i < len(out); {
-			seq, room, err := tx.seqFor(ctx, len(out)-i)
+		for _, r := range out {
+			seq, err := tx.SeqOf(ctx, r.UserID)
 			if err != nil {
 				return err
 			}
-			for _, r := range out[i : i+room] {
-				if _, err := tx.tx.ExecContext(ctx, `INSERT INTO user_list (user_id, item_id, listed_at, updated_seq) VALUES (?, ?, ?, ?)`,
-					r.UserID, r.ItemID, r.at, seq); err != nil {
-					return err
-				}
+			if _, err := tx.tx.ExecContext(ctx, `INSERT INTO user_list (user_id, item_id, listed_at, updated_seq) VALUES (?, ?, ?, ?)`,
+				r.UserID, r.ItemID, r.at, seq); err != nil {
+				return err
 			}
-			i += room
 		}
 		n = count(out)
 		return nil

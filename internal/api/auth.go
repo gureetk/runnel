@@ -44,7 +44,13 @@ type caller struct {
 	tokenID int64       // the token the user signed in with
 	scope   model.Scope // what that token may do (D62); the local admin token has none
 	access  db.Access   // which libraries the caller may see (D99)
+	seq     int64       // the last change to what is theirs alone, for the ETags (D119)
 	local   bool
+}
+
+// callerWith is the caller that a token, as it was just read, stands for.
+func callerWith(t db.TokenUser) caller {
+	return caller{user: t.User, tokenID: t.TokenID, scope: t.Scope, access: t.Access, seq: t.Seq}
 }
 
 // full reports whether the caller may do everything its person may: a
@@ -94,7 +100,7 @@ func (s *Server) signedIn(h http.HandlerFunc) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope, access: t.Access}))
+		h(w, withCaller(r, callerWith(t)))
 	}
 }
 
@@ -120,7 +126,7 @@ func (s *Server) media(h http.HandlerFunc) http.HandlerFunc {
 		if !ok {
 			return
 		}
-		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope, access: t.Access}))
+		h(w, withCaller(r, callerWith(t)))
 	}
 }
 
@@ -151,7 +157,7 @@ func (s *Server) admin(h http.HandlerFunc) http.HandlerFunc {
 			s.playbackOnly(w, r, "this device is signed in to browse and to watch: managing the server needs a sign-in with a password, or a device that was let in to manage it")
 			return
 		}
-		h(w, withCaller(r, caller{user: t.User, tokenID: t.TokenID, scope: t.Scope, access: t.Access}))
+		h(w, withCaller(r, callerWith(t)))
 	}
 }
 
