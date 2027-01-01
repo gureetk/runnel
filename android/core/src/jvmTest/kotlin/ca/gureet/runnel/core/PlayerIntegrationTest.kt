@@ -323,7 +323,9 @@ class PlayerIntegrationTest : LiveServerTest() {
         val font = File("../tv/src/main/res/font/figtree_600.ttf")
         makeVideo(folder.resolve("movies/Amber Tide (2020)/Amber Tide (2020).mkv"), "Amber Tide",
             listOf("-c:v", "libvpx-vp9", "-deadline", "realtime", "-cpu-used", "8", "-row-mt", "1"),
-            listOf("-attach", font.path, "-metadata:s:t", "mimetype=font/ttf"))
+            // Sound as large as it gets. Otherwise what is left of a stream fits between ffmpeg and mpv, and ffmpeg
+            // can be done before anyone breaks it off.
+            listOf("-c:a", "pcm_s16le", "-ac:a:1", "6", "-attach", font.path, "-metadata:s:t", "mimetype=font/ttf"))
     }) {
         start("Films", "movies")
         val film = firstTitle()
