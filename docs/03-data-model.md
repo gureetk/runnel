@@ -629,7 +629,7 @@ CREATE TABLE item_names (
 CREATE INDEX item_names_name ON item_names(name);
 ```
 
-Migration `0021_user_state_file.sql`, for taking a deleted file off the watch state that names it (section 4): the delete looks each file up there, and read every row of it for each. Taking out a folder of 15,000 files whose files were all found elsewhere took 29.6 s without the index and 4.6 s with it, in a development sandbox on 1 January 2027, on generated rows with one person's watch state for every episode:
+Migration `0019_user_state_file.sql`, for taking a deleted file off the watch state that names it (section 4): the delete looks each file up there, and read every row of it for each. Taking out a folder of 15,000 files whose files were all found elsewhere took 29.6 s without the index and 4.6 s with it, in a development sandbox on 1 January 2027, on generated rows with one person's watch state for every episode:
 
 ```sql
 CREATE INDEX user_state_file ON user_state(file_id) WHERE file_id IS NOT NULL;

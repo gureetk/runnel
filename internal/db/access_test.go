@@ -300,7 +300,7 @@ func TestUpgradeFrom16KeepsAllLibrariesAndCarriesOnEpoch(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Roll back migrations 0017 and 0018 without changing seq, then close cleanly so
+	// Roll back migrations 0017 to 0019 without changing seq, then close cleanly so
 	// epoch_stopped is recorded as schema 16 left it.
 	if err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		for _, q := range []string{

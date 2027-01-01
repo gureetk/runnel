@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- Migration 0021: the watch state that names a file, found by the file
+-- Migration 0019: the watch state that names a file, found by the file
 -- (docs/03-data-model.md, sections 3 and 4). A file that is deleted is
 -- taken off it. Without an index every row of watch state is read for
 -- every file, and a folder of many files that is taken out of a library
