@@ -344,7 +344,8 @@ export interface UpdateState {
   install: 'service' | 'container'
 }
 
-// PlayRow is one row of the start-time log (section 8.7).
+// PlayRow is one row of the playback log (section 8.7): a start, or what
+// went wrong (play_failures).
 export interface PlayRow {
   id: number
   at: number
@@ -362,6 +363,12 @@ export interface PlayRow {
   hardware: boolean | null
   dropped_frames: number | null
   encoder: string | null
+  outcome: 'played' | 'start_failed' | 'busy' | 'fell_back' | 'died' | string
+  reason: string | null
+  error: string | null
+  // tried are the encoders that gave no output, in the order they were
+  // tried.
+  tried: { decode?: string; encoder: string; error: string }[]
 }
 
 export interface SettingsChange {

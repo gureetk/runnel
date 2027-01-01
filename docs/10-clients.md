@@ -177,7 +177,7 @@ All of it is in `04-api.md`. In a designer's terms:
 4. **People and devices**, with approval of pairing codes.
 5. **Review and match.**
 6. **Import from Jellyfin.**
-7. **Playback**: what can be encoded, limits, the start-time log.
+7. **Playback**: what can be encoded, limits, the playback log.
 8. **About.**
 
 **Only on some surfaces**

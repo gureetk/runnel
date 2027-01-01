@@ -233,7 +233,7 @@ A session is one playback as the client sees it. The client makes its id and sen
 
 - The server holds no session state on disk. A restart ends every stream; clients ask again.
 - A browser's video stream and audio stream are two requests in one session (section 13).
-- For each stream the server records the time from request to first byte sent, the encoder used and whether a warm-up was claimed. They go to `play_log` with the client's own timings, when the session's first report with timings arrives (`04-api.md`, section 7.6). The last stream of each session is kept for that until 30 minutes after it ends.
+- For each stream the server records the time from request to first byte sent, the encoder used and whether a warm-up was claimed. They go to `play_log` with the client's own timings, when the session's first report with timings arrives (`04-api.md`, section 7.6), and with them the rungs of the ladder that failed before the one that streamed, each with ffmpeg's last lines. A start that failed, a `503 busy`, and a stream whose end was `failed` or `memory` are logged as they happen (section 8.7 there; D116). The last stream of each session is kept for that until 30 minutes after it ends.
 - ffmpeg's output is relayed as it comes, 64 KiB at a time at most, and flushed after every write. ffmpeg is killed with SIGKILL when the stream ends for any reason.
 - On shutdown the server kills every child before it stops taking requests, which ends the streams they fed, each with its connection reset.
 

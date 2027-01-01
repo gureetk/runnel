@@ -211,6 +211,8 @@ type Server struct {
 	touchMu sync.Mutex
 	touched map[int64]int64 // token id -> when its use was last written
 
+	failures loggedFailures // what the playback log was told of lately
+
 	idem idempotency // the answers of calls that took an Idempotency-Key
 
 	changesMu   sync.Mutex

@@ -67,6 +67,7 @@ var features = []string{
 	"library_access",  // per-person library access on GET/POST/PATCH /admin/users, enforced on every route and /changes (D99)
 	"home_pick",       // GET /home/pick: one per-person daily pick of a visible film or series for the top of Home (D103)
 	"import_added",    // added, listed and favorites_left_out in the report of the Jellyfin import: the days items were added there, and favourites (D115)
+	"play_failures",   // outcome, reason, error and tried in GET /admin/playlog: a start that failed, a 503 busy, a fall down the ladder and a stream that died are rows too (D116)
 }
 
 // revision is api.revision: it rises by one with each name in features, so

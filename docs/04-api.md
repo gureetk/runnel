@@ -343,8 +343,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 39,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "import_added"],
+    "revision": 40,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "import_added", "play_failures"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -400,6 +400,7 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `library_access`: per-person library access: `libraries` on `GET /admin/users`, `POST /admin/users` and `PATCH /admin/users/{id}`, enforced across all content, media and change-feed routes (4, 5, 8.6; D99).
   - `home_pick`: `GET /home/pick`, one per-person daily pick of a visible film or series for the top of Home (4.2; D103).
   - `import_added`: `added`, `listed` and `favorites_left_out` in the report of `GET /admin/import/jellyfin`: the days that items were added there, and the favourites that went onto My list (8.5; D115).
+  - `play_failures`: `outcome`, `reason`, `error` and `tried` in `GET /admin/playlog`, which also has a row for a start that failed, a `503 busy`, a fall down the ladder and a stream that died (8.7; D116).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -911,7 +912,7 @@ Sent every 10 seconds while playing, and at once on pause, resume, seek and stop
 | `state` | `playing`, `paused` or `stopped`. |
 | `mode` | `direct`, `transcode`, `sidecar` (a transcode with audio from the sidecar) or `remux` (a browser playing copied video, 7.9). |
 | `audio_idx`, `sub_idx` | Optional. The tracks playing. Not stored. |
-| `timings`, `stats` | Optional. Sent with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row. For a `transcode` or `sidecar` playback the row also gets the server's side, from the session's last stream, where that stream is of the report's `file_id`: its first byte, its encoder and whether it claimed a warm-up (7.3). The `stopped` report sends `stats` again, for the whole playback: its `decoder`, `hardware` and `dropped_frames` replace the row's, each that it gives, so that the row keeps the frames dropped by the end and not the count at the start. `timings` and `warmed` stay as the start gave them. |
+| `timings`, `stats` | Optional. Sent with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row of its start. What goes wrong the server logs by itself (8.7, `outcome`). For a `transcode` or `sidecar` playback the row also gets the server's side, from the session's last stream, where that stream is of the report's `file_id`: its first byte, its encoder and whether it claimed a warm-up (7.3). The `stopped` report sends `stats` again, for the whole playback: its `decoder`, `hardware` and `dropped_frames` replace the row's, each that it gives, so that the row keeps the frames dropped by the end and not the count at the start. `timings` and `warmed` stay as the start gave them. |
 
 Returns `204`, also for a report that changes nothing (below). `400` when a field is missing or malformed, `seq` is below 1, the item is not a film, an episode or a home video, or the file is not one of its files. `404` when there is no such item. An item that a scan took out of the library while it was being played (section 5) still takes the reports of that playback, with `204`: those that name a file it played when it went. Its position is kept on the server with the item, which is not in `/changes` meanwhile, and is there if the item comes back. A stop marks such an item played only when it played one file; with versions or parts, which the server no longer tells apart for it, a stop keeps the position. A report for it with any other file is `404`, as every other call that names it is. What the server does with a report (D64):
 
@@ -1289,7 +1290,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | `GET /admin/encoders` | What the server found it can encode, and when it checked, and the rungs of the ladder that failed lately. |
 | `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds, and four minutes at most. `503` with code `busy` while a transcode is running. |
 | `GET /admin/stats` | Memory, the database, counts and limits. |
-| `GET /admin/playlog` | The start-time log, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 rows (P7). |
+| `GET /admin/playlog` | The playback log, which is also called the start-time log: how long each playback took to start, and what went wrong, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 starts (P7), and beside them the last 200 failures (D116). |
 
 `GET /admin/sessions`:
 
@@ -1367,11 +1368,27 @@ A row of `GET /admin/playlog`:
   {"id": 412, "at": 1795200000000, "user": {"id": 1, "name": "ada"}, "device": "Living room TV", "client": "runnel-androidtv/1.0.0",
    "item_id": 4812, "title": "Harbor Lantern · S1 E5", "mode": "transcode", "warmed": true,
    "server_first_byte_ms": 140, "client_loaded_ms": 310, "client_playing_ms": 640,
-   "decoder": "mediacodec", "hardware": true, "dropped_frames": 0, "encoder": "hevc_vaapi"}
+   "decoder": "mediacodec", "hardware": true, "dropped_frames": 0, "encoder": "hevc_vaapi",
+   "outcome": "played", "reason": null, "error": null, "tried": []}
 ], "next": null}
 ```
 
-A row is a snapshot: it keeps the person's and the device's names and the title as they were, also after the device signs out or the item goes. Once the person is removed, `user.id` is null. `decoder`, `hardware` and `dropped_frames` are the stop's, where the session's `stopped` report gave them, and the first report's otherwise (7.6). A field the report did not carry is null, and `server_first_byte_ms` and `encoder` are null for a direct playback. Medians are the page's own arithmetic over the rows it has.
+A row is a snapshot: it keeps the person's and the device's names and the title as they were, also after the device signs out or the item goes. Once the person is removed, `user.id` is null. `decoder`, `hardware` and `dropped_frames` are the stop's, where the session's `stopped` report gave them, and the first report's otherwise (7.6). A field the report did not carry is null, and `server_first_byte_ms` and `encoder` are null for a direct playback. Medians are the page's own arithmetic over the rows it has whose `outcome` is `played`.
+
+`outcome` is `played` for a start, which its player's report makes. Every other row is a failure, which the server writes by itself (D116). A list that may grow (1).
+
+| `outcome` | What happened | `reason` | What ffmpeg said |
+|---|---|---|---|
+| `start_failed` | A stream was asked for, and ffmpeg gave no output. | `encode_failed`, or `unavailable` for a file that ffmpeg was the first to find gone: the code it was answered with. | In `tried`, one entry for each rung of the ladder (`05-playback.md`, section 4.3), or in `error` where ffmpeg could not open the file, which no other rung would mend. |
+| `busy` | A transcode was refused with `503 busy`. | The `reason` of the answer (7.3), such as `slots`. | Nothing ran. |
+| `fell_back` | A stream came from a lower rung than the first, and its player has not reported its start. | null | In `tried`, the rungs above `encoder`. |
+| `died` | ffmpeg failed while its stream was being sent. | `failed` or `memory`, as in `transcode_ended` above. | In `error`. |
+
+- **One row for a playback that fell and then played.** Its start's row, `played`, has the rungs that failed in `tried`. A `fell_back` row written before its report came goes as the start's row is written. `tried` holds only the rungs that failed for this request: one skipped because it failed lately is in `GET /admin/encoders`.
+- An entry of `tried` has `decode` and `encoder`, as in `tripped` above, and `error`. `encoder` is `copy` and `decode` left out for a stream with no video encoder (7.9). `error` is why the server killed ffmpeg, if it did, and the last lines ffmpeg wrote, 1,000 bytes of them at most, or how it exited when it wrote nothing. In all of it the file is named without its path, an address is without its query, and what cannot be printed is taken out.
+- A failure's `mode` is `transcode`, or `remux` for a stream that copies the video or carries the sound (7.9). Its item is found from the file. Its times are null, so that nothing that reads them takes a failure for a start.
+- **A client that asks again and again makes one row.** A failure is logged once in ten minutes for a device, a file, a `mode`, an `outcome` and a `reason`, and at most 200 are logged in ten minutes in all. So a player that retries a `503` every 5 seconds is one row, and no number of failures takes the place of a start. A restart of the server forgets what it logged lately.
+- A `prepare` that fails or is refused is not logged, nor is a request that a newer one of its device replaced, a client that went before the first output, a `409`, or a stream that ended for any other reason: an admin's stop, a seek, or a stalled stream that gave way.
 
 `GET /healthz`, outside `/api/v1`, answers `200` with no authentication, with `ok` as plain text. It reads nothing: it says that the server is up and answering, for a supervisor or a container's health check. A check that passes is logged at debug level only (`02-architecture.md`, section 9).
 

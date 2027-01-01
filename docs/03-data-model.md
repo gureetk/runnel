@@ -786,7 +786,7 @@ CREATE TABLE user_libraries (
 - A pairing is deleted an hour after it expires or is claimed. Until then a lookup can say that the code has expired. The deleting is done when a pairing starts, and a row older than the hour answers as if it were gone already.
 - **Library access** (D99). Each user has `all_libraries` (default 1) and rows in `user_libraries`. An admin (`is_admin = 1`) always sees every library; their `all_libraries` flag and `user_libraries` rows are kept while they are an admin and take effect again if admin status is removed. A non-admin with `all_libraries = 1` sees every library, including libraries added later; one with `all_libraries = 0` sees only the libraries in `user_libraries`. Watch state, My list and series preferences for a hidden library stay in the database and return if access is restored. A file's library is the library of its folder (`files.root_id` → `roots.library_id`), which may temporarily differ from its item's library while a build catches up or is held; a limited user sees a file only if its folder's library is allowed.
 
-**Background work and the start-time log**
+**Background work and the playback log**
 
 - A task carries the library it works for, where it has one. Removing a library removes its queued work.
 - An `image` task is keyed `image:<item>:<kind>` for a local file and `tmdb:<item>:<kind>` for a provider's image. A thumb's waits behind every other: it is queued with `run_after = 1` where the others have 0, and the queue takes the lowest `run_after` first, then the lowest id. Listing a season's episodes sets its thumbs' to 0.
@@ -796,8 +796,9 @@ CREATE TABLE user_libraries (
 - A `failed` row stays until it is retried or cancelled. A failed probe of a file that has changed since goes when the scan sees the change, and the file is probed afresh.
 - A row left `running` by a server that stopped is queued again at the next start, and that run does not count in `attempts`. The Jellyfin import's is the exception, above.
 - A probe queued again while it runs, for a file that changed meanwhile, stays queued when the run ends, and runs again.
-- `play_log` keeps its newest 1,000 rows (P7). Inserting a row deletes what is older.
-- A `play_log` row comes from the first progress report of a playback that carries timings or stats (`04-api.md`, section 7.6). Its `mode` is the report's, so it can also be `remux` (section 7.9 there), which the comment in migration 0001 leaves out. When the session had a transcode, `server_first_byte_ms`, the encoder in `detail` and `warmed` come from the session's last stream (`05-playback.md`, section 5). `detail` keeps the user's name, the device's name and client, the item's title and the client's stats as they were, so that the row still reads the same after the device signs out or the item goes. The `stopped` report of the same session may carry the stats again: its decoder, hardware and dropped frames replace those in `detail`, each that it gives, and nothing else in the row changes (D64). A row that the log no longer keeps is left as it is. Removing a user sets `user_id` to NULL in their rows.
+- `play_log` has two kinds of row: starts, and failures, which have an `outcome` in `detail` (D116). It keeps the newest 1,000 starts (P7) and the newest 200 failures. Inserting a row deletes what is older of its own kind.
+- A failure's row is written by the server itself: a start that failed, a `503 busy`, a fall down the encoder ladder that no report has told of, and a stream that died (`04-api.md`, section 8.7). `detail` has its `outcome`, its `reason`, ffmpeg's last lines as `error`, and the rungs that failed as `tried`. Its times are NULL, and its item is the first that plays the file. When a report makes the start's row of a playback that fell, that row takes `tried`, and the failure's row is deleted in the same transaction.
+- A start's `play_log` row comes from the first progress report of a playback that carries timings or stats (`04-api.md`, section 7.6). Its `mode` is the report's, so it can also be `remux` (section 7.9 there), which the comment in migration 0001 leaves out. When the session had a transcode, `server_first_byte_ms`, the encoder in `detail` and `warmed` come from the session's last stream (`05-playback.md`, section 5). `detail` keeps the user's name, the device's name and client, the item's title and the client's stats as they were, so that the row still reads the same after the device signs out or the item goes. The `stopped` report of the same session may carry the stats again: its decoder, hardware and dropped frames replace those in `detail`, each that it gives, and nothing else in the row changes (D64). A row that the log no longer keeps is left as it is. Removing a user sets `user_id` to NULL in their rows.
 
 **Search index**
 
@@ -1165,10 +1166,11 @@ FROM tasks
 GROUP BY kind, library_id;
 ```
 
-**Trimming the start-time log** to its newest 1,000 rows:
+**Trimming the playback log** after a start was added, to its newest 1,000 starts. After a failure the condition is `= 1`, and the number 200:
 
 ```sql
-DELETE FROM play_log WHERE id <= (SELECT MAX(id) FROM play_log) - 1000;
+DELETE FROM play_log WHERE id IN (SELECT id FROM play_log
+  WHERE (json_extract(detail, '$.outcome') IS NOT NULL) = 0 ORDER BY id DESC LIMIT -1 OFFSET 1000);
 ```
 
 ## 7. Migrations

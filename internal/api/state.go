@@ -594,6 +594,15 @@ func (s *Server) handleProgress(w http.ResponseWriter, r *http.Request) {
 			}
 			start.Encoder = t.encoder
 			start.Warmed = start.Warmed || t.warmed
+			// A stream from a lower rung of the ladder says so in its
+			// start's row, once, and the row that said it before goes
+			// (playfail.go).
+			t.telling.Lock()
+			defer t.telling.Unlock()
+			if !t.told {
+				start.Tried, start.InPlaceOf = triedRungs(t.child.Fell), t.fellRow
+				t.told = true
+			}
 		}
 		id, err := s.db.LogPlay(r.Context(), start)
 		if err != nil {

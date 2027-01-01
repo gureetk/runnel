@@ -484,17 +484,18 @@ Where it differs from the design, and why:
 
 ### Playback
 
-What the server can encode, the limits it started with, and how long playback took to start, for admins, at `/server/playback` (`04-api.md`, section 8.7; `05-playback.md`, sections 4.4 and 8).
+What the server can encode, the limits it started with, and how long playback took to start, or why it did not, for admins, at `/server/playback` (`04-api.md`, section 8.7; `05-playback.md`, sections 4.4 and 8).
 
 - **What the server can encode:** the twelve targets as a table, Encoding to (HEVC, H.264, VP9, AV1), Bit depth, How (Hardware (VAAPI), Software), and a pill, Works or Not available with the server's reason under it; "Checked today at 10:42."; Check again, which runs the check anew (`POST /admin/encoders/check`).
 - **Limits,** as `GET /admin/stats` gives them, each with what it means and what sets it: Streams re-encoded at once (`RUNNEL_TRANSCODE_SLOTS`), "Up to 16" while the machine decides (D76), with what refuses another, a stream started within 10 seconds among them, and that those figures are a proposal, to be confirmed on real hardware, Warm-ups held (P2), Memory for one encoder in MB of 2^20 bytes (`RUNNEL_FFMPEG_MAX_RSS_MB`); "Set when the server starts, and read from it here."
-- **How long playback took to start,** from the start-time log, newest first, 100 at a time with Show more, and Read again: today's count and medians ("Today, 12 starts. Medians: 640 ms from Play to the picture, the server's first byte in 140 ms."), then a table: When, Who and on what (the person and the device as the row keeps them), What, How (As it is; Re-encoded, warm; Re-encoded, cold; with audio from a sidecar; Video copied), Server (its first byte, for a re-encoding), Player (its share: from the server's first byte to the first picture, or from Play when the server sent nothing of its own), Total (from Play to the first picture). A row's title opens its detail: the client, the encoder, whether a warm-up was used, the three times, the decoder in hardware or software, and the frames dropped.
+- **How long playback took to start,** from the playback log, newest first, 100 at a time with Show more, and Read again: today's count and medians ("Today, 12 starts. Medians: 640 ms from Play to the picture, the server's first byte in 140 ms."), then a table: When, Who and on what (the person and the device as the row keeps them), What, How (As it is; Re-encoded, warm; Re-encoded, cold; with audio from a sidecar; Video copied), Server (its first byte, for a re-encoding), Player (its share: from the server's first byte to the first picture, or from Play when the server sent nothing of its own), Total (from Play to the first picture). A row's title opens its detail: the client, the encoder, whether a warm-up was used, the three times, the decoder in hardware or software, and the frames dropped.
+- **What went wrong** is in the same table (`outcome`, `04-api.md`, section 8.7; D116), with a pill under How and the reason under it: Did not start (ffmpeg failed; The file could not be opened), Refused (Every slot was in use, and the other reasons of a `503 busy`), Broke off (ffmpeg failed; ffmpeg took too much memory). Such a row has no times, and is in neither today's count nor the medians. A playback that plays after an encoder failed for it is one row, as it played, with "After another encoder failed" under How. The detail has what ffmpeg said, for each encoder that was tried. Under the table: "The server keeps the last 1,000 starts, and the last 200 times something went wrong, which the medians leave out."
 
 | State | What the page shows |
 |---|---|
 | Nothing can be re-encoded | A banner: devices then play only the files they decode as they are |
 | A transcode running during Check again | "Something is being re-encoded right now. Check again once it has finished." |
-| Nothing logged yet | "Nothing has been played yet. Each start is logged once its player reports how long it took." |
+| Nothing logged yet | "Nothing has been played yet. Each start is logged once its player reports how long it took, and what goes wrong as it happens." |
 | Nothing today | The table, with "Nothing started today." |
 | The log could not be read | A warning banner |
 
