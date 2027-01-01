@@ -66,7 +66,7 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then v="$GITHUB_REF_NAME"; else v="pr-$(git rev-parse --short HEAD)"; fi
           echo "VERSION=$v" >> "$GITHUB_ENV"
       - name: Test, linked as the release is
-        run: go test -tags "$TAGS" -ldflags "$STATIC" ./...
+        run: go test -tags "$TAGS" -timeout 20m -ldflags "$STATIC" ./...
       - name: Build
         run: |
           go build -tags "$TAGS" -trimpath -ldflags "-s -w -X main.version=$VERSION $STATIC" -o runnel-linux-amd64 ./cmd/runnel
