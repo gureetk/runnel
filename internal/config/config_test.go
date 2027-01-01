@@ -37,6 +37,7 @@ func TestValues(t *testing.T) {
 		"RUNNEL_FFMPEG_MAX_RSS_MB": "512",
 		"RUNNEL_SIDECAR_CACHE_MB":  "256",
 		"RUNNEL_TMDB_KEY":          " an-invented-key-0123 ",
+		"RUNNEL_LANGUAGE":          " DE-de ",
 		"RUNNEL_UPDATE_CHECK":      "Off",
 		"RUNNEL_NIGHTLY_BACKUP":    "Off",
 		"RUNNEL_INSTALL":           "Container",
@@ -55,6 +56,9 @@ func TestValues(t *testing.T) {
 	}
 	if c.TMDBKey != "an-invented-key-0123" {
 		t.Errorf("TMDBKey = %q", c.TMDBKey)
+	}
+	if c.Language != "de-DE" {
+		t.Errorf("Language = %q", c.Language)
 	}
 	if c.LogLevel != slog.LevelDebug {
 		t.Errorf("LogLevel = %v", c.LogLevel)
@@ -128,6 +132,11 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_SIDECAR_CACHE_MB": "1"},
 		{"RUNNEL_TMDB_KEY": "an invented key"},
 		{"RUNNEL_UPDATE_CHECK": "daily"},
+		{"RUNNEL_LANGUAGE": "de"},
+		{"RUNNEL_LANGUAGE": "de_DE"},
+		{"RUNNEL_LANGUAGE": "deu-DE"},
+		{"RUNNEL_LANGUAGE": "de-DE-x"},
+		{"RUNNEL_LANGUAGE": "d3-DE"},
 		{"RUNNEL_NIGHTLY_BACKUP": "0"},
 		{"RUNNEL_INSTALL": "docker"},
 		{"RUNNEL_FOLLOW_LINKS": "yes"},

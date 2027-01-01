@@ -17,6 +17,9 @@
 # passwords are counted for each client and not for all of them together
 # (docs/02-architecture.md, sections 6 and 10):
 #   Environment=RUNNEL_TRUSTED_PROXIES=127.0.0.1,::1
+# Another gives the language of titles and descriptions and the country of age
+# ratings, where they are not to be en-US:
+#   Environment=RUNNEL_LANGUAGE=de-DE
 
 [Unit]
 Description=Runnel media server

@@ -116,6 +116,9 @@ type Config struct {
 	// TMDBKey is the environment's metadata key (RUNNEL_TMDB_KEY), which
 	// locks the setting.
 	TMDBKey string
+	// Language is the language and the country that metadata is fetched in
+	// (RUNNEL_LANGUAGE); en-US when empty.
+	Language string
 	// Fetches queues the fetching of metadata. Nil fetches nothing, and
 	// a refresh answers 409.
 	Fetches Fetches
@@ -175,6 +178,7 @@ type Server struct {
 	matches    Matches
 	anime      AnimeFiles
 	envKey     string
+	language   string
 	logLines   func() []string
 	startedAt  time.Time
 	web        http.Handler
@@ -257,6 +261,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		matches:       c.Matches,
 		anime:         c.Anime,
 		envKey:        c.TMDBKey,
+		language:      cmp.Or(c.Language, tmdb.Language),
 		streams:       transcodeStreams{running: map[*transcodeStream]bool{}, last: map[sessionKey]*transcodeStream{}},
 		logLines:      c.LogLines,
 		startedAt:     c.StartedAt,

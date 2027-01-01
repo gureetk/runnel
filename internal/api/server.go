@@ -71,6 +71,7 @@ var features = []string{
 	"server_log",      // GET /admin/log: the server's last log lines
 	"hdr_facts",       // transfer, dv_profile, dv_compat and hdr10plus on files[].video
 	"dolby_vision",    // reason "dolby_vision" in 409 unsupported: a Dolby Vision video that cannot be mapped is not re-encoded (D117)
+	"meta_language",   // metadata_language in GET /admin/settings: the language of titles and details, and the country of age ratings (D121)
 }
 
 // revision is api.revision: it rises by one with each name in features, so
