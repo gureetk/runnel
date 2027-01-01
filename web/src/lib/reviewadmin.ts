@@ -2,7 +2,7 @@
 // The words of Review and match (docs/18-web-interface.md, section 5): why
 // an item waits, its pill, a candidate's score and kind, and a line of a
 // series match's preview. Pure, so that it is tested without a browser.
-import type { MatchPreview, ReviewItem } from './api.ts'
+import { ApiError, type Image, type MatchChoice, type MatchNow, type MatchPreview, type ReviewItem, type UnlistedEpisode } from './api.ts'
 import { n } from './admin.ts'
 
 export const score = (x: number): string => x.toFixed(2)
@@ -35,6 +35,8 @@ function reason(w: ReviewItem['why']): string {
       return 'The id in its name is not at TMDB'
     case 'unmapped':
       return `${n(w.files ?? 0)} ${w.files === 1 ? 'file does' : 'files do'} not map to TMDB's episodes`
+    case 'unlisted':
+      return `${episodes(w.episodes ?? 0)} that TMDB does not list`
     case 'not_searched':
       return 'Not searched for yet'
     case 'unnumbered':
@@ -49,6 +51,21 @@ export function pill(state: ReviewItem['state']): { label: string; tone: 'error'
 }
 
 export const kindName = (type: ReviewItem['type']): string => (type === 'movie' ? 'Film' : type === 'series' ? 'Series' : 'Episode')
+
+export const episodes = (x: number): string => `${n(x)} ${x === 1 ? 'episode' : 'episodes'}`
+
+// notListed is whether a series waits, though it is matched, for episodes
+// that TMDB does not list.
+export const notListed = (w: ReviewItem['why']): boolean => w.reason === 'unlisted' || w.reason === 'unmapped'
+
+// unlistedLine is an episode that TMDB does not list, in the list of them:
+// its season and number, "S1 E13" or "S1 E13–14", and its file's name.
+export function unlistedLine(e: Pick<UnlistedEpisode, 'season' | 'episode' | 'episode_end' | 'path'>): { number: string; file: string } {
+  return {
+    number: `S${e.season} E${e.episode}${e.episode_end && e.episode_end > e.episode ? `–${e.episode_end}` : ''}`,
+    file: e.path.split('/').pop() ?? '',
+  }
+}
 
 // sample is a line of the preview: "File 1 → S1 E1 · The Long Swim",
 // "File 113 → does not map".
@@ -84,4 +101,56 @@ export function offset(v: string, most: number): number {
 // uses them.
 export function showNumbering(wasShown: boolean, preview: Pick<MatchPreview, 'unmapped'> | null): boolean {
   return wasShown || (preview?.unmapped ?? 0) > 0
+}
+
+// Choice is the title at TMDB that an item is to be matched to. Its poster
+// is TMDB's address of one, or for the match an item has, the item's own.
+export interface Choice {
+  id: string
+  title: string
+  year: number | null
+  poster: string | Image | null
+}
+
+// choiceOf is the match an item has, as the dialog shows a choice, or null
+// without one.
+export function choiceOf(m: Pick<MatchNow, 'provider' | 'value' | 'title' | 'year' | 'poster'>): Choice | null {
+  return m.provider === 'tmdb' && m.value ? { id: m.value, title: m.title, year: m.year, poster: m.poster } : null
+}
+
+// handMade is the match by hand that an item has, to be saved again when a
+// change of it is undone, or null for an item without one.
+export function handMade(m: Pick<MatchNow, 'match' | 'provider' | 'value' | 'numbering' | 'season_offset' | 'episode_offset'> | null): MatchChoice | null {
+  if (m?.match.state !== 'manual' || m.provider !== 'tmdb' || !m.value) return null
+  return { provider: 'tmdb', value: m.value, numbering: m.numbering ?? '', season_offset: m.season_offset, episode_offset: m.episode_offset }
+}
+
+// numbered says how the match an item has numbers its files: "Numbered as
+// the names say", "Numbered by season, episode offset 12".
+export function numbered(m: Pick<MatchNow, 'numbering' | 'season_offset' | 'episode_offset' | 'anime_lists'>): string {
+  const by = m.anime_lists ?? m
+  const how = m.anime_lists
+    ? 'by Anime-Lists'
+    : m.numbering === 'seasons'
+      ? 'by season'
+      : m.numbering === 'absolute'
+        ? 'in one running count'
+        : 'as the names say'
+  return [
+    `Numbered ${how}`,
+    by.season_offset ? `season offset ${by.season_offset}` : '',
+    by.episode_offset ? `episode offset ${by.episode_offset}` : '',
+  ]
+    .filter(Boolean)
+    .join(', ')
+}
+
+// matchProblem is what a failed call of matching says.
+export function matchProblem(e: unknown): string {
+  if (!(e instanceof ApiError)) return String(e)
+  if (e.code === 'no_key') return 'There is no metadata key: matching needs one. Set it in About.'
+  if (e.code === 'upstream') return 'TMDB cannot be asked right now. Try again.'
+  if (e.status === 404) return 'This item is not there any more.'
+  if (e.status === 0) return "Can't reach the server. Try again."
+  return e.message
 }

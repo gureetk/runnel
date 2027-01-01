@@ -158,7 +158,16 @@ type DesiredEpisode struct {
 	Unnumbered bool
 	Order      float64
 	Title      string
-	Files      []DesiredFile
+	// Token is an episode without a number whose name writes its decimal
+	// with a season: a running count does not hold it.
+	Token bool
+	// Placed is how the place that a decimal has is read in the
+	// provider's seasons, as NumberSeries finds it: "seasons" by the
+	// numbers of its season, "absolute" by the places there, where a
+	// running count put it, and "" for one that is where its name has it
+	// for want of a place.
+	Placed string
+	Files  []DesiredFile
 }
 
 // BuildResult counts what a build changed: the items it made, or took
@@ -204,6 +213,7 @@ type existing struct {
 	matched              bool           // a desired item has it
 	collection           int64          // a film's collection, which counts it, or 0
 	stray                bool           // its folder fits no rule of its grouping folder
+	awaits               bool           // its match was changed by hand since a build read it (D86)
 	// gone is an item that an earlier build marked gone, at goneSince: no
 	// file made it. It plays no file; held are the files it played when
 	// it went, and lowest the lowest of them. A build that makes it again
@@ -251,7 +261,7 @@ type fields struct {
 	absolute             int
 	unnumbered           bool    // an episode without a number
 	order                float64 // its episode_order, or 0
-	numbering            string  // series
+	numbering            string  // series, or how a decimal is placed
 	title, sort          string
 	year                 int
 	date                 string // home videos: release_date and runtime_ms
@@ -454,7 +464,7 @@ func (b *builder) load() error {
 	query := `SELECT i.id, i.library_id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
 		   i.episode_number_end, i.absolute_number, i.numbering, i.title, i.sort_title, i.year, i.added_at, i.episode_order,
 		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, ''), COALESCE(i.release_date, ''), COALESCE(i.runtime_ms, 0),
-		   i.gone_since, COALESCE(i.collection_id, 0), COALESCE(i.stray, 0), COALESCE(i.split_from, 0)
+		   i.gone_since, COALESCE(i.collection_id, 0), COALESCE(i.stray, 0), i.awaits_build IS NOT NULL, COALESCE(i.split_from, 0)
 		 FROM items i`
 	args := []any{b.lib}
 	where := ` WHERE i.library_id = ? AND i.type IN ('movie', 'series', 'season', 'episode', 'video')`
@@ -484,7 +494,7 @@ func (b *builder) load() error {
 			var order sql.NullFloat64
 			if err := rows.Scan(&e.id, &e.libraryID, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
 				&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime, &gone,
-				&e.collection, &e.stray, &e.split); err != nil {
+				&e.collection, &e.stray, &e.awaits, &e.split); err != nil {
 				return err
 			}
 			e.rootID, e.key, e.parentID, e.seriesID = root.Int64, key.String, parent.Int64, series.Int64
@@ -1025,10 +1035,46 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	free := func(o *existing) bool {
 		return !wantedEpisode[strconv.FormatInt(o.seriesID, 10)+"|"+keyOfExisting(o)]
 	}
+	// How many items of a series that are there have one key.
+	alike := map[string]int{}
+	for _, e := range b.items {
+		if e.typ == "episode" && !e.gone {
+			alike[strconv.FormatInt(e.seriesID, 10)+"|"+keyOfExisting(e)]++
+		}
+	}
 	episodeItems := make([][]*existing, len(series))
 	for i, s := range series {
 		episodeItems[i] = make([]*existing, len(s.Episodes))
+		// After its match was changed by hand, the numbers of a series'
+		// files can have moved with nothing about the files new: an offset
+		// gives most of them one that another file had. So its episodes go
+		// with their files first, and what was watched with them. So do,
+		// at every build, two that an offset gives one number, which does
+		// not tell them apart, and the one that is left when the file of
+		// the other has gone.
+		si := seriesItems[i]
+		if si == nil {
+			continue
+		}
+		numbered := map[string]int{}
+		for _, ep := range s.Episodes {
+			numbered[keyOfDesired(ep)]++
+		}
 		for j, ep := range s.Episodes {
+			k := keyOfDesired(ep)
+			if !si.awaits && numbered[k] < 2 && alike[strconv.FormatInt(si.id, 10)+"|"+k] < 2 {
+				continue
+			}
+			if e := b.successor("episode", idsOf(ep.Files), func(o *existing) bool { return o.seriesID == si.id }); e != nil {
+				e.matched, episodeItems[i][j] = true, e
+			}
+		}
+	}
+	for i, s := range series {
+		for j, ep := range s.Episodes {
+			if episodeItems[i][j] != nil {
+				continue
+			}
 			var e *existing
 			if si := seriesItems[i]; si != nil {
 				if e = b.episodes[si.id][keyOfDesired(ep)]; e != nil && e.matched {
@@ -1238,7 +1284,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			}
 			title := episodeTitle(ep)
 			if _, err := b.put(e, fields{typ: "episode", seriesID: seriesID, parentID: parent, season: ep.Season,
-				episode: ep.Episode, end: ep.EpisodeEnd, absolute: ep.Absolute, unnumbered: ep.Unnumbered, order: ep.Order,
+				episode: ep.Episode, end: ep.EpisodeEnd, absolute: ep.Absolute, unnumbered: ep.Unnumbered, order: ep.Order, numbering: ep.Placed,
 				title: title, sort: b.sortTitle(title),
 				addedAt: b.addedAt(ep.Files), links: linksOf(ep.Files)}); err != nil {
 				return err
@@ -1605,12 +1651,12 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	// matched as another title and gave its folder up (parts): what the
 	// provider said of the old one goes, and its name titles it until its
 	// season is read again.
+	renumbered := e.typ == "episode" && (e.season != f.season || e.episode != f.episode || e.end != f.end ||
+		e.absolute != f.absolute || e.unnumbered != f.unnumbered || e.order != f.order || (b.wrong[e.seriesID] && e.seriesID != f.seriesID))
 	if e.refreshed {
-		renumbered := e.typ == "episode" && (e.season != f.season || e.episode != f.episode || e.end != f.end ||
-			e.absolute != f.absolute || e.unnumbered != f.unnumbered || (b.wrong[e.seriesID] && e.seriesID != f.seriesID))
 		if !renumbered {
 			f.title, f.sort, f.year = e.title, e.sort, e.year
-		} else if err := b.forgetEpisode(e.id); err != nil {
+		} else if err := forgetEpisode(b.ctx, b.tx, e.id); err != nil {
 			return 0, err
 		}
 	}
@@ -1635,10 +1681,11 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	if _, err := b.tx.tx.ExecContext(b.ctx,
 		`UPDATE items SET library_id = ?, root_id = ?, path_key = ?, parent_id = ?, series_id = ?, season_number = ?, episode_number = ?,
 		   episode_number_end = ?, absolute_number = ?, numbering = ?, title = ?, sort_title = ?, year = ?,
-		   added_at = ?, updated_seq = ?, episode_order = ?, gone_since = NULL WHERE id = ?`,
+		   added_at = ?, updated_seq = ?, episode_order = ?, gone_since = NULL,
+		   listed = CASE WHEN ? OR (gone_since IS NOT NULL AND listed = 0) THEN NULL ELSE listed END WHERE id = ?`,
 		b.lib, nullInt(f.rootID), nullString(f.key), nullInt(f.parentID), nullInt(f.seriesID), seasonOf(f), episodeOf(f),
 		nullInt(int64(f.end)), nullInt(int64(f.absolute)), nullString(f.numbering), f.title, f.sort,
-		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), e.id); err != nil {
+		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), renumbered || e.seriesID != f.seriesID || (f.typ == "episode" && e.numbering != f.numbering), e.id); err != nil {
 		return 0, err
 	}
 	if e.libraryID != 0 && e.libraryID != b.lib {

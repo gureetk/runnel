@@ -147,7 +147,7 @@ func TestASeasonAtATimeAsACopyAndADelete(t *testing.T) {
 	user := a.user()
 	series, episodes := a.seasons(user)
 	ctx := context.Background()
-	if err := a.db.SetOverride(ctx, series, db.Override{Provider: "tmdb", Value: "7", EpisodeOffset: 10}, 1); err != nil {
+	if _, err := a.db.SetOverride(ctx, series, db.Override{Provider: "tmdb", Value: "7", EpisodeOffset: 10}, 1); err != nil {
 		t.Fatal(err)
 	}
 	a.scan()
@@ -296,7 +296,7 @@ func TestASeriesMovedInPartsThatSomeoneTook(t *testing.T) {
 			case "listed":
 				e.list(w.user, there, 9)
 			case "matched by hand":
-				err = e.db.SetOverride(ctx, there, db.Override{Provider: "tmdb", Value: "9"}, 9)
+				_, err = e.db.SetOverride(ctx, there, db.Override{Provider: "tmdb", Value: "9"}, 9)
 			case "tracks chosen":
 				err = e.db.SetItemPrefs(ctx, w.user, there, db.Prefs{AudioLang: "ja", SubMode: "off"}, db.AllAccess())
 			default:
@@ -495,7 +495,7 @@ func TestATitleMovedInPartsAndRenamedBack(t *testing.T) {
 			user := e.user()
 			title := e.items()[0].ID
 			if c.kind == "shows" {
-				if err := e.db.SetOverride(context.Background(), title, db.Override{Provider: "tmdb", Value: "7", EpisodeOffset: 10}, 1); err != nil {
+				if _, err := e.db.SetOverride(context.Background(), title, db.Override{Provider: "tmdb", Value: "7", EpisodeOffset: 10}, 1); err != nil {
 					t.Fatal(err)
 				}
 				e.scan()
@@ -576,7 +576,7 @@ func TestTwoShowsTakenApart(t *testing.T) {
 	}
 	e.scan()
 	e.probed()
-	if err := e.db.SetOverride(ctx, e.items()[0].ID, db.Override{Provider: "tmdb", Value: "2003"}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, e.items()[0].ID, db.Override{Provider: "tmdb", Value: "2003"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	e.scan()
@@ -632,7 +632,7 @@ func TestASeriesMovedInPartsWhoseNewOneWasMatchedWrong(t *testing.T) {
 		}
 	}
 	series := e.items()[0].ID
-	if err := e.db.SetOverride(ctx, series, db.Override{Provider: "tmdb", Value: "7"}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, series, db.Override{Provider: "tmdb", Value: "7"}, 1); err != nil {
 		t.Fatal(err)
 	}
 	e.scan()

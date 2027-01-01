@@ -5,6 +5,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"path"
@@ -31,12 +32,24 @@ type ReviewItem struct {
 	// Stray is a film or a series whose folder, in a grouping folder,
 	// fits none of its rules, and is read as a title of its own (D59).
 	Stray bool
+	// Unlisted are the episodes of a matched series that the provider does
+	// not list and that no admin has left so, of which Running are in a
+	// running count; Left are those an admin has left.
+	Unlisted, Running, Left int
+	// Matched is true for one that is matched, and is on the list for
+	// something else.
+	Matched bool
 	// SameID is another series of the library that shares a provider's id
 	// with this one, 0 for none (sameSeries), with its title and its
 	// folder (D121).
 	SameID              int64
 	SameTitle, SamePath string
 }
+
+// unlisted is true for an episode x of the series i that the provider does
+// not list: a numbered one outside the specials. And listed says whether
+// an admin has left it so.
+const unlisted = `x.series_id = i.id AND x.type = 'episode' AND x.season_number >= 1 AND x.episode_number IS NOT NULL AND x.gone_since IS NULL AND x.listed`
 
 // sameSeries is the id of another series of the library of the series i
 // that shares a provider's id with it, the first made of several, or NULL.
@@ -58,14 +71,16 @@ const sameSeries = `(SELECT min(o.id) FROM external_ids mine
 // or as review (?2 set): a film or a series by its match_state, a matched
 // one whose folder fits no rule of its grouping folder (D59) until an
 // admin has matched it or left it unmatched, a matched series that is the
-// same as another of its library (sameSeries) until then too, and an
-// episode without a number that is not left as it is, as review. An item
-// that is gone is not on the list (D59).
+// same as another of its library (sameSeries) until then too, a matched
+// series with an episode that the provider does not list, until an admin
+// leaves it so (06 §6.8), and an episode with neither a number nor a
+// decimal (D122) that is not left as it is, as review. An item that is gone is not on the list (D59).
 const onReview = `(i.gone_since IS NULL AND ((i.type IN ('movie', 'series') AND ((?1 AND i.match_state = 'unmatched') OR (?2 AND i.match_state = 'review')))
 	OR (?2 AND i.type IN ('movie', 'series') AND i.match_state = 'matched' AND i.stray = 1)
-	OR (?2 AND i.type = 'series' AND i.match_state IN ('matched', 'manual') AND json_extract(i.match_note, '$.reason') = 'unmapped')
+	OR (?2 AND i.type = 'series' AND i.match_state IN ('matched', 'manual') AND (EXISTS (SELECT 1 FROM items x WHERE ` + unlisted + ` = 0)
+	  OR (json_extract(i.match_note, '$.reason') = 'unmapped' AND NOT EXISTS (SELECT 1 FROM items x WHERE ` + unlisted + ` = -1))))
 	OR (?2 AND i.type = 'series' AND i.match_state = 'matched' AND ` + sameSeries + ` IS NOT NULL)
-	OR (?2 AND i.type = 'episode' AND i.episode_number IS NULL AND i.match_state <> 'ignored')))`
+	OR (?2 AND i.type = 'episode' AND i.episode_number IS NULL AND i.episode_order IS NULL AND i.match_state <> 'ignored')))`
 
 // ReviewAfter is where a page of the review list starts: after the item
 // of this library, sort title and id.
@@ -92,6 +107,8 @@ func (d *DB) Review(ctx context.Context, unmatched, review bool, after *ReviewAf
 		  WHERE x.item_id = i.id ORDER BY x.part, f.id LIMIT 1), ''),
 		i.match_state, COALESCE(i.match_confidence, 0), COALESCE(i.match_note, ''),
 		COALESCE(i.series_id, 0), COALESCE(s.title, ''), COALESCE(i.season_number, 0), COALESCE(i.stray, 0),
+		(SELECT count(*) FROM items x WHERE `+unlisted+` = 0), (SELECT count(x.absolute_number) FROM items x WHERE `+unlisted+` = 0),
+		(SELECT count(*) FROM items x WHERE `+unlisted+` = -1),
 		COALESCE(o.id, 0), COALESCE(o.title, ''), COALESCE((SELECT path FROM roots WHERE id = o.root_id), ''), COALESCE(o.path_key, '')
 		FROM items i JOIN libraries l ON l.id = i.library_id
 		LEFT JOIN roots r ON r.id = COALESCE(i.root_id, (SELECT f.root_id FROM item_files x JOIN files f ON f.id = x.file_id
@@ -109,7 +126,7 @@ func (d *DB) Review(ctx context.Context, unmatched, review bool, after *ReviewAf
 		var root, rel, sameRoot, sameRel string
 		if err := rows.Scan(&it.ID, &it.LibraryID, &it.Library, &it.Type, &it.Title, &it.SortTitle, &it.Year, &root, &rel,
 			&it.State, &it.Confidence, &it.Note, &it.SeriesID, &it.SeriesTitle, &it.Season, &it.Stray,
-			&it.SameID, &it.SameTitle, &sameRoot, &sameRel); err != nil {
+			&it.Unlisted, &it.Running, &it.Left, &it.SameID, &it.SameTitle, &sameRoot, &sameRel); err != nil {
 			return nil, err
 		}
 		if root != "" && rel != "" {
@@ -119,6 +136,7 @@ func (d *DB) Review(ctx context.Context, unmatched, review bool, after *ReviewAf
 			it.SamePath = path.Join(sameRoot, sameRel)
 		}
 		if it.Type == "episode" || it.State == "matched" || it.State == "manual" {
+			it.Matched = it.Type != "episode"
 			it.State = "review"
 		}
 		out = append(out, it)
@@ -138,6 +156,92 @@ func (d *DB) ReviewCounts(ctx context.Context) (unmatched, review int, err error
 	return unmatched, review, nil
 }
 
+// UnlistedEpisode is an episode of a matched series that the provider
+// does not list.
+type UnlistedEpisode struct {
+	ID                             int64
+	Season, Episode, End, Absolute int
+	Title                          string
+	Path                           string // its first file, on the server
+	Left                           bool   // an admin has left it so
+}
+
+// Unlisted lists the episodes of a series that the provider does not
+// list, outside the specials, in order, with those an admin has left so
+// (docs/06-library-and-metadata.md, section 6.8).
+func (d *DB) Unlisted(ctx context.Context, seriesID int64) ([]UnlistedEpisode, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT x.id, x.season_number, x.episode_number, COALESCE(x.episode_number_end, 0),
+		COALESCE(x.absolute_number, 0), x.title, x.listed = -1,
+		COALESCE((SELECT r.path || '/' || f.rel_path FROM item_files l JOIN files f ON f.id = l.file_id JOIN roots r ON r.id = f.root_id
+		  WHERE l.item_id = x.id ORDER BY l.part, f.id LIMIT 1), '')
+		FROM items i JOIN items x ON `+unlisted+` IN (0, -1)
+		WHERE i.id = ? AND i.type = 'series' AND i.gone_since IS NULL AND i.match_state IN ('matched', 'manual')
+		ORDER BY x.season_number, x.episode_number, x.id`, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("db: list what the provider does not list of item %d: %w", seriesID, err)
+	}
+	defer rows.Close()
+	var out []UnlistedEpisode
+	for rows.Next() {
+		var e UnlistedEpisode
+		if err := rows.Scan(&e.ID, &e.Season, &e.Episode, &e.End, &e.Absolute, &e.Title, &e.Left, &e.Path); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// LeaveUnlisted leaves episodes that the provider does not list as they
+// are, or with left false puts them back: those of ids that are the
+// series' and that it does not list, or with nil all of them. It returns
+// the ids of those it changed. Only the review list shows it, so nothing
+// is stamped.
+func (d *DB) LeaveUnlisted(ctx context.Context, seriesID int64, ids []int64, left bool) ([]int64, error) {
+	from, to := 0, -1
+	if !left {
+		from, to = -1, 0
+	}
+	only, args := "", []any{seriesID, from}
+	if ids != nil {
+		b, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		only, args = ` AND x.id IN (SELECT value FROM json_each(?3))`, append(args, string(b))
+	}
+	out := []int64{}
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		out = out[:0]
+		rows, err := tx.tx.QueryContext(ctx, `SELECT x.id FROM items i JOIN items x ON `+unlisted+` = ?2
+			WHERE i.id = ?1 AND i.type = 'series' AND i.gone_since IS NULL`+only+` ORDER BY x.id`, args...)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				return err
+			}
+			out = append(out, id)
+		}
+		if err := rows.Err(); err != nil || len(out) == 0 {
+			return err
+		}
+		b, err := json.Marshal(out)
+		if err != nil {
+			return err
+		}
+		_, err = tx.tx.ExecContext(ctx, `UPDATE items SET listed = ? WHERE id IN (SELECT value FROM json_each(?))`, to, string(b))
+		return err
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db: leave what the provider does not list of item %d: %w", seriesID, err)
+	}
+	return out, nil
+}
+
 // Override is a manual match kept by folder (docs/03-data-model.md,
 // section 3): a provider's id, or provider "none" for an item left
 // unmatched on purpose.
@@ -148,6 +252,83 @@ type Override struct {
 	// offsets come with counted, which is never stored: the episodes whose
 	// numbers carry no season token are one running count.
 	Numbering string
+}
+
+// MatchNow is a film's or a series' match as a change of it starts from
+// (docs/04-api.md, section 8.4).
+type MatchNow struct {
+	State string
+	// Override is the match: TMDB's id, "" where the item has none, or
+	// provider "none" for an item left unmatched, with the offsets and the
+	// numbering that a match by hand gave.
+	Override
+	// Anime is how Anime-Lists numbers a series that is not matched by
+	// hand, its numbering counted; the zero Override when it does not.
+	Anime Override
+	// Stray is a title that is on the review list for its folder while it
+	// is matched (D59), until an admin has matched it.
+	Stray bool
+	// Twice is a matched series that is there for another of its library
+	// with the same id (D121), until then too.
+	Twice bool
+}
+
+// Same reports whether an item matched so has what o says already, so
+// that saving o changes nothing: the same title, numbered as it is now. A
+// title that waits for an admin to say its match is right has that only
+// once it is matched by hand.
+func (m MatchNow) Same(o Override) bool {
+	switch m.State {
+	case "manual", "ignored":
+	case "matched":
+		if m.Stray || m.Twice {
+			return false
+		}
+	default:
+		return false
+	}
+	return m.Provider == o.Provider && m.Value == o.Value && m.SeasonOffset == o.SeasonOffset &&
+		m.EpisodeOffset == o.EpisodeOffset && m.Numbering == o.Numbering
+}
+
+// MatchNow reads an item's match as a change of it starts from.
+// ErrNotFound: no such item, or one that is gone.
+func (d *DB) MatchNow(ctx context.Context, id int64) (MatchNow, error) {
+	m, err := matchNow(ctx, d.r, id)
+	if err != nil && !errors.Is(err, ErrNotFound) {
+		return MatchNow{}, fmt.Errorf("db: read the match of item %d: %w", id, err)
+	}
+	return m, err
+}
+
+func matchNow(ctx context.Context, q rowQuerier, id int64) (MatchNow, error) {
+	var m MatchNow
+	var tmdb string
+	err := q.QueryRowContext(ctx, `SELECT i.match_state, COALESCE(i.stray, 0), `+sameSeries+` IS NOT NULL, COALESCE(x.value, ''), COALESCE(o.season_offset, 0),
+		COALESCE(o.episode_offset, 0), COALESCE(o.numbering, '') FROM items i
+		LEFT JOIN external_ids x ON x.item_id = i.id AND x.provider = 'tmdb'
+		LEFT JOIN overrides o ON o.root_id = i.root_id AND o.path_key = i.path_key
+		WHERE i.id = ? AND i.gone_since IS NULL`, id).
+		Scan(&m.State, &m.Stray, &m.Twice, &tmdb, &m.SeasonOffset, &m.EpisodeOffset, &m.Numbering)
+	if errors.Is(err, sql.ErrNoRows) {
+		return MatchNow{}, ErrNotFound
+	}
+	if err != nil {
+		return MatchNow{}, err
+	}
+	switch {
+	case m.State == "ignored":
+		m.Provider = "none"
+	case tmdb != "":
+		m.Provider, m.Value = "tmdb", tmdb
+	}
+	if m.State != "manual" {
+		m.SeasonOffset, m.EpisodeOffset, m.Numbering = 0, 0, ""
+		if m.Anime, err = animeOffsets(ctx, q, id); err != nil {
+			return MatchNow{}, err
+		}
+	}
+	return m, nil
 }
 
 // ErrNotMatchable is an item that takes no match: an episode with a
@@ -166,20 +347,30 @@ const providerIDs = `('tmdb', 'imdb', 'tvdb', 'anidb', 'anilist', 'mal', 'tmdb_c
 // one to another title than before drops what was fetched for that one, as
 // leaving it unmatched does, which also removes its ids and makes it
 // ignored. Either way the item is not fetched for until a build has read
-// it (settle), so the caller asks for one. An episode without a
-// number takes only "none", which leaves it as it is, off the review
-// list, on the item itself. Ids of items never change. ErrNotFound: no
-// such item; ErrNotMatchable: another type.
-func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) error {
-	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+// it (settle), so the caller asks for one. What the item has already
+// (MatchNow.Same) is not written again, and changed is false. An episode
+// without a number takes only "none", which leaves it as it is, off the
+// review list, on the item itself. Ids of items never change. ErrNotFound:
+// no such item; ErrNotMatchable: another type.
+func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) (changed bool, err error) {
+	err = d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		changed = false
 		t, err := matchable(ctx, tx, id)
 		if err != nil {
 			return err
 		}
+		if t.typ == "episode" && o.Provider != "none" {
+			return ErrNotMatchable
+		}
+		have, err := matchNow(ctx, tx.tx, id)
+		if err != nil {
+			return err
+		}
+		if have.Same(o) {
+			return nil
+		}
+		changed = true
 		if t.typ == "episode" {
-			if o.Provider != "none" {
-				return ErrNotMatchable
-			}
 			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'ignored' WHERE id = ?`, id); err != nil {
 				return err
 			}
@@ -204,6 +395,11 @@ func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) e
 			if err := forgetTitle(ctx, tx, id); err != nil {
 				return err
 			}
+		} else if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET listed = NULL WHERE series_id = ? AND listed = 0`, id); err != nil {
+			// Its files are to be numbered anew: what the provider does
+			// not list is asked for again then, and waits for no one
+			// meanwhile.
+			return err
 		}
 		if o.Provider == "none" {
 			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET match_state = 'ignored', match_confidence = NULL, match_note = NULL,
@@ -222,9 +418,9 @@ func (d *DB) SetOverride(ctx context.Context, id int64, o Override, now int64) e
 		return tx.stampItems(ctx, []int64{id})
 	})
 	if err != nil && !errors.Is(err, ErrNotFound) && !errors.Is(err, ErrNotMatchable) {
-		return fmt.Errorf("db: match item %d by hand: %w", id, err)
+		return false, fmt.Errorf("db: match item %d by hand: %w", id, err)
 	}
-	return err
+	return changed, err
 }
 
 // ForgetMatch forgets a film's or a series' match: its folder's row in

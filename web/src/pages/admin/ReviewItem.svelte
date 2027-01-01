@@ -2,79 +2,70 @@
 <!-- One item of Review and match: what was read from its name, the
      candidates TMDB offers, a search of one's own, a match by TMDB id, and
      leaving it unmatched; for an episode without a number, leaving it as it
-     is (docs/04-api.md, section 8.4). -->
+     is (docs/04-api.md, section 8.4). Nothing can be done about a film or
+     a series until the match it has is read: one that waits though it is
+     matched begins from it, and from its episodes that TMDB does not list
+     where it waits for those, and Undo puts it back. -->
 <script lang="ts">
+  import { onMount, untrack } from 'svelte'
   import Banner from '../../components/Banner.svelte'
   import Button from '../../components/Button.svelte'
-  import Dialog from '../../components/Dialog.svelte'
   import Status from '../../components/Status.svelte'
-  import TextField from '../../components/TextField.svelte'
-  import MatchSeries from './MatchSeries.svelte'
-  import { api, ApiError, type Candidate, type ReviewItem } from '../../lib/api.ts'
-  import { kindName, pill, score, why } from '../../lib/reviewadmin.ts'
+  import FindMatch from './FindMatch.svelte'
+  import MatchDialog from './MatchDialog.svelte'
+  import Unlisted from './Unlisted.svelte'
+  import { api, ApiError, type MatchChoice, type ReviewItem } from '../../lib/api.ts'
+  import { choiceOf, handMade, kindName, matchProblem, notListed, pill, why, type Choice } from '../../lib/reviewadmin.ts'
   import { here } from '../../lib/location.svelte.ts'
+  import { MatchRead } from '../../lib/matchread.svelte.ts'
 
   let {
     item,
     token,
     onmatched,
+    onleft,
   }: {
     item: ReviewItem
     token: string
-    // The item left the list: what to say, and whether a match can be
-    // undone by forgetting it.
-    onmatched: (item: ReviewItem, label: string) => void
+    // The item left the list: what to say, and the match by hand that it
+    // had before, which Undo puts back; without one, Undo forgets the match.
+    onmatched: (item: ReviewItem, label: string, before: MatchChoice | null) => void
+    // Episodes that TMDB does not list were left as they are: what to say,
+    // and which, so that Undo puts back those.
+    onleft: (item: ReviewItem, label: string, ids: number[]) => void
   } = $props()
 
   const p = $derived(pill(item.state))
-  let q = $state('')
-  let year = $state('')
-  let candidates = $state<Candidate[] | null>(null)
   let problem = $state('')
-  let searching = $state(false)
   let busy = $state(false)
-  let series = $state<Pick<Candidate, 'id' | 'title' | 'year' | 'poster'> | null>(null)
+  let series = $state<Choice | null>(null)
   let seriesOpen = $state(false)
-  let byId = $state(false)
-  let tmdbId = $state('')
-  let idError = $state('')
-
-  function say(e: unknown): string {
-    if (e instanceof ApiError) {
-      if (e.code === 'no_key') return 'There is no metadata key: matching needs one. Set it in About.'
-      if (e.code === 'upstream') return 'TMDB cannot be asked right now. Try again.'
-      if (e.status === 404) return 'This item is not there any more.'
-      if (e.status === 0) return "Can't reach the server. Try again."
-      return e.message
-    }
-    return String(e)
+  // The pane is made anew for each item, so neither of them changes.
+  const match = untrack(() => new MatchRead(token, item.id))
+  // The button that was pressed goes: the focus waits at the title, before
+  // what comes in its place.
+  function again() {
+    document.getElementById('item-h')?.focus()
+    match.read()
   }
-
-  // The item's own search first: its title and year as its name gave them.
-  async function search(own = false) {
-    if (item.type === 'episode') return
-    searching = true
-    problem = ''
-    try {
-      const r = own ? await api.candidates(token, item.id, q.trim() || undefined, year.trim()) : await api.candidates(token, item.id)
-      candidates = r.candidates
-      if (!own) {
-        q = r.query
-        year = r.year === null ? '' : String(r.year)
-      }
-    } catch (e) {
-      candidates = []
-      problem = say(e)
-    } finally {
-      searching = false
-    }
-  }
-  $effect(() => {
-    void item.id
-    search()
+  const current = $derived(match.now)
+  const unlisted = $derived(item.type === 'series' && notListed(item.why))
+  // Another title is looked for only when asked, where the series waits for
+  // its episodes alone.
+  let finding = $state(false)
+  const find = $derived(finding || !unlisted || !!item.why.stray || !!item.why.same_as)
+  onMount(() => {
+    if (item.type !== 'episode') match.read()
   })
 
-  async function choose(c: Pick<Candidate, 'id' | 'title' | 'year' | 'poster'>) {
+  // Changing how it is numbered: the dialog on the match it has.
+  function renumber() {
+    series = current && choiceOf(current)
+    seriesOpen = !!series
+    problem = series ? '' : 'This series has no match to change any more.'
+  }
+
+  async function choose(c: Choice) {
     if (item.type === 'series') {
       series = c
       seriesOpen = true
@@ -84,20 +75,12 @@
     busy = true
     try {
       await api.match(token, item.id, { provider: 'tmdb', value: c.id })
-      onmatched(item, `${item.title} matched to ${c.title || `TMDB ${c.id}`}`)
+      onmatched(item, `${item.title} matched to ${c.title || `TMDB ${c.id}`}`, handMade(current))
     } catch (e) {
-      problem = e instanceof ApiError && e.status === 400 ? `TMDB has no film with the id ${c.id}.` : say(e)
+      problem = e instanceof ApiError && e.status === 400 ? `TMDB has no film with the id ${c.id}.` : matchProblem(e)
     } finally {
       busy = false
     }
-  }
-
-  function matchById() {
-    idError = ''
-    const id = tmdbId.trim()
-    if (!/^[1-9][0-9]{0,9}$/.test(id)) return (idError = 'A TMDB id is a number, as in its address: themoviedb.org/movie/402.')
-    byId = false
-    choose({ id, title: '', year: null, poster: null })
   }
 
   async function leave() {
@@ -105,9 +88,9 @@
     busy = true
     try {
       await api.match(token, item.id, { provider: 'none' })
-      onmatched(item, item.type === 'episode' ? `${item.title} left as it is` : `${item.title} left unmatched`)
+      onmatched(item, item.type === 'episode' ? `${item.title} left as it is` : `${item.title} left unmatched`, handMade(current))
     } catch (e) {
-      problem = say(e)
+      problem = matchProblem(e)
     } finally {
       busy = false
     }
@@ -141,66 +124,32 @@
       <Button {busy} onclick={leave}>Leave it as it is</Button>
       {#if item.series_id}<Button variant="text" onclick={() => here.go(`/item/${item.series_id}`)}>Open the series</Button>{/if}
     </div>
+  {:else if match.problem}
+    <Banner kind="error" action="Try again" onaction={again}>The match it has could not be read. {match.problem}</Banner>
+  {:else if !current}
+    <p class="t-body-m ink2">Reading the match it has…</p>
   {:else}
-    <form
-      class="search"
-      onsubmit={(e) => {
-        e.preventDefault()
-        search(true)
-      }}
-    >
-      <TextField label="Title" bind:value={q} autocomplete="off" />
-      <TextField label="Year" bind:value={year} width="120px" autocomplete="off" />
-      <Button type="submit" busy={searching}>Search</Button>
-    </form>
-
-    {#if problem}<Banner kind="error">{problem}</Banner>{/if}
-    {#if candidates === null}
-      <p class="t-body-m ink2">Asking TMDB…</p>
-    {:else if candidates.length}
-      <ul class="candidates" aria-label="Candidates">
-        {#each candidates as c, i (c.id)}
-          <li class:best={i === 0}>
-            {#if c.poster}<img src={c.poster} alt="" width="92" height="138" loading="lazy" />{:else}<span class="poster"></span>{/if}
-            <span class="two">
-              <span class="t-title-s">{c.title}</span>
-              <span class="t-body-m ink2 tnum">{c.year ?? 'No year'} · {kindName(item.type)} · TMDB {c.id}</span>
-              {#if c.original_title && c.original_title !== c.title}<span class="t-body-m ink2">{c.original_title}</span>{/if}
-              <span class="t-body-m tnum">Score {score(c.score)}</span>
-            </span>
-            <Button variant={i === 0 ? 'primary' : 'tonal'} {busy} onclick={() => choose(c)}>Match</Button>
-          </li>
-        {/each}
-      </ul>
-    {:else if !problem}
-      <p class="t-body-m ink2">TMDB found nothing for this. Search with other words, or match it by its TMDB id.</p>
+    {#if unlisted}
+      <Unlisted {item} {token} onchange={renumber} onleft={(label, ids) => onleft(item, label, ids)}>
+        {#snippet more()}
+          <Button variant="text" onclick={() => here.go(`/item/${item.id}`)}>Open the series</Button>
+          {#if !find}<Button variant="text" onclick={() => (finding = true)}>Match it to another title</Button>{/if}
+        {/snippet}
+      </Unlisted>
+      {#if find}<h3 class="t-title-m other">{item.why.stray || item.why.same_as ? 'Its match' : 'Another title'}</h3>
+      {:else if problem}<Banner kind="error">{problem}</Banner>{/if}
     {/if}
-
-    <div class="foot">
-      <Button
-        variant="text"
-        onclick={() => {
-          tmdbId = ''
-          idError = ''
-          byId = true
-        }}>Match by TMDB id</Button
-      >
-      <Button variant="text" {busy} onclick={leave}>Leave it unmatched</Button>
-    </div>
+    {#if find}
+      <FindMatch {item} {token} {busy} focus={finding} bind:problem current={current.value} onchoose={choose}>
+        {#snippet more()}<Button variant="text" {busy} onclick={leave}>Leave it unmatched</Button>{/snippet}
+      </FindMatch>
+    {/if}
   {/if}
 </article>
 
-<Dialog bind:open={byId} title="Match by TMDB id">
-  <TextField label="TMDB id" bind:value={tmdbId} autocomplete="off" help="The number in its address at TMDB." error={idError} />
-  {#snippet actions()}
-    <Button variant="text" onclick={() => (byId = false)}>Cancel</Button>
-    <Button variant="primary" onclick={matchById}>{item.type === 'series' ? 'Continue' : 'Match'}</Button>
-  {/snippet}
-</Dialog>
-
 {#if series}
   {#key series.id}
-    <MatchSeries bind:open={seriesOpen} {item} candidate={series} {token} onmatched={(label) => onmatched(item, label)} />
+    <MatchDialog bind:open={seriesOpen} {item} choice={series} {current} find={!find} {token} onmatched={(label) => onmatched(item, label, handMade(current))} />
   {/key}
 {/if}
 
@@ -222,8 +171,12 @@
     outline: none;
     overflow-wrap: anywhere;
   }
-  p {
+  p,
+  h3 {
     margin: 0;
+  }
+  .other {
+    margin-top: var(--space-4);
   }
   .ink2 {
     color: var(--ink-2);
@@ -238,59 +191,6 @@
   .same a:focus-visible {
     outline: var(--focus-web) solid var(--focus);
     outline-offset: var(--focus-web-gap);
-  }
-  .search {
-    display: flex;
-    align-items: flex-start;
-    flex-wrap: wrap;
-    gap: var(--space-3);
-    margin-top: var(--space-3);
-  }
-  .search :global(.field:first-child) {
-    flex: 1 1 220px;
-  }
-  .search :global(.btn) {
-    margin-top: 6px;
-  }
-  .candidates {
-    list-style: none;
-    margin: 0;
-    padding: 0;
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-    gap: var(--space-3);
-  }
-  .candidates li {
-    display: grid;
-    grid-template-columns: 92px minmax(0, 1fr);
-    grid-template-rows: 1fr auto;
-    column-gap: var(--space-4);
-    row-gap: var(--space-2);
-    padding: var(--space-3);
-    border-radius: var(--radius-m);
-    background: var(--surface-1);
-    box-shadow: inset 0 0 0 1px var(--outline-2);
-  }
-  .candidates li.best {
-    box-shadow: inset 0 0 0 2px var(--primary);
-  }
-  img,
-  .poster {
-    grid-row: 1 / 3;
-    width: 92px;
-    height: 138px;
-    border-radius: var(--radius-xs);
-    background: var(--surface-3);
-    object-fit: cover;
-  }
-  .two {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    overflow-wrap: anywhere;
-  }
-  .candidates li :global(.btn) {
-    justify-self: start;
   }
   .foot {
     display: flex;

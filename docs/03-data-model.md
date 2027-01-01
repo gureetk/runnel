@@ -661,13 +661,25 @@ CREATE TABLE library_prefs (
 ) WITHOUT ROWID;
 ```
 
-Migration `0020_user_state_file.sql`, for taking a deleted file off the watch state that names it (section 4): the delete looks each file up there, and read every row of it for each. Taking out a folder of 15,000 files whose files were all found elsewhere took 29.6 s without the index and 4.6 s with it, in a development sandbox on 1 January 2027, on generated rows with one person's watch state for every episode:
+Migration `0020_listed.sql`, for the episodes that the metadata provider does not list (`06-library-and-metadata.md`, section 6.8; section 4 below). The column is added in place and nothing is rebuilt. An episode that was fetched and took something of the provider's is listed. One that took nothing and is titled by its number still may not be, and stays NULL, so its series alone is read again at the next start (section 6.8 there):
+
+```sql
+ALTER TABLE items ADD COLUMN listed INTEGER;  -- an episode's: 1 the provider lists it, 0 it does not, -1 it does not and an admin left it so; NULL not looked for yet
+
+UPDATE items SET listed = 1
+WHERE type = 'episode' AND episode_number IS NOT NULL AND refreshed_at IS NOT NULL
+  AND NOT (overview IS NULL AND release_date IS NULL AND runtime_ms IS NULL AND rating IS NULL
+    AND title IN ('Episode ' || episode_number, 'Episode ' || COALESCE(absolute_number, episode_number),
+      'Episodes ' || episode_number || '–' || COALESCE(episode_number_end, episode_number)));
+```
+
+Migration `0021_user_state_file.sql`, for taking a deleted file off the watch state that names it (section 4): the delete looks each file up there, and read every row of it for each. Taking out a folder of 15,000 files whose files were all found elsewhere took 29.6 s without the index and 4.6 s with it, in a development sandbox on 1 January 2027, on generated rows with one person's watch state for every episode:
 
 ```sql
 CREATE INDEX user_state_file ON user_state(file_id) WHERE file_id IS NOT NULL;
 ```
 
-Migration `0021_split_from.sql`, so that a film or a series that is moved in parts takes its new folder once the last of its files is there (D124; `06-library-and-metadata.md`, section 5). Its default is right for every row: of a title that was split before this version, nothing is known. The index finds what was split from a title, which is asked for every title whose folder another one takes: without it, taking out a folder of 50,000 files read every item 1,000 times:
+Migration `0022_split_from.sql`, so that a film or a series that is moved in parts takes its new folder once the last of its files is there (D124; `06-library-and-metadata.md`, section 5). Its default is right for every row: of a title that was split before this version, nothing is known. The index finds what was split from a title, which is asked for every title whose folder another one takes: without it, taking out a folder of 50,000 files read every item 1,000 times:
 
 ```sql
 ALTER TABLE items ADD COLUMN split_from INTEGER;  -- a film's or a series': the title whose files it was made of
@@ -704,7 +716,7 @@ CREATE INDEX items_split_from ON items(split_from) WHERE split_from IS NOT NULL;
 - In a mixed library (`kind = 'mixed'`) a folder is a film's or a series', never both. When a folder changes kind, the item it made is marked gone, with its tombstone, before the new item is written, in the same transaction. A gone item keeps its `path_key`, and the unique index on `(root_id, path_key)` covers only the items that are there, so it never holds two.
 - Seasons belong to a series by `parent_id`. Episodes belong to a season by `parent_id` and carry `series_id` as well, so episode queries need no join through seasons.
 - Season 0 holds specials. Sorting by `(season_number, episode_number)` with season 0 last is the display order.
-- `numbering = 'absolute'` on a series means its files carry one running count. `absolute_number` is that count, and the episode's key. `season_number` and `episode_number` then hold the provider's numbers once they are mapped, and until then the season the file is in, or 1, and the running number (`06-library-and-metadata.md`, section 5).
+- `numbering = 'absolute'` on a series means its files carry one running count. `absolute_number` is that count, and the episode's key. `season_number` and `episode_number` then hold the provider's numbers once they are mapped, and until then the season the file is in, or 1, and the running number (`06-library-and-metadata.md`, section 5). On an episode outside the specials that a decimal places (D51), `numbering` is how its place is read at the provider (D122; section 6.9 there): `seasons` by the numbers of its season, `absolute` by the places there, where a running count put it, and NULL where no build has found it one. It is NULL for every other item, and only a series' is in the API.
 - An episode's key is `(series, season_number, episode_number)`, or `(series, absolute_number)` where that is set. Building keeps an episode's id while its key is wanted, and otherwise lets it follow its files (`06-library-and-metadata.md`, section 5).
 - A file that holds episodes 1 and 2 is one episode item with `episode_number = 1` and `episode_number_end = 2`.
 - An episode without a number (D51) has `episode_number` NULL, and its key is its one file. Its `episode_order` is the decimal its name gives, such as 8.5, or NULL. An episode's place in its season, which lists, cursors and `prev` and `next` order by, is `COALESCE(episode_number, episode_order, 1e9)`, then `sort_title`: after the number its decimal follows, or after every number by title. Next up, a series' resume and a series' and a library's `unplayed` (section 6) take only episodes with a number.
@@ -776,6 +788,15 @@ CREATE INDEX items_split_from ON items(split_from) WHERE split_from IS NOT NULL;
 - A build maps each episode of a running count by counting (`06-library-and-metadata.md`, section 6.5), with the offsets of its folder's `overrides` row, or without one, in a library with the anime profile, those of the `anime_map` row in use for the series' `anidb` id that names its `tmdb` id: `season_number` and `episode_number` are the provider's, `absolute_number` stays the key. An episode that does not map keeps its season folder's season, or 1, and its running number. A matched series with episodes that do not map has `match_note` `{"reason": "unmapped", "files": N}`, written and cleared by builds, and is on the review list.
 - A season's metadata goes onto a running count's episode only where its running number maps to that season and number.
 
+**Episodes that the provider does not list**
+
+- `items.listed` is written on a numbered episode when its season is fetched: 1 where the provider lists one of its numbers, and 0 where it lists none, or where its running number maps to none of the provider's episodes (`06-library-and-metadata.md`, section 6.8). It is NULL until then. On an episode outside the specials that a decimal places it is 1 where a special gave it its details, and 0 where none or several could (D122; section 6.9 there), and only says that this was looked for. A change of how it is placed makes it NULL again. It is NULL for every other item. An admin who leaves one as it is writes -1, which a fetch keeps until the provider lists the episode.
+- A matched series with a numbered episode outside the specials that has 0 is on the review list. Nothing is written on the series for it, so the entry goes with the last such episode, and a gone episode does not count.
+- An episode that gets another number, or another series, has NULL again, and so has one that had 0 when it went and is back. So have all of a series whose match is changed to another title, or forgotten. A match by hand that keeps the title makes every 0 NULL, and leaves -1 on an episode that keeps its number.
+- D53's drop makes it NULL, unless it is -1.
+- A series with an episode outside the specials, numbered or placed by a decimal, whose `listed` is NULL is fetched as one with an episode that was never fetched is: that is how a library from before `listed` learns it.
+- No change of it takes a sequence value: only the review list reads it.
+
 **The anime profile's files**
 
 - `anime_sources` holds one row for each of the two files once it was asked for: the generation of its rows in use, what says it is unchanged (`version`: a release's tag as `tag:2026-27`, or an ETag), how many entries were kept, and when it was last read whole, or tried and failed, with why.
@@ -790,7 +811,7 @@ CREATE INDEX items_split_from ON items(split_from) WHERE split_from IS NOT NULL;
 - A row with provider `none` means the item was left unmatched on purpose. Matching skips that folder, and the item's `match_state` is `ignored`.
 - Every build applies a folder's row to the film or the series it makes there, before the ids in its names: a row with a provider's id makes the item `manual` with that id as its only provider's id; `none` makes it `ignored` without any. An item that already says so is left alone. When a film or a series takes a new key, as when its folder is renamed, its folder's row moves with it, unless the new folder has one.
 - Writing a row replaces the item's providers' ids (`tmdb`, `imdb`, `tvdb`, `anidb`, `anilist`, `mal`, `tmdb_collection`) and stamps it; `none`, and forgetting a match, also clear what was fetched for it, as D53's drop does, its seasons' and episodes' too. Forgetting deletes the row and makes the item `unmatched`.
-- An episode without a number (D51) takes no row: `ignored` on the episode itself takes it off the review list, and forgetting makes it `unmatched` again.
+- An episode without a number (D51) takes no row: `ignored` on the episode itself takes it off the review list, and forgetting makes it `unmatched` again. One with a decimal is never on that list (D122).
 
 **Watch state**
 

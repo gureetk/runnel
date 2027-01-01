@@ -1,6 +1,6 @@
 -- SPDX-License-Identifier: GPL-3.0-or-later
 --
--- Migration 0021: which film or series a new one was split from
+-- Migration 0022: which film or series a new one was split from
 -- (docs/08-decisions.md, D124; docs/06-library-and-metadata.md, section
 -- 5), so that one that is moved in parts takes its new folder once the
 -- last of its files is there. It is no foreign key: an id is not given
