@@ -273,7 +273,7 @@ func TestBuildNeverDeletesAnItem(t *testing.T) {
 	if err := e.db.SetListed(ctx, user, listed, true, 9, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
-	if err := e.db.SetOverride(ctx, ids["Film 08"], db.Override{Provider: "tmdb", Value: "808"}, 9); err != nil {
+	if _, err := e.db.SetOverride(ctx, ids["Film 08"], db.Override{Provider: "tmdb", Value: "808"}, 9); err != nil {
 		t.Fatal(err)
 	}
 	// A film beside the category: a folder that lists empty is read as
@@ -659,7 +659,7 @@ func TestAStrayTitleIsOnTheReviewList(t *testing.T) {
 
 	// An admin's match takes it off; forgetting the match and matching
 	// it as a search would puts it back.
-	if err := e.db.SetOverride(ctx, stray.ID, db.Override{Provider: "tmdb", Value: "77"}, 5); err != nil {
+	if _, err := e.db.SetOverride(ctx, stray.ID, db.Override{Provider: "tmdb", Value: "77"}, 5); err != nil {
 		t.Fatal(err)
 	}
 	listed("matched by an admin", false)

@@ -412,8 +412,11 @@ func TestGoneItemsAreInNoAnswer(t *testing.T) {
 				"state": "stopped", "mode": "direct"}, 404},
 			{"POST", "/admin/items/" + s + "/refresh", g.adminToken, nil, 404},
 			{"GET", "/admin/items/" + s + "/candidates", g.adminToken, nil, 404},
+			{"GET", "/admin/items/" + s + "/match", g.adminToken, nil, 404},
 			{"PUT", "/admin/items/" + s + "/match", g.adminToken, map[string]any{"provider": "none"}, 404},
 			{"DELETE", "/admin/items/" + s + "/match", g.adminToken, nil, 404},
+			{"GET", "/admin/items/" + s + "/unlisted", g.adminToken, nil, 404},
+			{"PUT", "/admin/items/" + s + "/unlisted", g.adminToken, map[string]any{"left": true}, 404},
 		} {
 			if rec := g.call(t, c.method, "/api/v1"+c.target, c.token, local, c.body, nil); rec.Code != c.status {
 				t.Errorf("%s %s for a gone item: %d %s, want %d", c.method, c.target, rec.Code, rec.Body.String(), c.status)

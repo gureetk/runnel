@@ -57,6 +57,9 @@ type Episode struct {
 	// 8, or 0; Title is its name without brackets, which titles it.
 	Decimal float64
 	Title   string
+	// Token is set where the name writes the decimal with its season, as
+	// SxxEyy or 1x05 do: it is one of that season's.
+	Token bool
 
 	// Extra is set where a word in the name, such as NCOP, says that the
 	// file is an extra of the series. Its class is none: it makes no
@@ -762,7 +765,7 @@ func ParseEpisode(rel string) Episode {
 		// As in the steps for bare numbers (pick): "S01E05.5" is no
 		// episode 5.
 		if d, ok := dec[m[6]]; ok {
-			e.Season = s
+			e.Season, e.Token = s, true
 			return unnumbered(d, false, "a decimal episode number: an episode without a number, after episode "+strconv.Itoa(int(d)))
 		}
 		e.Episode, _ = strconv.Atoi(clean[m[6]:m[7]])
@@ -812,7 +815,9 @@ func ParseEpisode(rel string) Episode {
 		beyondTitle := strings.TrimPrefix(normal(before), normal(e.SeriesTitle))
 		dashed := strings.HasSuffix(before, "-") && !strings.ContainsAny(beyondTitle, "0123456789")
 		if s == folderSeason || before == "" || dashed || normal(before) == normal(e.SeriesTitle) {
-			return written(s, m[6], m[7], Explicit)
+			at := written(s, m[6], m[7], Explicit)
+			at.Token = at.Class == Unnumbered
+			return at
 		}
 	}
 	// "Season 1 Episode 5" in a season folder. Without one, the season
