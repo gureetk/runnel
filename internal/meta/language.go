@@ -24,14 +24,56 @@ import (
 
 // untranslated reports whether a title is none that a person who set the
 // language l would know it by: an empty one, or the original one of
-// another language in letters that are not Latin, as TMDB gives a title
-// that it has no translation of. An original title in Latin letters
-// stays: a title is often the same in several languages, and nothing tells
-// that from one not translated.
+// another language with a letter that l is not written in, as TMDB gives a
+// title that it has no translation of. An original title in Latin letters
+// stays, and so does one in letters that the two languages share, as
+// Russian and Ukrainian do, or Chinese and Japanese: a title is often the
+// same in several languages, and nothing tells that from one not
+// translated.
 func untranslated(l tmdb.Locale, title, original, language string) bool {
-	return title == "" || title == original && language != l.Language() &&
-		strings.ContainsFunc(title, func(r rune) bool { return unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) })
+	return title == "" || title == original && !sameLanguage(language, l.Language()) &&
+		strings.ContainsFunc(title, func(r rune) bool {
+			return unicode.IsLetter(r) && !unicode.Is(unicode.Latin, r) && !unicode.In(r, scripts[l.Language()]...)
+		})
 }
+
+// sameLanguage compares a title's original language with the one set. TMDB
+// gives Cantonese as "cn", which is no code of ISO 639-1: it is Chinese
+// here (docs/06-library-and-metadata.md, section 6.4).
+func sameLanguage(original, set string) bool {
+	if original == "cn" {
+		original = "zh"
+	}
+	return original == set
+}
+
+// scripts are the letters that each language is written in, for the
+// languages of ISO 639-1 that are not written in Latin ones: the script
+// that Unicode's CLDR 48 has as the likely one of each, and Arabic for
+// Punjabi too, as in Pakistan. Korean is Hangul alone: a title only in
+// Chinese characters is not a Korean one.
+var scripts = func() map[string][]*unicode.RangeTable {
+	m := map[string][]*unicode.RangeTable{}
+	for _, s := range []struct {
+		languages string
+		letters   *unicode.RangeTable
+	}{
+		{"ab av ba be bg ce cu cv kk kv ky mk mn os ru sr tg tt uk", unicode.Cyrillic},
+		{"ar fa ks pa ps sd ug ur", unicode.Arabic},
+		{"zh ja", unicode.Han}, {"ja", unicode.Hiragana}, {"ja", unicode.Katakana}, {"ko", unicode.Hangul},
+		{"bh hi mr ne sa", unicode.Devanagari}, {"as bn", unicode.Bengali}, {"pa", unicode.Gurmukhi}, {"gu", unicode.Gujarati},
+		{"or", unicode.Oriya}, {"ta", unicode.Tamil}, {"te", unicode.Telugu}, {"kn", unicode.Kannada}, {"ml", unicode.Malayalam},
+		{"si", unicode.Sinhala}, {"dv", unicode.Thaana}, {"th", unicode.Thai}, {"lo", unicode.Lao}, {"km", unicode.Khmer},
+		{"my", unicode.Myanmar}, {"bo dz", unicode.Tibetan}, {"am ti", unicode.Ethiopic}, {"he yi", unicode.Hebrew},
+		{"el", unicode.Greek}, {"hy", unicode.Armenian}, {"ka", unicode.Georgian}, {"ii", unicode.Yi},
+		{"cr iu oj", unicode.Canadian_Aboriginal}, {"ae", unicode.Avestan},
+	} {
+		for _, l := range strings.Fields(s.languages) {
+			m[l] = append(m[l], s.letters)
+		}
+	}
+	return m
+}()
 
 // placeholder reports whether an episode's name only counts it, such as
 // "Folge 5" or "第 5 集" of episode 5: its number, once, with at most two

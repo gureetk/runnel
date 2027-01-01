@@ -181,6 +181,28 @@ func TestLanguageOfSeries(t *testing.T) {
 	}
 }
 
+// What counts as untranslated, in a set language that is not written in
+// Latin letters as in one that is: a title that the person can read stays.
+func TestUntranslated(t *testing.T) {
+	for _, c := range []struct {
+		set, original, title string
+		want                 bool
+	}{
+		{"de-DE", "ja", "ガラスの港", true}, {"de-DE", "ru", "Стеклянная гавань", true}, {"de-DE", "fr", "Café Lumen", false}, {"de-DE", "ja", "", true},
+		{"zh-HK", "cn", "玻璃港", false}, {"zh-HK", "cn", "玻璃の港", false}, {"zh-TW", "ja", "硝子港", false}, {"zh-TW", "ja", "ガラスの港", true},
+		{"zh-CN", "ko", "유리 항구", true}, {"ja-JP", "zh", "玻璃港", false}, {"ja-JP", "ko", "유리 항구", true}, {"ko-KR", "zh", "玻璃港", true},
+		{"uk-UA", "ru", "Стеклянная гавань", false}, {"uk-UA", "ja", "ガラスの港", true}, {"uk-UA", "en", "Glass Harbor", false},
+		{"el-GR", "ru", "Стеклянная гавань", true}, {"ar-EG", "fa", "بندر شیشه‌ای", false}, {"he-IL", "ar", "ميناء الزجاج", true},
+	} {
+		if got := untranslated(tmdb.Locale(c.set), c.title, c.title, c.original); got != c.want {
+			t.Errorf("%s, of %s, in %s: %v", c.title, c.original, c.set, got)
+		}
+	}
+	if untranslated("uk-UA", "Скляна гавань", "ガラスの港", "ja") {
+		t.Error("a translated title is taken for none")
+	}
+}
+
 // Whatever the language, a folder named in English, in the language or in
 // the original one is matched, and a search that found nothing in one
 // language is made again in another.
