@@ -8,6 +8,7 @@ import android.security.keystore.KeyProperties
 import ca.gureet.runnel.core.ClientIdentity
 import ca.gureet.runnel.core.FileCopyStore
 import ca.gureet.runnel.core.LibrarySync
+import ca.gureet.runnel.core.LocalCopyStore
 import ca.gureet.runnel.core.RunnelClient
 import ca.gureet.runnel.core.SignIns
 import java.security.KeyStore
@@ -19,6 +20,13 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 internal class TvSession(val accounts: SignIns, val sync: LibrarySync)
+
+/** A person's artwork goes with their copy. A reset empties the copy in place and keeps the images. */
+private class ArtworkClearingStore(private val context: Context, private val copies: LocalCopyStore) :
+    LocalCopyStore by copies {
+    override suspend fun remove(userId: Long) = copies.remove(userId).also { clearArtwork(context) }
+    override suspend fun removeAll() = copies.removeAll().also { clearArtwork(context) }
+}
 
 /** Shared by discovery and sign-in. Accessing the gallery does not open storage. */
 internal object TvAccounts {
@@ -33,6 +41,7 @@ internal object TvAccounts {
                 val copiesDir = context.noBackupFilesDir.resolve("copies")
                 FileCopyStore(copiesDir.path).removeAll()
                 copiesDir.deleteRecursively()
+                clearArtwork(context)
                 EncryptedFile(context.noBackupFilesDir.resolve("sign-ins"), AndroidKey).erase(AndroidKey::delete)
             }
             session = null
@@ -41,7 +50,7 @@ internal object TvAccounts {
             val copiesDir = context.noBackupFilesDir.resolve("copies")
             val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             val file = context.noBackupFilesDir.resolve("sign-ins")
-            val store = FileCopyStore(copiesDir.path)
+            val store = ArtworkClearingStore(context, FileCopyStore(copiesDir.path))
             val accounts = SignIns.open(
                 client,
                 EncryptedFile(file, AndroidKey),

@@ -82,10 +82,11 @@ internal fun SQLiteConnection.grid(
     }
     if (total == 0) return GridPage(genres = genres)
     // Re-rank only on a change of filters, sort or copy. Ordinary paging uses the offset.
+    // An anchor that left the list leaves its place to the card that moved up.
     val position = if (anchor == null) index.coerceIn(0, total - 1) else {
         read("SELECT pos FROM (SELECT i.id, ROW_NUMBER() OVER (ORDER BY $order)-1 AS pos $from) WHERE id=?") {
             it.bindLong(if (query.genre == null) 2 else 3, anchor)
-            if (it.step()) it.getLong(0).toInt() else 0
+            if (it.step()) it.getLong(0).toInt() else index.coerceIn(0, total - 1)
         }
     }
     val offset = (position / 6 - 1).coerceAtLeast(0) * 6

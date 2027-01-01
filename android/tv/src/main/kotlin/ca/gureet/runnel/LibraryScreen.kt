@@ -43,6 +43,8 @@ internal class GridState(id: Long) {
     var opener = SORT
     val current get() = page?.let { it.cards.getOrNull(index - it.offset) }
     val anchor get() = current?.card?.id
+    // Where to stay when the anchor has left the list. Another sort or filter starts at the top.
+    val place get() = if (query == loadedQuery) index else 0
     val row get() = index / 6
     val chips get() = listOf(SORT, GENRE, UNWATCHED) +
         if (query.sort == LibrarySort.TITLE && current != null) listOf(LETTERS) else emptyList()
@@ -206,6 +208,8 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
                             }.onPreviewKeyEvent {
                                 if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                                 when {
+                                    // A repeat must not restart the row read that is still under way.
+                                    grid.jump != null && (it.key == Key.DirectionUp || it.key == Key.DirectionDown) -> Unit
                                     it.key == Key.DirectionUp && row > 0 -> grid.go(grid.index - 6)
                                     it.key == Key.DirectionDown && (row + 1) * 6 < page.total ->
                                         grid.go(minOf(grid.index + 6, page.total - 1))

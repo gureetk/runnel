@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
+import android.os.SystemClock
 import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
@@ -10,6 +11,9 @@ import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
+
+// How old the last sync may be before opening a library, a page or Home asks the server again.
+private const val REFRESH_AFTER_MS = 60_000L
 
 // The API does not give the server's time zone. Until it does, use the TV's calendar.
 private fun recentSince(): Long = LocalDate.now().minusDays(30).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -51,6 +55,7 @@ internal sealed class Page(val back: Page? = null) {
         val changing get() = pendingChanges > 0
         var changeError by mutableStateOf<Int?>(null)
         var syncAttempt by mutableIntStateOf(0)
+        var refreshedAt: Long? = null
     }
     class ServerDetails(val dashboard: Dashboard) : Page(dashboard)
 }
@@ -427,6 +432,14 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
         }
     }
 
+    /** Opening a library, a page or Home asks for changes again once the last sync is a minute old (04-api.md, section 5). */
+    fun refreshOnOpen(page: Page.Dashboard) {
+        if (refreshJob?.isActive == true) return
+        val last = page.refreshedAt
+        if (last == null || SystemClock.elapsedRealtime() - last > REFRESH_AFTER_MS) refreshOnResume(page)
+    }
+
+    /** Null when the copy could not be read. An empty page means an empty library. */
     suspend fun grid(page: Page.Dashboard, query: GridQuery, index: Int, anchor: Long?): GridPage? =
         readCopy(page) { sync.grid(it.person.id, it.server.id, query, index, anchor) }
 
@@ -552,7 +565,10 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
                     copyFailure = null,
                 )
             }
-            if (change != null) return
+            if (change != null) {
+                page.refreshedAt = SystemClock.elapsedRealtime()
+                return
+            }
             // The copy is already on screen. Picking is optional artwork discovery, not a
             // prerequisite for Home; a failed request leaves the last remembered picks intact.
             try {
@@ -564,6 +580,7 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
             } catch (_: ApiError.InvalidResponse) {
                 // The day's candidate set may have changed mid-request. Keep the previous row.
             }
+            page.refreshedAt = SystemClock.elapsedRealtime()
         } catch (e: CancellationException) {
             throw e
         } catch (e: SignInStorageUnavailable) {

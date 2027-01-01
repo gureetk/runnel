@@ -275,7 +275,7 @@ fun TvDialog(
     val c = LocalColors.current
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val safe = remember { FocusRequester() }
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(onDismiss).semantics { paneTitle = title }, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(c.scrim).ignoreHeldOk().dismissOnBack(onDismiss).semantics { paneTitle = title }, contentAlignment = Alignment.Center) {
             Column(
                 Modifier.width(480.dp).background(c.surface3, DialogShape).padding(32.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),

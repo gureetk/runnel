@@ -2,12 +2,14 @@
 package ca.gureet.runnel
 
 import android.graphics.Bitmap
+import android.view.KeyEvent
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import ca.gureet.runnel.core.CardImage
 import ca.gureet.runnel.core.ChangedState
@@ -29,6 +31,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import kotlinx.coroutines.delay
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -150,6 +153,29 @@ class SignInTest : TvTest() {
         ui.mainClock.advanceTimeBy(1200)
         ui.onNodeWithText("Jules").performKeyInput { keyUp(Key.DirectionCenter) }
         assertEquals(people[1], held)
+    }
+
+    @Test
+    fun lettingGoOfAHeldOkLeavesTheSignOutQuestionOpen() {
+        val flow = SignInFlow { error("unexpected storage access") }
+        flow.page = Page.Watching(people, 2L)
+        ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
+        ui.onNodeWithText("Jules").assertIsFocused()
+        sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.mainClock.advanceTimeBy(1200)
+        ui.onNodeWithText("Cancel").assertIsFocused()
+        for (repeat in 1..3) sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, repeat)
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.waitForIdle()
+        ui.onNodeWithText("Sign Jules out of this TV?").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").assertIsFocused()
+
+        sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.waitForIdle()
+        ui.onNodeWithText("Cancel").assertDoesNotExist()
+        ui.onNodeWithText("Jules").assertIsFocused()
+        assertTrue(flow.page is Page.Watching)
     }
 
     @Test
@@ -398,6 +424,87 @@ class SignInTest : TvTest() {
         }.coerceAtLeast(0), cards, mapOf("Drama" to 3), letters)
     }
 
+    private val longLibrary = (1L..200L).map { tile(it, "Poster $it", "#426574") }
+
+    private fun window(index: Int): GridPage {
+        val offset = (index / 6 - 1).coerceAtLeast(0) * 6
+        return GridPage(longLibrary.size, offset, index, longLibrary.drop(offset).take(24))
+    }
+
+    private fun openLongLibrary(revision: () -> Int = { 0 }, loadGrid: suspend (GridQuery, Int, Long?) -> GridPage?) {
+        ui.setContent { RunnelTheme { Frame(compact = true) {
+            HomeScreen(home, open = {}, revision = revision(), loadGrid = loadGrid)
+        } } }
+        back()
+        press(Key.DirectionRight)
+        press(Key.DirectionCenter)
+        ui.mainClock.advanceTimeBy(500)
+        ui.waitForIdle()
+        assertEquals(1, focusedPoster())
+    }
+
+    private fun focusedPoster(): Int {
+        val text = ui.onNode(isFocused()).fetchSemanticsNode().config[SemanticsProperties.Text]
+        val title = text.map { it.text }.firstOrNull { it.startsWith("Poster ") }
+        return checkNotNull(title) { "focus left the posters for $text" }.removePrefix("Poster ").toInt()
+    }
+
+    @Test
+    fun holdingAnArrowKeepsMovingWhenReadsAreSlowerThanItsRepeats() {
+        openLongLibrary { _, index, _ ->
+            delay(80)
+            window(index)
+        }
+        ui.mainClock.autoAdvance = false
+        fun hold(key: Int) {
+            for (repeat in 0 until 42) {
+                sendKey(KeyEvent.ACTION_DOWN, key, repeat)
+                // Let Compose see each press before the next, as a running main looper does.
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                ui.mainClock.advanceTimeBy(48)
+                focusedPoster()
+            }
+            sendKey(KeyEvent.ACTION_UP, key)
+            ui.mainClock.advanceTimeBy(500)
+        }
+        hold(KeyEvent.KEYCODE_DPAD_DOWN)
+        val lowest = focusedPoster()
+        assertTrue("only reached poster $lowest", lowest >= 1 + 8 * 6)
+        hold(KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue("only returned to poster ${focusedPoster()}", focusedPoster() <= lowest - 8 * 6)
+    }
+
+    @Test
+    fun movingWhileASyncReadsTheGridAgainKeepsTheNewPoster() {
+        var revision by mutableIntStateOf(0)
+        openLongLibrary({ revision }) { _, index, anchor ->
+            if (revision > 0) delay(500)
+            window(anchor?.let { it.toInt() - 1 } ?: index)
+        }
+        ui.runOnIdle { revision++ }
+        press(Key.DirectionRight)
+        assertEquals(2, focusedPoster())
+        ui.mainClock.advanceTimeBy(2000)
+        ui.waitForIdle()
+        assertEquals(2, focusedPoster())
+    }
+
+    @Test
+    fun aFailedReadKeepsThePosterAndTheNextPressMoves() {
+        var failures = 0
+        openLongLibrary { _, index, _ ->
+            if (index == 18 && failures++ == 0) null else window(index)
+        }
+        repeat(2) { press(Key.DirectionDown) }
+        assertEquals(13, focusedPoster())
+        press(Key.DirectionDown)
+        assertEquals(1, failures)
+        assertEquals(13, focusedPoster())
+        ui.onNodeWithText("This library is empty").assertDoesNotExist()
+        press(Key.DirectionDown)
+        assertEquals(19, focusedPoster())
+    }
+
     @Test
     fun gridCrossesWindowsAndRecoversFromAFailedReadOnTheShortLastRow() {
         val cards = (1L..44L).map { tile(it, "Poster $it", "#426574") }
@@ -427,7 +534,10 @@ class SignInTest : TvTest() {
         assertTrue(failed)
         ui.onNodeWithText("This library is empty").assertDoesNotExist()
         ui.onNode(isFocused()).assertTextContains("Poster 30")
+        // A sync reads the grid again where it is. The move that failed needs another press.
         ui.runOnIdle { revision++ }
+        ui.onNode(isFocused()).assertTextContains("Poster 30")
+        press(Key.DirectionDown)
         ui.onNode(isFocused()).assertTextContains("Poster 36")
         press(Key.DirectionDown)
         ui.onNode(isFocused()).assertTextContains("Poster 42")

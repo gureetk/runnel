@@ -4,7 +4,10 @@ package ca.gureet.runnel
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
+import android.os.SystemClock
+import android.view.KeyEvent
 import android.view.View
+import android.view.inspector.WindowInspector
 import androidx.activity.ComponentActivity
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
@@ -29,6 +32,15 @@ abstract class TvTest {
     protected fun press(key: Key) {
         ui.onNode(isFocused()).performKeyInput { pressKey(key) }
         ui.waitForIdle()
+    }
+
+    // Android sends a key to the window that has focus now, even when the press began in another one.
+    protected fun sendKey(action: Int, code: Int, repeat: Int = 0) {
+        ui.runOnUiThread {
+            val now = SystemClock.uptimeMillis()
+            WindowInspector.getGlobalWindowViews().last { it.isShown }
+                .dispatchKeyEvent(KeyEvent(now, now, action, code, repeat))
+        }
     }
 
     protected fun screenshot(name: String): Bitmap {
