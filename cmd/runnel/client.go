@@ -13,6 +13,7 @@ import (
 	"io/fs"
 	"net"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"time"
 
@@ -26,7 +27,7 @@ import (
 // data directory. They never open the database themselves
 // (docs/02-architecture.md, section 6).
 type adminClient struct {
-	base  string // such as http://127.0.0.1:8610/api/v1
+	at    string // where the server is, such as 127.0.0.1:8610
 	token string
 	http  *http.Client
 }
@@ -44,11 +45,21 @@ func newAdminClient(cfg config.Config) (*adminClient, error) {
 	case err != nil:
 		return nil, err
 	}
-	return &adminClient{
-		base:  "http://" + localAddress(cfg.Listen) + api.Prefix,
-		token: token,
-		http:  &http.Client{},
-	}, nil
+	at := localAddress(cfg.Listen)
+	return &adminClient{at: at, token: token, http: &http.Client{Transport: dials(at)}}, nil
+}
+
+// serverURL stands for the server in a request's URL, whatever its address:
+// one that it can listen on, such as [fe80::1%eth0]:8610 or :http-alt, does
+// not always fit a URL. Where the request goes is what dials was given.
+const serverURL = "http://localhost"
+
+// dials is a transport that connects to addr, whatever a request's URL says,
+// and through no proxy: the server is this machine's.
+func dials(addr string) *http.Transport {
+	return &http.Transport{DialContext: func(ctx context.Context, network, _ string) (net.Conn, error) {
+		return new(net.Dialer).DialContext(ctx, network, addr)
+	}}
 }
 
 // localAddress turns the address the server listens on into one to reach
@@ -96,7 +107,7 @@ func (c *adminClient) doFor(ctx context.Context, limit time.Duration, method, pa
 		}
 		payload = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(waited, method, c.base+path, payload)
+	req, err := http.NewRequestWithContext(waited, method, serverURL+api.Prefix+path, payload)
 	if err != nil {
 		return err
 	}
@@ -106,10 +117,10 @@ func (c *adminClient) doFor(ctx context.Context, limit time.Duration, method, pa
 	}
 	resp, err := c.http.Do(req)
 	if errors.Is(err, context.DeadlineExceeded) {
-		return fmt.Errorf("the server at %s did not answer in %s", c.base, wait)
+		return fmt.Errorf("the server at %s did not answer in %s", c.at, wait)
 	}
 	if err != nil {
-		return fmt.Errorf("cannot reach the server at %s: is runnel serve running? (%w)", c.base, err)
+		return fmt.Errorf("cannot reach the server at %s: is runnel serve running? (%w)", c.at, cause(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 {
@@ -125,6 +136,16 @@ func (c *adminClient) doFor(ctx context.Context, limit time.Duration, method, pa
 		return nil
 	}
 	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// cause is err without the URL that http.Client puts before it, which is not
+// the server's address.
+func cause(err error) error {
+	var u *url.Error
+	if errors.As(err, &u) {
+		return u.Err
+	}
+	return err
 }
 
 // parseArgs parses flags that may come before, between or after the

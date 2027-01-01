@@ -5,12 +5,17 @@ package main
 import (
 	"context"
 	"io"
+	"net"
 	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/gureetk/runnel/internal/api"
+	"github.com/gureetk/runnel/internal/auth"
+	"github.com/gureetk/runnel/internal/config"
 )
 
 // waits is a server that answers at once, and keeps how long each call
@@ -24,11 +29,63 @@ func (w waits) RoundTrip(r *http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body)), Request: r}, nil
 }
 
+// TestAddressesThatFitNoURL: an address that the server can listen on is one
+// that runnel health and the subcommands reach it at, a port's name and an
+// address with a zone among them.
+func TestAddressesThatFitNoURL(t *testing.T) {
+	var asked []string
+	h := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		asked = append(asked, r.URL.Path)
+		io.WriteString(w, "{}")
+	})
+	reach := func(listen string) {
+		t.Helper()
+		asked = nil
+		if err := health(localAddress(listen)); err != nil {
+			t.Errorf("%s: runnel health: %v", listen, err)
+		}
+		dir := t.TempDir()
+		if _, err := auth.WriteAdminToken(dir); err != nil {
+			t.Fatal(err)
+		}
+		c, err := newAdminClient(config.Config{Listen: listen, DataDir: dir})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.do(context.Background(), "GET", "/admin/users", nil, nil); err != nil {
+			t.Errorf("%s: a subcommand: %v", listen, err)
+		}
+		if want := []string{"/healthz", api.Prefix + "/admin/users"}; !slices.Equal(asked, want) {
+			t.Errorf("%s: asked for %q", listen, asked)
+		}
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	// Go takes a port with a sign, and a URL does not. This runs everywhere,
+	// where the two below need a free port and IPv6.
+	reach(":+" + port)
+	for _, listen := range []string{"127.0.0.1:http-alt", "[::1%lo]:0"} {
+		l, err := net.Listen("tcp", listen)
+		if err != nil {
+			t.Logf("%s cannot be listened on here: %v", listen, err)
+			continue
+		}
+		go http.Serve(l, h)
+		if strings.HasSuffix(listen, ":0") {
+			_, port, _ := net.SplitHostPort(l.Addr().String())
+			listen = strings.TrimSuffix(listen, "0") + port
+		}
+		reach(listen)
+		l.Close()
+	}
+}
+
 // TestTheSubcommandsWaitAsLongAsTheServerWorks: a call that the server has
 // longer for is waited for past that time, and any other for 30 seconds.
 func TestTheSubcommandsWaitAsLongAsTheServerWorks(t *testing.T) {
 	w := waits{}
-	c := &adminClient{base: "http://127.0.0.1:1" + api.Prefix, token: "invented", http: &http.Client{Transport: w}}
+	c := &adminClient{at: "127.0.0.1:1", token: "invented", http: &http.Client{Transport: w}}
 	ctx := context.Background()
 	for _, err := range []error{
 		backup(ctx, c, io.Discard),

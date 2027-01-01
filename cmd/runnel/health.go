@@ -34,7 +34,7 @@ func healthCmd(args []string, stderr io.Writer) int {
 	}
 	cfg, err := config.FromEnv(os.Getenv)
 	if err == nil {
-		err = health("http://" + localAddress(cfg.Listen) + "/healthz")
+		err = health(localAddress(cfg.Listen))
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "runnel: %v\n", err)
@@ -43,17 +43,17 @@ func healthCmd(args []string, stderr io.Writer) int {
 	return 0
 }
 
-// health asks the server at url, with no proxy between: it is this
-// machine's.
-func health(url string) error {
-	c := http.Client{Timeout: healthTime, Transport: &http.Transport{DisableKeepAlives: true}}
-	resp, err := c.Get(url)
+// health asks the server at an address.
+func health(at string) error {
+	t := dials(at)
+	t.DisableKeepAlives = true
+	resp, err := (&http.Client{Timeout: healthTime, Transport: t}).Get(serverURL + "/healthz")
 	if err != nil {
-		return err
+		return fmt.Errorf("the server at %s: %w", at, cause(err))
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("%s answered %s", url, resp.Status)
+		return fmt.Errorf("the server at %s answered %s", at, resp.Status)
 	}
 	return nil
 }
