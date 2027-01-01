@@ -122,7 +122,7 @@ What is kept:
 | video `color_transfer` | `transfer`: `smpte2084` is `pq`, `arib-std-b67` is `hlg`, anything else is NULL. For Dolby Vision it is the base layer's. |
 | video side data of the type `DOVI configuration record` | `dv_profile`, and `dv_compat` from its `dv_bl_signal_compatibility_id`, which says what a player without Dolby Vision sees in the base layer: 0 for none, as in profile 5, 1 for HDR10, 2 for SDR, 4 for HLG, as ffmpeg's own Dolby Vision encoder sets it (8.0.1's `libavcodec/dovi_rpuenc.c`). NULL without a record. |
 | the first frame's side data of the type `HDR Dynamic Metadata SMPTE2094-40 (HDR10+)`, from the second child | `hdr10plus` |
-| the same, summed up | `hdr`: a Dolby Vision record is `dv` and wins over the transfer; otherwise `pq` is `hdr10` and `hlg` is `hlg`. An HDR10+ file reads as `hdr10`, as before. This is what the file detail's `video.hdr` sends (`04-api.md`, section 2.2). |
+| the same, summed up | `hdr`: a Dolby Vision record is `dv` and wins over the transfer; otherwise `pq` is `hdr10` and `hlg` is `hlg`. An HDR10+ file reads as `hdr10`, as before. This is what the file detail's `video.hdr` sends, beside the facts above, as `transfer`, `dv_profile`, `dv_compat` and `hdr10plus` (`04-api.md`, section 2.2). |
 | audio `channels`, `channel_layout`, `sample_rate`, `bit_rate` | the same |
 | attachment `tags.filename`, `tags.mimetype`, `extradata_size` | `filename`, `mime`, `size`, and their sum in `files.attachments_bytes` |
 | chapters | `chapters` |
