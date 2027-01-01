@@ -243,6 +243,17 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 	// due again.
 	fetcher.Locale = tmdb.Locale(cfg.Language)
 	matcher.Locale = fetcher.Locale
+	// The titles kept as they are sorted and searched, by a release that
+	// folded them otherwise or not at all, are folded before anything
+	// reads or builds them, once (D120).
+	folding := time.Now()
+	folded, err := database.FoldTitles(ctx, fetcher.AliasesKept, fetcher.Stale())
+	if err != nil {
+		return err
+	}
+	if folded.Resorted > 0 {
+		log.Info("titles are sorted and searched without accents now", "items", folded.Items, "resorted", folded.Resorted, "took", time.Since(folding).Round(time.Millisecond))
+	}
 	if err := fetcher.SetLanguage(ctx); err != nil {
 		return err
 	}

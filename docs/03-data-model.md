@@ -618,6 +618,17 @@ CREATE TABLE user_libraries (
 ) WITHOUT ROWID;
 ```
 
+Migration `0018_item_names.sql`, for searches of one or two letters (D120; section 4, Search index): the original title and the alternative titles of each item, folded, where the start of each can be looked up. The server fills it at its first start after the migration, when it folds the titles:
+
+```sql
+CREATE TABLE item_names (
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  name    TEXT NOT NULL,
+  PRIMARY KEY (item_id, name)
+) WITHOUT ROWID;
+CREATE INDEX item_names_name ON item_names(name);
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -774,7 +785,7 @@ CREATE TABLE user_libraries (
 **Settings and sign-in**
 
 - What the server needs in order to start is a flag or an environment variable, and is not in the database (D17).
-- `meta` holds, besides its counters and the change feed's `epoch`, `epoch_before` and `epoch_stopped` (above): `instance_id` (made at the first start), `setup_code` (only while no user exists), `server_name`, `tmdb_key`, `tmdb_key_ok` and `tmdb_key_checked_at` (D34, D35), `image_secret` (the secret images' keys are made with, from when the first key is made), `image_rekey` (only until the keys kept from before the secret are made anew; D83) and `image_rekeyed_at` (when they were; D90), and `metadata_language` (the language that metadata was last fetched in, `en-US` where there is none; D121). `tmdb_key_ok` is `1` or `0`, from the last request made with the key, of the key in `meta` or of the environment's; it is written when it changes, and `tmdb_key_checked_at` with it, or at most every ten minutes otherwise. Removing the key deletes all three.
+- `meta` holds, besides its counters and the change feed's `epoch`, `epoch_before` and `epoch_stopped` (above): `instance_id` (made at the first start), `setup_code` (only while no user exists), `server_name`, `tmdb_key`, `tmdb_key_ok` and `tmdb_key_checked_at` (D34, D35), `image_secret` (the secret images' keys are made with, from when the first key is made), `image_rekey` (only until the keys kept from before the secret are made anew; D83) and `image_rekeyed_at` (when they were; D90), `titles_folded` (Search index, below; D120), and `metadata_language` (the language that metadata was last fetched in, `en-US` where there is none; D121). `tmdb_key_ok` is `1` or `0`, from the last request made with the key, of the key in `meta` or of the environment's; it is written when it changes, and `tmdb_key_checked_at` with it, or at most every ten minutes otherwise. Removing the key deletes all three.
 - A value that the environment sets is used as it is and is never written to `meta`.
 - `tmdb_key` is stored in plain text. Whoever can read the database file can read it. The API never returns it.
 - `setup_code` is made at a start without users and kept by later ones, and is deleted in the transaction that makes the first user, whichever call makes them.
@@ -804,7 +815,9 @@ CREATE TABLE user_libraries (
 
 - `items_fts` rows use the item id as `rowid`. Writing an item deletes its row and inserts the new one in the same transaction.
 - `aliases` holds alternative titles, one per line.
-- Trigram search needs three characters. Shorter queries fall back to a prefix match on `sort_title`.
+- **What goes in is folded** (D120): lower case, Latin letters without their marks, as `sort_title` is, and a query is folded the same way before it is looked up (`internal/fold`). `title` and `original_title` in `items` stay as they are shown. FTS5's own `remove_diacritics`, which its trigram tokenizer takes as `1`, is not used: tried with the SQLite that is bundled, 3.54.1, it finds `Ångström` by `angstrom` and not `Smørrebrød` by `smorre`, `Łódka` by `lodka`, `Straße` by `strasse` or `Æther` by `aether`, and `sort_title` and a short search would then fold otherwise than a long one.
+- Trigram search needs three characters, counted once folded. A shorter query looks for the start of `sort_title`, of `title`, or of a row of `item_names`, which holds each item's original title and alternative titles, folded, each with its leading article and without. Its rows are written with the item's row of `items_fts`, and go with the item.
+- `meta.titles_folded` is the version of the folding that the database was last folded with. A start of a server with another folds every title again, before anything reads them: `sort_title`, `items_fts`, `item_names`, and the titles of the anime files. It stamps the items whose `sort_title` changed, and no other, so a client's copy takes those with its next `/changes`. A series' alternative titles are only in the search table, which cannot be read back, so they are read from the provider's answer in `provider_cache`; a series whose answer is gone is made due for a fetch.
 
 ## 5. The change sequence
 
@@ -1117,7 +1130,7 @@ ORDER BY rank, i.sort_title, i.id
 LIMIT :limit;
 ```
 
-A query of one or two characters does not use the index: it matches the start of `title` or `sort_title` with `LIKE`, and orders by `sort_title` (`04-api.md`, section 4.5).
+A query of one or two characters does not use the index: it matches the start of `title` or `sort_title` with `LIKE`, or the start of a name in `item_names`, which has an index for it. Items found by their own title come first, then by `sort_title` (`04-api.md`, section 4.5).
 
 **What changed since a sequence**: one read for each kind of row. `series_prefs` and `libraries` are read the same way.
 

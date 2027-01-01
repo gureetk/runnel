@@ -242,17 +242,6 @@ func sameShown(a, b shown) bool {
 		a.rating == b.rating && slices.Equal(a.genres, b.genres) && maps.Equal(a.ids, b.ids)
 }
 
-// reindex writes an item's row of the search table again
-// (docs/03-data-model.md, section 4, Search index).
-func reindex(ctx context.Context, tx *Tx, id int64, title, original string, aliases []string) error {
-	if _, err := tx.tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid = ?`, id); err != nil {
-		return err
-	}
-	_, err := tx.tx.ExecContext(ctx, `INSERT INTO items_fts (rowid, title, original_title, aliases) VALUES (?, ?, ?, ?)`,
-		id, title, nullString(original), nullString(strings.Join(aliases, "\n")))
-	return err
-}
-
 // ApplySeason writes what a provider says of a season onto the season of
 // a series that has that number, and onto its numbered episodes: each
 // takes the title, overview, date, runtime and rating of the provider's
