@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -24,8 +23,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import ca.gureet.runnel.core.CopyStorageFailure
 import ca.gureet.runnel.core.LocalLibrary
 import ca.gureet.runnel.core.HomeRows
@@ -163,40 +160,30 @@ internal enum class PanelItem { People, Settings, Device, SignOut }
 @Composable
 internal fun PersonPanel(home: Home, initial: PanelItem, dismiss: () -> Unit, select: (PanelItem) -> Unit) {
     val c = LocalColors.current
-    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        val first = remember { FocusRequester() }
-        fun target(item: PanelItem) = if (item == initial) Modifier.focusRequester(first) else Modifier
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss).semantics { paneTitle = home.person.name },
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Column(Modifier.width(400.dp).fillMaxHeight().background(c.surface2)
-                .padding(start = 24.dp, end = 48.dp, top = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Avatar(home.person, 56)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        Text(home.person.name, color = c.ink, style = TvType.titleLarge, maxLines = 1,
-                            overflow = TextOverflow.Ellipsis)
-                        Text(stringResource(R.string.signed_in_on, home.server.name, home.device), color = c.muted,
-                            style = TvType.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                    }
-                }
-                Spacer(Modifier.height(12.dp))
-                val others = home.people.filter { it.id != home.person.id }
-                TvListItem(stringResource(if (others.isEmpty()) R.string.add_one else R.string.switch_person),
-                    if (others.isEmpty()) R.drawable.ic_plus else R.drawable.ic_person,
-                    target(PanelItem.People), alsoHere(others),
-                ) { select(PanelItem.People) }
-                TvListItem(stringResource(R.string.settings), R.drawable.ic_settings,
-                    modifier = target(PanelItem.Settings)) { select(PanelItem.Settings) }
-                TvListItem(stringResource(R.string.let_in), R.drawable.ic_pair,
-                    modifier = target(PanelItem.Device)) { select(PanelItem.Device) }
-                TvListItem(stringResource(R.string.sign_out_person, home.person.name), R.drawable.ic_signout,
-                    modifier = target(PanelItem.SignOut)) { select(PanelItem.SignOut) }
+    SidePanel(home.person.name, dismiss, padding = PaddingValues(start = 24.dp, end = 48.dp, top = 36.dp), header = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Avatar(home.person, 56)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(home.person.name, color = c.ink, style = TvType.titleLarge, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+                Text(stringResource(R.string.signed_in_on, home.server.name, home.device), color = c.muted,
+                    style = TvType.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
             }
         }
-        LaunchedEffect(Unit) { first.requestFocus() }
+        Spacer(Modifier.height(12.dp))
+    }) { first ->
+        fun target(item: PanelItem) = if (item == initial) Modifier.focusRequester(first) else Modifier
+        val others = home.people.filter { it.id != home.person.id }
+        TvListItem(stringResource(if (others.isEmpty()) R.string.add_one else R.string.switch_person),
+            if (others.isEmpty()) R.drawable.ic_plus else R.drawable.ic_person,
+            target(PanelItem.People), alsoHere(others),
+        ) { select(PanelItem.People) }
+        TvListItem(stringResource(R.string.settings), R.drawable.ic_settings,
+            modifier = target(PanelItem.Settings)) { select(PanelItem.Settings) }
+        TvListItem(stringResource(R.string.let_in), R.drawable.ic_pair,
+            modifier = target(PanelItem.Device)) { select(PanelItem.Device) }
+        TvListItem(stringResource(R.string.sign_out_person, home.person.name), R.drawable.ic_signout,
+            modifier = target(PanelItem.SignOut)) { select(PanelItem.SignOut) }
     }
 }
 
