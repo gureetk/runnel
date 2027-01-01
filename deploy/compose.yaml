@@ -23,6 +23,19 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    # The most memory the server and its ffmpeg processes take together, so
+    # that they never crowd out the rest of this machine. 3 GiB holds the
+    # server (64 MiB) and two transcodes at the most one may take (1 GiB
+    # each), with about 1 GiB over for fonts, probes and images. Most take far
+    # less, and the server lets another in while 1 GiB of this is free
+    # (docs/05-playback.md, section 4.4). Another figure goes in the file .env
+    # beside this one, such as RUNNEL_MEMORY=6g.
+    mem_limit: ${RUNNEL_MEMORY:-3g}
+    # The health check is the image's own: runnel health, every 30 seconds,
+    # as docker ps shows it. Compose runs it without a word here; to turn it
+    # off, uncomment these:
+    # healthcheck:
+    #   disable: true
     cap_drop:
       - ALL
     security_opt:

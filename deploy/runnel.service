@@ -34,6 +34,10 @@ Environment=RUNNEL_DATA=/var/lib/runnel
 Environment=GOMEMLIMIT=64MiB
 ExecStart=/usr/local/bin/runnel serve
 Restart=on-failure
+# When memory runs out the kernel takes an ffmpeg first, and its stream ends.
+# The server and the other streams go on: without this line systemd would
+# stop the whole service (systemd.service(5)).
+OOMPolicy=continue
 StateDirectory=runnel
 StateDirectoryMode=0700
 NoNewPrivileges=true

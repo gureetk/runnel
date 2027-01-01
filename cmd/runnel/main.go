@@ -40,6 +40,7 @@ Commands:
                                Import from Jellyfin; a dry run without --write.
   backup                       Copy the running server's database into backup/ now, and print where.
   doctor                       Check ffmpeg, ffprobe, the GPU and what can be encoded.
+  health                       Exit with 0 if the running server answers, and with 1 if not.
   version                      Print the version.
 
 Settings are environment variables that start with RUNNEL_. They are listed
@@ -77,6 +78,8 @@ func run(args []string, stdin *os.File, stdout, stderr io.Writer) int {
 		return backupCmd(args[1:], stdout, stderr)
 	case "doctor":
 		return doctorCmd(args[1:], stdout, stderr)
+	case "health":
+		return healthCmd(args[1:], stderr)
 	case "version":
 		fmt.Fprintln(stdout, version)
 		if providerStandIn != "" {
