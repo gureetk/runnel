@@ -23,18 +23,24 @@ type Item struct {
 	ID, Name, Type, Path string
 	ProviderIDs          map[string]string
 	UserData             map[string]UserData
+	// DateCreated is when Jellyfin added it, RFC 3339, or "" for none.
+	DateCreated string
+	// InBoxSet is an item of a collection, which a listing that does not
+	// set collapseBoxSetItems to false gives the collection for.
+	InBoxSet bool
 	// HiddenFrom are the ids of the users whose listing leaves the item
 	// out, as Jellyfin's does for a user who has no access to its library
 	// or is below its parental rating. A listing without a user holds it.
 	HiddenFrom []string
 }
 
-// UserData is a user's play state, as Jellyfin's UserItemDataDto has it.
+// UserData is a user's play state and favourite, as Jellyfin's UserItemDataDto has it.
 type UserData struct {
 	Played         bool
 	PlayCount      int
 	LastPlayedDate string // RFC 3339, or "" for never
 	PositionTicks  int64
+	IsFavorite     bool
 }
 
 // User is a Jellyfin user.
@@ -47,8 +53,12 @@ type Server struct {
 	Version string
 	Users   []User
 	Items   []Item // in the order SortName gives
+	// People are, for each user by id, how many people are a favourite.
+	People map[string]int
 	// Fail, when set, answers every request with that status.
 	Fail int
+	// Redirect, when set, is where every request is redirected to.
+	Redirect string
 
 	mu       sync.Mutex
 	requests []*http.Request
@@ -84,6 +94,10 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	s.requests = append(s.requests, r.Clone(r.Context()))
 	s.mu.Unlock()
+	if s.Redirect != "" {
+		http.Redirect(w, r, s.Redirect, http.StatusFound)
+		return
+	}
 	if s.Fail != 0 {
 		http.Error(w, "failing", s.Fail)
 		return
@@ -113,6 +127,18 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		s.items(w, r)
+	case "/Persons":
+		// The count of a person's favourites is all the import asks for.
+		user := r.URL.Query().Get("userId")
+		if !s.authorized(r) {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		if user == "" || r.URL.Query().Get("isFavorite") != "true" {
+			http.Error(w, "the stand-in counts a user's favourite people", http.StatusBadRequest)
+			return
+		}
+		writeJSON(w, map[string]any{"Items": []any{}, "TotalRecordCount": s.People[user], "StartIndex": 0})
 	default:
 		http.NotFound(w, r)
 	}
@@ -122,12 +148,16 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // refuses others it would not answer the same way.
 func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	types := map[string]bool{}
-	for _, t := range strings.Split(q.Get("includeItemTypes"), ",") {
-		types[t] = true
+	types, without := map[string]bool{}, map[string]bool{}
+	for name, set := range map[string]map[string]bool{"includeItemTypes": types, "excludeItemTypes": without} {
+		for _, t := range strings.Split(q.Get(name), ",") {
+			if t != "" {
+				set[t] = true
+			}
+		}
 	}
 	fields := strings.Split(q.Get("fields"), ",")
-	if q.Get("recursive") != "true" || len(types) == 0 {
+	if q.Get("recursive") != "true" || len(types)+len(without) == 0 {
 		http.Error(w, "the stand-in lists recursively, by type", http.StatusBadRequest)
 		return
 	}
@@ -143,7 +173,13 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 	}
 	var all []Item
 	for _, it := range s.Items {
-		if types[it.Type] && it.Path != "" && (user == "" || !slices.Contains(it.HiddenFrom, user)) {
+		if q.Get("isFavorite") == "true" && !it.UserData[user].IsFavorite {
+			continue
+		}
+		if it.InBoxSet && q.Get("collapseBoxSetItems") != "false" {
+			it.Type, it.Path = "BoxSet", "/config/data/collections/"+it.ID
+		}
+		if (len(types) == 0 || types[it.Type]) && !without[it.Type] && it.Path != "" && (user == "" || !slices.Contains(it.HiddenFrom, user)) {
 			all = append(all, it)
 		}
 	}
@@ -155,6 +191,9 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		if slices.Contains(fields, "Path") {
 			dto["Path"] = it.Path
 		}
+		if slices.Contains(fields, "DateCreated") && it.DateCreated != "" {
+			dto["DateCreated"] = it.DateCreated
+		}
 		if slices.Contains(fields, "ProviderIds") {
 			ids := it.ProviderIDs
 			if ids == nil {
@@ -164,7 +203,7 @@ func (s *Server) items(w http.ResponseWriter, r *http.Request) {
 		}
 		if user != "" && q.Get("enableUserData") == "true" {
 			d := it.UserData[user]
-			ud := map[string]any{"PlaybackPositionTicks": d.PositionTicks, "PlayCount": d.PlayCount, "IsFavorite": false,
+			ud := map[string]any{"PlaybackPositionTicks": d.PositionTicks, "PlayCount": d.PlayCount, "IsFavorite": d.IsFavorite,
 				"Played": d.Played, "Key": it.ID, "ItemId": it.ID}
 			if d.LastPlayedDate != "" {
 				ud["LastPlayedDate"] = d.LastPlayedDate

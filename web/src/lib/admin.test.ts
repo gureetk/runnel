@@ -174,7 +174,7 @@ test('review and match as an admin reads it', async () => {
 })
 
 test('an import from Jellyfin as an admin reads it', async () => {
-  const { firstMapping, users, paths, pathProblem, share, statesLine, typeName } = await import('./importadmin.ts')
+  const { firstMapping, users, paths, pathProblem, share, statesLine, leftOut, typeName } = await import('./importadmin.ts')
   assert.deepEqual(firstMapping(['Ada', 'Sam'], ['ada', 'noor']), { Ada: 'ada', Sam: '' })
   assert.deepEqual(users({ Ada: 'ada', Sam: '' }), { Ada: 'ada' })
   assert.deepEqual(paths([{ from: ' /media ', to: '/srv/media' }, { from: '', to: '' }]), [{ from: '/media', to: '/srv/media' }])
@@ -184,6 +184,9 @@ test('an import from Jellyfin as an admin reads it', async () => {
   assert.equal(share({ joined: 10480, not_joined: 11 }), '99% of 10,491')
   assert.equal(statesLine({ ada: 5120, noor: 2210 }), 'ada 5,120 · noor 2,210')
   assert.equal(statesLine({}), 'Nobody mapped')
+  assert.equal(leftOut(0), '')
+  assert.match(leftOut(1), /^1 favourite was left out: /)
+  assert.match(leftOut(1200), /^1,200 favourites were left out: /)
   assert.equal(typeName('episode'), 'Episode')
 })
 

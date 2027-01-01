@@ -458,12 +458,12 @@ Where it differs from the design, and why:
 
 Brings over what a Jellyfin server knows, for admins, at `/server/import` (`04-api.md`, section 8.5; `06-library-and-metadata.md`, section 7).
 
-- **The heading** and a paragraph: what it brings over (ids of films and series; each person's played marks, play counts and where they stopped), that files are joined by their paths, that a dry run writes nothing, and that it is safe to repeat.
-- **The form** on `surface-1`: Jellyfin's address and an API key, and "Find its people", which Enter in either field also runs. The key is sent with each request and kept nowhere: not by the server, not in the browser's storage, not after the page is left.
+- **The heading** and a paragraph: what it brings over (ids of films and series; the day each title was added there; each person's played marks, play counts, where they stopped, and their favourites, which go onto My list), that files are joined by their paths, that a dry run writes nothing, and that it is safe to repeat.
+- **The form** on `surface-1`: Jellyfin's address and an API key, and "Find its people", which Enter in either field also runs. The key is sent with each request and written nowhere: the server holds it in memory until the import ends (D115), and it is not in the browser's storage, nor there after the page is left.
 - **People:** "Jellyfin 10.10 has 2 users. Whose marks go to whom here:" (the version as Jellyfin gives it), each Jellyfin user with a menu chip of the people here and "Don't import", each first set to the person of the same name, compared as the server compares them, without case.
 - **Paths, if Jellyfin sees the files elsewhere:** pairs of fields, Jellyfin sees and Runnel sees, with Add a path and a button to remove one. A pair with one side, or a side that does not start with `/`, is said under it and is not sent.
 - **"Try it: dry run"** (primary) and **"Import"**. Import is offered only once a dry run of this same form has finished on this visit; a change to the form takes the offer back, and the import itself takes it back until the next dry run.
-- **The report,** under "Dry run · today, 10:42" or "Import · today, 10:45", with a pill: Running (asked again every 2 s), Nothing written, Written, or Failed with the server's reason. Four StatTiles: Joined by path, with the share ("97% of 245"); Not joined, with the series not joined; Matches to write (or written), with the series joined; Play states to write (or written), per person ("ada 5,120 · noor 2,210"). Then "What did not join", the server's first rows as a table (Kind, Jellyfin's path, Why), with "And 1,204 more, in the full report." Then Import (primary, after a dry run) and "Download the full report", which saves the report with every row as a JSON file.
+- **The report,** under "Dry run · today, 10:42" or "Import · today, 10:45", with a pill: Running (asked again every 2 s), Nothing written, Written, or Failed with the server's reason. Six StatTiles: Joined by path, with the share ("97% of 245"); Not joined, with the series not joined; Matches to write (or written), with the series joined; Play states to write (or written), per person ("ada 5,120 · noor 2,210"); Days added to write (or written); For My list (or Put on My list), per person. Where favourites of other kinds were left out, a line says how many: "7 favourites were left out: My list holds films, series and home videos, and not episodes, seasons, collections or people." Then "What did not join", the server's first rows as a table (Kind, Jellyfin's path, Why), with "And 1,204 more, in the full report." Then Import (primary, after a dry run) and "Download the full report", which saves the report with every row as a JSON file.
 - **The last report** is the page's on any visit, until another runs: the server keeps it.
 - **Overview:** while an import waits or runs it is one of the server's tasks, so Background work lists it as Import from Jellyfin. Not seen in the sandbox, where an import of 245 files took under a second.
 
@@ -472,9 +472,10 @@ Brings over what a Jellyfin server knows, for admins, at `/server/import` (`04-a
 | No import has run | The form alone |
 | No address, or no key | Said under the field |
 | Jellyfin cannot be reached, or answers as no Jellyfin does | "Jellyfin cannot be reached at that address, or answers in a way the server does not read." |
+| The address answers with a redirect | The server's own words, which name where it points: "Jellyfin: /Users answered with a redirect to https://media.example, which is not followed: give the address that Jellyfin itself answers at" |
 | Jellyfin refuses the key | "Jellyfin refused this key." under the field |
 | An import already running | Try it and Import wait while the report says Running; one started elsewhere meanwhile: "An import is running already." |
-| Jellyfin fails during the import | The report with Failed and the server's reason |
+| Jellyfin fails during the import, or the server was restarted | The report with Failed and the server's reason |
 
 Where it differs from the design, and why:
 
