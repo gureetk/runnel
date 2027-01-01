@@ -15,6 +15,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
 /** mpv's client API, as much of it as [MpvEngine] uses. All of it may wait for mpv. */
 interface Mpv {
@@ -44,8 +48,8 @@ class MpvEngine(
     private val mpv: Mpv,
     dispatcher: CoroutineDispatcher,
     private val options: Map<String, String> = emptyMap(),
-    /** Whether there is something to draw on. Without it mpv would play the sound alone. */
-    private val screen: StateFlow<Boolean> = MutableStateFlow(true),
+    /** What there is to draw on, each with a number of its own, or 0. Without it mpv would play the sound alone. */
+    private val screen: StateFlow<Int> = MutableStateFlow(1),
 ) : PlayerEngine {
     companion object {
         val OBSERVED = listOf("time-pos", "demuxer-cache-time", "paused-for-cache")
@@ -61,8 +65,8 @@ class MpvEngine(
             "idle" to "yes", "keep-open" to "no",
             // A start and a long jump land on a keyframe. What has to be exact asks for it.
             "hr-seek" to "no", "cache-pause-initial" to "no",
-            // At least ten seconds ahead, within what a TV's memory allows.
-            "demuxer-readahead-secs" to "20", "demuxer-max-bytes" to "48MiB", "demuxer-max-back-bytes" to "24MiB",
+            // Within what a TV's memory allows.
+            "demuxer-max-bytes" to "48MiB", "demuxer-max-back-bytes" to "32MiB",
         )
     }
 
@@ -72,6 +76,11 @@ class MpvEngine(
     /** The load that is wanted now. A load that waits for a screen makes way for what comes after it. */
     private val wanted = MutableStateFlow(0)
     private var running = false
+    /** The last load that was a stream made as it is sent. */
+    @Volatile private var piped = 0
+    @Volatile private var drawnOn = 0
+    /** The last load that was handed to mpv. */
+    @Volatile private var issued = 0
 
     private fun queue(task: suspend () -> Unit) {
         work.trySend { if (running) task() }
@@ -85,22 +94,30 @@ class MpvEngine(
         private val told = mutableMapOf<String, Long>()
         override fun fileStarted() {
             told.clear()
-            at = mpv.get("force-media-title")?.toIntOrNull() ?: 0
+            // A server that refuses at once can have ended the file by now, and its title is gone with it.
+            at = mpv.get("force-media-title")?.toIntOrNull() ?: issued
         }
         override fun fileLoaded() {
             val load = at
             work.trySend { settle(load) }
             send(EngineEvent.Loaded(load))
         }
+        // With another screen, or none, mpv starts a file again where it was. In a stream it cannot go
+        // there, and goes on from wherever the next keyframe is.
+        private fun astray() = at == piped && screen.value != drawnOn
         override fun playbackRestarted() {
             told.clear()
+            if (astray()) return
             send(EngineEvent.Arrived(at))
         }
         override fun fileEnded(failed: Boolean) = send(EngineEvent.Ended(at, failed))
         override fun changed(property: String, value: Double?) {
+            if (astray()) return
             when (property) {
                 "time-pos" -> if (value != null && moved(property, millis(value))) send(EngineEvent.Position(at, millis(value)))
-                "demuxer-cache-time" -> if (value != null && moved(property, millis(value))) send(EngineEvent.Buffered(at, millis(value)))
+                "demuxer-cache-time" -> if (value != null && moved(property, millis(value))) {
+                    send(EngineEvent.Buffered(at, millis(value), if (at == piped) within() else null))
+                }
                 "paused-for-cache" -> send(EngineEvent.Waiting(at, value == 1.0))
             }
         }
@@ -114,7 +131,17 @@ class MpvEngine(
         }
     }
 
-    override fun load(source: MediaSource, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
+    // Of a stream, mpv can go to what it still has from one keyframe to another.
+    private fun within(): LongRange = try {
+        val range = json.parseToJsonElement(mpv.get("demuxer-cache-state").orEmpty()).jsonObject["seekable-ranges"]?.jsonArray
+            ?.firstOrNull()?.jsonObject
+        fun end(name: String) = range?.get(name)?.jsonPrimitive?.doubleOrNull?.let(::millis)
+        end("start")?.let { start -> end("end")?.let { start..it } }
+    } catch (_: IllegalArgumentException) {
+        null
+    } ?: LongRange.EMPTY
+
+    override fun load(file: EngineFile, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
         subtitles: EngineTrack?): Int {
         val load = ++loads
         wanted.value = load
@@ -123,14 +150,26 @@ class MpvEngine(
                 events.trySend(EngineEvent.Ended(load, failed = true))
                 return@trySend
             }
-            val current = combine(screen, wanted) { drawn, now -> if (now != load) false else if (drawn) true else null }.first { it != null }
+            val current = combine(screen, wanted) { drawn, now -> if (now != load) false else if (drawn != 0) true else null }.first { it != null }
             if (current != true) return@trySend
+            val source = file.source
+            if (file.piped) {
+                drawnOn = screen.value
+                piped = load
+            }
             mpv.set("http-header-fields", source.headers.entries.joinToString(",") { "${it.key}: ${it.value}" })
-            mpv.set("start", seconds(atMs))
+            // A stream begins where it was asked to, and says so in its times.
+            mpv.set("start", if (file.piped) "none" else seconds(atMs))
+            mpv.set("rebase-start-time", flag(!file.piped))
+            // The encoder runs no further ahead than this. With a cache it is mpv's cache-secs that counts.
+            mpv.set("cache-secs", if (file.piped) "5" else "3600000")
+            mpv.set("demuxer-readahead-secs", if (file.piped) "5" else "20")
+            (file.fonts ?: options["sub-fonts-dir"])?.let { mpv.set("sub-fonts-dir", it) }
             mpv.set("pause", flag(paused))
             mpv.set("hwdec", if (hardware) options["hwdec"] ?: "auto" else "no")
             mpv.set("aid", (audio as? EngineTrack.Inside)?.order?.toString() ?: if (audio == null) "no" else "auto")
             mpv.set("sid", (subtitles as? EngineTrack.Inside)?.order?.toString() ?: "no")
+            issued = load
             mpv.command("loadfile", source.url, "replace", "-1", "force-media-title=$load")
             started = Triple(load, audio, subtitles)
         }
@@ -154,6 +193,11 @@ class MpvEngine(
     override fun pause(paused: Boolean) = queue { mpv.set("pause", flag(paused)) }
 
     override fun seek(ms: Long, exact: Boolean) = queue {
+        // Outside of what it holds of a stream mpv would do nothing, and say nothing. That can have moved on by now.
+        if (piped == wanted.value && ms !in within()) {
+            events.trySend(EngineEvent.Lost(piped))
+            return@queue
+        }
         mpv.command("seek", seconds(ms), if (exact) "absolute+exact" else "absolute+keyframes")
     }
 
@@ -176,6 +220,7 @@ class MpvEngine(
 
     // mpv numbers the tracks of each kind by itself. The stream's own index settles which is meant.
     private fun number(type: String, track: EngineTrack.Inside): Int? {
+        if (track.index == null) return track.order
         val count = mpv.get("track-list/count")?.toIntOrNull() ?: return null
         return (0 until count).firstOrNull { i ->
             mpv.get("track-list/$i/type") == type && mpv.get("track-list/$i/external") != "yes" &&
@@ -226,7 +271,11 @@ class MpvEngine(
 
     // Last, since the worker may run before the constructor has ended and needs all of the above.
     init {
-        CoroutineScope(dispatcher + SupervisorJob()).launch {
+        val scope = CoroutineScope(dispatcher + SupervisorJob())
+        val watching = scope.launch {
+            screen.collect { if (it != 0 && it != drawnOn && piped != 0 && piped == wanted.value) events.trySend(EngineEvent.Lost(piped)) }
+        }
+        scope.launch {
             running = mpv.start(OPTIONS + options, listener)
             for (task in work) try {
                 task()
@@ -236,6 +285,7 @@ class MpvEngine(
                 // Only a load needs something that can fail. What was asked for does not come.
                 events.trySend(EngineEvent.Ended(loads, failed = true))
             }
+            watching.cancel()
             mpv.close()
         }
     }

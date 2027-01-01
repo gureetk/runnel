@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
 import kotlin.concurrent.Volatile
 import kotlin.uuid.Uuid
 
@@ -306,8 +307,23 @@ class SignIns private constructor(
     internal suspend fun file(userId: Long, instance: String, id: Long): MediaFile =
         read(userId, instance) { server, token -> client.file(server, token, id) }
 
-    internal suspend fun media(userId: Long, instance: String, path: String): MediaSource =
-        read(userId, instance) { server, token -> client.media(server, token, path) }
+    internal suspend fun media(userId: Long, instance: String, path: String, query: List<Pair<String, String>> = emptyList()): MediaSource =
+        read(userId, instance) { server, token -> client.media(server, token, path, query) }
+
+    /** What the connected server encodes. It is as the server said when it was last checked. */
+    suspend fun encoders(userId: Long, instance: String): Encoders =
+        read(userId, instance) { server, _ -> server.info.transcode }
+
+    internal suspend fun prepare(userId: Long, instance: String, file: Long, body: JsonObject): String? =
+        read(userId, instance) { server, token -> client.prepare(server, token, file, body) }
+
+    /** [begin] gives what takes the pieces. It is called again when the whole has to come again. */
+    internal suspend fun attachment(userId: Long, instance: String, file: MediaFile, idx: Int, begin: () -> (ByteArray, Int) -> Unit) =
+        read(userId, instance) { server, token -> client.attachment(server, token, file, idx, begin()) }
+
+    /** The ways that the person's videos are coded. */
+    suspend fun formats(userId: Long, instance: String): List<LibraryFormat> =
+        read(userId, instance) { server, token -> client.libraries(server, token) }.flatMap { it.formats }.distinct()
 
     suspend fun waiting(userId: Long, instance: String, code: String): WaitingDevice =
         read(userId, instance) { server, token -> client.waiting(server, token, code) }

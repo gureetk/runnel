@@ -7,6 +7,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.res.stringResource
 import ca.gureet.runnel.core.*
+import kotlinx.coroutines.delay
 
 /** What a page needs beyond the copy's cards: kept answers, the server's when they are old, and the player. */
 internal interface Details {
@@ -17,6 +18,8 @@ internal interface Details {
     suspend fun fetchPerson(id: Long): Boolean = false
     suspend fun choose(id: Long, fileId: Long) = Unit
     fun play(id: Long, fromStart: Boolean) = Unit
+    /** Play of this item may be next: it has the focus, and has had it for a moment. */
+    fun ready(id: Long) = Unit
 }
 
 internal object NoDetails : Details
@@ -48,6 +51,14 @@ internal class CardActions(
         else if (away()) notice = R.string.server_away
         else details.play(id, fromStart)
     }
+}
+
+/** Gets ready what OK would play here, once it has had the focus for half a second. Null for nothing. [version] is the one chosen. */
+@Composable
+internal fun GetReady(details: Details, id: Long?, version: Long? = null) = LaunchedEffect(details, id, version) {
+    if (id == null) return@LaunchedEffect
+    delay(500)
+    details.ready(id)
 }
 
 @Composable

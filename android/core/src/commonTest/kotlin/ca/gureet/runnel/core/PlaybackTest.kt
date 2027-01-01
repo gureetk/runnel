@@ -4,7 +4,9 @@ package ca.gureet.runnel.core
 import kotlin.test.*
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.currentTime
@@ -17,15 +19,15 @@ private class FakeEngine : PlayerEngine {
     val calls = mutableListOf<String>()
     var load = 0
     var stats = EngineStats("mediacodec", true, 3)
-    override fun load(source: MediaSource, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
+    override fun load(file: EngineFile, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
         subtitles: EngineTrack?): Int {
-        calls += "load ${source.url} at $atMs audio ${name(audio)} subtitles ${name(subtitles)}" +
+        calls += "load ${file.source.url}${file.fonts?.let { " with $it" }.orEmpty()} at $atMs audio ${name(audio)} subtitles ${name(subtitles)}" +
             (if (paused) " paused" else "") + if (hardware) "" else " in software"
         return ++load
     }
     private fun name(track: EngineTrack?) = when (track) {
         null -> "none"
-        is EngineTrack.Inside -> "${track.order}/${track.index}"
+        is EngineTrack.Inside -> "${track.order}" + (track.index?.let { "/$it" } ?: "")
         is EngineTrack.Beside -> track.source.url
     }
     override fun pause(paused: Boolean) { calls += if (paused) "pause" else "play" }
@@ -49,6 +51,20 @@ private class FakeServer(vararg details: ItemDetail) : PlayServer {
     var reportFailure: ApiError? = null
     override suspend fun detail(id: Long) = failure?.let { throw it } ?: details[id] ?: throw ApiError.Http(404, null)
     override suspend fun source(file: MediaFile, external: Long?) = MediaSource("${file.id}" + (external?.let { "+$it" } ?: ""))
+    var encoders = Encoders(listOf("h264", "hevc"), listOf("hevc"))
+    var fonts: String? = null
+    /** What the server says when it is asked to get a stream ready. */
+    val answers = ArrayDeque<ApiError>()
+    val prepared = mutableListOf<String>()
+    override suspend fun encoders() = encoders
+    override suspend fun stream(file: MediaFile, request: StreamRequest, session: String) = Stream(MediaSource(name(file, request)))
+    override suspend fun prepare(file: MediaFile, request: StreamRequest?, atMs: Long) {
+        prepared += request?.let { name(file, it) } ?: "${file.id} from $atMs"
+        answers.removeFirstOrNull()?.let { throw it }
+    }
+    override suspend fun fonts(file: MediaFile, wait: Boolean) = fonts
+    private fun name(file: MediaFile, request: StreamRequest) = "${file.id}>" + request.query(null, null)
+        .filter { it != "seek" to "key" && it != "fonts" to "false" }.joinToString(",") { (key, value) -> if (key == "v") value else "$key=$value" }
     override suspend fun available(file: MediaFile): Boolean {
         gate?.await()
         return failure?.let { throw it } ?: diskHere
@@ -75,11 +91,12 @@ class PlaybackTest {
             season = 1, episode = id.toInt(), next = next?.let { NextEpisode(it, "Episode $it", 1, it.toInt()) },
             state = WatchState(at, false, files.first().id), prefs = TrackPrefs("eng", null, "off"))
 
-    private class Stage(val test: TestScope, vararg details: ItemDetail, byItself: Boolean = true) {
+    private class Stage(val test: TestScope, vararg details: ItemDetail, byItself: Boolean = true,
+        decoding: Decoding = Decoding({ _, _, _ -> true })) {
         val engine = FakeEngine()
         val server = FakeServer(*details)
         val reports = Reports(test.backgroundScope)
-        val playback = Playback(test.backgroundScope, engine, server, PersonReports(reports, "Iris") { server.report(it) }, { test.currentTime }, { byItself })
+        val playback = Playback(test.backgroundScope, engine, server, PersonReports(reports, "Iris") { server.report(it) }, { test.currentTime }, { byItself }, decoding)
         val state get() = playback.state.value
         fun say(event: (Int) -> EngineEvent) {
             engine.events.trySend(event(engine.load))
@@ -616,5 +633,368 @@ class PlaybackTest {
         runCurrent()
         assertEquals("load 11 at 180000 audio 1/1 subtitles none", it.engine.calls.last())
         assertEquals("1 2 stopped 180000", it.server.told.last())
+    }
+
+    // A chip with H.264 and HEVC, in front of films in AV1.
+    private val chip = Decoding({ format, _, _ -> format.codec == "hevc" || format == VideoFormat("h264", 8) })
+    private fun converted(id: Long, next: Long? = null, at: Long = 0, file: MediaFile.() -> MediaFile = { this }) =
+        episode(id, next, listOf(file(id * 10).copy(video = VideoTrack("av1", width = 1920, height = 1080, bitDepth = 10)).file()), at)
+    private fun TestScope.stage(vararg details: ItemDetail) = Stage(this, *details, decoding = chip)
+    private val noRoom = ApiError.Busy("slots", listOf(SlotHolder("Noor", "Bedroom TV")), 5)
+
+    @Test
+    fun whatTheChipCannotDecodeIsConvertedFromTheSavedPlace() = runTest {
+        val it = stage(converted(1, at = 8 * minute))
+        it.start(1)
+        assertEquals("load 10>hevc,start_ms=480000 at 480000 audio 1 subtitles none", it.engine.calls.last())
+        assertEquals(Conversion("hevc", 10), it.state.conversion)
+        it.at(481_000)
+        it.pass(10_000)
+        it.at(491_000)
+        assertEquals(listOf("transcode", "transcode"), it.server.reports.map { report -> report.mode })
+        assertEquals(emptyList(), it.server.prepared)
+    }
+
+    @Test
+    fun aStreamSeeksInWhatIsAtHandAndIsAskedForAgainElsewhere() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(2 * minute)
+        it.say { load -> EngineEvent.Buffered(load, 2 * minute + 5_000, minute..2 * minute) }
+        it.playback.steer(-30_000)
+        it.playback.settle()
+        assertEquals("seek 90000 exactly", it.engine.calls.last())
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.playback.steer(10_000 - it.state.positionMs)
+        it.playback.settle()
+        runCurrent()
+        assertEquals("load 10>hevc,start_ms=10000 at 10000 audio 1 subtitles none", it.engine.calls.last())
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        // Nothing of the new stream is known to be at hand yet.
+        it.playback.steer(5_000)
+        it.playback.settle()
+        runCurrent()
+        assertEquals("load 10>hevc,start_ms=15000,seek=exact at 15000 audio 1 subtitles none", it.engine.calls.last())
+        assertEquals(10 * minute, run {
+            it.say { load -> EngineEvent.Arrived(load) }
+            it.playback.steer(10 * minute - 15_000)
+            it.playback.settle()
+            runCurrent()
+            it.state.placeMs
+        })
+        assertEquals("load 10>hevc,start_ms=600000 at 600000 audio 1 subtitles none", it.engine.calls.last())
+    }
+
+    @Test
+    fun anotherTrackOfAStreamTakesAnotherStreamFromTheSamePlace() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(5 * minute)
+        it.playback.audio(japanese)
+        runCurrent()
+        assertEquals("load 10>hevc,start_ms=300000,seek=exact at 300000 audio 2 subtitles none", it.engine.calls.last())
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        // A file beside the video can be added to what plays, and none needs nothing new.
+        it.playback.subtitles(SubtitlePick.Track(beside))
+        runCurrent()
+        assertEquals("subtitles 10+9", it.engine.calls.last())
+        it.playback.subtitles(SubtitlePick.Off)
+        runCurrent()
+        assertEquals("subtitles none", it.engine.calls.last())
+        // While a place is being chosen, the track goes there with it, also where the place is at hand.
+        it.say { load -> EngineEvent.Buffered(load, 6 * minute, 4 * minute..6 * minute) }
+        it.playback.steer(10_000)
+        it.playback.subtitles(SubtitlePick.Track(full))
+        runCurrent()
+        assertEquals("subtitles none", it.engine.calls.last())
+        it.pass(700)
+        assertEquals("load 10>hevc,start_ms=310000,seek=exact at 310000 audio 2 subtitles 1", it.engine.calls.last())
+        assertEquals(PlayPhase.PLAYING, it.state.phase)
+    }
+
+    @Test
+    fun aTrackThatAStreamCannotCarryIsNotOffered() = runTest {
+        val it = stage(converted(1) { copy(audio = listOf(english.copy(inStream = false), japanese), subtitles = listOf(full.copy(inStream = false), beside)) })
+        it.start(1)
+        assertEquals("load 10>hevc,start_ms=0 at 0 audio 1 subtitles none", it.engine.calls.last())
+        assertEquals(listOf(japanese) to listOf(beside), it.state.file?.audio to it.state.file?.subtitles)
+        assertEquals(japanese, it.state.audio)
+    }
+
+    @Test
+    fun theFontsAreAskedForInTheStreamUntilTheyAreHere() = runTest {
+        val it = stage(converted(1) { copy(attachments = listOf(Attachment(5, "Lantern.ttf"), Attachment(6, "cover.jpg", "image/jpeg"))) })
+        it.start(1)
+        assertEquals("load 10>hevc,start_ms=0,fonts=true at 0 audio 1 subtitles none", it.engine.calls.last())
+        it.server.fonts = "fonts/10"
+        it.playback.steer(5 * minute)
+        it.playback.settle()
+        runCurrent()
+        assertEquals("load 10>hevc,start_ms=300000 with fonts/10 at 300000 audio 1 subtitles none", it.engine.calls.last())
+    }
+
+    @Test
+    fun withNoRoomItSaysWhoIsWatchingAndOffersTheFileAsItIs() = runTest {
+        val it = stage(converted(1, at = 8 * minute))
+        it.open(1)
+        it.server.answers += noRoom
+        it.end(failed = true)
+        assertEquals(PlayFailure(PlayProblem.BUSY, "busy · 503", true, "slots", noRoom.holders), it.state.failure)
+        assertEquals(listOf("10>hevc,start_ms=480000"), it.server.prepared)
+        it.pass(10 * minute)
+        assertEquals(1, it.server.prepared.size)
+        assertEquals(emptyList(), it.server.told)
+        it.playback.playAsItIs()
+        runCurrent()
+        assertEquals("load 10 at 480000 audio 1/1 subtitles none in software", it.engine.calls.last())
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        assertEquals("direct", it.server.reports.single().mode)
+        // A jump, or trying again, does not go back to converting it.
+        it.playback.retry()
+        runCurrent()
+        assertEquals("load 10 at 480000 audio 1/1 subtitles none in software", it.engine.calls.last())
+    }
+
+    @Test
+    fun anotherPlaybackThatJustStartedIsWaitedForOnce() = runTest {
+        val it = stage(converted(1))
+        it.open(1)
+        it.server.answers += ApiError.Busy("starting", emptyList(), 7)
+        it.end(failed = true)
+        val loads = it.engine.load
+        it.pass(6_900)
+        assertEquals(loads, it.engine.load)
+        assertEquals(PlayPhase.OPENING, it.state.phase)
+        it.pass(200)
+        assertEquals(loads + 1, it.engine.load)
+        it.server.answers += ApiError.Busy("starting", emptyList(), 7)
+        it.end(failed = true)
+        assertEquals("starting", it.state.failure?.reason)
+    }
+
+    @Test
+    fun roomThatWasMadeMeanwhileIsTaken() = runTest {
+        val it = stage(converted(1))
+        it.open(1)
+        it.end(failed = true)
+        assertEquals(2, it.engine.load)
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        assertEquals(PlayPhase.PLAYING, it.state.phase)
+        assertEquals(null, it.state.failure)
+    }
+
+    @Test
+    fun whatTheServerDoesNotMakeIsAskedForOtherwise() = runTest {
+        val it = stage(converted(1))
+        it.open(1)
+        it.server.answers += ApiError.Unsupported(720)
+        it.end(failed = true)
+        assertEquals("load 10>hevc,max_h=720,start_ms=0 at 0 audio 1 subtitles none", it.engine.calls.last())
+        it.server.answers += ApiError.Unsupported(null)
+        it.end(failed = true)
+        assertEquals("load 10>h264,max_h=720,start_ms=0 at 0 audio 1 subtitles none", it.engine.calls.last())
+        it.server.answers += ApiError.Unsupported(null)
+        it.end(failed = true)
+        // Nothing is left to ask for, so it plays as well as it can.
+        assertEquals("load 10 at 0 audio 1/1 subtitles none in software", it.engine.calls.last())
+    }
+
+    @Test
+    fun aStreamThatBreaksOffIsAskedForOnceMoreAndNeverCountsAsTheEnd() = runTest {
+        val it = stage(converted(1, next = 2), converted(2))
+        it.start(1)
+        it.at(10 * minute)
+        it.end()
+        assertEquals("load 10>hevc,start_ms=600000 at 600000 audio 1 subtitles none", it.engine.calls.last())
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.at(10 * minute + 2_000)
+        it.end()
+        assertEquals(PlayFailure(PlayProblem.STREAM, asItIs = true), it.state.failure)
+        assertEquals("1 3 stopped 602000", it.server.told.last())
+    }
+
+    @Test
+    fun aPausedStreamWhoseSlotWasTakenSaysSoWhenItIsWantedAgain() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(10 * minute)
+        it.playback.pause(true)
+        it.pass(3 * minute)
+        it.playback.pause(false)
+        it.end(failed = true)
+        it.server.answers += noRoom
+        it.end(failed = true)
+        assertEquals(PlayProblem.BUSY, it.state.failure?.problem)
+        assertEquals(10 * minute, it.state.positionMs)
+        assertEquals("stopped", it.server.reports.last().state)
+    }
+
+    @Test
+    fun aHopBackBeforeAnExactStreamTakesAnotherOne() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(5 * minute)
+        it.playback.audio(japanese)
+        runCurrent()
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        // Its sound reaches further back than its picture does.
+        it.say { load -> EngineEvent.Buffered(load, 5 * minute + 20_000, 5 * minute - 9_000..5 * minute + 20_000) }
+        it.playback.steer(-5_000)
+        it.playback.settle()
+        runCurrent()
+        assertEquals("load 10>hevc,start_ms=295000,seek=exact at 295000 audio 2 subtitles none", it.engine.calls.last())
+    }
+
+    @Test
+    fun whatTheEngineLostOfAStreamIsAskedForAgainFromTheSamePlace() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(5 * minute)
+        it.playback.pause(true)
+        it.say { load -> EngineEvent.Lost(load) }
+        assertEquals("load 10>hevc,start_ms=300000,seek=exact at 300000 audio 1 subtitles none paused", it.engine.calls.last())
+        // Also for a place that was thought to be at hand.
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.say { load -> EngineEvent.Buffered(load, 6 * minute, 5 * minute..6 * minute) }
+        it.playback.steer(30_000)
+        it.playback.settle()
+        assertEquals("seek 330000 exactly", it.engine.calls.last())
+        it.say { load -> EngineEvent.Lost(load) }
+        assertEquals("load 10>hevc,start_ms=330000,seek=exact at 330000 audio 1 subtitles none paused", it.engine.calls.last())
+        it.close()
+        assertEquals("1 4 stopped 330000", it.server.told.last())
+    }
+
+    @Test
+    fun roomIsWaitedForAlsoAfterABreak() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(10 * minute)
+        it.end(failed = true)
+        it.server.answers += ApiError.Busy("starting", emptyList(), 7)
+        it.end(failed = true)
+        it.pass(7_100)
+        assertEquals(3, it.engine.load)
+        assertEquals(null, it.state.failure)
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        assertEquals(10 * minute, it.state.positionMs)
+        // And again much later, for what was paused and lost its place. Coming back to the app meanwhile changes nothing.
+        it.pass(40_000)
+        it.at(11 * minute)
+        it.end(failed = true)
+        it.server.answers += ApiError.Busy("starting", emptyList(), 7)
+        it.end(failed = true)
+        it.say { load -> EngineEvent.Lost(load) }
+        assertEquals(4, it.engine.load)
+        it.pass(7_100)
+        assertEquals(5, it.engine.load)
+        assertEquals(null, it.state.failure)
+    }
+
+    @Test
+    fun aStreamShorterThanItsFileSaysEndsWhereItStopsTwice() = runTest {
+        val it = stage(converted(1, next = 2), converted(2))
+        it.start(1)
+        it.at(23 * minute)
+        it.end()
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.at(23 * minute - 4_000)
+        it.at(23 * minute)
+        it.end()
+        assertEquals("1 3 stopped 1440000", it.server.told.last())
+        assertEquals(2, it.state.detail?.id)
+        // One that does not open again has not been played to that place.
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.at(23 * minute)
+        it.end()
+        it.end()
+        it.end()
+        assertEquals(PlayProblem.STREAM, it.state.failure?.problem)
+    }
+
+    @Test
+    fun theNextEpisodeIsGotReadyOnceShortlyBeforeTheEnd() = runTest {
+        val it = stage(converted(1, next = 2), converted(2, at = 3 * minute))
+        it.start(1)
+        it.at(23 * minute)
+        assertEquals(emptyList(), it.server.prepared)
+        it.at(23 * minute + 40_000)
+        it.at(23 * minute + 41_000)
+        assertEquals(listOf("20>hevc,start_ms=180000"), it.server.prepared)
+        it.at(24 * minute - 1_000)
+        it.end()
+        assertEquals("load 20>hevc,start_ms=180000 at 180000 audio 1 subtitles none", it.engine.calls.last())
+    }
+
+    @Test
+    fun aWarmUpIsClaimedOnceByTheSameRequestInTime() = runTest {
+        var time = 0L
+        val warm = WarmUp { time }
+        fun key(at: Long) = WarmUp.Key("here", 1, 10, StreamRequest(Conversion("hevc"), at))
+        warm.start(key(0)) { "one" }
+        assertEquals(null, warm.claim(key(5)))
+        assertEquals("one", warm.claim(key(0)))
+        assertEquals(null, warm.claim(key(0)))
+        // The server takes no second one right away.
+        val began = currentTime
+        warm.start(key(0)) { "two" }
+        assertEquals(3_200, currentTime - began)
+        time += 29_000
+        assertEquals(null, warm.claim(key(0)))
+        // One that is still on its way is waited for, and one that is refused is not.
+        time += 5_000
+        val gate = CompletableDeferred<String>()
+        backgroundScope.launch { warm.start(key(7)) { gate.await() } }
+        runCurrent()
+        val claimed = async { warm.claim(key(7)) }
+        runCurrent()
+        gate.complete("three")
+        assertEquals("three", claimed.await())
+        assertFailsWith<ApiError.Busy> { warm.start(key(8)) { throw noRoom } }
+        assertEquals(null, warm.claim(key(8)))
+    }
+
+    @Test
+    fun fontsAreFetchedOnceAndWhatFailsIsLeftForAWhile() = runTest {
+        val kept = mutableMapOf<String, List<String>>()
+        val store = object : FontStore {
+            override suspend fun folder(key: String) = key.takeIf { it in kept }
+            override suspend fun keep(key: String, names: List<String>, fetch: suspend (String, () -> (ByteArray, Int) -> Unit) -> Unit): Boolean {
+                for (name in names) fetch(name) { { _, _ -> } }
+                kept[key] = names
+                return true
+            }
+        }
+        var time = 0L
+        val fonts = Fonts(store, backgroundScope) { time }
+        val film = file(10).copy(fingerprint = "f1", attachments = listOf(Attachment(5, "Lantern.ttf"), Attachment(6, "cover.jpg", "image/jpeg")))
+        val asked = mutableListOf<Int>()
+        var failure: ApiError? = ApiError.NoAnswer()
+        suspend fun folder(wait: Boolean = true) = fonts.of("here", film, wait) { idx, _ -> asked += idx; failure?.let { throw it } }
+        assertEquals(null, folder())
+        failure = null
+        assertEquals(null, folder())
+        assertEquals(listOf(5), asked)
+        time = 300_000
+        assertEquals(null, folder(wait = false))
+        runCurrent()
+        assertEquals("here-10-f1", folder())
+        assertEquals(mapOf("here-10-f1" to listOf("5")) to listOf(5, 5), kept to asked)
+        // Room for it is waited for once.
+        failure = ApiError.Busy("", emptyList(), 2)
+        val other = film.copy(fingerprint = "f2")
+        val began = currentTime
+        assertEquals(null, fonts.of("here", other, true) { _, _ -> throw failure!! })
+        assertEquals(2_000, currentTime - began)
     }
 }

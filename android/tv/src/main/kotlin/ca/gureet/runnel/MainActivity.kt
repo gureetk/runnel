@@ -12,7 +12,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val app = applicationContext
-        val settings = TvSettings(app.getSharedPreferences("settings", MODE_PRIVATE))
+        Chip.look()
+        val settings = TvSettings(app.getSharedPreferences("settings", MODE_PRIVATE), Chip::decodes)
         val flow = signInFlow(settings, { libMpv(app) }) { TvAccounts.open(app, it) }
         setContent { AppScreen(flow) }
     }

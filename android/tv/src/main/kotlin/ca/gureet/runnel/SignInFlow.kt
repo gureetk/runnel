@@ -21,6 +21,8 @@ internal class SignInFlow(
         private set
     lateinit var reports: Reports
         private set
+    var fonts: Fonts? = null
+        private set
     val hasSession get() = ::accounts.isInitialized && ::sync.isInitialized
     lateinit var server: Destination
         private set
@@ -81,6 +83,7 @@ internal class SignInFlow(
         accounts = session.accounts
         sync = session.sync
         reports = session.reports
+        fonts = session.fonts
         val saved = accounts.read()
         people = saved?.people.orEmpty().map { it.user }
         if (saved == null) return@Loading Page.Choose

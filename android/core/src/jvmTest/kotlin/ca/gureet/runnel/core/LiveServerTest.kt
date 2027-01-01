@@ -43,7 +43,8 @@ internal class MemoryStorage : SignInStorage {
 }
 
 /** A runnel binary serving one temporary data folder on one loopback port, across restarts. */
-internal class RunnelServer(private val binary: String, private val port: Int, private val data: File) {
+internal class RunnelServer(private val binary: String, private val port: Int, private val data: File,
+    private val environment: Map<String, String> = emptyMap()) {
     val address = "http://127.0.0.1:$port"
     var process: Process? = null
         private set
@@ -55,6 +56,7 @@ internal class RunnelServer(private val binary: String, private val port: Int, p
             put("RUNNEL_NAME", "Orchid")
             put("RUNNEL_UPDATE_CHECK", "off")
             put("RUNNEL_NIGHTLY_BACKUP", "off")
+            putAll(environment)
         }
         redirectError(ProcessBuilder.Redirect.DISCARD)
     }

@@ -55,6 +55,9 @@ internal sealed class Page(val back: Page? = null) {
         var row by mutableIntStateOf(0)
         var prefs by mutableStateOf<TrackPrefs?>(null)
         var savedPrefs: TrackPrefs? = null
+        /** How the library's videos are coded, and whether the server can convert any. Empty and null until it has said so. */
+        var formats by mutableStateOf<List<LibraryFormat>>(emptyList())
+        var encodes by mutableStateOf<Boolean?>(null)
         var saves = 0
         var away by mutableStateOf(false)
         var loading by mutableStateOf(false)

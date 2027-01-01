@@ -49,6 +49,18 @@ internal fun libMpv(context: Context): TvPlayer {
     return TvPlayer(MpvEngine(mpv, Dispatchers.IO.limitedParallelism(1), options, mpv.drawable), mpv)
 }
 
+/** The app's own font in a folder, where the player looks for the fonts of subtitles. */
+internal fun ownFont(context: Context): File {
+    val font = File(context.filesDir, "player-fonts/figtree_600.ttf")
+    if (font.exists()) return font
+    font.parentFile?.mkdirs()
+    val part = File.createTempFile("font", null, context.cacheDir)
+    @SuppressLint("ResourceType") // A font is a file like a raw resource, and opens like one.
+    context.resources.openRawResource(R.font.figtree_600).use { from -> part.outputStream().use { from.copyTo(it) } }
+    part.renameTo(font)
+    return font
+}
+
 /** libmpv through the JNI classes of its release (D100). */
 private class LibMpv(private val context: Context) : Mpv, Screen {
     val fonts = File(context.filesDir, "player-fonts")
@@ -60,7 +72,8 @@ private class LibMpv(private val context: Context) : Mpv, Screen {
     @Volatile private var lib: MPVLib? = null
     @Volatile private var mpvThread: Thread? = null
     private var surface: Surface? = null
-    val drawable = MutableStateFlow(false)
+    private var screens = 0
+    val drawable = MutableStateFlow(0)
 
     override fun start(options: Map<String, String>, listener: MpvListener): Boolean = try {
         prepareFiles()
@@ -88,14 +101,7 @@ private class LibMpv(private val context: Context) : Mpv, Screen {
     }
 
     private fun prepareFiles() {
-        fonts.mkdirs()
-        val font = File(fonts, "figtree_600.ttf")
-        @SuppressLint("ResourceType") // A font is a file like a raw resource, and opens like one.
-        if (!font.exists()) context.resources.openRawResource(R.font.figtree_600).use { from ->
-            val part = File(fonts, "part")
-            part.outputStream().use { from.copyTo(it) }
-            part.renameTo(font)
-        }
+        ownFont(context)
         // Where the system's fonts, for letters that ours lacks, are remembered between starts.
         Os.setenv("XDG_CACHE_HOME", context.cacheDir.path, true)
     }
@@ -139,7 +145,7 @@ private class LibMpv(private val context: Context) : Mpv, Screen {
         attachSurface(on)
         setOptionString("force-window", "yes")
         setPropertyString("vo", "gpu")
-        drawable.value = true
+        drawable.value = ++screens
     }
 
     override fun attach(surface: Surface) = synchronized(drawable) {
@@ -153,7 +159,7 @@ private class LibMpv(private val context: Context) : Mpv, Screen {
     }
 
     override fun detach() = synchronized(drawable) {
-        drawable.value = false
+        drawable.value = 0
         surface = null
         use {
             it.setPropertyString("vo", "null")

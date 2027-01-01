@@ -46,6 +46,7 @@ internal interface SettingsActions {
     fun choose(change: (TrackPrefs) -> TrackPrefs) {}
     fun choose(colorway: Colorway) {}
     fun choose(watching: Watching) {}
+    fun choose(format: FormatSwitch, asItIs: Boolean) {}
     fun letIn() {}
     fun getAgain() {}
     fun otherServer() {}
@@ -70,7 +71,7 @@ private fun List<*>.start(current: Any?) = indexOf(current).coerceAtLeast(0)
  */
 @Composable
 internal fun SettingsScreen(page: Page.Settings, home: Home, colorway: Colorway, time: Double?, engine: String?,
-    actions: SettingsActions, watching: Watching = Watching()) {
+    actions: SettingsActions, watching: Watching = Watching(), decoding: Decoding = Decoding({ _, _, _ -> true })) {
     val c = LocalColors.current
     val entries = remember { SettingsEntry.entries.associateWith { FocusRequester() } }
     val rows = remember { mutableMapOf<Int, FocusRequester>() }
@@ -177,8 +178,26 @@ internal fun SettingsScreen(page: Page.Settings, home: Home, colorway: Colorway,
                         Box(Modifier.padding(bottom = 8.dp)) { SubtitlePreview(watching, 400.dp) }
                         LookRows(watching, ::here, actions::choose)
                     }
-                    SettingsEntry.Playback -> TvSwitch(stringResource(R.string.next_by_itself), stringResource(R.string.next_by_itself_detail),
-                        watching.nextByItself, here(0)) { actions.choose(watching.copy(nextByItself = !watching.nextByItself)) }
+                    SettingsEntry.Playback -> {
+                        TvSwitch(stringResource(R.string.next_by_itself), stringResource(R.string.next_by_itself_detail),
+                            watching.nextByItself, here(0)) { actions.choose(watching.copy(nextByItself = !watching.nextByItself)) }
+                        Text(stringResource(R.string.as_it_is), Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), color = c.muted,
+                            style = TvType.labelMedium)
+                        val switches = formatSwitches(page.formats, decoding::hardware)
+                        switches.forEachIndexed { index, format ->
+                            val asItIs = decoding.asItIs(format.formats.first())
+                            val name = when {
+                                format.bits.size > 1 -> stringResource(R.string.format_both, formatName(format.codec, 8))
+                                format.bits.single() == 8 && switches.count { it.codec == format.codec } > 1 ->
+                                    stringResource(R.string.format_bits, formatName(format.codec, 8), 8)
+                                else -> formatName(format.codec, format.bits.single())
+                            }
+                            TvSwitch(name, stringResource(if (decoding.hardware(format.formats.first())) R.string.on_chip else R.string.in_software),
+                                asItIs, here(index + 1)) { actions.choose(format, !asItIs) }
+                        }
+                        Note(stringResource(if (page.encodes == false) R.string.as_it_is_only else R.string.as_it_is_note),
+                            Modifier.padding(start = 16.dp, top = 12.dp, end = 16.dp, bottom = 12.dp))
+                    }
                     SettingsEntry.Theme -> Colorway.entries.forEach {
                         val (name, detail) = when (it) {
                             Colorway.Paper -> R.string.paper to R.string.paper_detail

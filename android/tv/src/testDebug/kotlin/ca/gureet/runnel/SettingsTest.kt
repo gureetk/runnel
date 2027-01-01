@@ -19,6 +19,8 @@ class SettingsTest : TvTest() {
     private var colorway by mutableStateOf(Colorway.Paper)
     private val did = mutableListOf<String>()
     private var watching by mutableStateOf(Watching())
+    // A chip with H.264 and HEVC of both depths, and no AV1.
+    private val settings = TvSettings(null) { format, _, _ -> format.codec == "hevc" || format == VideoFormat("h264", 8) }
     private val actions = object : SettingsActions {
         override fun switchPerson() { did.add("switch") }
         override fun addPerson() { did.add("add") }
@@ -29,6 +31,7 @@ class SettingsTest : TvTest() {
         }
         override fun choose(colorway: Colorway) { this@SettingsTest.colorway = colorway }
         override fun choose(watching: Watching) { this@SettingsTest.watching = watching }
+        override fun choose(format: FormatSwitch, asItIs: Boolean) { settings.choose(format, asItIs) }
         override fun letIn() { did.add("let in") }
         override fun getAgain() { did.add("again") }
         override fun otherServer() { did.add("other") }
@@ -38,7 +41,7 @@ class SettingsTest : TvTest() {
     private fun start(theme: Colorway = Colorway.Paper) {
         colorway = theme
         ui.setContent { RunnelTheme(colorway) { Frame(true) {
-            SettingsScreen(page, home, colorway, 3.25, "mpv 0.42.0", actions, watching)
+            SettingsScreen(page, home, colorway, 3.25, "mpv 0.42.0", actions, watching, settings.decoding)
         } } }
         ui.waitForIdle()
     }
@@ -242,6 +245,52 @@ class SettingsTest : TvTest() {
         assertEquals(false, watching.nextByItself)
         left()
         focused("Playback")
+    }
+
+    @Test
+    fun aFormatIsTurnedOnAndOffAndTheChipsOwnStartOn() {
+        page.formats = listOf(LibraryFormat("av1", 10), LibraryFormat("h264", 10), LibraryFormat("hevc", 8), LibraryFormat("mpeg2video", 8))
+        start()
+        down(3)
+        right()
+        down()
+        fun switch(name: String) = ui.onNode(isFocused()).assertTextContains(name)
+        switch("H.264 8-bit").assertTextContains("This TV decodes it").assertIsOn()
+        down()
+        switch("HEVC, 8 and 10-bit").assertIsOn()
+        ok()
+        switch("HEVC, 8 and 10-bit").assertIsOff()
+        assertEquals(listOf(false, false), listOf(8, 10).map { settings.decoding.asItIs(VideoFormat("hevc", it)) })
+        down()
+        switch("AV1, 8 and 10-bit").assertTextContains("This TV decodes it only in software: may stutter").assertIsOff()
+        ok()
+        switch("AV1, 8 and 10-bit").assertIsOn()
+        down()
+        switch("H.264 10-bit").assertIsOff()
+        down()
+        switch("MPEG-2").assertIsOff()
+        down()
+        switch("MPEG-2")
+        left()
+        focused("Playback")
+    }
+
+    @Test
+    fun theSwitchesOutliveTheApp() {
+        val store = ui.activity.getSharedPreferences("switches", 0)
+        val chip = { format: VideoFormat, _: Int, _: Int -> format == VideoFormat("h264", 8) }
+        val av1 = FormatSwitch("av1", listOf(8, 10))
+        TvSettings(store, chip).run {
+            choose(av1, true)
+            choose(FormatSwitch("h264", listOf(8)), false)
+            choose(FormatSwitch("h264", listOf(8)), true)
+        }
+        val again = TvSettings(store, chip).decoding
+        assertEquals(listOf(true, true, true, false), listOf(VideoFormat("av1", 8), VideoFormat("av1", 10), VideoFormat("h264", 8),
+            VideoFormat("hevc", 8)).map(again::asItIs))
+        assertEquals("av1/10/true av1/8/true", store.getString("formats", null)!!.split(' ').sorted().joinToString(" "))
+        // What the chip does not take is still decoded in software.
+        assertEquals(listOf(true, false), VideoTrack("av1", "Main", 1920, 1080, 10).let { listOf(again.plays(it), again.hardware(it)) })
     }
 
     @Test

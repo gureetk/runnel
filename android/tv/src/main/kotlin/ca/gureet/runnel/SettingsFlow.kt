@@ -108,6 +108,18 @@ internal fun SettingsRoute(flow: SignInFlow, page: Page.Settings, change: () -> 
             null
         }
     }
+    LaunchedEffect(page.entry) {
+        if (page.entry != SettingsEntry.Playback || page.formats.isNotEmpty()) return@LaunchedEffect
+        delay(300)
+        try {
+            flow.askFrom(page, page.dashboard) { person, instance ->
+                page.encodes = flow.accounts.encoders(person.id, instance).video.isNotEmpty()
+                page.formats = flow.accounts.formats(person.id, instance)
+            }
+        } catch (_: ApiError) {
+            // The usual formats are there without it.
+        }
+    }
     SettingsScreen(page, home, flow.settings.colorway, time, engineVersion(), object : SettingsActions {
         override fun switchPerson() { flow.page = Page.Watching(home.people, home.person.id, page) }
         override fun addPerson() { flow.page = flow.addPerson(page) }
@@ -116,11 +128,12 @@ internal fun SettingsRoute(flow: SignInFlow, page: Page.Settings, change: () -> 
         override fun choose(change: (TrackPrefs) -> TrackPrefs) = flow.choose(page, change)
         override fun choose(colorway: Colorway) = flow.settings.choose(colorway)
         override fun choose(watching: Watching) = flow.settings.choose(home, watching)
+        override fun choose(format: FormatSwitch, asItIs: Boolean) = flow.settings.choose(format, asItIs)
         override fun letIn() { flow.page = Page.Approve(page, page.dashboard) }
         override fun getAgain() { flow.prompt = Confirmation.GetAgain(page) }
         override fun otherServer() = change()
         override fun licences(heading: String?) { flow.page = Page.Licences(page, heading) }
-    }, flow.settings.watching(home))
+    }, flow.settings.watching(home), flow.settings.decoding)
 }
 
 private fun ApiError.onCode() = when (this) {

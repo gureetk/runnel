@@ -7,6 +7,9 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import ca.gureet.runnel.core.ClientIdentity
 import ca.gureet.runnel.core.FileCopyStore
+import ca.gureet.runnel.core.FileFontStore
+import ca.gureet.runnel.core.FontStore
+import ca.gureet.runnel.core.Fonts
 import ca.gureet.runnel.core.LibrarySync
 import ca.gureet.runnel.core.LocalCopyStore
 import ca.gureet.runnel.core.Reports
@@ -18,21 +21,35 @@ import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
 /** What one process has of the server. It outlives the activity. */
-internal class TvSession(val accounts: SignIns, val sync: LibrarySync) {
+internal class TvSession(val accounts: SignIns, val sync: LibrarySync, fonts: FontStore? = null) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     /** What the server still has to hear of a playback does not end with its page. */
-    val reports = Reports(CoroutineScope(SupervisorJob() + Dispatchers.Default))
+    val reports = Reports(scope)
+    val fonts = fonts?.let { Fonts(it, scope) }
+
+    /** Nobody is signed in any more, and nothing is to be told of them. */
+    fun end() = scope.cancel()
 }
 
-/** A person's artwork goes with their copy. A reset empties the copy in place and keeps the images. */
+// Android may take it away when it needs the room. It is fetched again then.
+private fun fontsDir(context: Context) = context.cacheDir.resolve("fonts")
+
+private suspend fun clearKept(context: Context) {
+    clearArtwork(context)
+    withContext(Dispatchers.IO) { fontsDir(context).deleteRecursively() }
+}
+
+/** A person's artwork goes with their copy, and so do the fonts. A reset empties the copy in place and keeps them. */
 private class ArtworkClearingStore(private val context: Context, private val copies: LocalCopyStore) :
     LocalCopyStore by copies {
-    override suspend fun remove(userId: Long) = copies.remove(userId).also { clearArtwork(context) }
-    override suspend fun removeAll() = copies.removeAll().also { clearArtwork(context) }
+    override suspend fun remove(userId: Long) = copies.remove(userId).also { clearKept(context) }
+    override suspend fun removeAll() = copies.removeAll().also { clearKept(context) }
 }
 
 /** Shared by discovery and sign-in. Accessing the gallery does not open storage. */
@@ -48,9 +65,10 @@ internal object TvAccounts {
                 val copiesDir = context.noBackupFilesDir.resolve("copies")
                 FileCopyStore(copiesDir.path).removeAll()
                 copiesDir.deleteRecursively()
-                clearArtwork(context)
+                clearKept(context)
                 EncryptedFile(context.noBackupFilesDir.resolve("sign-ins"), AndroidKey).erase(AndroidKey::delete)
             }
+            session?.end()
             session = null
         }
         session ?: withContext(Dispatchers.IO) {
@@ -66,7 +84,7 @@ internal object TvAccounts {
             )
             val sync = LibrarySync(client, accounts, store)
             sync.reconcile()
-            TvSession(accounts, sync)
+            TvSession(accounts, sync, FileFontStore(fontsDir(context), { listOf(ownFont(context)) }))
         }.also { session = it }
     }
 }

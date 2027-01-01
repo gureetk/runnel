@@ -58,12 +58,13 @@ class NavigationTest : TvTest() {
     @Volatile private var copyDriver: androidx.sqlite.SQLiteDriver = AndroidSQLiteDriver()
     @Volatile private var blockCopyDelete: ((Long) -> Boolean)? = null
     private lateinit var flow: SignInFlow
+    private var settings = TvSettings()
     private val engine = object : PlayerEngine {
         override val events = Channel<EngineEvent>(Channel.UNLIMITED)
         val calls = CopyOnWriteArrayList<String>()
         @Volatile var load = 0
-        override fun load(source: MediaSource, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?, subtitles: EngineTrack?): Int {
-            calls += "load ${source.url.substringAfter("/v1/")} at $atMs"
+        override fun load(file: EngineFile, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?, subtitles: EngineTrack?): Int {
+            calls += "load ${file.source.url.substringAfter("/v1/")} at $atMs"
             return ++load
         }
         override fun pause(paused: Boolean) { calls += if (paused) "pause" else "play" }
@@ -191,7 +192,7 @@ class NavigationTest : TvTest() {
         val accounts = SignIns.open(client, storage, "TV", store)
         val sync = LibrarySync(client, accounts, store)
         sync.reconcile()
-        return TvSession(accounts, sync)
+        return TvSession(accounts, sync, FileFontStore(directory.resolve("fonts")))
     }
 
     private fun start(people: Int = 0) {
@@ -206,7 +207,7 @@ class NavigationTest : TvTest() {
 
     private fun attach() {
         ui.activityRule.scenario.onActivity { activity ->
-            flow = activity.signInFlow(makePlayer = { TvPlayer(engine) }) { open() }
+            flow = activity.signInFlow(settings, makePlayer = { TvPlayer(engine) }) { open() }
             activity.setContent { RunnelTheme(theme) { Routes(flow, true, {}) } }
         }
     }
@@ -2568,6 +2569,59 @@ class NavigationTest : TvTest() {
         idle { engine.load == 1 }
         say { EngineEvent.Loaded(it) }
         say { EngineEvent.Arrived(it) }
+    }
+
+    /** A film in a format that the chip lacks, on a server that makes H.264. [room] is asked before each answer to a prepare. */
+    private fun serveConverted(asked: MutableList<String>, room: () -> Boolean) {
+        serveAmber(CopyOnWriteArrayList())
+        val rest = settingsHandler!!
+        settingsHandler = { method, path, auth, body ->
+            if (path == "items/101") 200 to rest(method, path, auth, body)!!.second.replace(""""duration_ms":1200000,""",
+                """"duration_ms":1200000,"fingerprint":"f1","video":{"codec":"av1","width":1920,"height":1080,"bit_depth":10},
+                    "attachments":[{"idx":4,"filename":"Lantern.ttf","mime":"font/ttf"}],""")
+            else if (path == "files/70/attachments/4") 200 to "a font".also { asked += "font" }
+            else if (path == "files/70/prepare") {
+                asked += Regex(""""start_ms":(\d+)""").find(body)!!.groupValues[1]
+                if (room()) 200 to """{"ticket":"p_1"}""" else 503 to """{"error":{"code":"busy"},"reason":"slots",
+                    "holders":[{"user":"Noor","device":"Bedroom TV","stalled_ms":0}]}"""
+            }
+            else if (path == "files/70") 200 to """{"id":70,"available":true}"""
+            else rest(method, path, auth, body)
+        }
+        val info = serverHandler
+        serverHandler = { info(it).let { (status, body) -> status to body.replaceFirst("{", """{"transcode":{"video":["h264"],"depth10":[]},""") } }
+        settings = TvSettings(null) { format, _, _ -> format == VideoFormat("h264", 8) }
+    }
+
+    @Test
+    fun aFilmThatRestsInFocusIsConvertedAheadOfPlay() {
+        val asked = CopyOnWriteArrayList<String>()
+        serveConverted(asked) { true }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { asked.size == 2 }
+        assertEquals(listOf("font", "600000"), asked)
+        press(ok)
+        idle { engine.load == 1 }
+        assertEquals("load files/70/transcode.mkv?v=h264&start_ms=600000&seek=key&fonts=false at 600000",
+            engine.calls.last().replace(Regex("&session=[^&]*&ticket=p_1"), ""))
+        assertTrue("ticket=p_1" in engine.calls.last())
+    }
+
+    @Test
+    fun withNoRoomToConvertItTheFilmCanBePlayedAsItIs() {
+        val asked = CopyOnWriteArrayList<String>()
+        serveConverted(asked) { false }
+        startAmber()
+        engine.events.trySend(EngineEvent.Ended(engine.load, true))
+        idle { engine.load == 2 }
+        say { EngineEvent.Ended(it, true) }
+        awaitText("Noor is watching on Bedroom TV.")
+        press(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+        press(ok)
+        idle { engine.load == 3 }
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
     }
 
     @Test
