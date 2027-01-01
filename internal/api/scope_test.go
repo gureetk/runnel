@@ -87,6 +87,8 @@ var routeAccess = map[string]access{
 	"PUT /auth/me/prefs":                     signedIn,
 	"PUT /items/{id}/prefs":                  signedIn,
 	"DELETE /items/{id}/prefs":               signedIn,
+	"PUT /libraries/{id}/prefs":              signedIn,
+	"DELETE /libraries/{id}/prefs":           signedIn,
 	"GET /libraries":                         signedIn,
 	"GET /items":                             signedIn,
 	"GET /items/letters":                     signedIn,

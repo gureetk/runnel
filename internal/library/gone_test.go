@@ -550,7 +550,7 @@ func TestStrayFileAmongSeries(t *testing.T) {
 	played := e.playAll(user)
 	prefs := db.Prefs{AudioLang: "jpn", SubLang: "eng", SubMode: "on"}
 	chosen := before["series series/Show 04 (2004)"].ID
-	if err := e.db.SetSeriesPrefs(ctx, user, chosen, prefs, db.AllAccess()); err != nil {
+	if err := e.db.SetItemPrefs(ctx, user, chosen, prefs, db.AllAccess()); err != nil {
 		t.Fatal(err)
 	}
 	same := func(when string) {
@@ -570,8 +570,8 @@ func TestStrayFileAmongSeries(t *testing.T) {
 				t.Errorf("%s: episode %d lost its played mark", when, id)
 			}
 		}
-		if p, err := e.db.PrefsFor(ctx, user, chosen, db.AllAccess()); err != nil || p != prefs {
-			t.Errorf("%s: the series' track choice: %+v (%v)", when, p, err)
+		if levels, err := e.db.PrefLevels(ctx, user, db.PrefsAt{Series: chosen}, db.AllAccess()); err != nil || levels[0].Prefs != prefs {
+			t.Errorf("%s: the series' track choice: %+v (%v)", when, levels, err)
 		}
 	}
 

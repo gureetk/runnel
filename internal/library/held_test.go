@@ -442,8 +442,8 @@ func TestSeriesWhoseEpisodesFollowAreHeld(t *testing.T) {
 	e.remove("series/Stray - S20E01.mkv")
 	e.scan()
 	same("back")
-	if _, err := e.db.PrefsFor(ctx, user, chosen, db.AllAccess()); err != nil {
-		t.Error(err)
+	if levels, err := e.db.PrefLevels(ctx, user, db.PrefsAt{Series: chosen}, db.AllAccess()); err != nil {
+		t.Errorf("the series' track choices: %+v (%v)", levels, err)
 	}
 	e.unchanged("back")
 }

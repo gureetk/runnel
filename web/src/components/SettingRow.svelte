@@ -40,7 +40,9 @@
   .trail {
     flex: none;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
+    justify-content: flex-end;
     gap: var(--space-2);
     max-width: 50%;
     color: var(--ink-2);

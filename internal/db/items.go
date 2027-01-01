@@ -1598,7 +1598,7 @@ func (b *builder) comesBack(e *existing) error {
 // stampUserRows stamps every row of watch state, of My list and of track
 // choices that hangs on an item.
 func (b *builder) stampUserRows(e *existing) error {
-	for _, t := range []struct{ table, item string }{{"user_state", "item_id"}, {"user_list", "item_id"}, {"series_prefs", "series_id"}} {
+	for _, t := range []struct{ table, item string }{{"user_state", "item_id"}, {"user_list", "item_id"}, {seriesPrefs.name, seriesPrefs.id}, {seasonPrefs.name, seasonPrefs.id}} {
 		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? ORDER BY user_id`, e.id)
 		if err != nil {
 			return err

@@ -47,6 +47,7 @@ var readsGone = map[string]struct {
 	"runningOf":            {1, "a series' counts and offsets by id, for a write by id"},
 	"animeOffsets":         {1, "as runningOf"},
 	"SetSeasonCounts":      {1, "a series' counts, written by id: kept while it is gone"},
+	"SetItemPrefs":         {1, "the seasons whose choices a series' choice forgets, by id: those of a season that is gone too, which may come back"},
 	"readShown":            {1, "what a write by id compares with"},
 	"SetLocalImage":        {1, "an image on its way is kept: the item may come back"},
 	"SetProviderImage":     {1, "as SetLocalImage"},

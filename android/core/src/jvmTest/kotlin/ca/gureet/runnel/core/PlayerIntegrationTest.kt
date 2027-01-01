@@ -250,9 +250,14 @@ class PlayerIntegrationTest : LiveServerTest() {
         val shows = folder.resolve("shows/Harbor Lantern (2021)/Season 01")
         makeVideo(shows.resolve("Harbor Lantern - S01E01.mkv"), "The Quiet Morning")
         makeVideo(shows.resolve("Harbor Lantern - S01E02.mkv"), "Low Water")
+        shows.resolve("Harbor Lantern - S01E02.mkv").copyTo(shows.resolveSibling("Season 02/Harbor Lantern - S02E01.mkv"))
+            .setLastModified(System.currentTimeMillis() - 60_000)
     }) {
         start("Shows", "shows")
-        val (first, second) = assertNotNull(sync.itemPage(iris, instance, firstTitle())).episodes.map { it.id }
+        val (first, second, later) = assertNotNull(sync.itemPage(iris, instance, firstTitle())).episodes.map { it.id }
+        // The second season has a choice of its own (D110).
+        call("PUT", server.address, "items/${person.detail(later).keepsPicks}/prefs", 204, token = admin.token,
+            body = """{"audio_lang":"eng","sub_mode":"off"}""")
 
         // From the start, and on to a place well inside.
         var (play, reports) = visit()
@@ -310,6 +315,14 @@ class PlayerIntegrationTest : LiveServerTest() {
         play.on { close() }
         reports.settled("$iris")
         assertEquals(kept, saved(second))
+
+        // What was picked in the first season left the second season's choice alone.
+        visit().let { (again, its) -> play = again; reports = its }
+        play.on { open(later) }
+        play.until("the other season") { playing(it) }
+        await("its own tracks") { mpv.get("current-tracks/audio/lang") == "eng" && mpv.get("current-tracks/sub/title") == null }
+        play.on { close() }
+        reports.settled("$iris")
 
         assertEquals(emptyList(), mpv.refused)
         // What the log of starts has of it (7.6).
