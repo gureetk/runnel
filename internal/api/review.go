@@ -725,17 +725,20 @@ func (s *Server) preview(w http.ResponseWriter, r *http.Request, c db.Card, o db
 		return out
 	}
 	mapped := number()
-	// What is asked for to count the files, and asked for again, has a
-	// third of a JSON route's time: without it the answers at hand do.
-	counting, stop := context.WithTimeout(ctx, s.deadline/3)
+	// All that is asked for again has a sixth of a JSON route's time
+	// together, and what is read to count the files a third after it: a
+	// provider that hangs then leaves the time to read what is at hand.
+	asking, stop := context.WithTimeout(ctx, s.deadline/6)
 	defer stop()
 	if again && countsLack(mapped, o, counts) {
-		if fresh, ok, err := s.matches.SeasonCounts(counting, o.Value, meta.Recheck); err == nil && ok {
+		if fresh, ok, err := s.matches.SeasonCounts(asking, o.Value, meta.Recheck); err == nil && ok {
 			counts = fresh
 			mapped = number()
 		}
 	}
-	seasons := seasonTitles{matches: s.matches, tmdbID: o.Value, again: again, read: map[int]map[int]string{}, asked: map[int]bool{}}
+	seasons := seasonTitles{matches: s.matches, tmdbID: o.Value, again: again, asking: asking, read: map[int]map[int]string{}, asked: map[int]bool{}}
+	counting, done := context.WithTimeout(ctx, s.deadline/3)
+	defer done()
 	listed := seasons.listed(counting, mapped, counts)
 
 	type row struct {
@@ -845,7 +848,8 @@ func countsLack(series db.DesiredSeries, o db.Override, counts db.SeasonCounts) 
 type seasonTitles struct {
 	matches Matches
 	tmdbID  string
-	again   bool // whether one that lacks an episode is asked for again
+	again   bool            // whether one that lacks an episode is asked for again
+	asking  context.Context // bounds what is asked for again
 	read    map[int]map[int]string
 	asked   map[int]bool // those asked for again
 }
@@ -863,7 +867,7 @@ func (t *seasonTitles) of(ctx context.Context, season int, has func(map[int]stri
 	}
 	if t.again && !t.asked[season] && !has(t.read[season]) {
 		t.asked[season] = true
-		if fresh, err := t.matches.EpisodeTitles(ctx, t.tmdbID, season, meta.Recheck); err == nil {
+		if fresh, err := t.matches.EpisodeTitles(t.asking, t.tmdbID, season, meta.Recheck); err == nil {
 			t.read[season] = fresh
 		}
 	}

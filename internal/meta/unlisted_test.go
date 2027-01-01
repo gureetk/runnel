@@ -452,3 +452,44 @@ func TestAFailedRecheckKeepsTheAnswerAtHand(t *testing.T) {
 		})
 	}
 }
+
+// TestOneFailingSeasonStopsNoOther: a season that the provider always
+// fails on does not keep a later one, whose kept answer lacks a new
+// episode, from being asked for again.
+func TestOneFailingSeasonStopsNoOther(t *testing.T) {
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	broken := func(counts ...int) {
+		e.running(700, counts...)
+		e.page(tmdb.SeasonPath("700", 1), tmdb.SeasonQuery(), `not what it should be`)
+	}
+	const dir = "Salt Road (2010) [tmdbid-700]/"
+	e.put(dir + "Season 01/Salt Road - S01E01.mkv")
+	e.put(dir + "Season 02/Salt Road - S02E06.mkv")
+	broken(12, 6)
+	e.scan()
+	e.aged()
+	broken(12, 7)
+	e.put(dir + "Season 02/Salt Road - S02E07.mkv")
+	e.scan()
+	e.exec(`UPDATE tasks SET run_after = 0`) // the try after the one that failed
+	e.drain()
+	if ep := e.itemAt(2, 7); ep.Title != "Invented S2E7" {
+		t.Errorf("the new episode: %+v", ep)
+	}
+}
+
+func (e *fetchEnv) itemAt(season, episode int) db.ItemSummary {
+	e.t.Helper()
+	items, err := e.db.LibraryItems(context.Background(), e.lib.ID)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	for _, it := range items {
+		if it.Type == "episode" && it.Season == season && it.Episode == episode {
+			return it
+		}
+	}
+	e.t.Fatalf("no episode S%dE%d", season, episode)
+	return db.ItemSummary{}
+}
