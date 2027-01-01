@@ -34,6 +34,19 @@ class LocalCopyTest {
     }
 
     @Test
+    fun gridKeepsThePlaceOfAnAnchorThatLeftTheList() = runBlocking {
+        newStore().open(7).use { copy ->
+            val films = (1L..40L).map { movie(it, title = "Film ${it.toString().padStart(2, '0')}") }
+            copy.applyPage(page(upto = 40, items = films, libraries = listOf(library(1))))
+            val query = GridQuery(1)
+            suspend fun position(index: Int, anchor: Long) = copy.grid("instance-one", query, index, anchor).index
+            assertEquals(30, position(30, anchor = 404))
+            assertEquals(39, position(75, anchor = 404), "past the end is the last item")
+            assertEquals(4, position(30, anchor = 5), "an anchor that is there wins")
+        }
+    }
+
+    @Test
     fun homeLimitsRowsAndPrunesPicksAcrossDeletionAndReset() = runBlocking {
         val store = newStore()
         store.open(7).use { copy ->

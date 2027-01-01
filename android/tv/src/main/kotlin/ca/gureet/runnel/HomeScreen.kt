@@ -100,9 +100,18 @@ internal fun HomeScreen(
         if (library == null) return@LaunchedEffect
         val entering = grid.page == null
         val jump = grid.jump
+        val anchor = grid.anchor
         val result = jump?.let { grid.cached(it, revision) }
-            ?: loadGrid(grid.query, jump ?: 0, if (jump == null) grid.anchor else null)
-        if (result == null) return@LaunchedEffect
+            ?: loadGrid(grid.query, jump ?: grid.place, if (jump == null) anchor else null)
+        if (result == null) {
+            grid.jump = null
+            return@LaunchedEffect
+        }
+        if (jump == null && grid.anchor != anchor) {
+            // The focus moved during the read. Read again around it instead of pulling it back.
+            grid.request++
+            return@LaunchedEffect
+        }
         grid.update(result, revision)
         if ((entering && !restoreAvatar || focused?.startsWith("poster:") == true || jump != null) && !more) {
             returnTo = grid.target ?: selected
@@ -155,6 +164,7 @@ internal fun HomeScreen(
             libraryId != null -> {
                 libraryId = null
                 returnTo = HOME
+                refresh()
             }
         }
     }
@@ -205,9 +215,9 @@ internal fun HomeScreen(
                     HomeTab(label, key == selected, tabModifier(key).weight(1f, fill = false)) {
                         navigated = true
                         when (key) {
-                            HOME -> libraryId = null
+                            HOME -> { libraryId = null; refresh() }
                             MORE -> { returnTo = MORE; more = true }
-                            else -> libraryId = library?.id
+                            else -> { libraryId = library?.id; refresh() }
                         }
                     }
                 }
@@ -306,6 +316,7 @@ internal fun HomeScreen(
         returnTo = if (libraryId == it) grid.target else null
         libraryId = it
         more = false
+        refresh()
     })
 }
 

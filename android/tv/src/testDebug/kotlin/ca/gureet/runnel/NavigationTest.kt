@@ -586,6 +586,176 @@ class NavigationTest : TvTest() {
     private val unchangedTwoLibrariesPage =
         """{"instance_id":"alpha","epoch":"epoch-one","since":2,"upto":2,"latest":2,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
 
+    private fun movie(id: Int, title: String, seq: Int) =
+        """{"id":$id,"type":"movie","library_id":1,"title":"$title","sort_title":"${title.lowercase()}","available":true,"added_at":1,"seq":$seq}"""
+
+    @Test
+    fun openingALibraryOrHomeAsksForChangesOnceTheLastSyncIsAMinuteOld() {
+        val requests = AtomicInteger()
+        val added = AtomicBoolean(false)
+        val hold = AtomicBoolean(false)
+        val releasePage = CountDownLatch(1)
+        changesHandler = { query ->
+            requests.incrementAndGet()
+            if (hold.get()) releasePage.await(15, TimeUnit.SECONDS)
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> twoLibrariesPage
+                since == 2L && added.get() -> """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
+                    "libraries":[],"library_ids":[1,2],"items":[${movie(102, "Paper", 3)}],
+                    "state":[],"prefs":[],"list":[],"deleted":[]
+                }"""
+                else -> """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+            }
+        }
+        fun refreshedAt() = (flow.page as Page.Dashboard).refreshedAt
+        fun awaitRefresh(after: Long?) = ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            refreshedAt() != after
+        }
+        fun open(tab: String) {
+            ui.onNodeWithText(tab).performClick()
+            ui.waitForIdle()
+        }
+        // A request that should not be there would have arrived by now.
+        fun settle() = repeat(20) {
+            Thread.sleep(25)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+        try {
+            seedCompletedCopies("Iris")
+            requests.set(0)
+            attach()
+            awaitHome()
+            awaitRefresh(null)
+            assertEquals(1, requests.get())
+
+            added.set(true)
+            open("Films")
+            open("Shows")
+            open("Home")
+            settle()
+            assertEquals("opened within a minute of the first sync", 1, requests.get())
+
+            var last = refreshedAt()
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+            open("Films")
+            awaitRefresh(last)
+            assertEquals(2, requests.get())
+            ui.onNodeWithText("Paper").assertIsDisplayed()
+
+            // Opening something else while that sync runs neither cancels it nor adds another.
+            last = refreshedAt()
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+            hold.set(true)
+            open("Home")
+            ui.waitUntil(15_000) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                requests.get() == 3
+            }
+            open("Shows")
+            open("Films")
+            releasePage.countDown()
+            awaitRefresh(last)
+            settle()
+            assertEquals(3, requests.get())
+        } finally {
+            releasePage.countDown()
+        }
+    }
+
+    private val fortyFilmsPage get() = """{
+        "instance_id":"alpha","epoch":"epoch-one","since":0,"upto":40,"latest":40,"reset":false,
+        "total":{"items":40},
+        "libraries":[{"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[{"id":10,"available":true}],"seq":1}],
+        "library_ids":[1],
+        "items":[${(1..40).joinToString { movie(100 + it, "Film ${it.toString().padStart(2, '0')}", it) }}],
+        "state":[{"item_id":114,"position_ms":0,"played":true,"play_count":1,"seq":40}],"prefs":[],"list":[],"deleted":[]
+    }"""
+
+    private fun awaitFocus(title: String) = ui.waitUntil(15_000) {
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        ui.onAllNodes(hasText(title) and isFocused()).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun down(vararg titles: String) = titles.forEach {
+        press(Key.DirectionDown)
+        awaitFocus(it)
+    }
+
+    @Test
+    fun aPosterThatLeavesTheListGivesItsPlaceToTheNextOne() {
+        val played = AtomicBoolean(false)
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> fortyFilmsPage
+                since == 40L && played.get() -> """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":40,"upto":41,"latest":41,"reset":false,
+                    "libraries":[],"library_ids":[1],"items":[],
+                    "state":[{"item_id":132,"position_ms":0,"played":true,"play_count":1,"seq":41}],
+                    "prefs":[],"list":[],"deleted":[]
+                }"""
+                else -> """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.onNodeWithText("Films").performClick()
+        awaitFocus("Film 01")
+        press(Key.DirectionRight)
+        down("Film 08", "Film 14")
+        // Another filter without the focused film starts at the top.
+        ui.onNodeWithText("Unwatched").performClick()
+        awaitText("39 items")
+        awaitFocus("Film 01")
+        down("Film 07", "Film 13", "Film 20", "Film 26", "Film 32")
+
+        played.set(true)
+        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+        awaitText("38 items")
+        ui.onNode(isFocused()).assertTextContains("Film 33").assertIsDisplayed()
+    }
+
+    @Test
+    fun aGridThatCannotBeReadKeepsItsPostersAndTheNextPressMoves() {
+        val fail = AtomicBoolean(false)
+        val baseDriver = AndroidSQLiteDriver()
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val connection = baseDriver.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by connection {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        if ("LIMIT 24" in sql && fail.compareAndSet(true, false)) {
+                            throw androidx.sqlite.SQLiteException("Error code: 10, message: disk I/O error")
+                        }
+                        return connection.prepare(sql)
+                    }
+                }
+            }
+        }
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            200 to if (since == 0L) fortyFilmsPage else
+                """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.waitUntil(15_000) { ui.runOnIdle { (flow.page as Page.Dashboard).refreshedAt != null } }
+        ui.onNodeWithText("Films").performClick()
+        awaitFocus("Film 01")
+        down("Film 07", "Film 13")
+        fail.set(true)
+        press(Key.DirectionDown)
+        awaitText("Rebuild library copy")
+        ui.onNodeWithText("This library is empty").assertDoesNotExist()
+        ui.onNode(isFocused()).assertTextContains("Film 13")
+        down("Film 19")
+    }
+
     @Test
     fun secondPersonStoppingFirstSyncPreservesFirstPersonAndHandlesDelayedPage() {
         val sagePageStarted = CountDownLatch(1)

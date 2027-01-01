@@ -293,7 +293,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         restoreAvatar = page.panel != null,
         revision = page.copyRevision,
         loadPage = { flow.itemPage(page, it.card.seriesId ?: it.card.id) },
-        refresh = { flow.refreshOnResume(page) },
+        refresh = { flow.refreshOnOpen(page) },
         change = { flow.refresh(page, it) },
         loadGrid = { query, index, anchor -> flow.grid(page, query, index, anchor) },
     )
