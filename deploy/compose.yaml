@@ -30,6 +30,11 @@ services:
     environment:
       # The server's local time, for its nightly scan: the machine's zone.
       TZ: Etc/UTC
+      # Behind a reverse proxy, the address its requests arrive from, so that
+      # wrong passwords are counted for each client and not for all of them
+      # together (docs/02-architecture.md, section 10). Read there first what
+      # the proxy has to do. For one on this machine:
+      # RUNNEL_TRUSTED_PROXIES: 127.0.0.1,::1
     volumes:
       - runnel-data:/var/lib/runnel
       # Each media folder, read-only, at the same path as on this machine.

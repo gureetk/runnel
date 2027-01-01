@@ -3,6 +3,7 @@
 package config
 
 import (
+	"fmt"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -94,6 +95,24 @@ func TestFollowLinks(t *testing.T) {
 	}
 }
 
+// TestTrustedProxies: addresses and ranges, and none by default (D112).
+func TestTrustedProxies(t *testing.T) {
+	for v, want := range map[string]string{
+		"":                         "[]",
+		" , ":                      "[]",
+		"127.0.0.1":                "[127.0.0.1/32]",
+		"127.0.0.1, ::1,":          "[127.0.0.1/32 ::1/128]",
+		"192.0.2.7/24":             "[192.0.2.0/24]",
+		"2001:db8::/64,192.0.2.70": "[2001:db8::/64 192.0.2.70/32]",
+		"::ffff:192.0.2.70":        "[192.0.2.70/32]",
+	} {
+		c, err := FromEnv(env(map[string]string{"RUNNEL_TRUSTED_PROXIES": v}))
+		if got := fmt.Sprint(c.TrustedProxies); err != nil || got != want {
+			t.Errorf("RUNNEL_TRUSTED_PROXIES=%q: %s, %v; want %s", v, got, err, want)
+		}
+	}
+}
+
 func TestRejects(t *testing.T) {
 	for _, m := range []map[string]string{
 		{"RUNNEL_LISTEN": "8610"},
@@ -112,6 +131,12 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_NIGHTLY_BACKUP": "0"},
 		{"RUNNEL_INSTALL": "docker"},
 		{"RUNNEL_FOLLOW_LINKS": "yes"},
+		{"RUNNEL_TRUSTED_PROXIES": "proxy.example"},
+		{"RUNNEL_TRUSTED_PROXIES": "192.0.2.1 192.0.2.2"},
+		{"RUNNEL_TRUSTED_PROXIES": "127.0.0.1,192.0.2.0/33"},
+		{"RUNNEL_TRUSTED_PROXIES": "192.0.2.1:8080"},
+		{"RUNNEL_TRUSTED_PROXIES": "fe80::1%eth0"},
+		{"RUNNEL_TRUSTED_PROXIES": "::ffff:192.0.2.0/120"},
 	} {
 		_, err := FromEnv(env(m))
 		if err == nil {

@@ -11,6 +11,8 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/netip"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -28,6 +30,11 @@ const (
 	// loginTries wrong sign-ins a minute from one address are allowed
 	// (docs/04-api.md, section 3.2).
 	loginTries = 5
+	// nameTries wrong sign-ins in nameWindow at one name are allowed, from
+	// all addresses together (D112). One address makes at most 50 in that
+	// time, and two 100, so a name is used up by three addresses or more.
+	nameTries  = 120
+	nameWindow = 10 * time.Minute
 )
 
 // caller is who made a request: a signed-in user, or the subcommands with
@@ -254,8 +261,9 @@ func fromThisHost(r *http.Request) bool {
 // proxied reports whether a reverse proxy passed the request on: it says
 // whom for in Forwarded or X-Forwarded-For. Such a request may come from
 // anywhere, whatever address it arrived from, so the local admin token is
-// not taken on it (docs/02-architecture.md, section 10). No limit is ever
-// keyed on these headers, which any client can write.
+// not taken on it (docs/02-architecture.md, section 10). That holds for the
+// proxies of RUNNEL_TRUSTED_PROXIES too, which are believed on whom a
+// request is counted against (clientAddr), and on nothing else.
 func proxied(r *http.Request) bool {
 	return r.Header.Get("Forwarded") != "" || r.Header.Get("X-Forwarded-For") != ""
 }
@@ -266,6 +274,72 @@ func remoteIP(r *http.Request) net.IP {
 		return nil
 	}
 	return net.ParseIP(host)
+}
+
+// clientAddr is the address that a request is counted against: the one it
+// arrived from, unless that is a proxy the admin named
+// (RUNNEL_TRUSTED_PROXIES). X-Forwarded-For is read only then, since any
+// other client can write what it likes there, and from its right end, where
+// each proxy adds the address it was called from: past the named proxies, to
+// the first address that is not one. What stands further left is the
+// client's own word, and is not read. A header that does not lead to an
+// address that way leaves the proxy's own (D112; docs/02-architecture.md,
+// section 10).
+func (s *Server) clientAddr(r *http.Request) string {
+	peer := remoteIP(r)
+	if ip, ok := netip.AddrFromSlice(peer); !ok || !s.trusts(ip.Unmap()) {
+		return peer.String()
+	}
+	lines := r.Header.Values("X-Forwarded-For")
+	for i := len(lines) - 1; i >= 0; i-- {
+		rest, more := lines[i], true
+		for more {
+			last := rest
+			if at := strings.LastIndexByte(rest, ','); at >= 0 {
+				rest, last = rest[:at], rest[at+1:]
+			} else {
+				more = false
+			}
+			ip, err := netip.ParseAddr(strings.Trim(last, " \t"))
+			if err != nil {
+				return peer.String()
+			}
+			if ip = ip.Unmap(); !s.trusts(ip) {
+				return ip.String()
+			}
+		}
+	}
+	return peer.String()
+}
+
+// trusts reports whether an address is a proxy the admin named.
+func (s *Server) trusts(ip netip.Addr) bool {
+	return slices.ContainsFunc(s.proxies, func(p netip.Prefix) bool { return p.Contains(ip) })
+}
+
+// takePasswordTry counts a try at a password, before the password is hashed,
+// against the address it came from and against whom it is for, or answers 429
+// and reports false. giveBack takes it out of both counts again: for a
+// password that was right, and for a try that ended before any password was
+// looked at, because the server failed or the client went away. A try whose
+// password was found wrong stays counted, whoever still waits for the answer.
+func (s *Server) takePasswordTry(w http.ResponseWriter, r *http.Request, whom string) (giveBack func(), ok bool) {
+	addr := s.clientAddr(r)
+	from, wait, ok := s.logins.Take(addr)
+	if !ok {
+		s.tooMany(w, r, wait)
+		return nil, false
+	}
+	at, wait, ok := s.names.Take(whom)
+	if !ok {
+		s.logins.GiveBack(addr, from)
+		s.tooMany(w, r, wait)
+		return nil, false
+	}
+	return func() {
+		s.logins.GiveBack(addr, from)
+		s.names.GiveBack(whom, at)
+	}, true
 }
 
 // How large a request's JSON body may be (docs/04-api.md, section 1). A
@@ -325,8 +399,13 @@ func (s *Server) tooLarge(w http.ResponseWriter, r *http.Request, limit int64) {
 
 // tooMany answers 429 with the seconds to wait (docs/04-api.md, section 1).
 func (s *Server) tooMany(w http.ResponseWriter, r *http.Request, wait time.Duration) {
-	w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+	w.Header().Set("Retry-After", retryAfter(wait))
 	s.fail(w, r, http.StatusTooManyRequests, "too_many", "too many wrong tries; wait and try again")
+}
+
+// retryAfter is a wait as Retry-After gives it: whole seconds, at least one.
+func retryAfter(wait time.Duration) string {
+	return strconv.Itoa(max(1, int(math.Ceil(wait.Seconds()))))
 }
 
 type userBody struct {
@@ -358,11 +437,6 @@ type loginRequest struct {
 
 // handleLogin is POST /auth/login (docs/04-api.md, section 3.2).
 func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
-	addr := remoteIP(r).String()
-	if blocked, wait := s.logins.Blocked(addr); blocked {
-		s.tooMany(w, r, wait)
-		return
-	}
 	var req loginRequest
 	if !s.decodeUpTo(w, r, &req, bodyLimitSmall) {
 		return
@@ -376,23 +450,29 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// By the name as it was given, before anyone is looked for: a name that
+	// nobody has is limited as any other, and a 429 says nothing of it.
+	giveBack, ok := s.takePasswordTry(w, r, auth.NameKey(req.Name))
+	if !ok {
+		return
+	}
 	u, pw, err := s.db.UserForLogin(r.Context(), req.Name)
 	switch {
 	case errors.Is(err, db.ErrNotFound) || (err == nil && pw == nil):
 		// No such user, or one who signs in by pairing only.
 		auth.WasteTime(req.Password)
-		s.logins.Fail(addr)
 		s.fail(w, r, http.StatusUnauthorized, "wrong_login", "the name or the password is wrong")
 		return
 	case err != nil:
+		giveBack()
 		s.internal(w, r, err)
 		return
 	}
 	if !auth.CheckPassword(req.Password, *pw) {
-		s.logins.Fail(addr)
 		s.fail(w, r, http.StatusUnauthorized, "wrong_login", "the name or the password is wrong")
 		return
 	}
+	giveBack()
 
 	// A sign-in with the password gives a full token (D62).
 	token, hash := auth.NewToken()

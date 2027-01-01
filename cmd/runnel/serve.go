@@ -96,6 +96,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if cfg.FollowLinks {
 		log.Info("links that lead out of a library folder are followed", "setting", "RUNNEL_FOLLOW_LINKS")
 	}
+	if len(cfg.TrustedProxies) > 0 {
+		log.Info("a client's address is taken from X-Forwarded-For on requests from these proxies", "proxies", cfg.TrustedProxies, "setting", "RUNNEL_TRUSTED_PROXIES")
+	}
 	if database.Backup != "" {
 		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
 	}
@@ -452,6 +455,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		ProviderImages: standin.images,
 		Updates:        updates,
 		Install:        cfg.Install,
+		Proxies:        cfg.TrustedProxies,
 	})
 	// A playback that sends no report for five minutes is closed as if it
 	// had stopped (D64).

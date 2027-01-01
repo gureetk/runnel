@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
@@ -108,6 +109,9 @@ type Config struct {
 	// Updates is the check for a newer release (D47). Nil is a check the
 	// environment turned off.
 	Updates Updates
+	// Proxies are the reverse proxies whose word on a client's address is
+	// taken (RUNNEL_TRUSTED_PROXIES). None takes nobody's.
+	Proxies []netip.Prefix
 	// Install is how the server was installed, as RUNNEL_INSTALL says:
 	// "service" when empty, or "container".
 	Install string
@@ -161,10 +165,14 @@ type Server struct {
 	prepareHold   time.Duration    // prepareHold, shorter in tests
 	warmLife      time.Duration    // warmLife, shorter in tests
 
-	logins      *auth.Limiter // wrong sign-ins by address
+	logins      *auth.Limiter // wrong passwords, by address
+	names       *auth.Limiter // wrong passwords, by the name or the person they were for (D112)
 	pairStarts  *auth.Limiter // pairings started, by address
 	pairLookups *auth.Limiter // pairing codes looked up or approved, by token
+	pairWaits   pairWaits     // the pairings that wait, by address
 	setupCodes  *auth.Limiter // wrong setup codes, by address
+
+	proxies []netip.Prefix // the proxies whose X-Forwarded-For is read (clientAddr)
 
 	touchMu sync.Mutex
 	touched map[int64]int64 // token id -> when its use was last written
@@ -227,6 +235,9 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		prepareHold:   prepareHold,
 		warmLife:      warmLife,
 		logins:        auth.NewLimiter(loginTries, time.Minute, now),
+		names:         auth.NewLimiter(nameTries, nameWindow, now),
+		proxies:       c.Proxies,
+		pairWaits:     pairWaits{by: map[string]pairWait{}},
 		pairStarts:    auth.NewLimiter(pairStartsMinute, time.Minute, now),
 		pairLookups:   auth.NewLimiter(pairLookupMinute, time.Minute, now),
 		setupCodes:    auth.NewLimiter(setupTries, time.Minute, now),

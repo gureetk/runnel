@@ -10,6 +10,13 @@
 # The subcommands run as the same user: sudo -u runnel runnel user add <name>.
 # The media must be readable by that user; nothing outside the data directory
 # is writable to it.
+#
+# The server's settings are Environment= lines like those below, best put in a
+# drop-in of your own, since an update replaces this file. Behind a reverse
+# proxy, one names the address its requests arrive from, so that wrong
+# passwords are counted for each client and not for all of them together
+# (docs/02-architecture.md, sections 6 and 10):
+#   Environment=RUNNEL_TRUSTED_PROXIES=127.0.0.1,::1
 
 [Unit]
 Description=Runnel media server

@@ -11,6 +11,7 @@
   import { api, ApiError } from '../../lib/api.ts'
   import { session } from '../../lib/session.svelte.ts'
   import { snack } from '../../lib/snack.svelte.ts'
+  import { tooMany } from '../../lib/words.ts'
 
   // onchanged is told whether the other devices were signed out.
   let { open = $bindable(false), onchanged }: { open?: boolean; onchanged?: (others: boolean) => void } = $props()
@@ -58,7 +59,7 @@
         weak = 'At least ten characters'
         nextInput?.focus()
       } else if (err instanceof ApiError && err.code === 'too_many') {
-        message = 'Too many tries. Wait a minute and try again.'
+        message = tooMany(err.retryAfter)
       } else {
         message = err instanceof Error ? err.message : String(err)
       }

@@ -37,11 +37,6 @@ func (s *Server) serverName(ctx context.Context) (string, error) {
 // handleSetup is POST /setup: the first run makes the first person, an
 // admin, with the setup code (D35; docs/04-api.md, section 3.4).
 func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
-	addr := remoteIP(r).String()
-	if blocked, wait := s.setupCodes.Blocked(addr); blocked {
-		s.tooMany(w, r, wait)
-		return
-	}
 	var req struct {
 		Code     string     `json:"code"`
 		Name     string     `json:"name"`
@@ -66,12 +61,28 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "device.id is needed, with at most 200 bytes; device.name and device.client have at most 100")
 		return
 	}
-	code, ok := auth.CleanSetupCode(req.Code)
+	// The code comes before the password: nothing is hashed for someone who
+	// does not have it. The try is counted before the code is looked at, and
+	// given back unless the code is wrong.
+	addr := s.clientAddr(r)
+	try, wait, ok := s.setupCodes.Take(addr)
 	if !ok {
-		s.setupCodes.Fail(addr)
+		s.tooMany(w, r, wait)
+		return
+	}
+	code, ok := auth.CleanSetupCode(req.Code)
+	if ok {
+		if ok, err = s.db.SetupCodeIs(r.Context(), code); err != nil {
+			s.setupCodes.GiveBack(addr, try)
+			s.internal(w, r, err)
+			return
+		}
+	}
+	if !ok {
 		s.fail(w, r, http.StatusForbidden, "wrong_code", "the setup code is wrong")
 		return
 	}
+	s.setupCodes.GiveBack(addr, try)
 	pw, err := auth.HashPassword(req.Password)
 	if errors.Is(err, auth.ErrWeakPassword) {
 		s.fail(w, r, http.StatusBadRequest, "weak_password", err.Error())
@@ -88,7 +99,6 @@ func (s *Server) handleSetup(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, db.ErrSetupDone):
 		s.fail(w, r, http.StatusConflict, "setup_done", "this server has its first person already")
 	case errors.Is(err, db.ErrWrongCode):
-		s.setupCodes.Fail(addr)
 		s.fail(w, r, http.StatusForbidden, "wrong_code", "the setup code is wrong")
 	case err != nil:
 		s.internal(w, r, err)
