@@ -33,7 +33,7 @@ class PlayerTest : TvTest() {
         audio = listOf(surround, stereo, talk), subtitles = listOf(full, sdh),
         chapters = listOf(Chapter(0, "Opening"), Chapter(172_000), Chapter(446_000, "The Watch"), Chapter(1_008_000), Chapter(1_267_000, "Credits")))
     private val detail = ItemDetail(32, 1, listOf(file), type = ItemType.EPISODE, title = "The Quiet Morning", seriesId = 20,
-        seriesTitle = "Harbor Lantern", season = 1, episode = 5, next = NextEpisode(33, "Low Water", 1, 6))
+        seriesTitle = "Harbor Lantern", seasonId = 21, season = 1, episode = 5, next = NextEpisode(33, "Low Water", 1, 6), prefsFallback = emptyList())
     private val playing = PlayerState(PlayPhase.PLAYING, detail, detail.version(null), positionMs = 518_000, bufferedMs = 749_000,
         audio = surround, subtitles = full, startedMs = 640)
 
@@ -193,6 +193,14 @@ class PlayerTest : TvTest() {
         ui.mainClock.advanceTimeBy(20_000)
         up()
         focused("Off")
+        // What a pick is kept for: the season, the specials alone, or the series where the server knows no more.
+        fun kept(detail: ItemDetail, line: String) {
+            ui.runOnIdle { state = state.copy(detail = detail) }
+            ui.onNodeWithText(line).assertExists()
+        }
+        kept(detail.copy(season = 0), "Remembered for the specials of Harbor Lantern.")
+        kept(detail.copy(prefsFallback = null), "Remembered for every episode of Harbor Lantern.")
+        kept(detail, "Remembered for season 1 of Harbor Lantern, and for its seasons without a choice of their own.")
         down(3)
         focused("Forced only")
         ok()

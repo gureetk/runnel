@@ -118,6 +118,18 @@ type changedPrefsBody struct {
 	Seq int64 `json:"seq"`
 }
 
+type changedSeasonPrefsBody struct {
+	SeasonID int64 `json:"season_id"`
+	prefsBody
+	Seq int64 `json:"seq"`
+}
+
+type changedLibraryPrefsBody struct {
+	LibraryID int64 `json:"library_id"`
+	prefsBody
+	Seq int64 `json:"seq"`
+}
+
 type changedListBody struct {
 	ItemID   int64  `json:"item_id"`
 	ListedAt *int64 `json:"listed_at"`
@@ -254,7 +266,19 @@ func (s *Server) handleChanges(w http.ResponseWriter, r *http.Request) {
 	})
 	st.array("prefs", func(put func(any) error) error {
 		return page.Prefs(ctx, func(p db.ChangedPrefs) error {
-			return put(changedPrefsBody{SeriesID: p.SeriesID, prefsBody: prefsJSON(p.Prefs), Seq: p.Seq})
+			return put(changedPrefsBody{SeriesID: p.ID, prefsBody: prefsJSON(p.Prefs), Seq: p.Seq})
+		})
+	})
+	// The other levels of a track choice have arrays of their own: a client
+	// from before them reads every row of prefs as a series' (D110).
+	st.array("season_prefs", func(put func(any) error) error {
+		return page.SeasonPrefs(ctx, func(p db.ChangedPrefs) error {
+			return put(changedSeasonPrefsBody{SeasonID: p.ID, prefsBody: prefsJSON(p.Prefs), Seq: p.Seq})
+		})
+	})
+	st.array("library_prefs", func(put func(any) error) error {
+		return page.LibraryPrefs(ctx, func(p db.ChangedPrefs) error {
+			return put(changedLibraryPrefsBody{LibraryID: p.ID, prefsBody: prefsJSON(p.Prefs), Seq: p.Seq})
 		})
 	})
 	st.array("list", func(put func(any) error) error {

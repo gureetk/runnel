@@ -74,6 +74,7 @@ var features = []string{
 	"folded_titles",   // sort_title and a search leave out the accents of Latin letters, and a search of one or two letters reads original and alternative titles (D119)
 	"meta_language",   // metadata_language in GET /admin/settings: the language of titles and details, and the country of age ratings (D120)
 	"same_series",     // why.reason "same_series", and why.same_as, on the review list: a series that shares a provider's id with another of its library (D121)
+	"prefs_levels",    // a track choice for a season and a default for a library: prefs_fallback in a detail, PUT and DELETE /libraries/{id}/prefs, a season's id in /items/{id}/prefs, season_prefs and library_prefs in /changes (D110)
 	"match_now",       // GET /admin/items/{id}/match: the match as it is, with its numbering and offsets; changed in the answer of PUT and DELETE
 	"unlisted",        // GET and PUT /admin/items/{id}/unlisted, and the reason unlisted on the review list: the episodes that the provider does not list
 }
