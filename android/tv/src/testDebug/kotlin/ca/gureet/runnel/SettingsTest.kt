@@ -262,7 +262,7 @@ class SettingsTest : TvTest() {
         switch("HEVC, 8 and 10-bit").assertIsOff()
         assertEquals(listOf(false, false), listOf(8, 10).map { settings.decoding.asItIs(VideoFormat("hevc", it)) })
         down()
-        switch("AV1, 8 and 10-bit").assertTextContains("Decoded here, in software: may stutter").assertIsOff()
+        switch("AV1, 8 and 10-bit").assertTextContains("This TV decodes it only in software: may stutter").assertIsOff()
         ok()
         switch("AV1, 8 and 10-bit").assertIsOn()
         down()

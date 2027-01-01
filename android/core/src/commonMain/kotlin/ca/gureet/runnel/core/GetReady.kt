@@ -36,10 +36,16 @@ class WarmUp(private val now: () -> Long = clock()) {
         lastAt?.let { delay(it + APART_MS - now()) }
         val mine = Held(key)
         lock.withLock { held = mine }
-        val at = now()
+        val before = lastAt
+        lastAt = now()
         try {
-            val ticket = ask()
-            lastAt = at
+            val ticket = try {
+                ask()
+            } catch (e: ApiError.Busy) {
+                // Nothing was started, so nothing counts. One that is called off on its way does.
+                lastAt = before
+                throw e
+            }
             mine.until = now() + GOOD_MS
             mine.ticket.complete(ticket)
         } finally {

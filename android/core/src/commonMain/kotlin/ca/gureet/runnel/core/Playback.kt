@@ -131,6 +131,7 @@ class Playback(
     private var maxHeight: Int? = null
     private var waitedForRoom = false
     private var roomAgain = false
+    private var arrivedAt = 0L
     /** What of a stream can be gone to without a new one, within the file. */
     private var atHand = LongRange.EMPTY
     /** A track was picked that is not in it, while a place was being chosen. */
@@ -225,8 +226,8 @@ class Playback(
                 // Before it has arrived the engine still says where it was, or the start of the file.
                 if (now.phase != PlayPhase.PLAYING || now.targetMs != null) return
                 shown.update { it.copy(positionMs = base + event.ms) }
-                if (retriedAt?.let { now.positionMs - it > STEADY_MS } == true) {
-                    retriedAt = null
+                if (retriedAt?.let { now.positionMs - it > STEADY_MS } == true) retriedAt = null
+                if (clock() - arrivedAt > STEADY_MS) {
                     roomAgain = false
                     waitedForRoom = false
                 }
@@ -240,12 +241,12 @@ class Playback(
             }
             is EngineEvent.Lost -> {
                 val version = now.version ?: return
-                if (stream == null) return
+                // What is being opened takes the new screen by itself.
+                if (stream == null || opening?.isActive == true) return
                 if (steering?.isActive == true) {
                     outdated = true
                     return
                 }
-                opening?.cancel()
                 val at = reachable(now.placeMs)
                 shown.update { it.copy(targetMs = at, waiting = true) }
                 opening = scope.launch { guarded { play(version.locate(at), keepTracks = true, exact = true) } }
@@ -258,6 +259,7 @@ class Playback(
     private fun arrived() {
         if (now.phase == PlayPhase.FAILED) return
         fileOpen = true
+        arrivedAt = clock()
         // While the person is still choosing a place, this is an earlier one.
         if (steering?.isActive == true) return
         // The engine also says this when it is given a new screen to draw on. Nothing has moved then.
@@ -299,9 +301,9 @@ class Playback(
         val whole = file.durationMs?.let { now.phase == PlayPhase.PLAYING && now.targetMs == null && at >= it - END_MS }
             ?: (!failed && stream == null && now.phase == PlayPhase.PLAYING)
         // A file can be longer than its picture and its sound. Near the end, a second end at the same place is one.
-        // A stream can break off at one place twice, so for it that holds only where nobody knows the length.
-        val stuck = !failed && retriedAt?.let { abs(now.positionMs - it) < SAME_MS } == true &&
-            (now.lengthMs?.let { stream == null && now.positionMs >= it / 10 * 9 } ?: (stream != null))
+        // The same goes for a stream of it. Of one whose length nobody knows there is nothing else to go by.
+        val stuck = !failed && fileOpen && retriedAt?.let { abs(now.positionMs - it) < SAME_MS } == true &&
+            (now.lengthMs?.let { now.positionMs >= it / 10 * 9 } ?: (stream != null))
         if (!whole && !stuck) return broke()
         if (now.part < version.files.lastIndex) {
             opening = scope.launch { guarded { play(PlayStart(version, now.part + 1, 0)) } }
@@ -353,8 +355,8 @@ class Playback(
             if (e.reason == "warmup" && !roomAgain) return true.also { roomAgain = true }
             // Another playback has just started. That passes, and is waited for once.
             if (e.reason != "starting" || waitedForRoom) throw e
-            waitedForRoom = true
             delay((e.retryAfterSeconds ?: 5) * 1_000)
+            waitedForRoom = true
             return true
         } catch (e: ApiError.Unsupported) {
             val height = e.maxHeight

@@ -886,19 +886,40 @@ class PlaybackTest {
         it.say { load -> EngineEvent.Loaded(load) }
         it.say { load -> EngineEvent.Arrived(load) }
         assertEquals(10 * minute, it.state.positionMs)
+        // And again much later, for what was paused and lost its place. Coming back to the app meanwhile changes nothing.
+        it.pass(40_000)
+        it.at(11 * minute)
+        it.end(failed = true)
+        it.server.answers += ApiError.Busy("starting", emptyList(), 7)
+        it.end(failed = true)
+        it.say { load -> EngineEvent.Lost(load) }
+        assertEquals(4, it.engine.load)
+        it.pass(7_100)
+        assertEquals(5, it.engine.load)
+        assertEquals(null, it.state.failure)
     }
 
     @Test
-    fun aStreamThatBreaksOffTwiceNearTheEndHasNotEnded() = runTest {
+    fun aStreamShorterThanItsFileSaysEndsWhereItStopsTwice() = runTest {
         val it = stage(converted(1, next = 2), converted(2))
         it.start(1)
         it.at(23 * minute)
         it.end()
         it.say { load -> EngineEvent.Loaded(load) }
         it.say { load -> EngineEvent.Arrived(load) }
+        it.at(23 * minute - 4_000)
+        it.at(23 * minute)
+        it.end()
+        assertEquals("1 3 stopped 1440000", it.server.told.last())
+        assertEquals(2, it.state.detail?.id)
+        // One that does not open again has not been played to that place.
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.at(23 * minute)
+        it.end()
+        it.end()
         it.end()
         assertEquals(PlayProblem.STREAM, it.state.failure?.problem)
-        assertEquals("1 3 stopped 1380000", it.server.told.last())
     }
 
     @Test
