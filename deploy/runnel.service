@@ -10,6 +10,14 @@
 # The subcommands run as the same user: sudo -u runnel runnel user add <name>.
 # The media must be readable by that user; nothing outside the data directory
 # is writable to it.
+#
+# The server's settings are Environment= lines like those below, best put in a
+# drop-in of your own, since an update replaces this file. Behind a reverse
+# proxy, one names the address its requests arrive from, so that wrong
+# passwords are counted for each client and not for all of them together
+# (docs/02-architecture.md, sections 6 and 10). A range must hold proxies
+# only: a client in it could choose the address it is counted under.
+#   Environment=RUNNEL_TRUSTED_PROXIES=127.0.0.1,::1
 
 [Unit]
 Description=Runnel media server
@@ -27,6 +35,10 @@ Environment=RUNNEL_DATA=/var/lib/runnel
 Environment=GOMEMLIMIT=64MiB
 ExecStart=/usr/local/bin/runnel serve
 Restart=on-failure
+# When memory runs out the kernel takes an ffmpeg first, and its stream ends.
+# The server and the other streams go on: without this line systemd would
+# stop the whole service (systemd.service(5)).
+OOMPolicy=continue
 StateDirectory=runnel
 StateDirectoryMode=0700
 NoNewPrivileges=true

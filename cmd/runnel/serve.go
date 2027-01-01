@@ -96,6 +96,9 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	if cfg.FollowLinks {
 		log.Info("links that lead out of a library folder are followed", "setting", "RUNNEL_FOLLOW_LINKS")
 	}
+	if len(cfg.TrustedProxies) > 0 {
+		log.Info("a client's address is taken from X-Forwarded-For on requests from these proxies", "proxies", cfg.TrustedProxies, "setting", "RUNNEL_TRUSTED_PROXIES")
+	}
 	if database.Backup != "" {
 		log.Info("database copied before its migrations", "copy", database.Backup, "schema", db.SchemaVersion())
 	}
@@ -296,22 +299,17 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	// At start and each night, first the database is copied, so that the
 	// copy holds what the rest of this is about to delete (D65). Then the
 	// delete markers older than 90 days go, with what only they could tell
-	// (docs/03-data-model.md, section 5), and so do the files of images
-	// whose items went, and the provider's answers and what was read from
-	// them onto items, when not fetched again for 180 days (section 4
-	// there; D53). The walk that follows titles those items from their
-	// names again.
+	// (docs/03-data-model.md, section 5), and so do the provider's answers
+	// and what was read from them onto items, when not fetched again for
+	// 180 days (section 4 there; D53), and last the files of images that
+	// nothing names any more. The walk that follows titles those items from
+	// their names again.
 	scanner.Nightly = func(ctx context.Context) {
 		nightlyCopy(ctx, database, gate, cfg.NightlyBackup, log)
 		if p, err := database.Prune(ctx, time.Now().UnixMilli()); err != nil {
 			log.Error("pruning failed", "err", err)
 		} else if p.Tombstones+p.Listings+p.Prefs > 0 {
 			log.Info("pruned", "tombstones", p.Tombstones, "listings", p.Listings, "prefs", p.Prefs, "floor", p.Floor)
-		}
-		if n, err := artwork.Sweep(ctx); err != nil && ctx.Err() == nil {
-			log.Error("cannot delete unused image files", "err", err)
-		} else if n > 0 {
-			log.Info("deleted unused image files", "files", n)
 		}
 		if n, err := database.PruneCache(ctx, time.Now().Add(-tmdb.Kept).UnixMilli()); err != nil && ctx.Err() == nil {
 			log.Error("cannot prune the provider cache", "err", err)
@@ -332,6 +330,12 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 			log.Error("cannot drop people without credits", "err", err)
 		} else if n > 0 {
 			log.Info("dropped people without credits", "people", n)
+		}
+		// After what may leave a file that nothing names.
+		if n, err := artwork.Sweep(ctx); err != nil && ctx.Err() == nil {
+			log.Error("cannot delete unused image files", "err", err)
+		} else if n > 0 {
+			log.Info("deleted unused image files", "files", n)
 		}
 		if _, err := anime.Queue(ctx); err != nil && ctx.Err() == nil {
 			log.Error("cannot queue the anime files' download", "err", err)
@@ -452,6 +456,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		ProviderImages: standin.images,
 		Updates:        updates,
 		Install:        cfg.Install,
+		Proxies:        cfg.TrustedProxies,
 	})
 	// A playback that sends no report for five minutes is closed as if it
 	// had stopped (D64).

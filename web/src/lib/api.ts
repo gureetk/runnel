@@ -108,9 +108,9 @@ export interface AdminDevice extends MyDevice {
   user: { id: number; name: string }
 }
 
-// Pairing is a device waiting with a pairing code (section 8.6).
+// Pairing is a device waiting with a pairing code, as an admin's list gives
+// it: without the code (section 8.6).
 export interface Pairing {
-  code: string
   device: { name: string; client: string }
   created_at: number
   expires_in_ms: number

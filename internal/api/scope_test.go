@@ -349,9 +349,10 @@ func walkRoute(t *testing.T, method, target string, who access) {
 // answer, and the sign-in when the approval was taken.
 func (ts *testServer) pair(t *testing.T, device, approver, from string, extra map[string]any) (*httptest.ResponseRecorder, signedInBody) {
 	t.Helper()
-	// A minute on, so that the limits on pairings started and on codes
-	// approved (docs/04-api.md, section 3.3) are not what a test meets.
-	ts.advance(61 * time.Second)
+	// Three minutes on, so that the limits on pairings started, on codes
+	// approved and on those that wait, as a refused one does for ten
+	// minutes (docs/04-api.md, section 3.3), are not what a test meets.
+	ts.advance(3 * time.Minute)
 	p, code := ts.startPairing(t, "192.0.2.7:4000", device)
 	if code != 200 {
 		t.Fatalf("start a pairing for %s: %d", device, code)

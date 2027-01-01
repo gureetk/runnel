@@ -100,7 +100,7 @@ A browser that holds no one sees it, and so does a person added to a browser tha
 |---|---|
 | Busy | The button says "Signing in…" with a ring, and takes no second press. |
 | Wrong name or password | The password field in error, "Wrong name or password" under it, and the focus back in it. |
-| Too many tries | A banner: "Too many tries. Wait a minute and try again." |
+| Too many tries | A banner: "Too many tries. Wait a minute and try again." With more than a minute to wait, as when a name was tried too often from many addresses (`04-api.md`, section 3.2), it says how many: "Wait 10 minutes". |
 | The server cannot be reached | A banner that says so. |
 | Signed out from elsewhere | A banner: "This browser was signed out from another device." |
 | Others signed in on this browser | Cancel, under Sign in, goes back to them. |
@@ -298,7 +298,7 @@ The person's own settings, for everyone signed in: a list of its pages on the le
 | The account, the devices or the languages could not be loaded | A warning banner with Try again |
 | A change of language could not be saved | The value goes back, and a snackbar says so |
 | A device signed out from elsewhere already | Its row goes, as if signed out here |
-| Too many password tries | A banner in the dialog: "Too many tries. Wait a minute and try again." |
+| Too many password tries | A banner in the dialog: "Too many tries. Wait a minute and try again." With more than a minute to wait it says how many, as sign-in does. |
 | No series with a choice of its own | One row that says so, and a note on how one comes |
 
 Where it differs from the design, and why:
@@ -422,7 +422,7 @@ Everyone on the server and every signed-in device, for admins, at `/server/peopl
 
 Where it differs from the design, and why:
 
-- **Approve** in the banner opens the pairing with the code empty, not filled in: a code is approved only by someone who reads it on the device's own screen (`04-api.md`, section 3.3), and the list of what waits gives the code to any admin.
+- **Approve** in the banner opens the pairing with the code empty, not filled in: a code is approved only by someone who reads it on the device's own screen (`04-api.md`, section 3.3), and the list of what waits does not give the code (section 8.6 there; D112).
 - **Rename**, taking a password away, and **Libraries** (D99) are here, as the API allows them; the design does not draw them.
 
 ### Review and match

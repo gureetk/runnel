@@ -426,14 +426,18 @@ func writeShown(ctx context.Context, tx *Tx, id int64, title string, sortTitle f
 // whose files the sweep deletes, and the time it was refreshed. Titles and
 // years go back to what the names say at the next build, which the nightly
 // walk after it runs; a collection, which has no name, is titled
-// "Collection" until it is fetched again. The providers' ids stay, since
-// they are the match. It returns how many items it dropped, each stamped.
+// "Collection" until it is fetched again. One that was never fetched has
+// the name that its films' details gave as it was made, which is dropped
+// by the same age, once: it is then left alone until a fetch names it.
+// The providers' ids stay, since they are the match. It returns how many
+// items it dropped, each stamped.
 // An item that is gone is dropped as any other: what a provider gave is
 // kept no longer for it.
 func (d *DB) DropStale(ctx context.Context, before int64) (int, error) {
 	var n int
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		rows, err := tx.tx.QueryContext(ctx, `SELECT id, type, title FROM items WHERE refreshed_at < ? ORDER BY id`, before)
+		rows, err := tx.tx.QueryContext(ctx, `SELECT id, type, title FROM items WHERE refreshed_at < ?1
+			OR (type = 'collection' AND refreshed_at IS NULL AND added_at < ?1 AND title <> ?2) ORDER BY id`, before, unnamedCollection)
 		if err != nil {
 			return err
 		}
@@ -472,7 +476,7 @@ func dropStaleItems(ctx context.Context, tx *Tx, all []staleItem) error {
 		ids[i] = s.id
 		if s.typ == "collection" {
 			// A collection has no name of its own to fall back to.
-			s.title = "Collection"
+			s.title = unnamedCollection
 			if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET title = ?, sort_title = ? WHERE id = ?`,
 				s.title, strings.ToLower(s.title), s.id); err != nil {
 				return err

@@ -51,6 +51,14 @@ func (d *DB) SetupCode(ctx context.Context, newCode func() string) (string, erro
 	return code, nil
 }
 
+// SetupCodeIs reports whether code is the setup code, in the same time
+// wherever the two differ. Setup looks again, in the transaction that makes
+// the first person.
+func (d *DB) SetupCodeIs(ctx context.Context, code string) (bool, error) {
+	stored, ok, err := d.Setting(ctx, "setup_code")
+	return ok && subtle.ConstantTimeCompare([]byte(stored), []byte(code)) == 1, err
+}
+
 // Setup makes the first person, an admin, if the setup code is right,
 // and signs them in on a device, in one transaction that also deletes the
 // code (docs/04-api.md, section 3.4). ErrSetupDone: a person exists.

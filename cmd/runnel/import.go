@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/gureetk/runnel/internal/api"
 )
 
 const importUsage = `Usage: runnel import jellyfin users --url <address>
@@ -115,7 +117,7 @@ func jellyfinUsers(ctx context.Context, c *adminClient, url, key string, stdout 
 			Name string `json:"name"`
 		} `json:"users"`
 	}
-	if err := c.do(ctx, "POST", "/admin/import/jellyfin/users", map[string]string{"url": url, "api_key": key}, &body); err != nil {
+	if err := c.doFor(ctx, api.JellyfinLimit, "POST", "/admin/import/jellyfin/users", map[string]string{"url": url, "api_key": key}, &body); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Jellyfin %s has %d users:\n", body.Version, len(body.Users))
@@ -144,7 +146,7 @@ type importReport struct {
 // importJellyfin starts the import with POST /admin/import/jellyfin, waits
 // for it to end, and prints its report.
 func importJellyfin(ctx context.Context, c *adminClient, body map[string]any, stdout io.Writer) error {
-	if err := c.do(ctx, "POST", "/admin/import/jellyfin", body, nil); err != nil {
+	if err := c.doFor(ctx, api.JellyfinLimit, "POST", "/admin/import/jellyfin", body, nil); err != nil {
 		return err
 	}
 	var rep importReport
