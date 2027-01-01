@@ -2,12 +2,17 @@
 package ca.gureet.runnel
 
 import android.graphics.Bitmap
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.inspector.WindowInspector
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.runtime.*
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import ca.gureet.runnel.core.CardImage
 import ca.gureet.runnel.core.ChangedState
@@ -29,6 +34,8 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -85,7 +92,7 @@ class SignInTest : TvTest() {
         var typed = false
         var choice: Destination? = null
         ui.setContent {
-            RunnelTheme { Frame { ChooseServer(found, true, false, false, { choice = it }, { typed = true }, {}) } }
+            RunnelTheme { Frame { ChooseServer(found, true, false, false, 0, { choice = it }, { typed = true }, {}) } }
         }
         ui.onNodeWithText("Juniper").assertIsFocused()
         ui.onNodeWithText("Willow").assertIsNotEnabled()
@@ -99,10 +106,32 @@ class SignInTest : TvTest() {
     }
 
     @Test
+    fun theFirstServerFoundTakesTheFocusUnlessAKeyWasPressed() {
+        var results by mutableStateOf(emptyList<Found>())
+        var round by mutableStateOf(0)
+        ui.setContent {
+            RunnelTheme { Frame { ChooseServer(results, true, false, false, round, {}, {}, {}) } }
+        }
+        ui.runOnIdle { results = found }
+        ui.onNodeWithText("Juniper").assertIsFocused()
+        // When the search starts anew, Android gives the focus to the only item there is.
+        ui.runOnIdle { results = emptyList(); round++ }
+        ui.onNodeWithText("Type an address").assertIsFocused()
+        ui.runOnIdle { results = found }
+        ui.onNodeWithText("Juniper").assertIsFocused()
+        // Once a key was pressed, the person chooses.
+        ui.runOnIdle { results = emptyList(); round++ }
+        ui.onNodeWithText("Type an address").assertIsFocused()
+        press(Key.DirectionUp)
+        ui.runOnIdle { results = found }
+        ui.onNodeWithText("Type an address").assertIsFocused()
+    }
+
+    @Test
     fun aLateResultDoesNotStealFocus() {
         var results by mutableStateOf(emptyList<Found>())
         ui.setContent {
-            RunnelTheme { Frame { ChooseServer(results, true, false, true, {}, {}, {}) } }
+            RunnelTheme { Frame { ChooseServer(results, true, false, true, 0, {}, {}, {}) } }
         }
         ui.onNodeWithText("Type an address").assertIsFocused()
         ui.runOnIdle { results = found }
@@ -153,6 +182,29 @@ class SignInTest : TvTest() {
     }
 
     @Test
+    fun lettingGoOfAHeldOkLeavesTheSignOutQuestionOpen() {
+        val flow = SignInFlow { error("unexpected storage access") }
+        flow.page = Page.Watching(people, 2L)
+        ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
+        ui.onNodeWithText("Jules").assertIsFocused()
+        sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.mainClock.advanceTimeBy(1200)
+        ui.onNodeWithText("Cancel").assertIsFocused()
+        for (repeat in 1..3) sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, repeat)
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.waitForIdle()
+        ui.onNodeWithText("Sign Jules out of this TV?").assertIsDisplayed()
+        ui.onNodeWithText("Cancel").assertIsFocused()
+
+        sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.waitForIdle()
+        ui.onNodeWithText("Cancel").assertDoesNotExist()
+        ui.onNodeWithText("Jules").assertIsFocused()
+        assertTrue(flow.page is Page.Watching)
+    }
+
+    @Test
     fun passwordFieldsHaveNamesAndAnErrorReturnsToPassword() {
         var failure by mutableStateOf<Int?>(null)
         ui.setContent {
@@ -178,14 +230,11 @@ class SignInTest : TvTest() {
         flow.page = Page.Dashboard(home)
         ui.setContent { RunnelTheme { Routes(flow, true, {}) } }
         back()
-        repeat(4) { press(Key.DirectionRight) }
+        repeat(5) { press(Key.DirectionRight) }
         ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
         press(Key.DirectionCenter)
         ui.onNodeWithText("Switch person").assertIsFocused()
-        ui.onNodeWithText("Switch person").performKeyInput {
-            pressKey(Key.DirectionDown)
-            pressKey(Key.DirectionDown)
-        }
+        ui.onNodeWithText("Switch person").performKeyInput { repeat(3) { pressKey(Key.DirectionDown) } }
         ui.onNodeWithText("Sign Jules out of this TV").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         ui.onNodeWithText("Cancel").assertIsFocused().performKeyInput { pressKey(Key.Back) }
         ui.onNodeWithText("Cancel").assertDoesNotExist()
@@ -282,10 +331,18 @@ class SignInTest : TvTest() {
         ui.onNode(isFocused()).assertTextContains("Films")
         back()
         ui.onNodeWithText("Home").assertIsFocused()
-        repeat(4) { press(Key.DirectionRight) }
+        repeat(5) { press(Key.DirectionRight) }
         ui.onNodeWithContentDescription("Open Jules’s person panel").assertIsFocused()
         press(Key.DirectionCenter)
         assertTrue(opened)
+    }
+
+    @Test
+    fun aCardSaysItsEpisodeAndTimeInWords() {
+        ui.setContent { RunnelTheme { HomeScreen(home, open = {}) } }
+        ui.onNode(hasText("Estuary Road")).assertContentDescriptionContains("season 1 episode 4 · 16 minutes left")
+        ui.onNode(hasText("Blue Meridian")).assertContentDescriptionContains("season 1 episode 2", substring = true)
+        ui.onNode(hasText("Marble Garden")).assertContentDescriptionContains("Film · 47 minutes left")
     }
 
     @Test
@@ -398,6 +455,132 @@ class SignInTest : TvTest() {
         }.coerceAtLeast(0), cards, mapOf("Drama" to 3), letters)
     }
 
+    private val longLibrary = (1L..200L).map { tile(it, "Poster $it", "#426574") }
+
+    private fun window(index: Int): GridPage {
+        val offset = (index / 6 - 1).coerceAtLeast(0) * 6
+        return GridPage(longLibrary.size, offset, index, longLibrary.drop(offset).take(24))
+    }
+
+    private fun openLongLibrary(revision: () -> Int = { 0 }, loadGrid: suspend (GridQuery, Int, Long?) -> GridPage?) {
+        ui.setContent { RunnelTheme { Frame(compact = true) {
+            HomeScreen(home, open = {}, revision = revision(), loadGrid = loadGrid)
+        } } }
+        back()
+        press(Key.DirectionRight)
+        press(Key.DirectionCenter)
+        ui.mainClock.advanceTimeBy(500)
+        ui.waitForIdle()
+        assertEquals(1, focusedPoster())
+    }
+
+    private fun focusedPoster(): Int {
+        val text = ui.onNode(isFocused()).fetchSemanticsNode().config[SemanticsProperties.Text]
+        val title = text.map { it.text }.firstOrNull { it.startsWith("Poster ") }
+        return checkNotNull(title) { "focus left the posters for $text" }.removePrefix("Poster ").toInt()
+    }
+
+    @Test
+    fun holdingAnArrowKeepsMovingWhenReadsAreSlowerThanItsRepeats() {
+        openLongLibrary { _, index, _ ->
+            delay(80)
+            window(index)
+        }
+        ui.mainClock.autoAdvance = false
+        fun hold(key: Int) {
+            for (repeat in 0 until 42) {
+                sendKey(KeyEvent.ACTION_DOWN, key, repeat)
+                // Let Compose see each press before the next, as a running main looper does.
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                ui.mainClock.advanceTimeBy(48)
+                focusedPoster()
+            }
+            sendKey(KeyEvent.ACTION_UP, key)
+            ui.mainClock.advanceTimeBy(500)
+        }
+        hold(KeyEvent.KEYCODE_DPAD_DOWN)
+        val lowest = focusedPoster()
+        assertTrue("only reached poster $lowest", lowest >= 1 + 8 * 6)
+        hold(KeyEvent.KEYCODE_DPAD_UP)
+        assertTrue("only returned to poster ${focusedPoster()}", focusedPoster() <= lowest - 8 * 6)
+    }
+
+    @Test
+    fun movingWhileASyncReadsTheGridAgainKeepsTheNewPoster() {
+        var revision by mutableIntStateOf(0)
+        openLongLibrary({ revision }) { _, index, anchor ->
+            if (revision > 0) delay(500)
+            window(anchor?.let { it.toInt() - 1 } ?: index)
+        }
+        ui.runOnIdle { revision++ }
+        press(Key.DirectionRight)
+        assertEquals(2, focusedPoster())
+        ui.mainClock.advanceTimeBy(2000)
+        ui.waitForIdle()
+        assertEquals(2, focusedPoster())
+    }
+
+    @Test
+    fun aFilterChosenWhileASyncIsReadStartsAtTheTop() {
+        var revision by mutableIntStateOf(0)
+        val gate = CompletableDeferred<Unit>()
+        openLongLibrary({ revision }) { query, index, _ ->
+            if (revision == 1 && !query.unwatched) gate.await()
+            window(index)
+        }
+        repeat(3) { press(Key.DirectionDown) }
+        assertEquals(19, focusedPoster())
+        ui.runOnIdle { revision = 1 }
+        ui.waitForIdle()
+        val filter = ui.onNodeWithText("Unwatched").fetchSemanticsNode().config[SemanticsActions.OnClick]
+        // The old list's page arrives after the press and before the screen has drawn it.
+        ui.runOnUiThread {
+            filter.action!!.invoke()
+            gate.complete(Unit)
+        }
+        ui.waitForIdle()
+        assertEquals(1, focusedPoster())
+    }
+
+    @Test
+    fun anArrowPressedAsASyncsReadEndsStillMoves() {
+        var revision by mutableIntStateOf(0)
+        val gate = CompletableDeferred<Unit>()
+        openLongLibrary({ revision }) { _, index, anchor ->
+            if (revision == 1 && anchor != null) gate.await()
+            window(index)
+        }
+        press(Key.DirectionDown)
+        assertEquals(7, focusedPoster())
+        ui.runOnIdle { revision = 1 }
+        ui.waitForIdle()
+        // The sync's page arrives after the press and before the screen has drawn it.
+        ui.runOnUiThread {
+            val now = SystemClock.uptimeMillis()
+            WindowInspector.getGlobalWindowViews().last { it.isShown }
+                .dispatchKeyEvent(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, 0))
+            gate.complete(Unit)
+        }
+        ui.waitForIdle()
+        assertEquals(13, focusedPoster())
+    }
+
+    @Test
+    fun aFailedReadKeepsThePosterAndTheNextPressMoves() {
+        var failures = 0
+        openLongLibrary { _, index, _ ->
+            if (index == 18 && failures++ == 0) null else window(index)
+        }
+        repeat(2) { press(Key.DirectionDown) }
+        assertEquals(13, focusedPoster())
+        press(Key.DirectionDown)
+        assertEquals(1, failures)
+        assertEquals(13, focusedPoster())
+        ui.onNodeWithText("This library is empty").assertDoesNotExist()
+        press(Key.DirectionDown)
+        assertEquals(19, focusedPoster())
+    }
+
     @Test
     fun gridCrossesWindowsAndRecoversFromAFailedReadOnTheShortLastRow() {
         val cards = (1L..44L).map { tile(it, "Poster $it", "#426574") }
@@ -427,7 +610,10 @@ class SignInTest : TvTest() {
         assertTrue(failed)
         ui.onNodeWithText("This library is empty").assertDoesNotExist()
         ui.onNode(isFocused()).assertTextContains("Poster 30")
+        // A sync reads the grid again where it is. The move that failed needs another press.
         ui.runOnIdle { revision++ }
+        ui.onNode(isFocused()).assertTextContains("Poster 30")
+        press(Key.DirectionDown)
         ui.onNode(isFocused()).assertTextContains("Poster 36")
         press(Key.DirectionDown)
         ui.onNode(isFocused()).assertTextContains("Poster 42")
@@ -601,12 +787,12 @@ class SignInTest : TvTest() {
     @Test
     fun signedInStates() = render(
         "who", "first-sync", "stop-sync", "home", "server-away", "empty", "panel", "one-person", "sign-out",
-        "server", "measuring", "unavailable", "change",
+        "change",
     )
 
     @Test
     fun lagoon() = render(
-        "choose", "pair", "password", "who", "first-sync", "home", "server-away", "panel", "server",
+        "choose", "pair", "password", "who", "first-sync", "home", "server-away", "panel",
         theme = Colorway.Lagoon,
     )
 
@@ -618,7 +804,7 @@ class SignInTest : TvTest() {
                     Frame(
                         screen in setOf(
                             "who", "first-sync", "stop-sync", "home", "server-away", "empty", "panel", "one-person",
-                            "sign-out",
+                            "sign-out", "change",
                         )
                     ) {
                         Example(screen)
@@ -630,7 +816,6 @@ class SignInTest : TvTest() {
             ui.runOnIdle { screen = name }
             val image = screenshot(if (theme == Colorway.Paper) name else "lagoon-$name")
             if (name == "pair") assertEquals(server.address + "/pair?code=" + code.code, readQr(image))
-            if (name == "server") assertEquals(server.address, readQr(image))
             image.recycle()
         }
     }
@@ -649,7 +834,7 @@ class SignInTest : TvTest() {
         when (screen) {
             "choose", "looking", "none", "permission" -> ChooseServer(
                 if (screen == "choose") found else emptyList(), screen != "permission",
-                screen == "none", screen != "looking", {}, {}, {},
+                screen == "none", screen != "looking", 0, {}, {}, {},
             )
             "address" -> Address("") {}
             "connecting" -> Loading()
@@ -661,7 +846,8 @@ class SignInTest : TvTest() {
                     "setup" -> stringResource(R.string.setup_needed, server.address)
                     else -> stringResource(R.string.storage_failure)
                 }
-                Failure(message, screen == "storage" || screen == "erase", {}, {}, if (screen == "no-access") ({}) else null)
+                Failure(message, screen == "storage" || screen == "erase", {}, {}, if (screen == "no-access") ({}) else null,
+                    title = if (screen == "no-answer" || screen == "no-access") stringResource(R.string.cant_reach, server.name) else null)
                 if (screen == "erase") Confirm(Confirmation.Erase, {}, {})
             }
             "update" -> Update("1.2.0")
@@ -696,14 +882,9 @@ class SignInTest : TvTest() {
                     if (screen == "sign-out") PanelItem.SignOut else PanelItem.People, {}, {})
                 if (screen == "sign-out") Confirm(Confirmation.Logout(home.person), {}, {})
             }
-            "server", "measuring", "unavailable", "change" -> {
-                val time = when (screen) {
-                    "measuring" -> null
-                    "unavailable" -> Double.NaN
-                    else -> 3.25
-                }
-                ServerScreen(server, time, "mpv 0.42.0") {}
-                if (screen == "change") Confirm(Confirmation.Change, {}, {})
+            "change" -> {
+                HomeScreen(home, open = {})
+                Confirm(Confirmation.Change, {}, {})
             }
             else -> error(screen)
         }

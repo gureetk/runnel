@@ -117,7 +117,7 @@ func (t *Tx) putStates(ctx context.Context, userID int64, states []State) error 
 	}
 	defer stmt.Close()
 	for _, s := range states {
-		seq, err := t.Seq(ctx)
+		seq, err := t.SeqOf(ctx, userID)
 		if err != nil {
 			return err
 		}
@@ -135,7 +135,8 @@ func (t *Tx) putStates(ctx context.Context, userID int64, states []State) error 
 // and 5). It runs before those files' rows are deleted, which would
 // otherwise clear it with no sequence value (ON DELETE SET NULL), and
 // leave a client's copy naming a file that is not there. It reads the
-// watch state only when the query selects a file.
+// watch state only when the query selects a file. The stamps count as the
+// catalogue's (Seq, not SeqOf): the change is a file's, whoever played it.
 func (t *Tx) forgetFiles(ctx context.Context, query string, args ...any) error {
 	rows, err := t.tx.QueryContext(ctx, query, args...)
 	if err != nil {

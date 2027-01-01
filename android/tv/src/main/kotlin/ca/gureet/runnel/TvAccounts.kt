@@ -7,18 +7,63 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import ca.gureet.runnel.core.ClientIdentity
 import ca.gureet.runnel.core.FileCopyStore
+import ca.gureet.runnel.core.FileFontStore
+import ca.gureet.runnel.core.FontStore
+import ca.gureet.runnel.core.Fonts
 import ca.gureet.runnel.core.LibrarySync
+import ca.gureet.runnel.core.LocalCopyStore
+import ca.gureet.runnel.core.Reports
 import ca.gureet.runnel.core.RunnelClient
 import ca.gureet.runnel.core.SignIns
 import java.security.KeyStore
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-internal class TvSession(val accounts: SignIns, val sync: LibrarySync)
+/** What one process has of the server. It outlives the activity. */
+internal class TvSession(val accounts: SignIns, val sync: LibrarySync, fonts: FontStore? = null) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    /** What the server still has to hear of a playback does not end with its page. */
+    val reports = Reports(scope)
+    val fonts = fonts?.let { Fonts(it, scope) }
+
+    /** Whose Home or player was opened last. The TV's own home screen is theirs. This and the next two are for the main thread only. */
+    var inApp: Long? = null
+    /** What is on its way to that screen. */
+    var telling: Job? = null
+    /** What is still asked of the server since the app was left. */
+    var leaving: Job? = null
+
+    /** Work that is finished even when the app is left. */
+    fun finish(work: suspend () -> Unit) = scope.launch { work() }
+
+    /** Nobody is signed in any more, and nothing is to be told of them. */
+    fun end() = scope.cancel()
+}
+
+// Android may take it away when it needs the room. It is fetched again then.
+private fun fontsDir(context: Context) = context.cacheDir.resolve("fonts")
+
+private suspend fun clearKept(context: Context, person: Long? = null) {
+    clearArtwork(context)
+    WatchNextRow.clear(context, person)
+    withContext(Dispatchers.IO) { fontsDir(context).deleteRecursively() }
+}
+
+/** A person's artwork goes with their copy, and so do the fonts and what the TV's own home screen shows. A reset empties the copy in place and keeps them. */
+private class ArtworkClearingStore(private val context: Context, private val copies: LocalCopyStore) :
+    LocalCopyStore by copies {
+    override suspend fun remove(userId: Long) = copies.remove(userId).also { clearKept(context, userId) }
+    override suspend fun removeAll() = copies.removeAll().also { clearKept(context) }
+}
 
 /** Shared by discovery and sign-in. Accessing the gallery does not open storage. */
 internal object TvAccounts {
@@ -33,15 +78,17 @@ internal object TvAccounts {
                 val copiesDir = context.noBackupFilesDir.resolve("copies")
                 FileCopyStore(copiesDir.path).removeAll()
                 copiesDir.deleteRecursively()
+                clearKept(context)
                 EncryptedFile(context.noBackupFilesDir.resolve("sign-ins"), AndroidKey).erase(AndroidKey::delete)
             }
+            session?.end()
             session = null
         }
         session ?: withContext(Dispatchers.IO) {
             val copiesDir = context.noBackupFilesDir.resolve("copies")
             val name = Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
             val file = context.noBackupFilesDir.resolve("sign-ins")
-            val store = FileCopyStore(copiesDir.path)
+            val store = ArtworkClearingStore(context, FileCopyStore(copiesDir.path))
             val accounts = SignIns.open(
                 client,
                 EncryptedFile(file, AndroidKey),
@@ -50,7 +97,7 @@ internal object TvAccounts {
             )
             val sync = LibrarySync(client, accounts, store)
             sync.reconcile()
-            TvSession(accounts, sync)
+            TvSession(accounts, sync, FileFontStore(fontsDir(context), { listOf(ownFont(context)) }))
         }.also { session = it }
     }
 }

@@ -13,6 +13,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/gureetk/runnel/internal/api"
 )
 
 const importUsage = `Usage: runnel import jellyfin users --url <address>
@@ -115,7 +117,7 @@ func jellyfinUsers(ctx context.Context, c *adminClient, url, key string, stdout 
 			Name string `json:"name"`
 		} `json:"users"`
 	}
-	if err := c.do(ctx, "POST", "/admin/import/jellyfin/users", map[string]string{"url": url, "api_key": key}, &body); err != nil {
+	if err := c.doFor(ctx, api.JellyfinLimit, "POST", "/admin/import/jellyfin/users", map[string]string{"url": url, "api_key": key}, &body); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Jellyfin %s has %d users:\n", body.Version, len(body.Users))
@@ -136,6 +138,9 @@ type importReport struct {
 	SeriesNot   int            `json:"series_not_joined"`
 	Matches     int            `json:"matches"`
 	States      map[string]int `json:"states"`
+	Added       int            `json:"added"`
+	Listed      map[string]int `json:"listed"`
+	LeftOut     *int           `json:"favorites_left_out"`
 	Missing     []struct{ Type, Path, Reason string }
 	MissingMore int     `json:"missing_more"`
 	Error       *string `json:"error"`
@@ -144,7 +149,7 @@ type importReport struct {
 // importJellyfin starts the import with POST /admin/import/jellyfin, waits
 // for it to end, and prints its report.
 func importJellyfin(ctx context.Context, c *adminClient, body map[string]any, stdout io.Writer) error {
-	if err := c.do(ctx, "POST", "/admin/import/jellyfin", body, nil); err != nil {
+	if err := c.doFor(ctx, api.JellyfinLimit, "POST", "/admin/import/jellyfin", body, nil); err != nil {
 		return err
 	}
 	var rep importReport
@@ -180,6 +185,7 @@ func importJellyfin(ctx context.Context, c *adminClient, body map[string]any, st
 	fmt.Fprintf(stdout, "Films and episodes: %d joined, %d not (%s joined).\n", rep.Joined, rep.NotJoined, share)
 	fmt.Fprintf(stdout, "Series: %d joined, %d not.\n", rep.Series, rep.SeriesNot)
 	fmt.Fprintf(stdout, "Provider ids for %d films and series.\n", rep.Matches)
+	fmt.Fprintf(stdout, "The day added for %d films, episodes and home videos.\n", rep.Added)
 	names := make([]string, 0, len(rep.States))
 	for n := range rep.States {
 		names = append(names, n)
@@ -187,6 +193,13 @@ func importJellyfin(ctx context.Context, c *adminClient, body map[string]any, st
 	sort.Strings(names)
 	for _, n := range names {
 		fmt.Fprintf(stdout, "Play states for %s: %d.\n", n, rep.States[n])
+		fmt.Fprintf(stdout, "Favourites put on My list for %s: %d.\n", n, rep.Listed[n])
+	}
+	switch {
+	case rep.LeftOut == nil:
+		fmt.Fprintln(stdout, "Favourites left out, which are no films, series or home videos: unknown, since Jellyfin could not count them.")
+	case *rep.LeftOut > 0:
+		fmt.Fprintf(stdout, "Favourites left out, which are no films, series or home videos: %d.\n", *rep.LeftOut)
 	}
 	if len(rep.Missing) > 0 {
 		fmt.Fprintf(stdout, "Not joined (%d):\n", len(rep.Missing)+rep.MissingMore)

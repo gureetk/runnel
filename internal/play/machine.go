@@ -5,7 +5,10 @@ package play
 import (
 	"bufio"
 	"bytes"
+	"io"
 	"os"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -14,7 +17,8 @@ import (
 
 // What the machine has to spare, read from /proc, for the transcodes let
 // in by measure (D76): the time the processors this server may run on
-// were idle, the time each ffmpeg child used, and the memory available.
+// were idle, the time each ffmpeg child used, and the memory available,
+// which a container's or a unit's own limit can make less.
 // Where /proc is not there, nothing is read, and nothing is refused for it.
 
 // idleTicks is the time the processors in set were idle, waits for the
@@ -74,24 +78,129 @@ func cpuTicks(pid int) (int64, bool) {
 	return user + system, true
 }
 
-// memAvailable is the memory the kernel says can be had without swapping,
-// in bytes, from MemAvailable in /proc/meminfo.
+// memAvailable is the memory that one more child could have, in bytes:
+// what the machine has to spare, or what is left of the memory limit that
+// the server and its children run under, where that is less.
 func memAvailable() (int64, bool) {
-	b, err := os.ReadFile("/proc/meminfo")
-	if err != nil {
+	return leastMemory("/proc/meminfo", "/proc/self/cgroup", "/sys/fs/cgroup")
+}
+
+// leastMemory is memAvailable, read from the files given.
+func leastMemory(meminfo, membership, groups string) (int64, bool) {
+	machine, ok := machineMemory(meminfo)
+	own, limited := groupMemory(membership, groups)
+	if !limited || ok && machine < own {
+		return machine, ok
+	}
+	return own, true
+}
+
+// machineMemory is the memory the kernel says can be had without swapping,
+// in bytes, from MemAvailable in /proc/meminfo.
+func machineMemory(meminfo string) (int64, bool) {
+	kb, ok := keyed(readSmall(meminfo), "MemAvailable:")
+	return kb << 10, ok
+}
+
+// groupMemory is what is left of the memory limit of the control group the
+// server runs in, in bytes: a container's, or a service unit's. Its
+// children are in the same group. A limit on a group above it holds for it
+// too, so the least of them all counts. false where there is no limit, or
+// it cannot be read.
+//
+// /proc/self/cgroup names the group of each hierarchy, "0::/path" for
+// version 2 and "4:memory:/path" for version 1's memory controller (the
+// kernel's Documentation/admin-guide/cgroup-v2.rst, "Processes", and
+// cgroup-v1/memory.rst). Seen from inside a container the path is its own
+// "/", or one of the machine's that is not there: its limit is then found
+// at the top of what is mounted.
+func groupMemory(membership, groups string) (int64, bool) {
+	var least int64
+	found := false
+	for _, line := range strings.Split(readSmall(membership), "\n") {
+		f := strings.SplitN(line, ":", 3)
+		if len(f) != 3 {
+			continue
+		}
+		var mount string
+		var v groupFiles
+		switch {
+		case f[0] == "0" && f[1] == "":
+			mount, v = groups, version2
+		case slices.Contains(strings.Split(f[1], ","), "memory"):
+			mount, v = path.Join(groups, "memory"), version1
+		default:
+			continue
+		}
+		for at := path.Clean("/" + f[2]); ; at = path.Dir(at) {
+			if left, ok := v.left(mount + at); ok && (!found || left < least) {
+				least, found = left, true
+			}
+			if at == "/" {
+				break
+			}
+		}
+	}
+	return least, found
+}
+
+// groupFiles are the names one version of control groups gives a group's
+// memory limit, what it uses, and the page cache in that.
+type groupFiles struct{ limit, usage, inactive, active string }
+
+var (
+	version2 = groupFiles{"memory.max", "memory.current", "inactive_file", "active_file"}
+	version1 = groupFiles{"memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file", "total_active_file"}
+)
+
+// noLimit is where a limit stands for none: version 1 writes the largest
+// number of pages there is, in bytes, and version 2 "max".
+const noLimit = 1 << 60
+
+// left is what the group at dir has left of its limit. The files it read
+// count as its use until the kernel wants their memory back, as the films
+// it sends soon fill the whole limit with them, so they are left out of
+// it, as MemAvailable leaves out the machine's.
+func (g groupFiles) left(dir string) (int64, bool) {
+	limit, ok := number(readSmall(path.Join(dir, g.limit)))
+	if !ok || limit >= noLimit {
 		return 0, false
 	}
-	for _, line := range strings.Split(string(b), "\n") {
-		if rest, ok := strings.CutPrefix(line, "MemAvailable:"); ok {
-			f := strings.Fields(rest)
-			if len(f) == 0 {
-				return 0, false
-			}
-			kb, err := strconv.ParseInt(f[0], 10, 64)
-			if err != nil {
-				return 0, false
-			}
-			return kb << 10, true
+	used, ok := number(readSmall(path.Join(dir, g.usage)))
+	if !ok {
+		return 0, false
+	}
+	stat := readSmall(path.Join(dir, "memory.stat"))
+	inactive, _ := keyed(stat, g.inactive)
+	active, _ := keyed(stat, g.active)
+	return min(max(limit-used+inactive+active, 0), limit), true
+}
+
+// readSmall is what a file of the kernel's holds, up to 64 KiB, and ""
+// where it cannot be read.
+func readSmall(name string) string {
+	f, err := os.Open(name)
+	if err != nil {
+		return ""
+	}
+	defer f.Close()
+	b, err := io.ReadAll(io.LimitReader(f, 64<<10))
+	if err != nil {
+		return ""
+	}
+	return string(b)
+}
+
+func number(s string) (int64, bool) {
+	n, err := strconv.ParseInt(strings.TrimSpace(s), 10, 64)
+	return n, err == nil
+}
+
+// keyed is the number on the line of s whose first word is key.
+func keyed(s, key string) (int64, bool) {
+	for _, line := range strings.Split(s, "\n") {
+		if f := strings.Fields(line); len(f) >= 2 && f[0] == key {
+			return number(f[1])
 		}
 	}
 	return 0, false

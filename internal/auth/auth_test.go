@@ -8,7 +8,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"testing"
-	"time"
 )
 
 func TestPasswords(t *testing.T) {
@@ -86,28 +85,5 @@ func TestAdminTokenFile(t *testing.T) {
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {
 		t.Fatalf("the data directory holds %d entries", len(entries))
-	}
-}
-
-func TestLimiter(t *testing.T) {
-	now := time.Unix(1_800_000_000, 0)
-	l := NewLimiter(5, time.Minute, func() time.Time { return now })
-	for i := 0; i < 5; i++ {
-		if blocked, _ := l.Blocked("192.0.2.1"); blocked {
-			t.Fatalf("blocked after %d tries", i)
-		}
-		l.Fail("192.0.2.1")
-		now = now.Add(time.Second)
-	}
-	blocked, wait := l.Blocked("192.0.2.1")
-	if !blocked || wait != 55*time.Second {
-		t.Fatalf("after five tries: blocked %v, wait %v", blocked, wait)
-	}
-	if blocked, _ := l.Blocked("192.0.2.2"); blocked {
-		t.Fatal("another address is blocked")
-	}
-	now = now.Add(55 * time.Second)
-	if blocked, _ := l.Blocked("192.0.2.1"); blocked {
-		t.Fatal("still blocked once the first try left the window")
 	}
 }

@@ -9,7 +9,10 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
+	"time"
 
+	"github.com/gureetk/runnel/internal/away"
 	"github.com/gureetk/runnel/internal/model"
 )
 
@@ -120,10 +123,20 @@ func rootPaths(ctx context.Context, tx *Tx) ([]string, error) {
 // followed, for the paths that could be followed.
 type links map[string]string
 
+// LinksLimit is how long folderLinks follows paths for, all at once: as long
+// as the API gives a library's new folders to open.
+const LinksLimit = 30 * time.Second
+
 // folderLinks follows the paths of the libraries' folders that are there,
 // and of those asked for. It reads the disk, so it is called before a
-// write begins, never inside one.
+// write begins, never inside one. A folder that does not answer in time, as
+// on a network mount whose server is gone, is left out, and is so compared as
+// its path is written: it does not keep a library from being changed. With
+// nothing asked for there is nothing to compare.
 func (d *DB) folderLinks(ctx context.Context, asked []string) (links, error) {
+	if len(asked) == 0 {
+		return nil, nil
+	}
 	rows, err := d.r.QueryContext(ctx, `SELECT path FROM roots WHERE available = 1`)
 	if err != nil {
 		return nil, fmt.Errorf("db: read folders: %w", err)
@@ -140,11 +153,21 @@ func (d *DB) folderLinks(ctx context.Context, asked []string) (links, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("db: read folders: %w", err)
 	}
+	ctx, cancel := context.WithTimeout(ctx, d.linksLimit)
+	defer cancel()
+	real := make([]string, len(paths))
+	var wg sync.WaitGroup
+	for i, p := range paths {
+		paths[i] = filepath.Clean(p)
+		wg.Go(func() {
+			real[i], _ = away.Do(ctx, d.Away, "links "+paths[i], func(context.Context) (string, error) { return d.followLinks(paths[i]) })
+		})
+	}
+	wg.Wait()
 	to := links{}
-	for _, p := range paths {
-		p = filepath.Clean(p)
-		if real, err := filepath.EvalSymlinks(p); err == nil {
-			to[p] = real
+	for i, p := range paths {
+		if real[i] != "" {
+			to[p] = real[i]
 		}
 	}
 	return to, nil

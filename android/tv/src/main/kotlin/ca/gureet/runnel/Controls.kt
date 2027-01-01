@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.*
+import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
@@ -47,13 +48,14 @@ private fun Modifier.action(
     onFocus: (Boolean) -> Unit,
     onClick: () -> Unit,
     pill: Boolean = false,
+    role: Role = Role.Button,
 ): Modifier {
     val shape = if (pill) CircleShape else ControlShape
     val fill = if (focused) Modifier.background(LocalColors.current.focus, shape) else Modifier
     return focusProperties { canFocus = true }.onFocusChanged { onFocus(it.isFocused) }
         .clickable(
             interactionSource = remember { MutableInteractionSource() },
-            indication = null, role = Role.Button, onClick = onClick,
+            indication = null, role = role, onClick = onClick,
         ).then(fill)
 }
 
@@ -90,27 +92,50 @@ fun TvButton(
 
 @Composable
 fun TvListItem(
-    title: String, icon: Int, modifier: Modifier = Modifier, detail: String? = null,
-    enabled: Boolean = true, onClick: () -> Unit,
+    title: String, icon: Int?, modifier: Modifier = Modifier, detail: String? = null,
+    enabled: Boolean = true, selected: Boolean = false, role: Role = Role.Button,
+    lead: (@Composable (Color) -> Unit)? = null,
+    trail: (@Composable (Color) -> Unit)? = {
+        Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(24.dp), tint = it)
+    },
+    onClick: () -> Unit,
 ) {
     val c = LocalColors.current
     var focused by remember { mutableStateOf(false) }
-    val secondary = if (focused) c.onFocus else c.muted
+    val ink = if (focused) c.onFocus else if (selected) c.onPrimaryContainer else c.ink
+    val secondary = if (focused || selected) ink else c.muted
     Row(
         modifier.fillMaxWidth().height(if (detail == null) 48.dp else 64.dp)
-            .then(if (enabled) Modifier.action(focused, { focused = it }, onClick)
+            .then(if (selected && !focused) Modifier.background(c.primaryContainer, ControlShape) else Modifier)
+            .then(if (enabled) Modifier.action(focused, { focused = it }, onClick, role = role)
                 else Modifier.semantics(mergeDescendants = true) { disabled() })
             .padding(horizontal = 16.dp),
         horizontalArrangement = Arrangement.spacedBy(16.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Icon(painterResource(icon), null, Modifier.size(24.dp), tint = secondary)
+        if (icon != null) Icon(painterResource(icon), null, Modifier.size(24.dp), tint = secondary)
+        lead?.invoke(ink)
         Column(Modifier.weight(1f)) {
-            Text(title, color = if (focused) c.onFocus else c.ink, style = TvType.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(title, color = ink, style = TvType.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
             if (detail != null) Text(detail, color = secondary, style = TvType.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        if (enabled) Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(24.dp), tint = secondary)
+        if (enabled) trail?.invoke(secondary)
     }
+}
+
+/** A list item that is on or off. */
+@Composable
+internal fun TvSwitch(title: String, detail: String, on: Boolean, modifier: Modifier = Modifier, flip: () -> Unit) {
+    val c = LocalColors.current
+    TvListItem(title, null, modifier.semantics { toggleableState = ToggleableState(on) }, detail, role = Role.Switch, trail = { ink ->
+        // On and off differ in place and in filling, not by colour alone.
+        val focused = ink == c.onFocus
+        val line = if (on && !focused) c.primary else ink
+        Box(Modifier.size(44.dp, 24.dp).then(if (on) Modifier.background(line, CircleShape) else Modifier.border(2.dp, line, CircleShape))
+            .padding(5.dp), contentAlignment = if (on) Alignment.CenterEnd else Alignment.CenterStart) {
+            Box(Modifier.size(14.dp).background(if (!on) line else if (focused) c.focus else c.onPrimary, CircleShape))
+        }
+    }, onClick = flip)
 }
 
 @Composable
@@ -218,7 +243,7 @@ fun Banner(
     Row(
         Modifier.fillMaxWidth()
             .background(if (error) c.errorContainer else c.warningContainer, ControlShape)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -275,7 +300,7 @@ fun TvDialog(
     val c = LocalColors.current
     Dialog(onDismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val safe = remember { FocusRequester() }
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(onDismiss).semantics { paneTitle = title }, contentAlignment = Alignment.Center) {
+        Box(Modifier.fillMaxSize().background(c.scrim).ignoreHeldOk().dismissOnBack(onDismiss).semantics { paneTitle = title }, contentAlignment = Alignment.Center) {
             Column(
                 Modifier.width(480.dp).background(c.surface3, DialogShape).padding(32.dp),
                 verticalArrangement = Arrangement.spacedBy(16.dp),

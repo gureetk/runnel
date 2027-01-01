@@ -72,7 +72,10 @@ func why(it db.ReviewItem) json.RawMessage {
 	var n map[string]any
 	if it.Note == "" || json.Unmarshal([]byte(it.Note), &n) != nil || n == nil {
 		n = map[string]any{"reason": "not_searched"}
-		if it.Stray {
+		switch {
+		case it.SameID != 0:
+			n["reason"] = "same_series"
+		case it.Stray:
 			n["reason"] = "stray"
 		}
 	}
@@ -86,6 +89,11 @@ func why(it db.ReviewItem) json.RawMessage {
 		if _, ok := n["reason"]; !ok {
 			n["reason"] = "stray"
 		}
+	}
+	// The other series of its library that shares a provider's id with it
+	// (D121): the two often have one title, so its folder is told too.
+	if it.SameID != 0 {
+		n["same_as"] = map[string]any{"id": it.SameID, "title": it.SameTitle, "path": it.SamePath}
 	}
 	b, _ := json.Marshal(n)
 	return b
