@@ -9,6 +9,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toPixelMap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.test.*
 import ca.gureet.runnel.core.CardImage
@@ -31,6 +32,7 @@ import com.google.zxing.BinaryBitmap
 import com.google.zxing.RGBLuminanceSource
 import com.google.zxing.common.HybridBinarizer
 import com.google.zxing.qrcode.QRCodeReader
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.delay
 import org.junit.Assert.*
 import org.junit.Test
@@ -487,6 +489,28 @@ class SignInTest : TvTest() {
         ui.mainClock.advanceTimeBy(2000)
         ui.waitForIdle()
         assertEquals(2, focusedPoster())
+    }
+
+    @Test
+    fun aFilterChosenWhileASyncIsReadStartsAtTheTop() {
+        var revision by mutableIntStateOf(0)
+        val gate = CompletableDeferred<Unit>()
+        openLongLibrary({ revision }) { query, index, _ ->
+            if (revision == 1 && !query.unwatched) gate.await()
+            window(index)
+        }
+        repeat(3) { press(Key.DirectionDown) }
+        assertEquals(19, focusedPoster())
+        ui.runOnIdle { revision = 1 }
+        ui.waitForIdle()
+        val filter = ui.onNodeWithText("Unwatched").fetchSemanticsNode().config[SemanticsActions.OnClick]
+        // The old list's page arrives after the press and before the screen has drawn it.
+        ui.runOnUiThread {
+            filter.action!!.invoke()
+            gate.complete(Unit)
+        }
+        ui.waitForIdle()
+        assertEquals(1, focusedPoster())
     }
 
     @Test
