@@ -142,6 +142,7 @@ var frozen = map[string]string{
 	"0019_prefs_levels.sql":    "7502bc1dfca048f69e1be2993916cb3677ea2063c41393d55318314294147695",
 	"0020_listed.sql":          "b2dafff4148d8acb63cc391e80161d5c7bf0b0ac90c6a7496012b22e3aec6b3a",
 	"0021_user_state_file.sql": "10956edc72e9ccab564a33234ba543ae426a2b08ee66041515d0badb62f381ce",
+	"0022_split_from.sql":      "b0534929f8bd53a26091c0df995a523f0142c5f770e23514c93bd5391580f823",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {
@@ -168,7 +169,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 21 || SchemaVersion() != 21 {
+	if err != nil || v != 22 || SchemaVersion() != 22 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -188,7 +189,7 @@ func TestSchema(t *testing.T) {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "21", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "22", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)
@@ -558,7 +559,7 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 		if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE files DROP COLUMN created_at`); err != nil {
 			return err
 		}
-		// What 0010 and 0017 to 0021 make outside items and libraries goes too.
+		// What 0010 and 0017 to 0022 make outside items and libraries goes too.
 		if _, err := tx.tx.ExecContext(ctx, `DROP TABLE gone_files; DROP INDEX tombstones_item; DROP TABLE user_libraries;
 			DROP TABLE item_names; DROP TABLE season_prefs; DROP TABLE library_prefs; DROP INDEX user_state_file`); err != nil {
 			return err

@@ -233,6 +233,9 @@ type existing struct {
 	// behind is an item that plays a file of a folder that is about to go
 	// (builder.leaving), which the build does not read.
 	behind bool
+	// split is the title that a film or a series was split from, or 0
+	// (items.split_from).
+	split int64
 }
 
 // live reports whether the item is there once this build has run.
@@ -379,8 +382,13 @@ type builder struct {
 	// yields are the titles that give their folder up though they still
 	// play files, and first those that take one before others that could.
 	leaving, yields, first map[int64]bool
-	ignored                map[int64]bool // the files of leaving
-	heldBelow              *Scope         // when set, told of the top folders that were not built
+	// given are those of yields whose watch state follow sees to, and older
+	// those that had files before the copies of a title that leaves came.
+	given, older map[int64]bool
+	ignored      map[int64]bool    // the files of leaving
+	origins      map[string]origin // as byKey has them: where each title's files came from (parts)
+	wrong        map[int64]bool    // those of yields that were matched as another title (parts)
+	heldBelow    *Scope            // when set, told of the top folders that were not built
 }
 
 // givesWay reports whether an item that has a title's key gives way to
@@ -456,7 +464,7 @@ func (b *builder) load() error {
 	query := `SELECT i.id, i.library_id, i.type, i.root_id, i.path_key, i.parent_id, i.series_id, i.season_number, i.episode_number,
 		   i.episode_number_end, i.absolute_number, i.numbering, i.title, i.sort_title, i.year, i.added_at, i.episode_order,
 		   i.refreshed_at IS NOT NULL, COALESCE(i.season_counts, ''), COALESCE(i.release_date, ''), COALESCE(i.runtime_ms, 0),
-		   i.gone_since, COALESCE(i.collection_id, 0), COALESCE(i.stray, 0), i.awaits_build IS NOT NULL
+		   i.gone_since, COALESCE(i.collection_id, 0), COALESCE(i.stray, 0), i.awaits_build IS NOT NULL, COALESCE(i.split_from, 0)
 		 FROM items i`
 	args := []any{b.lib}
 	where := ` WHERE i.library_id = ? AND i.type IN ('movie', 'series', 'season', 'episode', 'video')`
@@ -486,7 +494,7 @@ func (b *builder) load() error {
 			var order sql.NullFloat64
 			if err := rows.Scan(&e.id, &e.libraryID, &e.typ, &root, &key, &parent, &series, &season, &episode, &end, &absolute,
 				&numbering, &e.title, &e.sort, &year, &e.addedAt, &order, &e.refreshed, &e.counts, &e.date, &e.runtime, &gone,
-				&e.collection, &e.stray, &e.awaits); err != nil {
+				&e.collection, &e.stray, &e.awaits, &e.split); err != nil {
 				return err
 			}
 			e.rootID, e.key, e.parentID, e.seriesID = root.Int64, key.String, parent.Int64, series.Int64
@@ -790,8 +798,10 @@ func (b *builder) returning(typ string, files []int64) *existing {
 // read apart again, each title takes its own row back, and the item that
 // was left follows only the files that were its own before. is reports
 // whether a gone item, or for a series a gone episode's series, has the
-// title's key. Of several, the one that went last is taken.
-func (b *builder) own(files []int64, is func(*existing) bool) *existing {
+// title's key. One that was split from the title that plays the file now,
+// and gave its folder up to it, is not asked (split.go). Of several, the
+// one that went last is taken.
+func (b *builder) own(files []int64, is func(*existing) bool) (*existing, error) {
 	var best *existing
 	for _, f := range files {
 		for _, e := range b.heldBy[f] {
@@ -803,18 +813,26 @@ func (b *builder) own(files []int64, is func(*existing) bool) *existing {
 			if !e.gone || e.matched || !is(e) {
 				continue
 			}
+			if part, err := b.partOfPlayer(e, f); err != nil {
+				return nil, err
+			} else if part {
+				continue
+			}
 			if best == nil || e.later(best) {
 				best = e
 			}
 		}
 	}
-	return best
+	return best, nil
 }
 
 func (b *builder) build(films []DesiredFilm, series []DesiredSeries) error {
 	// Each series' episodes take the numbers they are shown by, before
 	// they are keyed: a manual match's numbering and offsets, and a
 	// running count's mapping to the provider's seasons.
+	if err := b.parts(films, series); err != nil {
+		return err
+	}
 	b.wanted = map[string]bool{}
 	for _, s := range series {
 		b.wanted[keyOf("series", s.RootID, s.Key)] = true
@@ -854,7 +872,7 @@ func (b *builder) rest(held Scope, films []DesiredFilm, series []DesiredSeries, 
 		return errors.New("db: build the items: what was held is held again")
 	}
 	r := builder{ctx: b.ctx, tx: b.tx, lib: b.lib, scope: b.scope, without: out, allow: b.allow, sortTitle: b.sortTitle,
-		now: b.now, res: b.res, overrides: b.overrides, profile: b.profile, leaving: b.leaving, yields: b.yields, first: b.first,
+		now: b.now, res: b.res, overrides: b.overrides, profile: b.profile, leaving: b.leaving, yields: b.yields, given: b.given, older: b.older, first: b.first, origins: b.origins, wrong: b.wrong,
 		heldBelow: b.heldBelow}
 	if b.heldBelow != nil {
 		*b.heldBelow = out
@@ -908,7 +926,10 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		k := keyOf(f.typ(), f.RootID, f.Key)
 		e := b.byKey[k]
 		if e == nil || e.matched {
-			e = b.own(idsOf(f.Files), func(o *existing) bool { return o.typ == f.typ() && keyOf(o.typ, o.rootID, o.key) == k })
+			var err error
+			if e, err = b.own(idsOf(f.Files), func(o *existing) bool { return o.typ == f.typ() && keyOf(o.typ, o.rootID, o.key) == k }); err != nil {
+				return err
+			}
 		}
 		if e == nil || b.givesWay(e) {
 			if o := b.successor(f.typ(), idsOf(f.Files), func(o *existing) bool { return !wantedFilm[keyOf(o.typ, o.rootID, o.key)] }); o != nil {
@@ -948,7 +969,10 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		k := keyOf("series", s.RootID, s.Key)
 		e := b.byKey[k]
 		if e == nil || e.matched {
-			e = b.own(seriesFiles[i], func(o *existing) bool { return o.typ == "series" && keyOf(o.typ, o.rootID, o.key) == k })
+			var err error
+			if e, err = b.own(seriesFiles[i], func(o *existing) bool { return o.typ == "series" && keyOf(o.typ, o.rootID, o.key) == k }); err != nil {
+				return err
+			}
 		}
 		if e == nil || b.givesWay(e) {
 			if o := b.successor("series", seriesFiles[i], func(o *existing) bool { return !wantedSeries[keyOf(o.typ, o.rootID, o.key)] }); o != nil {
@@ -1058,9 +1082,12 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 				}
 				if e == nil {
 					k := keyOfDesired(ep)
-					e = b.own(idsOf(ep.Files), func(o *existing) bool {
+					var err error
+					if e, err = b.own(idsOf(ep.Files), func(o *existing) bool {
 						return o.typ == "episode" && o.seriesID == si.id && keyOfExisting(o) == k
-					})
+					}); err != nil {
+						return err
+					}
 				}
 			}
 			if e == nil || b.givesWay(e) {
@@ -1171,6 +1198,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 				return err
 			}
 		}
+		fresh := filmItems[i] == nil || filmItems[i].gone
 		id, err := b.put(filmItems[i], fields{typ: f.typ(), rootID: f.RootID, key: f.Key, title: f.Title,
 			sort: b.sortTitle(f.Title), year: f.Year, date: f.Date, runtime: f.RuntimeMS, addedAt: b.addedAt(f.Files),
 			links: linksOf(f.Files), stray: f.Stray})
@@ -1180,6 +1208,9 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if f.Video {
 			// A home video is never matched (D49).
 			continue
+		}
+		if err := b.split(filmItems[i], fresh, id, "movie", f.RootID, f.Key); err != nil {
+			return err
 		}
 		if err := b.override(id, f.RootID, f.Key); err != nil {
 			return err
@@ -1207,9 +1238,13 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if err := b.retitle(seriesItems[i], s.RootID, s.Key, s.IDs); err != nil {
 			return err
 		}
+		fresh := seriesItems[i] == nil || seriesItems[i].gone
 		seriesID, err := b.put(seriesItems[i], fields{typ: "series", rootID: s.RootID, key: s.Key, title: s.Title,
 			sort: b.sortTitle(s.Title), year: s.Year, numbering: numbering, addedAt: newest, stray: s.Stray})
 		if err != nil {
+			return err
+		}
+		if err := b.split(seriesItems[i], fresh, seriesID, "series", s.RootID, s.Key); err != nil {
 			return err
 		}
 		if err := b.override(seriesID, s.RootID, s.Key); err != nil {
@@ -1270,6 +1305,36 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			if err := b.goes(e); err != nil {
 				return err
 			}
+		}
+	}
+
+	// An episode that a new title was given while an old one was moved
+	// there in parts goes where the old one has it too, and what people
+	// did with it is that one's (parts). Where a folder is taken out, that
+	// of the titles that give way to those of the folder is seen to there
+	// (follow).
+	var files []int64
+	playing := map[int64]int64{} // file id -> the item that goes
+	for _, e := range leaving {
+		if e.typ == "episode" && b.yields[e.seriesID] && !b.given[e.seriesID] {
+			for f := range e.links {
+				files, playing[f] = append(files, f), e.id
+			}
+		}
+	}
+	if len(files) > 0 {
+		after, err := b.tx.playersAt(b.ctx, slices.Values(files))
+		if err != nil {
+			return err
+		}
+		to := map[int64]int64{}
+		for _, f := range slices.Sorted(slices.Values(files)) {
+			if p, ok := after[f]; ok && to[playing[f]] == 0 {
+				to[playing[f]] = p.item
+			}
+		}
+		if err := b.tx.inheritStates(b.ctx, to, after); err != nil {
+			return err
 		}
 	}
 
@@ -1389,6 +1454,14 @@ func (b *builder) override(id, root int64, key string) error {
 		return b.stamp(id)
 	}
 	return nil
+}
+
+// has reports whether the folder that a film or a series has, or had when
+// it went, is its own: one that went may have left it to another since,
+// and the match by hand kept for the folder is that one's.
+func (b *builder) has(e *existing) bool {
+	o := b.byKey[keyOf(e.typ, e.rootID, e.key)]
+	return e.key != "" && (o == nil || o == e)
 }
 
 // moveOverride moves the manual match kept for a folder to the folder its
@@ -1574,10 +1647,12 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 
 	// Once metadata was written onto an item, its title and year are the
 	// provider's (docs/06-library-and-metadata.md, section 5), unless an
-	// episode now has another number: what the provider said of the old
-	// one goes, and its name titles it until its season is read again.
+	// episode now has another number, or comes from a series that was
+	// matched as another title and gave its folder up (parts): what the
+	// provider said of the old one goes, and its name titles it until its
+	// season is read again.
 	renumbered := e.typ == "episode" && (e.season != f.season || e.episode != f.episode || e.end != f.end ||
-		e.absolute != f.absolute || e.unnumbered != f.unnumbered || e.order != f.order)
+		e.absolute != f.absolute || e.unnumbered != f.unnumbered || e.order != f.order || (b.wrong[e.seriesID] && e.seriesID != f.seriesID))
 	if e.refreshed {
 		if !renumbered {
 			f.title, f.sort, f.year = e.title, e.sort, e.year
@@ -1594,7 +1669,7 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 	if same && !e.gone && !e.foreign {
 		return e.id, nil
 	}
-	if (f.typ == "movie" || f.typ == "series") && e.typ == f.typ && e.key != "" && (e.key != f.key || e.rootID != f.rootID) {
+	if (f.typ == "movie" || f.typ == "series") && e.typ == f.typ && b.has(e) && (e.key != f.key || e.rootID != f.rootID) {
 		if err := b.moveOverride(e.rootID, e.key, f.rootID, f.key); err != nil {
 			return 0, err
 		}

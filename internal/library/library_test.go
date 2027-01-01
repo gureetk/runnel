@@ -22,6 +22,7 @@ type env struct {
 	t    *testing.T
 	db   *db.DB
 	s    *scan.Scanner
+	path string // the database file's
 	root string
 	// roots are all the library's folders, of which root is the first.
 	roots []string
@@ -41,7 +42,8 @@ func newEnv(t *testing.T, kind string) *env { return newEnvRoots(t, kind, 1) }
 func newEnvRoots(t *testing.T, kind string, folders int) *env {
 	t.Helper()
 	ctx := context.Background()
-	d, err := db.Open(ctx, filepath.Join(t.TempDir(), "runnel.db"))
+	path := filepath.Join(t.TempDir(), "runnel.db")
+	d, err := db.Open(ctx, path)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -56,7 +58,7 @@ func newEnvRoots(t *testing.T, kind string, folders int) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := &env{t: t, db: d, root: roots[0], roots: roots, lib: lib}
+	e := &env{t: t, db: d, path: path, root: roots[0], roots: roots, lib: lib}
 	e.s = scan.New(d, slog.New(slog.NewTextHandler(io.Discard, nil)))
 	// Each scan builds what it looked at, and then a build of the whole
 	// library must find nothing left to change: a build of some folders

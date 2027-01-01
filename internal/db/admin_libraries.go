@@ -404,6 +404,13 @@ func (t *Tx) removeRoots(ctx context.Context, libraryID int64, rootIDs []int64, 
 			return err
 		}
 	}
+	going := make([]int64, len(all))
+	for i, it := range all {
+		going[i] = it.id
+	}
+	if err := t.joinSplits(ctx, `SELECT value FROM json_each(?)`, listOf(slices.Values(going))); err != nil {
+		return err
+	}
 	// The folders' items, files, tracks and images go with them, and a
 	// watch state of an item elsewhere that names one of the files is
 	// told that it went.
@@ -470,6 +477,9 @@ func (d *DB) DeleteLibrary(ctx context.Context, id int64) ([]int64, error) {
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM items_fts WHERE rowid IN (SELECT id FROM items WHERE library_id = ?)`, id); err != nil {
+			return err
+		}
+		if err := tx.joinSplits(ctx, `SELECT id FROM items WHERE library_id = ?`, id); err != nil {
 			return err
 		}
 		// A watch state of an item of another library that names one of

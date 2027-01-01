@@ -225,7 +225,8 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		at[file] = file
 	}
 	var places []placed
-	yields, first := map[int64]bool{}, map[int64]bool{}
+	yields, first, older := map[int64]bool{}, map[int64]bool{}, map[int64]bool{}
+	asked := map[[2]int64]bool{} // the titles that older was asked of
 	for _, p := range pairs {
 		if _, taken := at[p.y.id]; taken || stays(p.x.title, p.y.title) {
 			continue
@@ -234,6 +235,10 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		places = append(places, placed{p.x.id, p.y.id, p.y.root, p.y.rel, p.y.kind, p.y.missing, p.r})
 		if p.y.title != 0 {
 			yields[p.y.title] = true
+			if k := [2]int64{p.x.title, p.y.title}; !asked[k] {
+				asked[k] = true
+				older[p.y.title] = older[p.y.title] || hadBefore(plays[p.y.title], plays[p.x.title])
+			}
 		}
 		if about[p.x.title].hand {
 			first[p.x.title] = true
@@ -310,7 +315,7 @@ func (t *Tx) follow(ctx context.Context, id int64, roots []int64, f Follow, now 
 		order = append(order, id)
 	}
 	for _, l := range order {
-		b := builder{leaving: leaving, yields: yields, first: first}
+		b := builder{leaving: leaving, yields: yields, given: yields, older: older, first: first}
 		left, err := t.buildFollowing(ctx, l, &b, f, now)
 		if err != nil {
 			return res, err
@@ -947,12 +952,31 @@ func (t *Tx) followTitles(ctx context.Context, ids map[int64]bool) (map[int64]fo
 type print struct {
 	id, size    int64
 	fingerprint string
+	// seen is when it was added, and changed when it was last changed, in
+	// ms: one and the same where its folder's first scan found it (D114).
+	seen, changed int64
+}
+
+// hadBefore reports whether some files, of which at least one is a copy of
+// one of others, held one before the first of those copies was found.
+// Files that one scan found came together, whatever their ids are: they
+// were added at one time, or on their folder's first scan, which found
+// nothing before.
+func hadBefore(files, of []print) bool {
+	var first print
+	is := copiesOf(of)
+	for _, f := range files {
+		if is(f) && (first.id == 0 || f.id < first.id) {
+			first = f
+		}
+	}
+	return first.id != 0 && first.seen != first.changed && slices.ContainsFunc(files, func(f print) bool { return f.id < first.id && f.seen != first.seen })
 }
 
 // filesOfTitles gives the files that films, series and home videos play.
 func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]print, error) {
 	list, _ := json.Marshal(titles)
-	rows, err := t.tx.QueryContext(ctx, `SELECT COALESCE(i.series_id, i.id), f.id, f.size, COALESCE(f.fingerprint, '')
+	rows, err := t.tx.QueryContext(ctx, `SELECT COALESCE(i.series_id, i.id), f.id, f.size, COALESCE(f.fingerprint, ''), f.first_seen_at, f.mtime_ns / 1000000
 		FROM items i JOIN item_files l ON l.item_id = i.id JOIN files f ON f.id = l.file_id
 		WHERE i.gone_since IS NULL AND (i.id IN (SELECT value FROM json_each(?1)) OR i.series_id IN (SELECT value FROM json_each(?1)))`, string(list))
 	if err != nil {
@@ -963,7 +987,7 @@ func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]pri
 	for rows.Next() {
 		var title int64
 		var p print
-		if err := rows.Scan(&title, &p.id, &p.size, &p.fingerprint); err != nil {
+		if err := rows.Scan(&title, &p.id, &p.size, &p.fingerprint, &p.seen, &p.changed); err != nil {
 			return nil, err
 		}
 		out[title] = append(out[title], p)
@@ -974,18 +998,19 @@ func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]pri
 // copyOf reports whether every file of one title is a copy of a file of
 // another: it has its size, and its fingerprint or none yet.
 func copyOf(files, of []print) bool {
+	is := copiesOf(of)
+	return len(files) > 0 && !slices.ContainsFunc(files, func(p print) bool { return !is(p) })
+}
+
+// copiesOf gives what tells whether a file is a copy of one of some others.
+func copiesOf(of []print) func(print) bool {
 	have, sizes := map[print]bool{}, map[int64]bool{}
 	for _, p := range of {
-		p.id = 0
-		have[p], sizes[p.size] = true, true
+		have[print{size: p.size, fingerprint: p.fingerprint}], sizes[p.size] = true, true
 	}
-	for _, p := range files {
-		p.id = 0
-		if !have[p] && (p.fingerprint != "" || !sizes[p.size]) {
-			return false
-		}
+	return func(p print) bool {
+		return have[print{size: p.size, fingerprint: p.fingerprint}] || (p.fingerprint == "" && sizes[p.size])
 	}
-	return len(files) > 0
 }
 
 // idSet reads the ids that a query answers.

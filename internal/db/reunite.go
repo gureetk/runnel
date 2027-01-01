@@ -165,11 +165,15 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan, leaving ...int64) (
 
 // Bound reports which copies a missing file may not take the place of
 // (Reunite): one that another title plays, with something of a person's on
-// it. A scan leaves those out before it chooses the nearest copy, so that
+// it, or on the item of it that plays the copy where that title is one
+// that the missing file's was split from: a part that is copied back is
+// its own again. A scan leaves those out before it chooses the nearest copy, so that
 // such a copy does not stand in front of one that may be taken.
 func (d *DB) Bound(ctx context.Context, missing []Orphan, copies []FileCopy) (func(missing, copy int64) bool, error) {
 	title := map[int64]int64{} // of a file
-	held := map[int64]bool{}   // a copy whose title holds something
+	held := map[int64]bool{}   // a copy whose title, or item, holds something
+	itself := map[int64]bool{} // a copy whose item does
+	chains := map[int64][]int64{}
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		of := func(file int64) (int64, error) {
 			var t int64
@@ -179,8 +183,14 @@ func (d *DB) Bound(ctx context.Context, missing []Orphan, copies []FileCopy) (fu
 			return t, err
 		}
 		for _, o := range missing {
-			if _, err := of(o.ID); err != nil {
+			t, err := of(o.ID)
+			if err != nil {
 				return err
+			}
+			if _, ok := chains[t]; !ok && t != 0 {
+				if chains[t], err = tx.chainOf(ctx, t); err != nil {
+					return err
+				}
 			}
 		}
 		for _, c := range copies {
@@ -196,13 +206,25 @@ func (d *DB) Bound(ctx context.Context, missing []Orphan, copies []FileCopy) (fu
 				return err
 			}
 			held[c.ID] = !free
+			if free, err = tx.untouched(ctx, c.ID, 0); err != nil {
+				return err
+			}
+			itself[c.ID] = !free
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, fmt.Errorf("db: read what the copies of missing files hold: %w", err)
 	}
-	return func(missing, copy int64) bool { return held[copy] && title[copy] != title[missing] }, nil
+	return func(missing, copy int64) bool {
+		switch {
+		case title[copy] == title[missing]:
+			return false
+		case slices.Contains(chains[title[missing]], title[copy]):
+			return itself[copy]
+		}
+		return held[copy]
+	}, nil
 }
 
 // Reunion is a missing file and the copy of it that is there, as a scan
@@ -347,11 +369,19 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 				continue
 			}
 			own := true
+			chain, err := tx.chainOf(ctx, title)
+			if err != nil {
+				return err
+			}
 			for _, p := range group {
-				if p.y.title == 0 {
+				of := p.y.title
+				if of == 0 {
 					continue
 				}
-				free, err := tx.untouched(ctx, p.y.id, p.y.title)
+				if slices.Contains(chain, of) {
+					of = 0
+				}
+				free, err := tx.untouched(ctx, p.y.id, of)
 				if err != nil {
 					return err
 				}
@@ -364,8 +394,17 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 				continue
 			}
 			var places []placed
+			var made []int64
 			for _, p := range group {
 				places = append(places, placed{p.x.id, p.y.id, p.y.root, p.y.rel, p.y.kind, 0, p.r})
+				if p.y.title != 0 && !slices.Contains(made, p.y.title) {
+					made = append(made, p.y.title)
+				}
+			}
+			for _, id := range made {
+				if _, err := tx.splitByCopies(ctx, title, id); err != nil {
+					return err
+				}
 			}
 			items, err := tx.takePlaces(ctx, places)
 			if err != nil {
