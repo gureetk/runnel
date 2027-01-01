@@ -157,6 +157,9 @@ test('review and match as an admin reads it', async () => {
   assert.equal(why({ reason: 'unnumbered' }), 'An episode without a number')
   assert.equal(why({ reason: 'stray', stray: true }), 'Its folder has no year and no season folder, so it was read as a title of its own')
   assert.equal(why({ reason: 'no_results', candidates: 0, stray: true }), 'No results. Its folder has no year and no season folder, so it was read as a title of its own')
+  const same_as = { id: 30, title: 'Harbor Lantern', path: '/media/shows/Harbor Lantern (2021)' }
+  assert.equal(why({ reason: 'same_series', same_as }), 'Matched as the same series as Harbor Lantern')
+  assert.equal(why({ reason: 'unmapped', files: 1, same_as }), "1 file does not map to TMDB's episodes. Matched as the same series as Harbor Lantern")
   assert.deepEqual(pill('unmatched'), { label: 'Unmatched', tone: 'error' })
   assert.deepEqual(pill('review'), { label: 'Not sure', tone: 'warn' })
   assert.equal(kindName('movie'), 'Film')

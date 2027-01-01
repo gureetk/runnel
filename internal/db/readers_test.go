@@ -51,6 +51,7 @@ var readsGone = map[string]struct {
 	"SetLocalImage":        {1, "an image on its way is kept: the item may come back"},
 	"SetProviderImage":     {1, "as SetLocalImage"},
 	"ImportMatches":        {1, "by id, from ItemOfFile and SeriesOfFolder, which leave them out"},
+	"foldRows":             {1, "what is kept folded of a gone item is folded again too: it may come back"},
 	"DropStale":            {1, "what a provider no longer has goes from a gone item too"},
 	"dropProvided":         {1, "as DropStale"},
 	"ItemsPlaying":         {1, "through item_files: a gone item plays no file"},

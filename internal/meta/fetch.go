@@ -51,6 +51,8 @@ type Fetcher struct {
 	key      tmdb.KeySource
 	log      *slog.Logger
 	now      func() time.Time
+	// Locale is the language and the country that metadata is fetched in.
+	Locale tmdb.Locale
 	// Queued, when set, is called after fetches were queued; Resume ends
 	// a pause of the fetches, after a new key was set.
 	Queued, Resume func()
@@ -242,7 +244,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if target.Type == "series" {
 		path, query = tmdb.SeriesPath(tmdbID), tmdb.SeriesQuery()
 	}
-	ans, err := f.provider.Get(ctx, path, query, age)
+	ans, err := f.provider.Get(ctx, path, f.Locale.Of(query), age)
 	if err != nil {
 		return err
 	}
@@ -256,13 +258,16 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if err := json.Unmarshal(ans.Body, &m); err != nil {
 			return fmt.Errorf("fetch: TMDB's details of film %s: %w", tmdbID, err)
 		}
-		if err := f.db.ApplyMetadata(ctx, id, filmMetadata(m), now, of); err != nil {
+		if err := f.fillMovie(ctx, tmdbID, &m, age); err != nil {
+			return err
+		}
+		if err := f.db.ApplyMetadata(ctx, id, filmMetadata(m, f.Locale.Country()), now, of); err != nil {
 			return err
 		}
 		if err := f.applyCredits(ctx, id, filmCredits(m.Credits), of); err != nil {
 			return err
 		}
-		if err := f.wantAll(ctx, target.LibraryID, id, m.PosterPath, m.BackdropPath, m.Images.Logo(), of); err != nil {
+		if err := f.wantAll(ctx, target.LibraryID, id, m.PosterPath, m.BackdropPath, m.Images.Logo(f.Locale.Language()), of); err != nil {
 			return err
 		}
 		// Only the collections the film named before and names now
@@ -284,15 +289,18 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err := json.Unmarshal(ans.Body, &s); err != nil {
 		return fmt.Errorf("fetch: TMDB's details of series %s: %w", tmdbID, err)
 	}
+	if err := f.fillSeries(ctx, tmdbID, &s, age); err != nil {
+		return err
+	}
 	// The ids that the answer gives are written with it: the guard is the
 	// TMDB id, which they never change.
-	if err := f.db.ApplyMetadata(ctx, id, seriesMetadata(s), now, of); err != nil {
+	if err := f.db.ApplyMetadata(ctx, id, seriesMetadata(s, f.Locale.Country()), now, of); err != nil {
 		return err
 	}
 	credits := s.AggregateCredits
 	if credits == nil {
 		// An answer without them: they are asked by themselves.
-		ans, err := f.provider.Get(ctx, tmdb.AggregateCreditsPath(tmdbID), tmdb.AggregateCreditsQuery(), age)
+		ans, err := f.provider.Get(ctx, tmdb.AggregateCreditsPath(tmdbID), f.Locale.Of(tmdb.AggregateCreditsQuery()), age)
 		if err != nil {
 			return err
 		}
@@ -306,7 +314,7 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err := f.applyCredits(ctx, id, seriesCredits(s, *credits), of); err != nil {
 		return err
 	}
-	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo(), of); err != nil {
+	if err := f.wantAll(ctx, target.LibraryID, id, s.PosterPath, s.BackdropPath, s.Images.Logo(f.Locale.Language()), of); err != nil {
 		return err
 	}
 	// A running count is mapped to the provider's seasons by counting
@@ -339,6 +347,9 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if s.LastEpisode != nil {
 		last = s.LastEpisode.Season
 	}
+	// A season that TMDB fails on holds none of the others up. When TMDB
+	// cannot be reached, the rest is not tried.
+	var failed error
 	for _, n := range target.Seasons {
 		if !s.HasSeason(n) {
 			// The provider lists no such season: the season and its
@@ -355,15 +366,12 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if force {
 			seasonAge = 0
 		}
-		ans, err := f.provider.Get(ctx, tmdb.SeasonPath(tmdbID, n), tmdb.SeasonQuery(), seasonAge)
-		if err != nil {
-			return err
-		}
-		var se tmdb.Season
-		if ans.Status == http.StatusOK {
-			if err := json.Unmarshal(ans.Body, &se); err != nil {
-				return fmt.Errorf("fetch: TMDB's season %d of series %s: %w", n, tmdbID, err)
-			}
+		se, err := f.season(ctx, tmdbID, n, seasonAge)
+		if down := (*tmdb.UpstreamError)(nil); errors.As(err, &down) && !down.Away {
+			failed = errors.Join(failed, err)
+			continue
+		} else if err != nil {
+			return errors.Join(err, failed)
 		}
 		written, err := f.db.ApplySeason(ctx, id, seasonMetadata(n, se), parse.SortTitle, now, of)
 		if err != nil {
@@ -378,7 +386,21 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			}
 		}
 	}
-	return nil
+	return failed
+}
+
+// season asks for a season of a series; one that the provider does not have
+// is empty.
+func (f *Fetcher) season(ctx context.Context, tmdbID string, n int, age time.Duration) (tmdb.Season, error) {
+	var se tmdb.Season
+	ans, err := f.provider.Get(ctx, tmdb.SeasonPath(tmdbID, n), f.Locale.Of(tmdb.SeasonQuery()), age)
+	if err != nil || ans.Status != http.StatusOK {
+		return se, err
+	}
+	if err := json.Unmarshal(ans.Body, &se); err != nil {
+		return se, &tmdb.UpstreamError{Msg: fmt.Sprintf("season %d of series %s: %v", n, tmdbID, err)}
+	}
+	return se, fillSeason(ctx, f.provider, f.Locale, tmdbID, n, &se, age)
 }
 
 // Collections makes a library's collections what its films say
@@ -432,7 +454,7 @@ func (f *Fetcher) fetchCollection(ctx context.Context, target db.FetchTarget, fo
 	if force {
 		age = 0
 	}
-	ans, err := f.provider.Get(ctx, tmdb.CollectionPath(ref), tmdb.CollectionQuery(), age)
+	ans, err := f.provider.Get(ctx, tmdb.CollectionPath(ref), f.Locale.Of(tmdb.CollectionQuery()), age)
 	if err != nil {
 		return err
 	}
@@ -443,6 +465,9 @@ func (f *Fetcher) fetchCollection(ctx context.Context, target db.FetchTarget, fo
 	var c tmdb.Collection
 	if err := json.Unmarshal(ans.Body, &c); err != nil {
 		return fmt.Errorf("fetch: TMDB's details of collection %s: %w", ref, err)
+	}
+	if err := f.fillCollection(ctx, ref, &c, age); err != nil {
+		return err
 	}
 	title := strings.TrimSpace(c.Name)
 	if err := f.db.ApplyMetadata(ctx, target.ID, db.Metadata{Title: title, SortTitle: parse.SortTitle(title), Overview: c.Overview}, now); err != nil {
@@ -548,7 +573,7 @@ func names(ns []tmdb.Named) []string {
 	return out
 }
 
-func filmMetadata(m tmdb.Movie) db.Metadata {
+func filmMetadata(m tmdb.Movie, country string) db.Metadata {
 	ids := map[string]string{}
 	if v := cmp.Or(m.ExternalIDs.ImdbID, m.ImdbID); v != "" {
 		ids["imdb"] = v
@@ -561,10 +586,10 @@ func filmMetadata(m tmdb.Movie) db.Metadata {
 	return db.Metadata{Title: strings.TrimSpace(m.Title), SortTitle: parse.SortTitle(strings.TrimSpace(m.Title)),
 		OriginalTitle: m.OriginalTitle, Overview: m.Overview, Date: m.ReleaseDate,
 		RuntimeMS: int64(m.Runtime) * 60000, Rating: rating(m.VoteAverage, m.VoteCount),
-		ContentRating: m.Certification(), Genres: names(m.Genres), IDs: ids}
+		ContentRating: m.Certification(country), Genres: names(m.Genres), IDs: ids}
 }
 
-func seriesMetadata(s tmdb.Series) db.Metadata {
+func seriesMetadata(s tmdb.Series, country string) db.Metadata {
 	ids := map[string]string{}
 	if s.ExternalIDs.ImdbID != "" {
 		ids["imdb"] = s.ExternalIDs.ImdbID
@@ -576,16 +601,20 @@ func seriesMetadata(s tmdb.Series) db.Metadata {
 	if len(s.EpisodeRunTime) > 0 {
 		runtime = int64(s.EpisodeRunTime[0]) * 60000
 	}
-	var aliases []string
-	for _, a := range s.AlternativeTitles.Results {
-		if a.Title != "" {
-			aliases = append(aliases, a.Title)
-		}
-	}
 	title := strings.TrimSpace(s.Name)
 	return db.Metadata{Title: title, SortTitle: parse.SortTitle(title), OriginalTitle: s.OriginalName, Overview: s.Overview,
 		Date: s.FirstAirDate, RuntimeMS: runtime, Rating: rating(s.VoteAverage, s.VoteCount),
-		ContentRating: s.Certification(), Genres: names(s.Genres), Aliases: aliases, IDs: ids, Airing: s.Airing()}
+		ContentRating: s.Certification(country), Genres: names(s.Genres), Aliases: aliasesOf(s), IDs: ids, Airing: s.Airing()}
+}
+
+func aliasesOf(s tmdb.Series) []string {
+	var out []string
+	for _, a := range s.AlternativeTitles.Results {
+		if a.Title != "" {
+			out = append(out, a.Title)
+		}
+	}
+	return out
 }
 
 func seasonMetadata(n int, s tmdb.Season) db.SeasonMetadata {

@@ -31,6 +31,10 @@ type Config struct {
 	// TMDBKey is the metadata key, which replaces the one an admin sets.
 	// Empty means the one an admin sets, if any. It is never logged.
 	TMDBKey string
+	// Language is the language of titles and descriptions and the country
+	// of age ratings, as the provider is asked for them, such as "de-DE"
+	// (D120).
+	Language string
 	// FFprobe and FFmpeg are the paths of ffprobe and ffmpeg. Empty means
 	// the ones found on PATH.
 	FFprobe string
@@ -77,6 +81,7 @@ type Config struct {
 const (
 	DefaultListen      = ":8610"
 	DefaultDataDir     = "/var/lib/runnel"
+	DefaultLanguage    = "en-US"
 	DefaultHWAccel     = "auto"
 	DefaultVAAPIDevice = "/dev/dri/renderD128"
 )
@@ -95,6 +100,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	c := Config{
 		Listen:         DefaultListen,
 		DataDir:        DefaultDataDir,
+		Language:       DefaultLanguage,
 		HWAccel:        DefaultHWAccel,
 		VAAPIDevice:    DefaultVAAPIDevice,
 		TranscodeSlots: 0,
@@ -132,6 +138,19 @@ func FromEnv(getenv func(string) string) (Config, error) {
 	if !printable(c.TMDBKey) {
 		// The error never holds the key.
 		return Config{}, fmt.Errorf("RUNNEL_TMDB_KEY: want TMDB's API read access token or API key: up to 1000 printable characters, without spaces")
+	}
+	if v := strings.TrimSpace(getenv("RUNNEL_LANGUAGE")); v != "" {
+		language, country, _ := strings.Cut(v, "-")
+		language, country = strings.ToLower(language), strings.ToUpper(country)
+		switch {
+		case language == "uk" && country == "UK":
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: Ukraine's code is UA: want uk-UA", v)
+		case country == "UK":
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: the United Kingdom's code is GB: want %s-GB", v, language)
+		case !isCode(languages, language) || !isCode(countries, country):
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: want a language of ISO 639-1 and a country of ISO 3166-1, such as en-US or de-DE", v)
+		}
+		c.Language = language + "-" + country
 	}
 	c.FFprobe = getenv("RUNNEL_FFPROBE")
 	c.FFmpeg = getenv("RUNNEL_FFMPEG")

@@ -18,6 +18,9 @@
 # (docs/02-architecture.md, sections 6 and 10). A range must hold proxies
 # only: a client in it could choose the address it is counted under.
 #   Environment=RUNNEL_TRUSTED_PROXIES=127.0.0.1,::1
+# Another gives the language of titles and descriptions and the country of age
+# ratings, where they are not to be en-US:
+#   Environment=RUNNEL_LANGUAGE=de-DE
 
 [Unit]
 Description=Runnel media server

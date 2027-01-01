@@ -4,19 +4,55 @@ package tmdb
 
 import (
 	"cmp"
+	"maps"
 	"net/url"
 	"slices"
 	"strconv"
 	"strings"
 )
 
-// Language is the language every request asks TMDB's text in, and Country
-// the country whose certification is kept (docs/06-library-and-metadata.md,
-// section 6.3). TMDB's own default language is en-US.
-const (
-	Language = "en-US"
-	Country  = "US"
-)
+// Language is the language that the queries below ask TMDB's text in, its
+// own default: what the server asks in unless it is set to another
+// (Locale), and what it falls back to where that one has no text.
+const Language = "en-US"
+
+// Locale is the language and the country that the server's metadata is in,
+// such as de-DE: a language of ISO 639-1 and a country of ISO 3166-1, as
+// TMDB takes them (docs/06-library-and-metadata.md, sections 6.3 and 6.4;
+// D120). Empty is Language.
+type Locale string
+
+// Default reports whether it is the language of the queries as they are.
+func (l Locale) Default() bool { return l == "" || l == Language }
+
+func (l Locale) parts() (language, country string) {
+	if l == "" {
+		l = Language
+	}
+	language, country, _ = strings.Cut(string(l), "-")
+	return language, country
+}
+
+// Language is the language alone, as TMDB names an image's and a title's
+// original one.
+func (l Locale) Language() string { language, _ := l.parts(); return language }
+
+// Country is the country whose age ratings are kept.
+func (l Locale) Country() string { _, country := l.parts(); return country }
+
+// Of is a query asked in this language: for a query that asks for images,
+// those in it, then the English ones, and those without a language.
+func (l Locale) Of(q url.Values) url.Values {
+	if l.Default() {
+		return q
+	}
+	q = maps.Clone(q)
+	q.Set("language", string(l))
+	if q.Has("include_image_language") && l.Language() != "en" {
+		q.Set("include_image_language", l.Language()+","+imageLanguages)
+	}
+	return q
+}
 
 // imageLanguages are the images' languages a details request asks for:
 // TMDB filters images by the request's language, and most backdrops have
@@ -92,9 +128,9 @@ type Images struct {
 }
 
 // Logo is the logo to show: a PNG, since an SVG is not decoded, in the
-// request's language first, then without one, then any, the best voted
-// first. "" when there is none.
-func (im Images) Logo() string {
+// language given first, then without one, then any, the best voted first.
+// "" when there is none.
+func (im Images) Logo(language string) string {
 	best, rank := "", 4
 	var votes float64
 	for _, l := range im.Logos {
@@ -103,7 +139,7 @@ func (im Images) Logo() string {
 		}
 		r := 2
 		switch {
-		case l.Language != nil && *l.Language == language2:
+		case l.Language != nil && *l.Language == language:
 			r = 0
 		case l.Language == nil:
 			r = 1
@@ -114,9 +150,6 @@ func (im Images) Logo() string {
 	}
 	return best
 }
-
-// language2 is Language's language alone, as images name theirs.
-const language2 = "en"
 
 // Named is something TMDB names: a genre, an alternative title.
 type Named struct {
@@ -195,6 +228,7 @@ type Movie struct {
 	ID            int     `json:"id"`
 	Title         string  `json:"title"`
 	OriginalTitle string  `json:"original_title"`
+	OriginalLang  string  `json:"original_language"`
 	Overview      string  `json:"overview"`
 	ReleaseDate   string  `json:"release_date"`
 	Runtime       int     `json:"runtime"`
@@ -230,11 +264,11 @@ type Movie struct {
 // TV, premiere.
 var certificationTypes = []int{3, 2, 4, 5, 6, 1}
 
-// Certification is the film's certification in Country: that of its
+// Certification is the film's certification in a country: that of its
 // first release, by certificationTypes, that has one; "" when none has.
-func (m Movie) Certification() string {
+func (m Movie) Certification(country string) string {
 	for _, r := range m.ReleaseDates.Results {
-		if r.Country != Country {
+		if r.Country != country {
 			continue
 		}
 		for _, typ := range certificationTypes {
@@ -254,6 +288,7 @@ type Series struct {
 	ID             int     `json:"id"`
 	Name           string  `json:"name"`
 	OriginalName   string  `json:"original_name"`
+	OriginalLang   string  `json:"original_language"`
 	Overview       string  `json:"overview"`
 	FirstAirDate   string  `json:"first_air_date"`
 	EpisodeRunTime []int   `json:"episode_run_time"`
@@ -297,10 +332,10 @@ type Series struct {
 // production, or names its next episode.
 func (s Series) Airing() bool { return s.InProduction || s.NextEpisode != nil }
 
-// Certification is the series' content rating in Country, or "".
-func (s Series) Certification() string {
+// Certification is the series' content rating in a country, or "".
+func (s Series) Certification(country string) string {
 	for _, r := range s.ContentRatings.Results {
-		if r.Country == Country {
+		if r.Country == country {
 			return r.Rating
 		}
 	}
@@ -398,6 +433,7 @@ type SearchResult struct {
 	Name          string  `json:"name"`           // a series'
 	OriginalName  string  `json:"original_name"`  // a series'
 	FirstAirDate  string  `json:"first_air_date"` // a series'
+	OriginalLang  string  `json:"original_language"`
 	PosterPath    string  `json:"poster_path"`
 	Popularity    float64 `json:"popularity"`
 }

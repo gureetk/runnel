@@ -618,6 +618,17 @@ CREATE TABLE user_libraries (
 ) WITHOUT ROWID;
 ```
 
+Migration `0018_item_names.sql`, for searches of one or two letters (D119; section 4, Search index): the original title and the alternative titles of each item, folded, where the start of each can be looked up. The server fills it at its first start after the migration, when it folds the titles:
+
+```sql
+CREATE TABLE item_names (
+  item_id INTEGER NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+  name    TEXT NOT NULL,
+  PRIMARY KEY (item_id, name)
+) WITHOUT ROWID;
+CREATE INDEX item_names_name ON item_names(name);
+```
+
 ## 4. Rules that keep it consistent
 
 **Files**
@@ -774,7 +785,7 @@ CREATE TABLE user_libraries (
 **Settings and sign-in**
 
 - What the server needs in order to start is a flag or an environment variable, and is not in the database (D17).
-- `meta` holds, besides its counters and the change feed's `epoch`, `epoch_before` and `epoch_stopped` (above): `instance_id` (made at the first start), `setup_code` (only while no user exists), `server_name`, `tmdb_key`, `tmdb_key_ok` and `tmdb_key_checked_at` (D34, D35), `image_secret` (the secret images' keys are made with, from when the first key is made), `image_rekey` (only until the keys kept from before the secret are made anew; D83) and `image_rekeyed_at` (when they were; D90). `tmdb_key_ok` is `1` or `0`, from the last request made with the key, of the key in `meta` or of the environment's; it is written when it changes, and `tmdb_key_checked_at` with it, or at most every ten minutes otherwise. Removing the key deletes all three.
+- `meta` holds, besides its counters, the values the `ETag`s are built from (`seq_catalogue` and a `seq_user_<id>` for each person; section 5) and the change feed's `epoch`, `epoch_before` and `epoch_stopped` (above): `instance_id` (made at the first start), `setup_code` (only while no user exists), `server_name`, `tmdb_key`, `tmdb_key_ok` and `tmdb_key_checked_at` (D34, D35), `image_secret` (the secret images' keys are made with, from when the first key is made), `image_rekey` (only until the keys kept from before the secret are made anew; D83) and `image_rekeyed_at` (when they were; D90), `titles_folded` (Search index, below; D119), and `metadata_language` (the language that metadata was last fetched in, `en-US` where there is none; D120). `tmdb_key_ok` is `1` or `0`, from the last request made with the key, of the key in `meta` or of the environment's; it is written when it changes, and `tmdb_key_checked_at` with it, or at most every ten minutes otherwise. Removing the key deletes all three.
 - A value that the environment sets is used as it is and is never written to `meta`.
 - `tmdb_key` is stored in plain text. Whoever can read the database file can read it. The API never returns it.
 - `setup_code` is made at a start without users and kept by later ones, and is deleted in the transaction that makes the first user, whichever call makes them.
@@ -804,7 +815,9 @@ CREATE TABLE user_libraries (
 
 - `items_fts` rows use the item id as `rowid`. Writing an item deletes its row and inserts the new one in the same transaction.
 - `aliases` holds alternative titles, one per line.
-- Trigram search needs three characters. Shorter queries fall back to a prefix match on `sort_title`.
+- **What goes in is folded** (D119): lower case, Latin letters without their marks, as `sort_title` is, and a query is folded the same way before it is looked up (`internal/fold`). `title` and `original_title` in `items` stay as they are shown. FTS5's own `remove_diacritics`, which its trigram tokenizer takes as `1`, is not used: tried with the SQLite that is bundled, 3.54.1, it finds `Ångström` by `angstrom` and not `Smørrebrød` by `smorre`, `Łódka` by `lodka`, `Straße` by `strasse` or `Æther` by `aether`, and `sort_title` and a short search would then fold otherwise than a long one.
+- Trigram search needs three characters, counted once folded. A shorter query looks for the start of `sort_title`, of `title`, or of a row of `item_names`, which holds each item's original title and alternative titles, folded, each with its leading article and without. Its rows are written with the item's row of `items_fts`, and go with the item.
+- `meta.titles_folded` is the version of the folding that the database was last folded with. A start of a server with another folds every title again, before anything reads them: `sort_title`, `items_fts`, `item_names`, and the titles of the anime files. It stamps the items whose `sort_title` changed, and no other, so a client's copy takes those with its next `/changes`. A series' alternative titles are only in the search table, which cannot be read back, so they are read from the provider's answer in `provider_cache`; a series whose answer is gone is made due for a fetch.
 
 ## 5. The change sequence
 
@@ -817,10 +830,15 @@ Clients keep a local copy of the library and ask "what changed since I last look
 - Within a transaction, a parent is written before its children and children are deleted before their parent. A client that applies a page before the rest of a large transaction has arrived then never holds an episode without its season.
 - A client that last saw sequence S asks for items, state and tombstones above S, and names the epoch its copy is of.
 - **The sequence belongs to an epoch** (`meta.epoch`; section 4). Every start of the server makes one. Within an epoch, and from an epoch into one that carries on from it, the sequence only moves forward, and S means what it meant. A client that names an epoch the server does not vouch for, or none, is told to start again from a full copy, wherever S stands (D60, D73).
-- **Per-person access generation (`users.access_gen`, D99).** A person's feed carries the server's epoch, followed by `.` and their `access_gen` when that is above 0 (for example `9f2c41d07b3a6e55.3`). People whose access has never changed keep the plain epoch, so an upgrade resets nobody. A clean restart carries on across epochs with the same `.access_gen` suffix. `access_gen` rises — and a sequence value is taken so cached `ETag`s expire — whenever what a person's picked list lets them see changes, when a limited person is made an admin or an admin with a picked list is made a non-admin, and when a build moves an item from one library to another (raised for every limited person who can see the library the item left and not the one it moved into, so their local copy drops the stale card).
+- **Per-person access generation (`users.access_gen`, D99).** A person's feed carries the server's epoch, followed by `.` and their `access_gen` when that is above 0 (for example `9f2c41d07b3a6e55.3`). People whose access has never changed keep the plain epoch, so an upgrade resets nobody. A clean restart carries on across epochs with the same `.access_gen` suffix. `access_gen` rises — and a sequence value is taken so that the person's cached `ETag`s expire — whenever what a person's picked list lets them see changes, when a limited person is made an admin or an admin with a picked list is made a non-admin, and when a build moves an item from one library to another (raised for every limited person who can see the library the item left and not the one it moved into, so their local copy drops the stale card).
 - A client whose S is ahead of the sequence is told to start again too.
 - Tombstones older than 90 days are pruned, at start and each night before the walk at 04:00, and `meta.tombstone_floor` moves up to the highest pruned value. A client whose S is below the floor is told to start again from a full copy. The same pruning deletes the rows of `user_list` taken off and of `series_prefs` reset at or below the floor (section 4).
 - A transaction may take a value and stamp no row, when what changed shows only through other rows: a user's track defaults, which a detail's `prefs` applies, or a change to a person's library access. That moves the `ETag`s (`04-api.md`, section 1).
+- **Whose a change is** (D118). There is one sequence, and `/changes` uses that alone. For the `ETag`s, a transaction that took a value also writes, as its last statement, the value it ended at into one or more rows of `meta`: `seq_user_<id>` of each person, when all that it changed is theirs alone, and otherwise `seq_catalogue`. A tag is built from the catalogue's value and the person's, so a person's own changes move no other person's tags.
+  - What is a person's alone is their rows of `user_state`, `user_list` and `series_prefs`, their track defaults, and a change by an admin to which libraries they see. An import of several people's play states or favourites writes the row of each of them. Everything else is the catalogue's. That includes changes to a person's rows that a change to the library brings: a file that is deleted, an item that comes back or moves to another library, a library that is removed.
+  - The catalogue's is the default in the code. `Tx.Seq` takes a value for the catalogue, and only a writer that calls `Tx.SeqOf` with a person's id says otherwise. A writer that forgets costs everyone one more answer in full, and never a stale one.
+  - The rows are written in the transaction they speak for, so one that is rolled back leaves them as they were, and a reader never sees them ahead of the data. They are read before the data of an answer: the person's in the statement that reads their token and which libraries they see, the catalogue's next. A tag can be older than its answer, which costs a request, and is never newer.
+  - They are values of the sequence, so they mean something only within its epoch, which is in the tag too. No row is 0: a database from before them needs no migration. A person's row is deleted with the person.
 - An image change, a genre change, a credits change or a file change bumps the `updated_seq` of the item it belongs to. That includes a file going missing or coming back, and a probe, which changes what a card plays (`04-api.md`, section 2.1). A new episode also bumps its season and series, because their counts changed.
 - **A card shows more than its own row**, and a change to what it shows stamps it. A file that goes missing, comes back or moves also stamps the season, the series and the collection of its items, whose `available` follows their files. A file purged after 30 days stamps the items that keep another version of it, whose `play.versions` is fewer, and so does a folder or a library that is removed. A series whose title changes, by a build or by a provider's answer, stamps its seasons and episodes, which show it as `series_title`. A folder removed from a library stamps the collections of the films that went. A film that joins or leaves a collection that stays stamps it too. An item that moves to another library is stamped with the rows of `user_state`, `user_list` and `series_prefs` that name it, as one that comes back is: a client that dropped its old library, and the item with it, reads them again with the item.
 - A file that is deleted stamps the rows of `user_state` that name it, which it sets to no file (section 4).
@@ -1117,7 +1135,7 @@ ORDER BY rank, i.sort_title, i.id
 LIMIT :limit;
 ```
 
-A query of one or two characters does not use the index: it matches the start of `title` or `sort_title` with `LIKE`, and orders by `sort_title` (`04-api.md`, section 4.5).
+A query of one or two characters does not use the index: it matches the start of `title` or `sort_title` with `LIKE`, or the start of a name in `item_names`, which has an index for it. Items found by their own title come first, then by `sort_title` (`04-api.md`, section 4.5).
 
 **What changed since a sequence**: one read for each kind of row. `series_prefs` and `libraries` are read the same way.
 

@@ -133,7 +133,16 @@ export interface ReviewItem {
   state: 'unmatched' | 'review'
   confidence: number | null
   // stray: its folder, in a grouping folder, fits none of its rules.
-  why: { reason: string; candidates?: number; best?: number; second?: number; files?: number; stray?: boolean }
+  // same_as: another series of its library, which shares a provider's id.
+  why: {
+    reason: string
+    candidates?: number
+    best?: number
+    second?: number
+    files?: number
+    stray?: boolean
+    same_as?: { id: number; title: string; path: string }
+  }
   series_id?: number
   series_title?: string
   season?: number | null
@@ -319,6 +328,9 @@ export interface Settings {
   server_name: { value: string | null; locked: boolean }
   tmdb_key: { set: boolean; hint: string | null; ok: boolean | null; checked_at: number | null; locked: boolean }
   anime_files: { enabled: boolean; files?: AnimeFile[] }
+  // The language of titles and details, and the country of age ratings,
+  // such as "de-DE": the server's environment alone sets it.
+  metadata_language?: string
 }
 
 // AnimeFile is one of the anime profile's two files, as GET /admin/settings

@@ -237,6 +237,25 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 	matcher.Matched = fetcher.Fetch
 	queue.Register(matcher.Kind())
 	fetcher.Match = matcher
+	// The language of titles and details, and the country of age ratings
+	// (section 6.3 there; D120). Where it changed, everything fetched is
+	// due again.
+	fetcher.Locale = tmdb.Locale(cfg.Language)
+	matcher.Locale = fetcher.Locale
+	// The titles kept as they are sorted and searched, by a release that
+	// folded them otherwise or not at all, are folded before anything
+	// reads or builds them, once (D119).
+	folding := time.Now()
+	folded, err := database.FoldTitles(ctx, fetcher.AliasesKept, fetcher.Stale())
+	if err != nil {
+		return err
+	}
+	if folded.Resorted > 0 {
+		log.Info("titles are sorted and searched without accents now", "items", folded.Items, "resorted", folded.Resorted, "took", time.Since(folding).Round(time.Millisecond))
+	}
+	if err := fetcher.SetLanguage(ctx); err != nil {
+		return err
+	}
 	// A running count whose seasons' counts changed is built again, which
 	// maps it to the provider's seasons (section 6.5 there).
 	fetcher.Remap = func(ctx context.Context, libraryID, seriesID int64) error {
@@ -455,6 +474,7 @@ func runServer(ctx context.Context, cfg config.Config, log *slog.Logger, last *l
 		Extracts:       extracts,
 		Metadata:       metadata,
 		TMDBKey:        cfg.TMDBKey,
+		Language:       cfg.Language,
 		Fetches:        fetcher,
 		Matches:        matcher,
 		Anime:          anime,

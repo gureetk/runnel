@@ -152,6 +152,8 @@ func (s *Server) settings(w http.ResponseWriter, r *http.Request) {
 		"server_name": settingBody{Value: name, Locked: s.info.NameFromEnv},
 		"tmdb_key":    key,
 		"anime_files": anime,
+		// Set by the environment alone (RUNNEL_LANGUAGE).
+		"metadata_language": s.language,
 	})
 }
 

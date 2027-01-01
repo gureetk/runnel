@@ -10,6 +10,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/gureetk/runnel/internal/fold"
 )
 
 // ListQuery is a list of films and series (docs/04-api.md, section 4.3):
@@ -252,22 +254,28 @@ func (d *DB) ItemsByID(ctx context.Context, ids []int64, acc Access) ([]Card, er
 }
 
 // Search finds films and series, or other types, whose titles hold q
-// (docs/04-api.md, section 4.5): by the search table, in relevance order,
-// or for a query shorter than three characters by the start of the title.
+// (docs/04-api.md, section 4.5), folded as they are (package fold): by the
+// search table, in relevance order, or for a query shorter than three
+// characters by the start of the title, or else of the original title or
+// an alternative one, those found by their own title first.
 func (d *DB) Search(ctx context.Context, q string, types []string, limit int, acc Access) ([]Card, error) {
 	in := `(` + strings.TrimSuffix(strings.Repeat("?, ", len(types)), ", ") + `)`
 	var args []any
 	var query string
-	if len([]rune(q)) >= 3 {
+	if q = fold.Text(q); len([]rune(q)) >= 3 {
 		query = `SELECT ` + cardColumns(acc) + ` FROM items_fts f JOIN items i ON i.id = f.rowid
 			WHERE items_fts MATCH ? AND i.gone_since IS NULL` + acc.and("i.library_id") + ` AND i.type IN ` + in + ` ORDER BY f.rank, i.sort_title, i.id LIMIT ?`
 		args = append(args, `"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
 	} else {
-		pattern := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(strings.ToLower(q)) + `%`
+		// A title with its article is its sort_title behind one, in plain
+		// letters, so the title as it is shown serves for it.
+		const own = `(i.sort_title LIKE ?1 ESCAPE '\' OR i.title LIKE ?1 ESCAPE '\')`
+		pattern := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q) + `%`
 		query = `SELECT ` + cardColumns(acc) + ` FROM items i
-			WHERE (i.sort_title LIKE ? ESCAPE '\' OR i.title LIKE ? ESCAPE '\') AND i.gone_since IS NULL` + acc.and("i.library_id") + ` AND i.type IN ` + in + `
-			ORDER BY i.sort_title, i.id LIMIT ?`
-		args = append(args, pattern, pattern)
+			WHERE (` + own + ` OR i.id IN (SELECT item_id FROM item_names WHERE name >= ?2 AND name < ?2 || char(0x10FFFF)))
+			  AND i.gone_since IS NULL` + acc.and("i.library_id") + ` AND i.type IN ` + in + `
+			ORDER BY NOT ` + own + `, i.sort_title, i.id LIMIT ?`
+		args = append(args, pattern, q)
 	}
 	for _, t := range types {
 		args = append(args, t)
