@@ -102,12 +102,13 @@ internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
             override fun stay() { playback?.stay() }
             override fun next() { playback?.next() }
             override fun retry() { playback?.retry() }
+            override fun playAsItIs() { playback?.playAsItIs() }
             override fun leave() = leave()
             override suspend fun stats() = playback?.stats() ?: EngineStats()
         }
     }
     Box(Modifier.fillMaxSize().background(Color.Black)) {
-        flow.player.player.screen?.let { Picture(it, state.file?.video) }
+        flow.player.player.screen?.let { Picture(it, state.file?.video?.takeIf { (state.conversion?.maxHeight ?: Int.MAX_VALUE) > 1080 }) }
         PlayerScreen(home, state, page.place, flow.settings.watching(home), actions, details, following)
     }
 }

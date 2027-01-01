@@ -51,6 +51,10 @@ internal fun language(code: String?): String? {
 
 private fun codec(name: String) = CODECS[name] ?: name.uppercase()
 
+/** A format by name, with its bits where they are more than the usual eight. */
+@Composable
+internal fun formatName(codec: String, bits: Int) = if (bits <= 8) codec(codec) else stringResource(R.string.format_bits, codec(codec), bits)
+
 /** A picture goes by its height, except that a wide one is cut: 1920 × 800 is 1080p. */
 private fun VideoTrack.resolution() = when {
     width >= 3200 || height >= 2000 -> "4K"

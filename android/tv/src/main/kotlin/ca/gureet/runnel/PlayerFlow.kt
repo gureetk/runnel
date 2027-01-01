@@ -2,6 +2,7 @@
 package ca.gureet.runnel
 
 import android.os.SystemClock
+import androidx.lifecycle.viewModelScope
 import ca.gureet.runnel.core.*
 import kotlinx.coroutines.*
 
@@ -18,14 +19,30 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         withTimeoutOrNull(3_000) { flow.reports.settled(home.reporter) }
     }
 
+    private val warmUp = WarmUp()
+    private var readying: Job? = null
+
+    private fun person(home: Home) = PersonPlayServer(flow.accounts, flow.sync, home.person.id, home.server.id, warmUp, flow.fonts)
+
+    /** Has the server get ready what Play would start. It makes way for what comes after it. */
+    fun ready(page: Page.Dashboard, id: Long) {
+        if (flow.page !== page || page.home.serverAway) return
+        readying?.cancel()
+        warmUp.forget()
+        // It goes on while the player opens, which takes it over.
+        readying = flow.viewModelScope.launch { person(page.home).makeReady(id, flow.settings.decoding) }
+    }
+
     fun play(page: Page.Dashboard, item: Long, fromStart: Boolean) {
+        // What the server has been asked for is waited for. What it has not would only be in the way now.
+        if (!warmUp.asked) readying?.cancel()
         if (flow.page === page) flow.page = Page.Player(page, item, fromStart)
     }
 
     /** The visit lasts as long as its page. */
     fun start(page: Page.Player) = flow.navigation.attend(page) {
         val home = page.dashboard.home
-        val person = PersonPlayServer(flow.accounts, flow.sync, home.person.id, home.server.id)
+        val person = person(home)
         // Home may not have reached the server yet, or may have lost it since.
         suspend fun reach() {
             val other = try {
@@ -48,7 +65,7 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
             person.report(it)
         }
         val playback = Playback(flow.navigation.jobs, player.engine, server, told, SystemClock::elapsedRealtime,
-            { flow.settings.watching(home).nextByItself })
+            { flow.settings.watching(home).nextByItself }, flow.settings.decoding)
         page.playback = playback
         try {
             playback.look(flow.settings.watching(home).look)

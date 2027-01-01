@@ -56,6 +56,7 @@ class PlayerTest : TvTest() {
         override fun stay() { did.add("stay"); state = state.copy(staying = true) }
         override fun next() { did.add("next") }
         override fun retry() { did.add("retry") }
+        override fun playAsItIs() { did.add("as it is") }
         override fun leave() { did.add("leave") }
         override suspend fun stats() = EngineStats("mediacodec", true, 3, 1920, 1080, 4_200_000)
     }
@@ -394,6 +395,28 @@ class PlayerTest : TvTest() {
         assertEquals("pause", did.last())
     }
 
+    private val busy = PlayFailure(PlayProblem.BUSY, "busy · 503", asItIs = true, reason = "slots",
+        holders = listOf(SlotHolder("Noor", "Bedroom TV"), SlotHolder("Sage", "Kitchen tablet", 52_000)))
+
+    @Test
+    fun noRoomSaysWhoIsWatchingAndTheFileCanBePlayedAsItIs() {
+        state = playing.copy(phase = PlayPhase.FAILED, failure = busy)
+        start()
+        focused("Try again")
+        ui.onNodeWithText("Noor is watching on Bedroom TV.").assertIsDisplayed()
+        ui.onNodeWithText("Sage has paused on Kitchen tablet.").assertIsDisplayed()
+        down()
+        focused("Play without converting")
+        ok()
+        down()
+        focused("Back")
+        assertEquals(listOf("as it is"), did)
+        ui.runOnIdle { state = state.copy(failure = PlayFailure(PlayProblem.BUSY, reason = "memory", holders = listOf(SlotHolder()))) }
+        ui.onNodeWithText("The server has no room to convert another video now.").assertIsDisplayed()
+        ui.onNodeWithText("Someone is watching on another device.").assertIsDisplayed()
+        ui.onNodeWithText("Play without converting").assertDoesNotExist()
+    }
+
     @Test
     fun theControlsStayForAScreenReader() {
         val manager = ui.activity.getSystemService(AccessibilityManager::class.java)
@@ -453,10 +476,14 @@ class PlayerTest : TvTest() {
         ok()
         ui.mainClock.advanceTimeBy(1_500)
         shoot("stats")
+        change { state = playing.copy(conversion = Conversion("hevc", 10)) }
+        ui.onNodeWithText("Re-encoded to HEVC 10-bit").assertExists()
         change { place.stats = false; state = playing.copy(positionMs = 1_428_000) }
         shoot("up-next")
         change { state = state.copy(phase = PlayPhase.FAILED, failure = PlayFailure(PlayProblem.DISK, "unavailable · 503")) }
         shoot("failed")
+        change { state = state.copy(failure = busy) }
+        shoot("busy")
         change {
             state = playing.copy(detail = detail.copy(type = ItemType.MOVIE, title = "Paper Comets", seriesId = null, seriesTitle = null, next = null), paused = true)
             place.controls = true

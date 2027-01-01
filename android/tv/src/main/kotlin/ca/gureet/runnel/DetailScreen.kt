@@ -71,6 +71,7 @@ internal fun DetailScreen(home: Home, page: ItemPage, initialEpisode: Long?,
         }
     }
     val area = place.area.takeIf { it in areas } ?: if (place.area == Area.Seasons && target != null) Area.Episodes else Area.Actions
+    GetReady(details, page.playTarget?.first?.takeIf { area == Area.Actions && page.playable && !home.serverAway })
     LaunchedEffect(area) {
         place.area = area
         when (area) {

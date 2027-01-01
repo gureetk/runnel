@@ -86,6 +86,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
         override suspend fun fetch(id: Long) = ask(page) { flow.sync.fetchDetail(it.person.id, it.server.id, id) } != null
         override suspend fun fetchPerson(id: Long) = ask(page) { flow.sync.fetchPerson(it.person.id, it.server.id, id) } != null
         override fun play(id: Long, fromStart: Boolean) = flow.player.play(page, id, fromStart)
+        override fun ready(id: Long) = flow.player.ready(page, id)
         override suspend fun choose(id: Long, fileId: Long) {
             // A sync can hold the copy for a moment. Closing the panel meanwhile keeps the choice.
             flow.kept {

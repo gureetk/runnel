@@ -311,7 +311,7 @@ class SignIns private constructor(
         read(userId, instance) { server, token -> client.media(server, token, path, query) }
 
     /** What the connected server encodes. It is as the server said when it was last checked. */
-    internal suspend fun encoders(userId: Long, instance: String): Encoders =
+    suspend fun encoders(userId: Long, instance: String): Encoders =
         read(userId, instance) { server, _ -> server.info.transcode }
 
     internal suspend fun prepare(userId: Long, instance: String, file: Long, body: JsonObject): String? =

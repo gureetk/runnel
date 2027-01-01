@@ -49,9 +49,12 @@ internal fun libMpv(context: Context): TvPlayer {
     return TvPlayer(MpvEngine(mpv, Dispatchers.IO.limitedParallelism(1), options, mpv.drawable), mpv)
 }
 
+/** The app's own font, where the player looks for the fonts of subtitles. */
+internal fun playerFonts(context: Context) = File(context.filesDir, "player-fonts")
+
 /** libmpv through the JNI classes of its release (D100). */
 private class LibMpv(private val context: Context) : Mpv, Screen {
-    val fonts = File(context.filesDir, "player-fonts")
+    val fonts = playerFonts(context)
     val certificates = File(context.cacheDir, "certificates.pem")
 
     // Keeps the library from being closed under a call. One call does not wait for another, which
@@ -92,7 +95,7 @@ private class LibMpv(private val context: Context) : Mpv, Screen {
         val font = File(fonts, "figtree_600.ttf")
         @SuppressLint("ResourceType") // A font is a file like a raw resource, and opens like one.
         if (!font.exists()) context.resources.openRawResource(R.font.figtree_600).use { from ->
-            val part = File(fonts, "part")
+            val part = File(context.filesDir, "player-font.part")
             part.outputStream().use { from.copyTo(it) }
             part.renameTo(font)
         }

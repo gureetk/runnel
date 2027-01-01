@@ -63,6 +63,7 @@ internal interface PlayerActions {
     fun stay() {}
     fun next() {}
     fun retry() {}
+    fun playAsItIs() {}
     fun leave() {}
     suspend fun stats(): EngineStats = EngineStats()
 }
@@ -429,7 +430,9 @@ private fun Stats(state: PlayerState, actions: PlayerActions, modifier: Modifier
     val c = LocalColors.current
     val stats by produceState(EngineStats()) { while (true) { value = actions.stats(); delay(1_000) } }
     val rows = buildList {
-        add(stringResource(R.string.stats_playing) to stringResource(R.string.stats_as_is))
+        val made = state.conversion
+        add(stringResource(R.string.stats_playing) to if (made == null) stringResource(R.string.stats_as_is)
+            else stringResource(R.string.stats_converted, formatName(made.codec, made.bits)))
         stats.decoder?.let { add(stringResource(R.string.stats_decoder) to
             stringResource(if (stats.hardware) R.string.stats_hardware else R.string.stats_software, it)) }
         val width = stats.width
@@ -468,11 +471,20 @@ private fun Failed(type: ItemType?, started: Boolean, failure: PlayFailure, firs
                 PlayProblem.DISK -> R.string.play_disk
                 PlayProblem.GONE -> R.string.play_gone
                 PlayProblem.STREAM -> if (started) R.string.play_stream else R.string.play_unopened
+                PlayProblem.BUSY -> if (failure.reason in setOf("memory", "behind", "cpu")) R.string.play_full else R.string.play_busy
                 PlayProblem.SERVER -> R.string.play_server
             }), color = c.ink, style = TvType.bodyLarge)
+            for (holder in failure.holders.take(3)) Text(holder.sentence(), color = c.ink, style = TvType.bodyLarge)
+            if (failure.asItIs) Text(stringResource(R.string.as_it_is_detail), color = c.muted, style = TvType.bodyMedium)
             TvButton(stringResource(R.string.try_again), Modifier.fillMaxWidth().focusRequester(first), onClick = actions::retry)
+            if (failure.asItIs) TvButton(stringResource(R.string.play_as_it_is), Modifier.fillMaxWidth(), ButtonKind.Tonal, onClick = actions::playAsItIs)
             TvButton(stringResource(R.string.leave_player), Modifier.fillMaxWidth(), ButtonKind.Tonal, onClick = actions::leave)
             failure.code?.let { Text(it, color = c.muted, style = TvType.bodyMedium.tabular) }
         }
     }
 }
+
+/** Who is watching and where, never what. One who takes nothing for so long has paused, and the next try may get the place. */
+@Composable
+private fun SlotHolder.sentence() = stringResource(if (stalledMs >= 45_000) R.string.holder_paused else R.string.holder,
+    user ?: stringResource(R.string.someone), device ?: stringResource(R.string.another_device))

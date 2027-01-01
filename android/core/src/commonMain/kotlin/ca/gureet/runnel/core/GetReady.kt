@@ -20,6 +20,12 @@ class WarmUp(private val now: () -> Long = TimeSource.Monotonic.markNow().let { 
     }
     private val lock = Mutex()
     private var held: Held? = null
+    /** Whether the server holds one, or has been asked for it. */
+    val asked get() = held != null
+
+    fun forget() {
+        held = null
+    }
 
     /** Asks for a ticket and keeps it in place of the one before. Throws what the server answers instead. */
     suspend fun start(key: Key, ask: suspend () -> String?) {

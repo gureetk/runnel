@@ -237,6 +237,11 @@ internal fun HomeScreen(
         }
     }
 
+    // OK on a card of these two rows plays it. Elsewhere the title's page comes first, and gets it ready.
+    val playing = showing.firstOrNull { it.kind == focusedRow && (it.kind == HomeRow.Continuing || it.kind == HomeRow.Next) }
+        ?.let { shelf -> shelf.cards.find { shelf.key(it) == focused } }
+    GetReady(details, playing?.card?.id?.takeIf { browsing && !more && playing.available && !home.serverAway })
+
     pages.lastOrNull()?.let { top ->
         key(top) {
             OpenedPage(home, top, revision, loadPage, details, ::show, { pages.remove(top) }, change, loadGrid) { id, name ->

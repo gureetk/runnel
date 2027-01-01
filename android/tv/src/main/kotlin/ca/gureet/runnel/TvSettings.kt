@@ -6,9 +6,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import ca.gureet.runnel.core.Decoding
 import ca.gureet.runnel.core.SubtitleLook
+import ca.gureet.runnel.core.VideoFormat
 
 private const val THEME = "theme"
+private const val FORMATS = "formats"
 
 internal enum class SubtitleSize(val label: Int, val factor: Double) {
     Smaller(R.string.size_smaller, 0.85), Default(R.string.size_default, 1.0),
@@ -30,7 +33,8 @@ internal data class Watching(
 }
 
 /** What is chosen for this TV, whoever watches. Without a [store] it lasts as long as the app. */
-internal class TvSettings(private val store: SharedPreferences? = null) {
+internal class TvSettings(private val store: SharedPreferences? = null,
+    chip: (VideoFormat, Int, Int) -> Boolean = { _, _, _ -> true }) {
     var colorway by mutableStateOf(
         Colorway.entries.firstOrNull { it.name == store?.getString(THEME, null) } ?: Colorway.Paper)
         private set
@@ -38,6 +42,22 @@ internal class TvSettings(private val store: SharedPreferences? = null) {
     fun choose(colorway: Colorway) {
         this.colorway = colorway
         store?.edit()?.putString(THEME, colorway.name)?.apply()
+    }
+
+    // Only what differs from what the chip says. The chip is the same for everyone.
+    private val formats = mutableStateMapOf<VideoFormat, Boolean>().apply {
+        for (kept in store?.getString(FORMATS, null).orEmpty().split(' ')) {
+            val (codec, bits, on) = kept.split('/').takeIf { it.size == 3 } ?: continue
+            put(VideoFormat(codec, bits.toIntOrNull() ?: continue), on == "true")
+        }
+    }
+
+    /** What this TV plays as it is, by its chip and the switches. */
+    val decoding = Decoding(chip) { formats[it] }
+
+    fun choose(format: FormatSwitch, asItIs: Boolean) {
+        for (one in format.formats) if (decoding.hardware(one) == asItIs) formats -= one else formats[one] = asItIs
+        store?.edit()?.putString(FORMATS, formats.entries.joinToString(" ") { (format, on) -> "${format.codec}/${format.bits}/$on" })?.apply()
     }
 
     private val watching = mutableStateMapOf<String, Watching>()
