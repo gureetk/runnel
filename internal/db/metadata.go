@@ -292,7 +292,7 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 		}
 		// A running count's episode takes the provider's episode it maps
 		// to; one that does not map, or is not mapped yet, keeps its title.
-		counts, seasonOffset, episodeOffset, err := runningOf(ctx, tx, seriesID)
+		counts, seasonOffset, episodeOffset, err := runningOf(ctx, tx.tx, seriesID)
 		if err != nil {
 			return err
 		}
@@ -338,7 +338,11 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 			if e.absolute > 0 {
 				season, episode, ok := MapRunning(counts, e.absolute, seasonOffset, episodeOffset)
 				if !ok || season != m.Number || episode != e.first {
-					if !ok {
+					// One that maps, but that no build has moved there yet,
+					// is the provider's all the same.
+					if ok {
+						listed = append(listed, e.id)
+					} else {
 						unlisted = append(unlisted, e.id)
 					}
 					if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET refreshed_at = ? WHERE id = ?`, now, e.id); err != nil {
@@ -430,6 +434,63 @@ func markListed(ctx context.Context, tx *Tx, listed, unlisted []int64) error {
 		}
 	}
 	return nil
+}
+
+// SeriesLacks reports whether a series' details, which give counts, lack
+// an episode of which it is not known whether the provider lists it: its
+// season, or the episode that its running number maps to.
+func (d *DB) SeriesLacks(ctx context.Context, seriesID int64, counts SeasonCounts) (bool, error) {
+	eps, err := d.unknown(ctx, seriesID)
+	if err != nil || len(eps) == 0 {
+		return false, err
+	}
+	_, seasonOffset, episodeOffset, err := runningOf(ctx, d.r, seriesID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(eps, func(e unknownEpisode) bool {
+		if e.absolute > 0 {
+			_, _, ok := MapRunning(counts, e.absolute, seasonOffset, episodeOffset)
+			return !ok
+		}
+		return !slices.ContainsFunc(counts, func(c [2]int) bool { return c[0] == e.season })
+	}), nil
+}
+
+// SeasonLacks reports whether a season's details lack an episode of which
+// it is not known whether the provider lists it.
+func (d *DB) SeasonLacks(ctx context.Context, seriesID int64, season int, has []EpisodeMetadata) (bool, error) {
+	eps, err := d.unknown(ctx, seriesID)
+	if err != nil {
+		return false, err
+	}
+	return slices.ContainsFunc(eps, func(e unknownEpisode) bool {
+		return e.absolute == 0 && e.season == season &&
+			!slices.ContainsFunc(has, func(h EpisodeMetadata) bool { return h.Number >= e.first && h.Number <= max(e.first, e.end) })
+	}), nil
+}
+
+type unknownEpisode struct{ season, first, end, absolute int }
+
+// unknown are a series' numbered episodes outside the specials of which
+// it is not known whether the provider lists them.
+func (d *DB) unknown(ctx context.Context, seriesID int64) ([]unknownEpisode, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT season_number, episode_number, COALESCE(episode_number_end, 0), COALESCE(absolute_number, 0)
+		FROM items WHERE series_id = ? AND type = 'episode' AND season_number >= 1 AND episode_number IS NOT NULL
+		  AND listed IS NULL AND gone_since IS NULL`, seriesID)
+	if err != nil {
+		return nil, fmt.Errorf("db: read the episodes not asked about of item %d: %w", seriesID, err)
+	}
+	defer rows.Close()
+	var out []unknownEpisode
+	for rows.Next() {
+		var e unknownEpisode
+		if err := rows.Scan(&e.season, &e.first, &e.end, &e.absolute); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
 }
 
 // writeShown writes a season's or an episode's metadata, marks it

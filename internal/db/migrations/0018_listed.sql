@@ -7,8 +7,7 @@
 --
 -- An episode that was fetched and took something of the provider's is
 -- listed. One that took nothing, and is titled by its number still, may
--- not be: it stays NULL, and its series is read again at the next start,
--- from the answers kept in provider_cache while they are young enough.
+-- not be: it stays NULL, and its series is read again at the next start.
 
 ALTER TABLE items ADD COLUMN listed INTEGER;  -- an episode's: 1 the provider lists it, 0 it does not, -1 it does not and an admin left it so; NULL not looked for yet
 

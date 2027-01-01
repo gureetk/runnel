@@ -89,13 +89,14 @@
   async function matched(item: ReviewItem, label: string, before: MatchChoice | null) {
     const t = token
     // A match put back is on the list again once its folder is built and
-    // its details are there, in the background.
+    // its details are there, in the background, and so is one forgotten
+    // that Runnel then makes again.
     await off(
       item,
       label,
       () => (before ? api.match(t, item.id, before) : api.forgetMatch(t, item.id)),
       before ? `${item.title} is matched as it was` : `${item.title} is waiting again`,
-      before ? [0, 2, 5, 10] : [0],
+      [0, 2, 5, 10],
     )
   }
 
@@ -106,6 +107,8 @@
     const undo = () => api.leaveUnlisted(t, item.id, false, ids)
     if (!item.why.stray) return off(item, label, undo, `${item.title} is waiting again`, [0])
     load()
+    // The button that did it goes with the episodes.
+    document.getElementById('item-h')?.focus()
     snack.show(label, { label: 'Undo', run: () => undoing(undo, `${item.title} is waiting again`, [0]) })
   }
 

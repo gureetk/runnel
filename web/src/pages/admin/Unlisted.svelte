@@ -41,7 +41,9 @@
     api
       .unlisted(token, item.id)
       .then((r) => {
-        if (!gone) listed = r.episodes
+        if (gone) return
+        listed = r.episodes
+        problem = ''
       })
       .catch((e) => {
         if (!gone) problem = matchProblem(e)
@@ -78,11 +80,11 @@
 
 <section aria-labelledby="unlisted-h">
   <h3 class="t-title-m" id="unlisted-h">{waiting.length === 1 ? 'An episode' : 'Episodes'} that TMDB does not list</h3>
-  <p class="t-body-l">
-    {waiting.length === 1 ? 'It plays, but it has no title and no details.' : 'They play, but they have no titles and no details.'} TMDB may number this series
-    another way than these files, or not have {waiting.length === 1 ? 'it' : 'them'} yet.
-  </p>
   {#if waiting.length}
+    <p class="t-body-l">
+      {waiting.length === 1 ? 'It plays, but it has no title and no details.' : 'They play, but they have no titles and no details.'} TMDB may number this series
+      another way than these files, or not have {waiting.length === 1 ? 'it' : 'them'} yet.
+    </p>
     <ul class="t-body-m tnum" aria-labelledby="unlisted-h" bind:this={rest} tabindex="-1">
       {#each shown as e (e.id)}
         {@const line = unlistedLine(e)}
@@ -94,6 +96,8 @@
     {/if}
   {:else if listed === null && !problem}
     <p class="t-body-m ink2">Looking…</p>
+  {:else if !problem && !left}
+    <p class="t-body-l">Some of its files do not map to TMDB's episodes. Which ones is shown here once its details have been fetched.</p>
   {/if}
   {#if left}<p class="t-body-m ink2">{episodes(left)} more {left === 1 ? 'was' : 'were'} left as {left === 1 ? 'it is' : 'they are'}.</p>{/if}
   {#if problem}<Banner kind="error">{problem}</Banner>{/if}

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/meta/tmdb"
@@ -45,6 +46,19 @@ func (e *fetchEnv) unlisted(id int64) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// exec writes to the database behind the server's back.
+func (e *fetchEnv) exec(q string, args ...any) {
+	e.t.Helper()
+	raw, err := sql.Open("sqlite3", e.path+"?_busy_timeout=5000")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	defer raw.Close()
+	if _, err := raw.Exec(q, args...); err != nil {
+		e.t.Fatal(err)
+	}
 }
 
 func (e *fetchEnv) refresh(id int64) {
@@ -218,16 +232,8 @@ func TestNotListedInAnExistingLibrary(t *testing.T) {
 	e.scan()
 	id, whole := e.itemIn("Salt Road (2010) [tmdbid-700]").ID, e.itemIn("Ferry Signal (2012) [tmdbid-701]").ID
 	e.db.Close()
-	raw, err := sql.Open("sqlite3", e.path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, q := range []string{`ALTER TABLE items DROP COLUMN listed`, `UPDATE meta SET value = '17' WHERE key = 'schema_version'`} {
-		if _, err := raw.Exec(q); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw.Close()
+	e.exec(`ALTER TABLE items DROP COLUMN listed`)
+	e.exec(`UPDATE meta SET value = '17' WHERE key = 'schema_version'`)
 
 	before := e.requests()
 	e.open("http://127.0.0.1:1") // nobody answers there
@@ -259,6 +265,100 @@ func TestSeasonNotAtTheProvider(t *testing.T) {
 		t.Errorf("%v %+v", on, it)
 	}
 	if n, err := e.f.Queue(context.Background(), 0, true); err != nil || n != 0 {
+		t.Errorf("queued %d fetches again (%v)", n, err)
+	}
+}
+
+// TestNotListedIsNotReadFromAnOldAnswer: a file that comes because its
+// episode did is not said to be unlisted from an answer that is older than
+// the episode: one more than a day old is asked for again, once, and only
+// where it lacks the episode.
+func TestNotListedIsNotReadFromAnOldAnswer(t *testing.T) {
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	const dir = "Salt Road (2010) [tmdbid-700]/"
+	e.put(dir + "Season 01/Salt Road - S01E11.mkv")
+	e.running(700, 12)
+	e.scan()
+	id := e.itemIn("Salt Road (2010) [tmdbid-700]").ID
+	asked := func(what string, want int) {
+		t.Helper()
+		before := e.requests()
+		e.scan()
+		if got := e.requests() - before; got != want {
+			t.Errorf("%s: %d requests, want %d", what, got, want)
+		}
+	}
+	e.exec(`UPDATE provider_cache SET fetched_at = fetched_at - ?`, (3 * 24 * time.Hour).Milliseconds())
+	e.put(dir + "Season 01/Salt Road - S01E12.mkv")
+	asked("one that the old answer has", 0)
+	e.running(700, 13, 6)
+	e.put(dir + "Season 01/Salt Road - S01E13.mkv")
+	asked("one added since", 1)
+	e.wantUnlisted("one added since", id, 0)
+	e.put(dir + "Season 02/Salt Road - S02E01.mkv")
+	asked("a season added since", 2)
+	e.wantUnlisted("a season added since", id, 0)
+	e.exec(`UPDATE provider_cache SET fetched_at = fetched_at - ?`, (3 * 24 * time.Hour).Milliseconds())
+	e.put(dir + "Season 01/Salt Road - S01E14.mkv")
+	asked("one that is not there", 1)
+	e.wantUnlisted("one that is not there", id, 1, "S1E14")
+	asked("again", 0)
+}
+
+// TestNotListedComesBack: an episode whose file went and comes back is
+// asked about again, since the provider may list it by then.
+func TestNotListedComesBack(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	const dir = "Salt Road (2010) [tmdbid-700]/Season 01/"
+	e.put(dir + "Salt Road - S01E01.mkv")
+	e.put(dir + "Salt Road - S01E13.mkv")
+	e.running(700, 12)
+	e.scan()
+	id := e.itemIn("Salt Road (2010) [tmdbid-700]").ID
+	e.wantUnlisted("there", id, 1, "S1E13")
+	gone, err := e.db.Unlisted(ctx, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As the build leaves it 30 days after the file went, and as the sweep
+	// has not taken it yet.
+	e.exec(`UPDATE items SET gone_since = ? WHERE id = ?`, time.Now().UnixMilli(), gone[0].ID)
+	e.exec(`INSERT INTO gone_files (item_id, file_id) SELECT item_id, file_id FROM item_files WHERE item_id = ?`, gone[0].ID)
+	e.exec(`DELETE FROM item_files WHERE item_id = ?`, gone[0].ID)
+	e.wantUnlisted("gone", id, 0)
+	e.running(700, 13)
+	e.refresh(id)
+	e.scan()
+	e.wantUnlisted("back", id, 0)
+	if c, err := e.db.Item(ctx, gone[0].ID, db.AllAccess()); err != nil || c.Title != "Invented S1E13" {
+		t.Errorf("back: %+v %v", c, err)
+	}
+}
+
+// TestRunningCountListedBeforeItsBuild: an episode of a running count
+// that the provider's new counts have a place for is listed, though the
+// build that moves it there waits: the series does not stay on the list,
+// and is not fetched over and over.
+func TestRunningCountListedBeforeItsBuild(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	for _, n := range []int{1, 2, 25} {
+		e.put(fmt.Sprintf("Salt Road (2010) [tmdbid-700]/[Grp] Salt Road - %03d.mkv", n))
+	}
+	e.running(700, 12, 12)
+	e.scan()
+	id := e.itemIn("Salt Road (2010) [tmdbid-700]").ID
+	e.f.Remap = nil
+	e.running(700, 12, 12, 12)
+	e.refresh(id)
+	if it, _ := e.onReview(id); it.Unlisted != 0 {
+		t.Errorf("%d episodes, though the provider has them all", it.Unlisted)
+	}
+	if n, err := e.f.Queue(ctx, 0, false); err != nil || n != 0 {
 		t.Errorf("queued %d fetches again (%v)", n, err)
 	}
 }

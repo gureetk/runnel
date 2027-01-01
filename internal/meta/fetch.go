@@ -33,6 +33,11 @@ const (
 	Airing = 7 * 24 * time.Hour
 )
 
+// Recheck is how old an answer may be that says that the provider does not
+// list an episode nobody has asked about: an older one is asked for again,
+// since the file may have come because the episode did (section 6.8 there).
+const Recheck = 24 * time.Hour
+
 // badKeyPause is how long fetching waits after the provider refused the
 // key, unless a new key is set first.
 const badKeyPause = time.Hour
@@ -284,6 +289,25 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err := json.Unmarshal(ans.Body, &s); err != nil {
 		return fmt.Errorf("fetch: TMDB's details of series %s: %w", tmdbID, err)
 	}
+	// old is whether an answer may be older than an episode that it lacks.
+	old := func(ans db.Cached) bool { return f.now().UnixMilli()-ans.FetchedAt > Recheck.Milliseconds() }
+	if old(ans) {
+		lacks, err := f.db.SeriesLacks(ctx, id, s.Counts())
+		if err != nil {
+			return err
+		}
+		if lacks {
+			if ans, err = f.provider.Get(ctx, path, query, Recheck); err != nil {
+				return err
+			}
+			if ans.Status == http.StatusOK {
+				s = tmdb.Series{}
+				if err := json.Unmarshal(ans.Body, &s); err != nil {
+					return fmt.Errorf("fetch: TMDB's details of series %s: %w", tmdbID, err)
+				}
+			}
+		}
+	}
 	// The ids that the answer gives are written with it: the guard is the
 	// TMDB id, which they never change.
 	if err := f.db.ApplyMetadata(ctx, id, seriesMetadata(s), now, of); err != nil {
@@ -355,14 +379,19 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if force {
 			seasonAge = 0
 		}
-		ans, err := f.provider.Get(ctx, tmdb.SeasonPath(tmdbID, n), tmdb.SeasonQuery(), seasonAge)
+		se, ans, err := f.season(ctx, tmdbID, n, seasonAge)
 		if err != nil {
 			return err
 		}
-		var se tmdb.Season
-		if ans.Status == http.StatusOK {
-			if err := json.Unmarshal(ans.Body, &se); err != nil {
-				return fmt.Errorf("fetch: TMDB's season %d of series %s: %w", n, tmdbID, err)
+		if old(ans) {
+			lacks, err := f.db.SeasonLacks(ctx, id, n, seasonMetadata(n, se).Episodes)
+			if err != nil {
+				return err
+			}
+			if lacks {
+				if se, _, err = f.season(ctx, tmdbID, n, Recheck); err != nil {
+					return err
+				}
 			}
 		}
 		written, err := f.db.ApplySeason(ctx, id, seasonMetadata(n, se), parse.SortTitle, now, of)
@@ -379,6 +408,20 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		}
 	}
 	return nil
+}
+
+// season reads a season's details, or nothing where the provider has none,
+// from the cache while younger than age.
+func (f *Fetcher) season(ctx context.Context, tmdbID string, n int, age time.Duration) (se tmdb.Season, ans db.Cached, err error) {
+	if ans, err = f.provider.Get(ctx, tmdb.SeasonPath(tmdbID, n), tmdb.SeasonQuery(), age); err != nil {
+		return se, ans, err
+	}
+	if ans.Status == http.StatusOK {
+		if err := json.Unmarshal(ans.Body, &se); err != nil {
+			return se, ans, fmt.Errorf("fetch: TMDB's season %d of series %s: %w", n, tmdbID, err)
+		}
+	}
+	return se, ans, nil
 }
 
 // Collections makes a library's collections what its films say

@@ -1534,7 +1534,7 @@ func (b *builder) put(e *existing, f fields) (int64, error) {
 		`UPDATE items SET library_id = ?, root_id = ?, path_key = ?, parent_id = ?, series_id = ?, season_number = ?, episode_number = ?,
 		   episode_number_end = ?, absolute_number = ?, numbering = ?, title = ?, sort_title = ?, year = ?,
 		   added_at = ?, updated_seq = ?, episode_order = ?, gone_since = NULL,
-		   listed = CASE WHEN ? THEN NULL ELSE listed END WHERE id = ?`,
+		   listed = CASE WHEN ? OR (gone_since IS NOT NULL AND listed = 0) THEN NULL ELSE listed END WHERE id = ?`,
 		b.lib, nullInt(f.rootID), nullString(f.key), nullInt(f.parentID), nullInt(f.seriesID), seasonOf(f), episodeOf(f),
 		nullInt(int64(f.end)), nullInt(int64(f.absolute)), nullString(f.numbering), f.title, f.sort,
 		nullInt(int64(f.year)), f.addedAt, seq, orderOf(f), renumbered || e.seriesID != f.seriesID, e.id); err != nil {
