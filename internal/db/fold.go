@@ -106,9 +106,10 @@ func (d *DB) FoldTitles(ctx context.Context, aliases func(ctx context.Context, t
 						again = append(again, it.id)
 					}
 				}
-				// A row that holds no other name and no letter that is
-				// folded is right as it is.
-				if it.original == "" && len(other) == 0 && fold.Text(it.title) == strings.ToLower(it.title) {
+				// A row that was never folded, holds no other name and has
+				// no letter that is folded is right as it is. One that an
+				// earlier folding wrote is not known to be.
+				if have == "" && it.original == "" && len(other) == 0 && fold.Text(it.title) == strings.ToLower(it.title) {
 					continue
 				}
 				if err := reindex(ctx, tx, it.id, it.title, it.original, other); err != nil {

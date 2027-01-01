@@ -113,6 +113,30 @@ func TestFoldTitles(t *testing.T) {
 	}
 }
 
+// What an earlier folding wrote is written again, though a title that the
+// folding leaves as it is needs nothing the first time.
+func TestFoldTitlesAgain(t *testing.T) {
+	ctx := context.Background()
+	d := unfolded(t)
+	none := func(context.Context, string) ([]string, bool, error) { return nil, true, nil }
+	if _, err := d.FoldTitles(ctx, none, 0); err != nil {
+		t.Fatal(err)
+	}
+	// A folding that read a z as an s.
+	exec(t, d, `UPDATE meta SET value = '0' WHERE key = 'titles_folded'`)
+	exec(t, d, `UPDATE items SET sort_title = 'sebra crossing' WHERE id = 3`)
+	exec(t, d, `DELETE FROM items_fts WHERE rowid = 3`)
+	exec(t, d, `INSERT INTO items_fts (rowid, title) VALUES (3, 'sebra crossing')`)
+	if f, err := d.FoldTitles(ctx, none, 0); err != nil || f != (Folded{Items: 6, Resorted: 1}) {
+		t.Errorf("folded %+v, %v", f, err)
+	}
+	for q, want := range map[string][]string{"zebra": {"Zebra Crossing"}, "sebra": {}, "ze": {"Zebra Crossing"}, "se": {}} {
+		if got := findAll(t, d, q); !slices.Equal(got, want) {
+			t.Errorf("search %q: %q, want %q", q, got, want)
+		}
+	}
+}
+
 // A search of one or two letters finds the start of a title, with its
 // article and without, of an original title and of an alternative one,
 // folded as they are; those found by their own title come first.
