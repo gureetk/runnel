@@ -25,8 +25,8 @@ jobs:
   tv-build:
     runs-on: ubuntu-latest
     env:
-      # A pull request has no tag. This one is the lowest there can be.
-      TV_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-rc.1' }}
+      # A pull request has no tag, so it builds as this one.
+      TV_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v1.2.3-rc.4' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -58,7 +58,7 @@ jobs:
     runs-on: ubuntu-latest
     environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
     outputs:
-      signed: ${{ steps.sign.outputs.signed || steps.trial.outputs.signed }}
+      signed: ${{ steps.sign.outputs.signed }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,7 +67,6 @@ jobs:
         with:
           name: runnel-tv-unsigned
       - name: Sign with a key made for this run
-        id: trial
         if: github.ref_type != 'tag'
         run: |
           export ANDROID_RELEASE_KEYSTORE_PASSWORD="$(openssl rand -hex 16)"
@@ -79,11 +78,11 @@ jobs:
             if "$@"; then echo "this was to fail" >&2; exit 1; fi
             test ! -e runnel-tv.apk
           }
-          refused sign v0.0.1
-          ANDROID_RELEASE_KEYSTORE_PASSWORD=another refused sign v0.0.0-rc.1
-          ANDROID_RELEASE_KEYSTORE_PASSWORD="" refused sign v0.0.0-rc.1
-          sign v0.0.0-rc.1
-          echo "signed=true" >> "$GITHUB_OUTPUT"
+          refused sign v1.2.3
+          ANDROID_RELEASE_KEYSTORE_PASSWORD=another refused sign v1.2.3-rc.4
+          ANDROID_RELEASE_KEYSTORE_PASSWORD="" refused sign v1.2.3-rc.4
+          sign v1.2.3-rc.4 | tee signed.txt
+          grep -F " versionCode='1020304' " signed.txt
       # Without a key the release goes out as it did before there was an app.
       # Half a key, or a wrong password, fails it before anything is published.
       - name: Sign
@@ -100,7 +99,7 @@ jobs:
           android/sign-release.sh tv-release-unsigned.apk runnel-tv.apk "$GITHUB_REF_NAME"
           echo "signed=true" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@v7
-        if: steps.sign.outputs.signed == 'true' || steps.trial.outputs.signed == 'true'
+        if: steps.sign.outputs.signed == 'true'
         with:
           name: runnel-tv
           path: runnel-tv.apk

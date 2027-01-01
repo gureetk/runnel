@@ -35,8 +35,10 @@ printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$work/key.p1
 "$tools/apksigner" sign --ks "$work/key.p12" --ks-type PKCS12 --ks-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
   --out "$work/signed.apk" "$unsigned" < /dev/null || fail "the key does not open with this password, or cannot sign"
 
-certificate=$("$tools/apksigner" verify --print-certs "$work/signed.apk") || fail "the signature does not verify"
+certificate=$("$tools/apksigner" verify --verbose --print-certs "$work/signed.apk") || fail "the signature does not verify"
 echo "$certificate"
+# Android 8 reads no newer scheme than this one.
+grep -q '^Verified using v2 scheme .*: true$' <<< "$certificate" || fail "there is no v2 signature"
 case "$certificate" in
   *"CN=Android Debug"*) fail "this is a debug key, which a release must not have" ;;
 esac
