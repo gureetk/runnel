@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
 <!-- Review and match, for admins: the films and series that are unmatched
-     or not sure, and the episodes without a number, on the left; the one
-     chosen on the right, with its candidates. Matching takes it off the
+     or not sure, the series with episodes that TMDB does not list, and the
+     episodes without a number, on the left; the one chosen on the right, with its candidates. Matching takes it off the
      list at once, with Undo, and moves on to the next (docs/04-api.md,
      section 8.4; docs/18-web-interface.md, section 5). Which ones are
      listed, and which is chosen, are in the address. -->
@@ -88,6 +88,43 @@
   // the snackbar, and on to the next one, which gets the focus.
   async function matched(item: ReviewItem, label: string, before: MatchChoice | null) {
     const t = token
+    // A match put back is on the list again once its folder is built and
+    // its details are there, in the background.
+    await off(
+      item,
+      label,
+      () => (before ? api.match(t, item.id, before) : api.forgetMatch(t, item.id)),
+      before ? `${item.title} is matched as it was` : `${item.title} is waiting again`,
+      before ? [0, 2, 5, 10] : [0],
+    )
+  }
+
+  // Its episodes that TMDB does not list were left as they are, which
+  // takes it off the list unless it waits for its folder too.
+  async function left(item: ReviewItem, label: string, ids: number[]) {
+    const t = token
+    const undo = () => api.leaveUnlisted(t, item.id, false, ids)
+    if (!item.why.stray) return off(item, label, undo, `${item.title} is waiting again`, [0])
+    load()
+    snack.show(label, { label: 'Undo', run: () => undoing(undo, `${item.title} is waiting again`, [0]) })
+  }
+
+  // undoing undoes, says so, and asks for the list again after as many
+  // seconds.
+  function undoing(undo: () => Promise<unknown>, said: string, again: number[]) {
+    undo()
+      .then(() => {
+        snack.show(said)
+        for (const s of again)
+          setTimeout(() => {
+            load()
+            oncounts?.()
+          }, s * 1000)
+      })
+      .catch(() => snack.show('That did not work. Try again.'))
+  }
+
+  async function off(item: ReviewItem, label: string, undo: () => Promise<unknown>, said: string, again: number[]) {
     const all = items ?? []
     const at = all.findIndex((i) => i.id === item.id)
     const rest = all.filter((i) => i.id !== item.id)
@@ -95,24 +132,7 @@
     items = rest
     counts = { ...counts, [item.state]: Math.max(0, counts[item.state] - 1) }
     oncounts?.()
-    snack.show(label, {
-      label: 'Undo',
-      run: () => {
-        const undone: Promise<unknown> = before ? api.match(t, item.id, before) : api.forgetMatch(t, item.id)
-        undone
-          .then(() => {
-            snack.show(before ? `${item.title} is matched as it was` : `${item.title} is waiting again`)
-            // A match put back is on the list again once its folder is
-            // built and its details are there, in the background.
-            for (const s of before ? [0, 2, 5, 10] : [0])
-              setTimeout(() => {
-                load()
-                oncounts?.()
-              }, s * 1000)
-          })
-          .catch(() => snack.show('That did not work. Try again.'))
-      },
-    })
+    snack.show(label, { label: 'Undo', run: () => undoing(undo, said, again) })
     if (following) {
       here.go(href(following), { replace: true })
       await tick()
@@ -123,7 +143,7 @@
 
 <div class="head" class:picked={!!id}>
   <h1 class="t-headline" tabindex="-1">Review and match</h1>
-  <p class="t-body-l ink2">Films and series that could not be matched, or not surely, and episodes whose names give no number.</p>
+  <p class="t-body-l ink2">Films and series that could not be matched, or not surely, series with episodes that TMDB does not list, and episodes whose names give no number.</p>
   <ChoiceChips label="Show" options={chips} value={filter} onchange={show} />
 </div>
 
@@ -132,7 +152,7 @@
 {/if}
 
 {#if items && !items.length && !id}
-  <EmptyState title="Nothing to review" heading="h2">Every film and series is matched, and every episode has a number or was left as it is.</EmptyState>
+  <EmptyState title="Nothing to review" heading="h2">No film, series or episode waits for you.</EmptyState>
 {:else if items}
   <div class="panes" class:picked={!!id}>
     <nav class="list" aria-label="Waiting" bind:this={list} data-keep-focus>
@@ -159,7 +179,7 @@
       {/if}
       {#if selected}
         {#key selected.id}
-          <ReviewItemPane item={selected} {token} onmatched={matched} />
+          <ReviewItemPane item={selected} {token} onmatched={matched} onleft={left} />
         {/key}
       {:else if id}
         <p class="t-body-l">This item is not waiting for review: it is matched, or it was left as it is.</p>

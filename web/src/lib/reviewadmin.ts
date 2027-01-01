@@ -2,7 +2,7 @@
 // The words of Review and match (docs/18-web-interface.md, section 5): why
 // an item waits, its pill, a candidate's score and kind, and a line of a
 // series match's preview. Pure, so that it is tested without a browser.
-import { ApiError, type Image, type MatchChoice, type MatchNow, type MatchPreview, type ReviewItem } from './api.ts'
+import { ApiError, type Image, type MatchChoice, type MatchNow, type MatchPreview, type ReviewItem, type UnlistedEpisode } from './api.ts'
 import { n } from './admin.ts'
 
 export const score = (x: number): string => x.toFixed(2)
@@ -32,6 +32,8 @@ function reason(w: ReviewItem['why']): string {
       return 'The id in its name is not at TMDB'
     case 'unmapped':
       return `${n(w.files ?? 0)} ${w.files === 1 ? 'file does' : 'files do'} not map to TMDB's episodes`
+    case 'unlisted':
+      return `${episodes(w.episodes ?? 0)} that TMDB does not list`
     case 'not_searched':
       return 'Not searched for yet'
     case 'unnumbered':
@@ -46,6 +48,21 @@ export function pill(state: ReviewItem['state']): { label: string; tone: 'error'
 }
 
 export const kindName = (type: ReviewItem['type']): string => (type === 'movie' ? 'Film' : type === 'series' ? 'Series' : 'Episode')
+
+export const episodes = (x: number): string => `${n(x)} ${x === 1 ? 'episode' : 'episodes'}`
+
+// notListed is whether a series waits, though it is matched, for episodes
+// that TMDB does not list.
+export const notListed = (w: ReviewItem['why']): boolean => w.reason === 'unlisted' || w.reason === 'unmapped'
+
+// unlistedLine is an episode that TMDB does not list, in the list of them:
+// its season and number, "S1 E13" or "S1 E13–14", and its file's name.
+export function unlistedLine(e: Pick<UnlistedEpisode, 'season' | 'episode' | 'episode_end' | 'path'>): { number: string; file: string } {
+  return {
+    number: `S${e.season} E${e.episode}${e.episode_end && e.episode_end > e.episode ? `–${e.episode_end}` : ''}`,
+    file: e.path.split('/').pop() ?? '',
+  }
+}
 
 // sample is a line of the preview: "File 1 → S1 E1 · The Long Swim",
 // "File 113 → does not map".

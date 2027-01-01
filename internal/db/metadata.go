@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
@@ -264,6 +265,8 @@ func reindex(ctx context.Context, tx *Tx, id int64, title, original string, alia
 // a number (D51), and the episodes of a series numbered in one running
 // count, which wait for its mapping to seasons (section 6.5 there), are
 // left as they are. A series that holds no such season is left as it is.
+// Each numbered episode is marked as one that the provider lists or does
+// not (markListed), which puts the series on the review list.
 func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, sortTitle func(string) string, now int64, of ...Title) (SeasonWritten, error) {
 	out := SeasonWritten{Stills: map[int64]string{}}
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
@@ -328,10 +331,16 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 		if err := rows.Err(); err != nil {
 			return err
 		}
+		// Which the provider lists, and which it does not: one of a running
+		// count past its last, or whose numbers are none of the season's.
+		var listed, unlisted []int64
 		for _, e := range eps {
 			if e.absolute > 0 {
 				season, episode, ok := MapRunning(counts, e.absolute, seasonOffset, episodeOffset)
 				if !ok || season != m.Number || episode != e.first {
+					if !ok {
+						unlisted = append(unlisted, e.id)
+					}
 					if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET refreshed_at = ? WHERE id = ?`, now, e.id); err != nil {
 						return err
 					}
@@ -364,11 +373,13 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 			if len(got) == 0 {
 				// The provider has none of its numbers: it keeps its title,
 				// and waits for the season's next refresh.
+				unlisted = append(unlisted, e.id)
 				if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET refreshed_at = ? WHERE id = ?`, now, e.id); err != nil {
 					return err
 				}
 				continue
 			}
+			listed = append(listed, e.id)
 			if firstFound && got[0].Still != "" {
 				out.Stills[e.id] = got[0].Still
 			}
@@ -384,12 +395,41 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 				stamp = append(stamp, e.id)
 			}
 		}
+		if err := markListed(ctx, tx, listed, unlisted); err != nil {
+			return err
+		}
 		return tx.stampItems(ctx, stamp)
 	})
 	if err != nil {
 		return SeasonWritten{}, fmt.Errorf("db: write the metadata of season %d of item %d: %w", m.Number, seriesID, err)
 	}
 	return out, nil
+}
+
+// markListed keeps which episodes the provider lists and which it does
+// not (docs/06-library-and-metadata.md, section 6.8). One that it does not
+// list, and that an admin left so, stays so until the provider lists it.
+// Only the review list shows it, so nothing is stamped.
+func markListed(ctx context.Context, tx *Tx, listed, unlisted []int64) error {
+	for _, m := range []struct {
+		ids   []int64
+		query string
+	}{
+		{listed, `UPDATE items SET listed = 1 WHERE listed IS NOT 1 AND id IN (SELECT value FROM json_each(?))`},
+		{unlisted, `UPDATE items SET listed = 0 WHERE (listed IS NULL OR listed = 1) AND id IN (SELECT value FROM json_each(?))`},
+	} {
+		if len(m.ids) == 0 {
+			continue
+		}
+		ids, err := json.Marshal(m.ids)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.tx.ExecContext(ctx, m.query, string(ids)); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // writeShown writes a season's or an episode's metadata, marks it
@@ -479,8 +519,8 @@ func dropStaleItems(ctx context.Context, tx *Tx, all []staleItem) error {
 			}
 		}
 		if _, err := tx.tx.ExecContext(ctx, `UPDATE items SET original_title = NULL, overview = NULL, release_date = NULL,
-			runtime_ms = NULL, rating = NULL, content_rating = NULL, airing = NULL, season_counts = NULL, refreshed_at = NULL
-			WHERE id = ?`, s.id); err != nil {
+			runtime_ms = NULL, rating = NULL, content_rating = NULL, airing = NULL, season_counts = NULL, refreshed_at = NULL,
+			listed = CASE WHEN listed = -1 THEN -1 END WHERE id = ?`, s.id); err != nil {
 			return err
 		}
 		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM item_genres WHERE item_id = ?`, s.id); err != nil {

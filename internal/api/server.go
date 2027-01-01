@@ -67,6 +67,7 @@ var features = []string{
 	"library_access",  // per-person library access on GET/POST/PATCH /admin/users, enforced on every route and /changes (D99)
 	"home_pick",       // GET /home/pick: one per-person daily pick of a visible film or series for the top of Home (D103)
 	"match_now",       // GET /admin/items/{id}/match: the match as it is, with its numbering and offsets; changed in the answer of PUT and DELETE
+	"unlisted",        // GET and PUT /admin/items/{id}/unlisted, and the reason unlisted on the review list: the episodes that the provider does not list
 }
 
 // revision is api.revision: it rises by one with each name in features, so
