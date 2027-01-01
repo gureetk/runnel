@@ -14,6 +14,20 @@ data class ItemDetail(
     val files: List<MediaFile> = emptyList(),
     val credits: Credits? = null,
     val match: MatchState? = null,
+    val type: ItemType = ItemType.OTHER,
+    val title: String = "",
+    @SerialName("series_id") val seriesId: Long? = null,
+    @SerialName("series_title") val seriesTitle: String? = null,
+    val season: Int? = null,
+    val episode: Int? = null,
+    @SerialName("episode_end") val episodeEnd: Int? = null,
+    val absolute: Int? = null,
+    val state: WatchState? = null,
+    val play: CardPlay? = null,
+    /** The tracks to start on: the person's choice for the series, or else their own (7.8). */
+    val prefs: TrackPrefs? = null,
+    /** The episode after this one, in the series' order. */
+    val next: NextEpisode? = null,
 ) {
     val versions: List<Version> get() = files.groupBy { it.label.orEmpty() }.map { (label, parts) -> Version(label, parts) }
 
@@ -27,6 +41,17 @@ data class ItemDetail(
         return wanted?.takeIf { it.available } ?: all.firstOrNull { it.available } ?: wanted ?: all.firstOrNull()
     }
 }
+
+/** How far the person is, and in which file. */
+@Serializable
+data class WatchState(
+    @SerialName("position_ms") val positionMs: Long = 0,
+    val played: Boolean = false,
+    @SerialName("file_id") val fileId: Long? = null,
+)
+
+@Serializable
+data class NextEpisode(val id: Long, val title: String = "", val season: Int? = null, val episode: Int? = null)
 
 /** An item's details as the copy has them. [current] is false when its card has moved since, or there are none. */
 data class KeptDetail(val detail: ItemDetail?, val chosen: Long?, val current: Boolean)
@@ -79,6 +104,8 @@ data class AudioTrack(
     val lang: String? = null,
     val title: String? = null,
     val default: Boolean = false,
+    /** People talking about the film over it. Never picked by itself. */
+    val comment: Boolean = false,
 )
 
 @Serializable
@@ -91,6 +118,7 @@ data class SubtitleTrack(
     val default: Boolean = false,
     val forced: Boolean = false,
     @SerialName("hearing_impaired") val hearingImpaired: Boolean = false,
+    val comment: Boolean = false,
 )
 
 @Serializable

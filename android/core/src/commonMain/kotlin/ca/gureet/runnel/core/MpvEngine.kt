@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package ca.gureet.runnel.core
+
+import kotlin.math.roundToLong
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+
+/** mpv's client API, as much of it as [MpvEngine] uses. All of it may wait for mpv. */
+interface Mpv {
+    /** Called before anything else, with the options to start it with. False when mpv cannot run here. */
+    fun start(options: Map<String, String>, listener: MpvListener): Boolean
+    fun command(vararg args: String)
+    fun set(name: String, value: String)
+    fun get(name: String): String?
+    fun close()
+}
+
+/** mpv's events, on mpv's own thread. Reading a property there is allowed. */
+interface MpvListener {
+    fun fileStarted()
+    fun fileLoaded()
+    fun playbackRestarted()
+    fun fileEnded(failed: Boolean)
+    /** The properties of [MpvEngine.OBSERVED]. Null while mpv has no value for it. */
+    fun changed(property: String, value: Double?)
+}
+
+/**
+ * The player's engine over libmpv, with the settings of 05-playback.md, section 11. Commands
+ * are handed to one worker in order, since some of them wait for the network.
+ */
+class MpvEngine(
+    private val mpv: Mpv,
+    dispatcher: CoroutineDispatcher,
+    private val options: Map<String, String> = emptyMap(),
+    /** Waits until there is something to draw on. Without it mpv would play the sound alone. */
+    private val screen: suspend () -> Unit = {},
+) : PlayerEngine {
+    companion object {
+        val OBSERVED = listOf("time-pos", "demuxer-cache-time", "paused-for-cache")
+
+        private val OPTIONS = mapOf(
+            // Nothing of a desktop player: no files of its own, no keys, no controls, no scripts.
+            "config" to "no", "terminal" to "no", "input-default-bindings" to "no", "osc" to "no",
+            "osd-level" to "0", "load-scripts" to "no", "ytdl" to "no",
+            // The server says what lies beside a video. mpv looks for nothing there by itself.
+            "sub-auto" to "no", "audio-file-auto" to "no", "cover-art-auto" to "no",
+            "idle" to "yes", "keep-open" to "no",
+            // A start and a long jump land on a keyframe. What has to be exact asks for it.
+            "hr-seek" to "no", "cache-pause-initial" to "no",
+            // At least ten seconds ahead, within what a TV's memory allows.
+            "demuxer-readahead-secs" to "20", "demuxer-max-bytes" to "48MiB", "demuxer-max-back-bytes" to "24MiB",
+        )
+    }
+
+    override val events = Channel<EngineEvent>(Channel.UNLIMITED)
+    private val work = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+    private var loads = 0
+    private var running = false
+
+    init {
+        CoroutineScope(dispatcher + SupervisorJob()).launch {
+            running = mpv.start(OPTIONS + options, listener)
+            for (task in work) task()
+            mpv.close()
+        }
+    }
+
+    private fun queue(task: suspend () -> Unit) {
+        work.trySend { if (running) task() }
+    }
+
+    private val listener = object : MpvListener {
+        // The load that mpv is at, which can be behind the one last asked for. Each load puts its
+        // number in the title, which mpv keeps with the file, so it is read as the file starts.
+        private var at = 0
+        override fun fileStarted() {
+            at = mpv.get("force-media-title")?.toIntOrNull() ?: 0
+        }
+        override fun fileLoaded() {
+            val load = at
+            work.trySend { settle(load) }
+            send(EngineEvent.Loaded(load))
+        }
+        override fun playbackRestarted() = send(EngineEvent.Arrived(at))
+        override fun fileEnded(failed: Boolean) = send(EngineEvent.Ended(at, failed))
+        override fun changed(property: String, value: Double?) {
+            when (property) {
+                "time-pos" -> if (value != null) send(EngineEvent.Position(at, millis(value)))
+                "demuxer-cache-time" -> if (value != null) send(EngineEvent.Buffered(at, millis(value)))
+                "paused-for-cache" -> send(EngineEvent.Waiting(at, value == 1.0))
+            }
+        }
+        private fun send(event: EngineEvent) {
+            if (event.load > 0) events.trySend(event)
+        }
+    }
+
+    override fun load(source: MediaSource, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
+        subtitles: EngineTrack?): Int {
+        val load = ++loads
+        work.trySend {
+            if (!running) {
+                events.trySend(EngineEvent.Ended(load, failed = true))
+                return@trySend
+            }
+            screen()
+            mpv.set("http-header-fields", source.headers.entries.joinToString(",") { "${it.key}: ${it.value}" })
+            mpv.set("start", seconds(atMs))
+            mpv.set("pause", flag(paused))
+            mpv.set("hwdec", if (hardware) options["hwdec"] ?: "auto" else "no")
+            mpv.set("aid", (audio as? EngineTrack.Inside)?.order?.toString() ?: if (audio == null) "no" else "auto")
+            mpv.set("sid", (subtitles as? EngineTrack.Inside)?.order?.toString() ?: "no")
+            mpv.command("loadfile", source.url, "replace", "-1", "force-media-title=$load")
+            started = Triple(load, audio, subtitles)
+        }
+        return load
+    }
+
+    // The tracks were asked for by their order, before mpv had read the file. Now it knows their
+    // numbers, and a file beside the video can only be added to one that is open.
+    private var started = Triple<Int, EngineTrack?, EngineTrack?>(0, null, null)
+    private fun settle(load: Int) {
+        val (of, audio, subtitles) = started
+        if (of != load) return
+        if (audio is EngineTrack.Beside || audio is EngineTrack.Inside && number("audio", audio).let { it != null && it != audio.order }) {
+            switch("aid", "audio", "audio-add", audio)
+        }
+        if (subtitles is EngineTrack.Beside || subtitles is EngineTrack.Inside && number("sub", subtitles).let { it != null && it != subtitles.order }) {
+            switch("sid", "sub", "sub-add", subtitles)
+        }
+    }
+
+    override fun pause(paused: Boolean) = queue { mpv.set("pause", flag(paused)) }
+
+    override fun seek(ms: Long, exact: Boolean) = queue {
+        mpv.command("seek", seconds(ms), if (exact) "absolute+exact" else "absolute+keyframes")
+    }
+
+    override fun audio(track: EngineTrack?) = queue { switch("aid", "audio", "audio-add", track) }
+    override fun subtitles(track: EngineTrack?) = queue { switch("sid", "sub", "sub-add", track) }
+
+    private fun switch(property: String, type: String, add: String, track: EngineTrack?) {
+        when (track) {
+            null -> mpv.set(property, "no")
+            is EngineTrack.Inside -> mpv.set(property, (number(type, track) ?: track.order).toString())
+            is EngineTrack.Beside -> mpv.command(add, track.source.url, "select", track.title.orEmpty(), track.lang.orEmpty())
+        }
+    }
+
+    // mpv numbers the tracks of each kind by itself. The stream's own index settles which is meant.
+    private fun number(type: String, track: EngineTrack.Inside): Int? {
+        val count = mpv.get("track-list/count")?.toIntOrNull() ?: return null
+        return (0 until count).firstOrNull { i ->
+            mpv.get("track-list/$i/type") == type && mpv.get("track-list/$i/external") != "yes" &&
+                mpv.get("track-list/$i/ff-index")?.toIntOrNull() == track.index
+        }?.let { mpv.get("track-list/$it/id")?.toIntOrNull() }
+    }
+
+    override fun look(look: SubtitleLook) = queue {
+        mpv.set("sub-scale", look.size.toString())
+        mpv.set("sub-pos", (100 - look.lift * 100).toString())
+        mpv.set("sub-border-style", if (look.box) "background-box" else "outline-and-shadow")
+        mpv.set("sub-back-color", if (look.box) "#BF000000" else "#00000000")
+    }
+
+    override fun stats(): Deferred<EngineStats> {
+        val answer = CompletableDeferred<EngineStats>()
+        val asked = work.trySend {
+            if (!running) {
+                answer.complete(EngineStats())
+                return@trySend
+            }
+            val decoder = mpv.get("hwdec-current").orEmpty()
+            val dropped = listOf("frame-drop-count", "decoder-frame-drop-count").sumOf { mpv.get(it)?.toLongOrNull() ?: 0 }
+            answer.complete(EngineStats(
+                decoder = if (decoder.isEmpty() || decoder == "no") mpv.get("video-codec") else decoder,
+                hardware = decoder.isNotEmpty() && decoder != "no", dropped = dropped,
+                width = mpv.get("video-params/w")?.toIntOrNull(), height = mpv.get("video-params/h")?.toIntOrNull(),
+                bitRate = mpv.get("video-bitrate")?.toDoubleOrNull()?.roundToLong(),
+            ))
+        }.isSuccess
+        if (!asked) answer.complete(EngineStats())
+        return answer
+    }
+
+    override fun stop() = queue { mpv.command("stop") }
+
+    override fun release() {
+        work.close()
+    }
+
+    private fun flag(on: Boolean) = if (on) "yes" else "no"
+    private fun seconds(ms: Long) = "${ms / 1000}.${(ms % 1000).toString().padStart(3, '0')}"
+    private fun millis(seconds: Double) = (seconds * 1000).roundToLong()
+}

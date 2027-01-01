@@ -253,10 +253,11 @@ class LibrarySync(
      * Asks the server for an item's details and keeps them with the copy, for the next visit
      * and for when the server is away. It runs beside a sync, so it takes no person lock.
      */
-    suspend fun fetchDetail(userId: Long, instance: String, id: Long) {
+    suspend fun fetchDetail(userId: Long, instance: String, id: Long): ItemDetail {
         val (detail, body) = signIns.read(userId, instance) { server, token -> client.detail(server, token, id) }
         val copy = openCopy(userId)
         withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
+        return detail
     }
 
     suspend fun chooseVersion(userId: Long, instance: String, id: Long, fileId: Long) {
