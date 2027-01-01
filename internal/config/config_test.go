@@ -138,6 +138,7 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_LANGUAGE": "de-DE-x"},
 		{"RUNNEL_LANGUAGE": "d3-DE"},
 		{"RUNNEL_LANGUAGE": "en-UK"},
+		{"RUNNEL_LANGUAGE": "uk-UK"},
 		{"RUNNEL_LANGUAGE": "en-EN"},
 		{"RUNNEL_LANGUAGE": "cn-CN"},
 		{"RUNNEL_LANGUAGE": "s -SE"},

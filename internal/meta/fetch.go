@@ -347,6 +347,10 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if s.LastEpisode != nil {
 		last = s.LastEpisode.Season
 	}
+	// A season that TMDB cannot answer for holds none of the others up. After
+	// two in a row it is TMDB that is away, and the rest is not tried.
+	var failed error
+	missed := 0
 	for _, n := range target.Seasons {
 		if !s.HasSeason(n) {
 			// The provider lists no such season: the season and its
@@ -363,19 +367,17 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if force {
 			seasonAge = 0
 		}
-		ans, err := f.provider.Get(ctx, tmdb.SeasonPath(tmdbID, n), f.Locale.Of(tmdb.SeasonQuery()), seasonAge)
-		if err != nil {
-			return err
-		}
-		var se tmdb.Season
-		if ans.Status == http.StatusOK {
-			if err := json.Unmarshal(ans.Body, &se); err != nil {
-				return fmt.Errorf("fetch: TMDB's season %d of series %s: %w", n, tmdbID, err)
+		se, err := f.season(ctx, tmdbID, n, seasonAge)
+		if down := (*tmdb.UpstreamError)(nil); errors.As(err, &down) {
+			failed = errors.Join(failed, err)
+			if missed++; missed == 2 {
+				return failed
 			}
-			if err := fillSeason(ctx, f.provider, f.Locale, tmdbID, n, &se, seasonAge); err != nil {
-				return err
-			}
+			continue
+		} else if err != nil {
+			return errors.Join(err, failed)
 		}
+		missed = 0
 		written, err := f.db.ApplySeason(ctx, id, seasonMetadata(n, se), parse.SortTitle, now, of)
 		if err != nil {
 			return err
@@ -389,7 +391,21 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			}
 		}
 	}
-	return nil
+	return failed
+}
+
+// season asks for a season of a series; one that the provider does not have
+// is empty.
+func (f *Fetcher) season(ctx context.Context, tmdbID string, n int, age time.Duration) (tmdb.Season, error) {
+	var se tmdb.Season
+	ans, err := f.provider.Get(ctx, tmdb.SeasonPath(tmdbID, n), f.Locale.Of(tmdb.SeasonQuery()), age)
+	if err != nil || ans.Status != http.StatusOK {
+		return se, err
+	}
+	if err := json.Unmarshal(ans.Body, &se); err != nil {
+		return se, &tmdb.UpstreamError{Msg: fmt.Sprintf("season %d of series %s: %v", n, tmdbID, err)}
+	}
+	return se, fillSeason(ctx, f.provider, f.Locale, tmdbID, n, &se, age)
 }
 
 // Collections makes a library's collections what its films say

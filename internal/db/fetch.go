@@ -91,7 +91,7 @@ func (d *DB) FetchTargetOf(ctx context.Context, id int64) (FetchTarget, error) {
 // fetch writes the series first, and its seasons may have failed. Such a
 // season counts for as long as a series that airs waits (?1 less ?4), so
 // that one that always fails is not asked for every night without end: then
-// it waits for the series' next fetch. ?1 is now. An item that is gone
+// it waits for the series' next fetch. One never fetched has no such end. ?1 is now. An item that is gone
 // needs none.
 const needsFetch = `i.gone_since IS NULL AND i.awaits_build IS NULL AND i.type IN ('movie', 'series', 'collection') AND i.match_state IN ('matched', 'manual') AND (?2 = 0 OR i.library_id = ?2)
 	AND (i.refreshed_at IS NULL

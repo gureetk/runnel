@@ -189,9 +189,12 @@ func TestLanguageOfASeasonThatFails(t *testing.T) {
 	e := newFetchEnv(t, "shows")
 	m := e.withMatcher()
 	e.put("Harbor Lantern (2021) [tmdbid-500]/Season 01/Harbor Lantern - S01E01.mkv")
+	e.put("Harbor Lantern (2021) [tmdbid-500]/Season 02/Harbor Lantern - S02E01.mkv")
 	for l, name := range map[tmdb.Locale][2]string{"en-US": {"Harbor Lantern", "The Quiet Morning"}, german: {"Hafenlaterne", "Der stille Morgen"}} {
 		e.page("/tv/500", l.Of(tmdb.SeriesQuery()), `{"id":500,"name":"`+name[0]+`","original_name":"Harbor Lantern","original_language":"en",
-			"overview":"One.","seasons":[{"season_number":1,"episode_count":1}],"aggregate_credits":{"cast":[],"crew":[]}}`)
+			"overview":"One.","seasons":[{"season_number":1,"episode_count":1},{"season_number":2,"episode_count":1}],"aggregate_credits":{"cast":[],"crew":[]}}`)
+		e.page("/tv/500/season/2", l.Of(tmdb.SeasonQuery()), `{"season_number":2,"name":"Two","overview":"Two.","episodes":[
+			{"episode_number":1,"name":"Later: `+name[1]+`","overview":"One."}]}`)
 		e.page("/tv/500/season/1", l.Of(tmdb.SeasonQuery()), `{"season_number":1,"name":"One","overview":"One.","episodes":[
 			{"episode_number":1,"name":"`+name[1]+`","overview":"One."}]}`)
 	}
@@ -202,6 +205,7 @@ func TestLanguageOfASeasonThatFails(t *testing.T) {
 	e.speak(m, german)
 	e.item("series", "Hafenlaterne")
 	e.item("episode", "The Quiet Morning")
+	e.item("episode", "Later: Der stille Morgen") // the season after it is fetched
 	start := time.Now()
 	night := func(n int) int {
 		t.Helper()

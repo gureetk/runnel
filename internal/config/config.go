@@ -143,6 +143,8 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		language, country, _ := strings.Cut(v, "-")
 		language, country = strings.ToLower(language), strings.ToUpper(country)
 		switch {
+		case language == "uk" && country == "UK":
+			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: Ukraine's code is UA: want uk-UA", v)
 		case country == "UK":
 			return Config{}, fmt.Errorf("RUNNEL_LANGUAGE=%q: the United Kingdom's code is GB: want %s-GB", v, language)
 		case !isCode(languages, language) || !isCode(countries, country):
