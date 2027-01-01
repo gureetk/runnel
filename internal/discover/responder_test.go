@@ -1,0 +1,681 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package discover
+
+import (
+	"encoding/binary"
+	"fmt"
+	"net/netip"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+)
+
+var start = time.Date(2026, 12, 31, 20, 0, 0, 0, time.UTC)
+
+// lan is a network with responders on it, and a clock of its own. Every
+// packet to the group reaches every responder, the sender too.
+type lan struct {
+	t       *testing.T
+	now     time.Time
+	hosts   []*host
+	packets []packet
+	queue   []packet
+	seen    int
+}
+
+type host struct {
+	*responder
+	addr netip.Addr
+}
+
+type packet struct {
+	at   time.Time
+	from netip.AddrPort
+	to   netip.AddrPort
+	message
+	raw []byte
+}
+
+func newLAN(t *testing.T) *lan { return &lan{t: t, now: start} }
+
+// add puts a responder on the network, which starts at once.
+func (l *lan) add(name, addr, id string) *host {
+	h := &host{newResponder(name, 8610, "0.1.0", id), netip.MustParseAddr(addr)}
+	h.random = func(d time.Duration) time.Duration { return d / 2 }
+	h.send = func(index int, to netip.AddrPort, b []byte) {
+		if index != 1 {
+			return
+		}
+		m, err := parse(b, func([]byte) bool { return true })
+		if err != nil {
+			l.t.Fatalf("sent a packet that does not parse: %v\n%x", err, b)
+		}
+		p := packet{l.now, netip.AddrPortFrom(h.addr, port), to, m, slices.Clone(b)}
+		l.packets = append(l.packets, p)
+		l.queue = append(l.queue, p)
+	}
+	h.setLinks(l.now, []link{{1, []netip.Prefix{netip.PrefixFrom(h.addr, 24)}}})
+	l.hosts = append(l.hosts, h)
+	return h
+}
+
+func (l *lan) deliver() {
+	for len(l.queue) > 0 {
+		p := l.queue[0]
+		l.queue = l.queue[1:]
+		if p.to == group {
+			for _, h := range l.hosts {
+				h.receive(l.now, 1, p.from, true, p.raw)
+			}
+		}
+	}
+}
+
+// run lets time pass, and returns what was sent since it last did.
+func (l *lan) run(d time.Duration) []packet {
+	first, end := l.seen, l.now.Add(d)
+	defer func() { l.seen = len(l.packets) }()
+	for {
+		next := end
+		for _, h := range l.hosts {
+			due := h.tick(l.now)
+			if !due.IsZero() && due.Before(next) {
+				next = due
+			}
+		}
+		if len(l.queue) > 0 {
+			l.deliver()
+			continue
+		}
+		if !next.After(l.now) {
+			if l.now.Equal(end) {
+				return l.packets[first:]
+			}
+			l.t.Fatalf("a responder is due at %v, which is not after now", next)
+		}
+		l.now = next
+	}
+}
+
+// ask multicasts a packet from another host on the network.
+func (l *lan) ask(from string, b []byte) {
+	for _, h := range l.hosts {
+		h.receive(l.now, 1, netip.MustParseAddrPort(from), true, b)
+	}
+}
+
+func query(n name, typ, class uint16) *builder {
+	b := newBuilder(0, 0)
+	b.question(binary.BigEndian.AppendUint16(binary.BigEndian.AppendUint16([]byte(n), typ), class))
+	return b
+}
+
+var (
+	service  = newName("_runnel", "_tcp", "local")
+	types    = newName("_services", "_dns-sd", "_udp", "local")
+	larkspur = newName("Larkspur", "_runnel", "_tcp", "local")
+	larkHost = newName("runnel-5d2f8c1a90b3", "local")
+)
+
+const larkID = "5d2f8c1a-90b3-4e67-8a21-c0ffee123456"
+
+// show writes a packet's records, one on a line, for a test to compare.
+func (p packet) show() string {
+	var s []string
+	for _, r := range p.answers {
+		var data string
+		switch r.typ {
+		case typePTR:
+			data = "PTR " + dots(name(r.data))
+		case typeSRV:
+			data = fmt.Sprintf("SRV %d %s", binary.BigEndian.Uint16(r.data[4:]), dots(name(r.data[6:])))
+		case typeTXT:
+			data = "TXT"
+			for b := r.data; len(b) > 0; b = b[1+b[0]:] {
+				data += " " + string(b[1:1+b[0]])
+			}
+		case typeA:
+			data = "A " + netip.AddrFrom4([4]byte(r.data)).String()
+		case typeNSEC:
+			data = fmt.Sprintf("NSEC %x", r.data[strings.IndexByte(string(r.data), 0)+1:])
+		}
+		s = append(s, fmt.Sprintf("%s %d %s", dots(r.name), r.ttl, data))
+	}
+	return strings.Join(s, "\n")
+}
+
+func dots(n name) string {
+	var s []string
+	for len(n) > 1 {
+		s = append(s, string(n[1:1+n[0]]))
+		n = n[1+n[0]:]
+	}
+	return strings.Join(s, ".")
+}
+
+const larkRecords = `_runnel._tcp.local 4500 PTR Larkspur._runnel._tcp.local
+larkspur._runnel._tcp.local 120 SRV 8610 runnel-5d2f8c1a90b3.local
+larkspur._runnel._tcp.local 4500 TXT name=Larkspur version=0.1.0 id=5d2f8c1a-90b3-4e67-8a21-c0ffee123456
+runnel-5d2f8c1a90b3.local 120 A 192.0.2.10
+runnel-5d2f8c1a90b3.local 120 NSEC 000140`
+
+// settled is a network with one server that has announced itself a while ago.
+func settled(t *testing.T) (*lan, *host) {
+	l := newLAN(t)
+	h := l.add("Larkspur", "192.0.2.10", larkID)
+	l.run(time.Minute)
+	return l, h
+}
+
+func TestItProbesThreeTimesAndThenAnnouncesTwice(t *testing.T) {
+	l := newLAN(t)
+	l.add("Larkspur", "192.0.2.10", larkID)
+	got := l.run(time.Hour)
+	if len(got) != 5 {
+		t.Fatalf("%d packets, want three probes and two announcements", len(got))
+	}
+	for i, at := range []time.Duration{125, 375, 625, 875, 1875} {
+		if d := got[i].at.Sub(start); d != at*time.Millisecond {
+			t.Errorf("packet %d went after %v, want %v ms", i, d, at)
+		}
+		if got[i].to != group {
+			t.Errorf("packet %d went to %v", i, got[i].to)
+		}
+	}
+	for _, p := range got[:3] {
+		if p.response || len(p.questions) != 2 || p.questions[0].typ != typeANY || p.questions[0].name != larkspur.key() ||
+			p.questions[1].name != larkHost || len(p.proposed) != 3 {
+			t.Errorf("not a probe for both names: %+v", p.message)
+		}
+	}
+	for _, p := range got[3:] {
+		want := "_services._dns-sd._udp.local 4500 PTR _runnel._tcp.local\n" + larkRecords
+		if !p.response || p.show() != want {
+			t.Errorf("announced\n%s\nwant\n%s", p.show(), want)
+		}
+		if p.raw[0] != 0 || p.raw[1] != 0 || p.raw[2] != 0x84 || p.raw[3] != 0 {
+			t.Errorf("header %x: want id 0, and an authoritative response", p.raw[:4])
+		}
+	}
+	// Only the records of its own replace what caches hold.
+	if n := strings.Count(string(got[3].raw), "\x00\x0c\x00\x01"); n != 2 {
+		t.Errorf("%d shared records without the cache-flush bit, want both", n)
+	}
+	if n := strings.Count(string(got[3].raw), "\x80\x01\x00\x00"); n != 4 {
+		t.Errorf("%d unique records with the cache-flush bit, want 4", n)
+	}
+}
+
+func TestABrowserGetsEverythingInOneAnswer(t *testing.T) {
+	l, _ := settled(t)
+	l.ask("192.0.2.50:5353", query(newName("_RUNNEL", "_tcp", "Local"), typePTR, classIN).b)
+	got := l.run(time.Second)
+	if len(got) != 1 || got[0].show() != larkRecords || got[0].to != group {
+		t.Fatalf("answered %d times:\n%s", len(got), got[0].show())
+	}
+	// A shared record waits, so that answers of several hosts do not collide.
+	if d := got[0].at.Sub(start.Add(time.Minute)); d != 70*time.Millisecond {
+		t.Errorf("after %v, want 20 to 120 ms", d)
+	}
+}
+
+func TestEachQuestionGetsItsAnswer(t *testing.T) {
+	for _, c := range []struct {
+		name string
+		q    name
+		typ  uint16
+		want string
+	}{
+		{"the service's type", types, typePTR, "_services._dns-sd._udp.local 4500 PTR _runnel._tcp.local"},
+		{"SRV", larkspur, typeSRV, `larkspur._runnel._tcp.local 120 SRV 8610 runnel-5d2f8c1a90b3.local
+runnel-5d2f8c1a90b3.local 120 A 192.0.2.10
+runnel-5d2f8c1a90b3.local 120 NSEC 000140`},
+		{"TXT", larkspur, typeTXT, "larkspur._runnel._tcp.local 4500 TXT name=Larkspur version=0.1.0 id=" + larkID},
+		{"A", larkHost, typeA, `runnel-5d2f8c1a90b3.local 120 A 192.0.2.10
+runnel-5d2f8c1a90b3.local 120 NSEC 000140`},
+		{"no IPv6 address", larkHost, 28, "runnel-5d2f8c1a90b3.local 120 NSEC 000140"},
+		{"nothing else of the service", larkspur, typeA, "larkspur._runnel._tcp.local 120 NSEC 00050000800040"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l, _ := settled(t)
+			l.ask("192.0.2.50:5353", query(c.q, c.typ, classIN).b)
+			got := l.run(time.Second)
+			if len(got) != 1 || got[0].show() != c.want {
+				t.Fatalf("%d answers, want\n%s\ngot\n%s", len(got), c.want, show(got))
+			}
+		})
+	}
+	for _, c := range []struct {
+		name string
+		b    []byte
+	}{
+		{"another service", query(newName("_http", "_tcp", "local"), typePTR, classIN).b},
+		{"a name below the service", query(newName("Aster", "_runnel", "_tcp", "local"), typeSRV, classIN).b},
+		{"the service's name for another type", query(service, typeTXT, classIN).b},
+		{"another class", query(service, typePTR, 3).b},
+		{"another opcode", func() []byte { b := query(service, typePTR, classIN).b; b[2] = 0x28; return b }()},
+		{"an error", func() []byte { b := query(service, typePTR, classIN).b; b[3] = 3; return b }()},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			l, _ := settled(t)
+			l.ask("192.0.2.50:5353", c.b)
+			if got := l.run(time.Minute); len(got) != 0 {
+				t.Fatalf("answered\n%s", show(got))
+			}
+		})
+	}
+}
+
+func show(packets []packet) string {
+	var s []string
+	for _, p := range packets {
+		s = append(s, fmt.Sprintf("%v to %v\n%s", p.at.Sub(start), p.to, p.show()))
+	}
+	return strings.Join(s, "\n\n")
+}
+
+func TestWhatTheAskerKnowsIsNotSaidAgain(t *testing.T) {
+	ask := func(ttl uint32) []byte {
+		b := query(service, typePTR, classIN)
+		b.record(1, service, typePTR, classIN, ttl, []byte(newName("LARKSPUR", "_runnel", "_tcp", "local")))
+		return b.b
+	}
+	l, _ := settled(t)
+	l.ask("192.0.2.50:5353", ask(2250))
+	if got := l.run(time.Minute); len(got) != 0 {
+		t.Fatalf("answered\n%s", show(got))
+	}
+	l.ask("192.0.2.50:5353", ask(2249))
+	if got := l.run(time.Minute); len(got) != 1 {
+		t.Fatalf("%d answers once less than half the time is left, want 1", len(got))
+	}
+}
+
+func TestKnownAnswersCanGoOnInTheNextPacket(t *testing.T) {
+	first := func() []byte {
+		b := query(service, typePTR, classIN).b
+		b[2] |= flagTruncated >> 8
+		return b
+	}
+	more := newBuilder(0, 0)
+	more.record(1, service, typePTR, classIN, 4000, []byte(larkspur))
+
+	l, _ := settled(t)
+	l.ask("192.0.2.50:5353", first())
+	l.run(100 * time.Millisecond)
+	l.ask("192.0.2.50:5353", more.b)
+	if got := l.run(time.Minute); len(got) != 0 {
+		t.Fatalf("answered\n%s", show(got))
+	}
+	// Another host's known answers say nothing of the one that asked.
+	asked := l.now
+	l.ask("192.0.2.50:5353", first())
+	l.run(100 * time.Millisecond)
+	l.ask("192.0.2.51:5353", more.b)
+	got := l.run(time.Minute)
+	if len(got) != 1 {
+		t.Fatalf("%d answers, want 1", len(got))
+	}
+	if d := got[0].at.Sub(asked); d < 400*time.Millisecond || d > 500*time.Millisecond {
+		t.Errorf("after %v, want 400 to 500 ms", d)
+	}
+}
+
+func TestARecordGoesToTheNetworkOnceASecond(t *testing.T) {
+	l, _ := settled(t)
+	var got []packet
+	for range 100 {
+		l.ask("192.0.2.50:5353", query(service, typePTR, classIN).b)
+		l.ask("192.0.2.51:5353", query(larkspur, typeANY, classIN).b)
+		got = append(got, l.run(50*time.Millisecond)...)
+	}
+	got = append(got, l.run(time.Minute)...)
+	last := make(map[string]time.Time)
+	for _, p := range got {
+		for _, r := range p.answers {
+			k := fmt.Sprint(r.name, r.typ)
+			if d := p.at.Sub(last[k]); d < time.Second {
+				t.Fatalf("%q went again after %v", k, d)
+			}
+			last[k] = p.at
+		}
+	}
+	// Whoever asked last is still answered.
+	if len(got) < 5 || got[len(got)-1].at.Before(start.Add(time.Minute+5*time.Second)) {
+		t.Errorf("%d packets, the last at %v", len(got), got[len(got)-1].at.Sub(start))
+	}
+}
+
+func TestAUnicastAnswerGoesToWhoAskedForOne(t *testing.T) {
+	const from = "192.0.2.50:5353"
+	l, _ := settled(t)
+	ask := query(larkspur, typeSRV, classIN|topBit).b
+	// The SRV record was multicast a minute ago, more than a quarter of its
+	// 120 seconds: every cache gets it again.
+	l.ask(from, ask)
+	got := l.run(2 * time.Second)
+	if len(got) != 1 || got[0].to != group {
+		t.Fatalf("sent\n%s\nwant one to the group", show(got))
+	}
+	l.ask(from, ask)
+	got = l.run(2 * time.Second)
+	if len(got) != 1 || got[0].to != netip.MustParseAddrPort(from) || !strings.HasPrefix(got[0].show(), "larkspur._runnel._tcp.local 120 SRV") {
+		t.Fatalf("sent\n%s\nwant one to %s", show(got), from)
+	}
+	// An address that is not on the network gets nothing of its own.
+	l.ask("198.51.100.7:5353", ask)
+	got = l.run(2 * time.Second)
+	if len(got) != 1 || got[0].to != group {
+		t.Fatalf("sent\n%s\nwant one to the group", show(got))
+	}
+}
+
+func TestAPlainResolverIsAnsweredDirectly(t *testing.T) {
+	const from = "192.0.2.50:40000"
+	l, h := settled(t)
+	b := query(newName("_Runnel", "_tcp", "local"), typePTR, classIN|topBit).b
+	b[0], b[1] = 0xbe, 0xef
+	l.ask(from, b)
+	got := l.run(0)
+	if len(got) != 1 || got[0].to != netip.MustParseAddrPort(from) {
+		t.Fatalf("sent\n%s", show(got))
+	}
+	p := got[0]
+	want := `_runnel._tcp.local 10 PTR Larkspur._runnel._tcp.local
+larkspur._runnel._tcp.local 10 SRV 8610 runnel-5d2f8c1a90b3.local
+larkspur._runnel._tcp.local 10 TXT name=Larkspur version=0.1.0 id=` + larkID + `
+runnel-5d2f8c1a90b3.local 10 A 192.0.2.10`
+	if p.id != 0xbeef || p.show() != want || !p.asks {
+		t.Errorf("id %x, answers\n%s", p.id, p.show())
+	}
+	// The question comes back as it was written, and nothing says that
+	// caches are to be flushed.
+	if !strings.Contains(string(p.raw), "\x07_Runnel\x04_tcp\x05local\x00\x00\x0c\x00\x01") || strings.Contains(string(p.raw), "\x80\x01\x00\x00") {
+		t.Errorf("packet %q", p.raw)
+	}
+	// Nothing for an address that is not on the network, to the group or to
+	// this machine alone.
+	l.ask("198.51.100.7:40000", b)
+	h.receive(l.now, 1, netip.MustParseAddrPort("198.51.100.7:40000"), false, b)
+	h.receive(l.now, 1, netip.MustParseAddrPort("198.51.100.7:5353"), false, query(service, typePTR, classIN).b)
+	if got := l.run(time.Second); len(got) != 0 {
+		t.Errorf("answered\n%s", show(got))
+	}
+}
+
+// A flood of questions, from forged addresses too, gets no more out of the
+// server than the limits of the package's description.
+func TestAFloodOfQuestionsIsNotMultiplied(t *testing.T) {
+	l, _ := settled(t)
+	var asked int
+	for i := range 20000 {
+		from := netip.AddrPortFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(1 + i%250)}), uint16(5353+i%3))
+		class := uint16(classIN)
+		if i%2 == 0 {
+			class |= topBit
+		}
+		b := query([]name{service, larkspur, larkHost, types}[i%4], typeANY, class).b
+		asked += len(b)
+		l.ask(from.String(), b)
+		l.run(500 * time.Microsecond)
+	}
+	var multicast, unicast, bytes int
+	l.run(time.Minute)
+	for _, p := range l.packets[5:] {
+		bytes += len(p.raw)
+		if p.to == group {
+			multicast++
+		} else {
+			unicast++
+		}
+	}
+	// Ten seconds: a burst and ten a second of unicast, and for each record
+	// at most one a second.
+	if unicast > unicastBurst+10*unicastRate+1 || multicast > 12*recCount {
+		t.Errorf("%d unicast and %d multicast packets", unicast, multicast)
+	}
+	if bytes > asked/4 {
+		t.Errorf("%d bytes for %d bytes asked", bytes, asked)
+	}
+}
+
+func TestTheSecondServerOfANameTakesAnother(t *testing.T) {
+	l, _ := settled(t)
+	var renamed []string
+	other := l.add("Larkspur", "192.0.2.20", "77e0a1b2-0000-4000-8000-000000000001")
+	other.renamed = func(s string) { renamed = append(renamed, s) }
+	l.run(time.Minute)
+	if !slices.Equal(renamed, []string{"Larkspur (2)"}) {
+		t.Fatalf("renamed to %q", renamed)
+	}
+	l.ask("192.0.2.50:5353", query(service, typePTR, classIN).b)
+	var names []string
+	for _, p := range l.run(time.Second) {
+		names = append(names, dots(name(p.answers[0].data)))
+	}
+	slices.Sort(names)
+	if want := []string{"Larkspur (2)._runnel._tcp.local", "Larkspur._runnel._tcp.local"}; !slices.Equal(names, want) {
+		t.Errorf("browsing finds %q, want %q", names, want)
+	}
+	// What an app shows is the name in the text record, which stays.
+	if !strings.HasPrefix(string(other.txt[1:]), "name=Larkspur\x0d") {
+		t.Errorf("text record %q", other.txt)
+	}
+}
+
+// After a power cut both start together. One goes first, whichever is later
+// in order, and the other takes another name.
+func TestTwoServersThatStartTogetherEndUpWithTwoNames(t *testing.T) {
+	l := newLAN(t)
+	a := l.add("Larkspur", "192.0.2.10", larkID)
+	b := l.add("Larkspur", "192.0.2.20", "77e0a1b2-0000-4000-8000-000000000001")
+	l.run(time.Minute)
+	if !a.links[0].claimed || !b.links[0].claimed || a.instance == b.instance || a.n+b.n != 3 {
+		t.Errorf("names %q and %q", dots(a.instance), dots(b.instance))
+	}
+}
+
+// Two servers on one machine have one address and two ports.
+func TestTwoServersOfOneMachine(t *testing.T) {
+	l, _ := settled(t)
+	b := l.add("Larkspur", "192.0.2.10", "77e0a1b2-0000-4000-8000-000000000001")
+	l.run(time.Minute)
+	if b.n != 2 || !b.links[0].claimed {
+		t.Errorf("the second is %q", dots(b.instance))
+	}
+}
+
+func TestANameIsDefendedAtOnce(t *testing.T) {
+	l, h := settled(t)
+	probe := query(larkspur, typeANY, classIN|topBit)
+	probe.record(2, larkspur, typeSRV, classIN, 120, append([]byte{0, 0, 0, 0, 0xff, 0xff}, newName("aster", "local")...))
+	l.ask("192.0.2.30:5353", probe.b)
+	got := l.run(0)
+	if len(got) == 0 || got[len(got)-1].to != group || !strings.Contains(got[len(got)-1].show(), "SRV 8610") {
+		t.Fatalf("sent\n%s", show(got))
+	}
+	// And again for the next probe, a quarter of a second later.
+	l.run(250 * time.Millisecond)
+	l.ask("192.0.2.30:5353", probe.b)
+	if got := l.run(0); len(got) == 0 || got[len(got)-1].to != group {
+		t.Fatalf("sent\n%s", show(got))
+	}
+	if !h.links[0].claimed || h.n != 1 {
+		t.Error("the name was given up")
+	}
+}
+
+// A host that answers for the name makes the server look again, and give way
+// if it is really there.
+func TestAConflictLaterIsSettledByProbing(t *testing.T) {
+	l, h := settled(t)
+	claim := newBuilder(0, flagResponse|flagAuthority)
+	claim.record(1, larkspur, typeSRV, classIN|topBit, 120, append([]byte{0, 0, 0, 0, 1, 1}, newName("aster", "local")...))
+	l.ask("192.0.2.30:5353", claim.b)
+	if h.links[0].claimed || h.n != 1 {
+		t.Fatal("it did not look again")
+	}
+	l.run(200 * time.Millisecond) // the first probe is out
+	l.ask("192.0.2.30:5353", claim.b)
+	l.run(time.Minute)
+	if h.n != 2 || !h.links[0].claimed {
+		t.Errorf("it is %q", dots(h.instance))
+	}
+	// A claim from another port, to this machine alone, or for the service's
+	// own name, which everyone shares, is none.
+	shared := newBuilder(0, flagResponse|flagAuthority)
+	shared.record(1, service, typePTR, classIN, 4500, []byte(newName("Aster", "_runnel", "_tcp", "local")))
+	l.ask("192.0.2.30:5353", shared.b)
+	again := newBuilder(0, flagResponse|flagAuthority)
+	again.record(1, h.instance, typeSRV, classIN, 120, append([]byte{0, 0, 0, 0, 1, 1}, newName("aster", "local")...))
+	l.ask("192.0.2.30:40000", again.b)
+	h.receive(l.now, 1, netip.MustParseAddrPort("192.0.2.30:5353"), false, again.b)
+	if !h.links[0].claimed {
+		t.Error("it gave way to what is no conflict")
+	}
+}
+
+// A host that claims every name keeps the server from its name, and no more:
+// the probes slow down.
+func TestEndlessConflictsSlowDown(t *testing.T) {
+	l := newLAN(t)
+	h := l.add("Larkspur", "192.0.2.10", larkID)
+	h.renamed = func(string) {}
+	var probes int
+	for range 10 * 60 * 10 {
+		for _, p := range l.run(100 * time.Millisecond) {
+			if !p.response {
+				probes++
+			}
+			for _, q := range p.questions {
+				claim := newBuilder(0, flagResponse|flagAuthority)
+				claim.record(1, q.name, typeTXT, classIN, 4500, []byte{0})
+				l.ask("192.0.2.30:5353", claim.b)
+			}
+		}
+	}
+	if probes < 20 || probes > manyConflicts+10*60/5 {
+		t.Errorf("%d probes in ten minutes", probes)
+	}
+}
+
+func TestANewNameReplacesTheOldOne(t *testing.T) {
+	l, h := settled(t)
+	h.setName(l.now, "Larkspur")
+	if got := l.run(time.Minute); len(got) != 0 {
+		t.Fatalf("sent for the same name\n%s", show(got))
+	}
+	h.setName(l.now, "Aster")
+	got := l.run(time.Minute)
+	if len(got) != 6 {
+		t.Fatalf("%d packets:\n%s", len(got), show(got))
+	}
+	if s := got[0].show(); !strings.HasPrefix(s, "_runnel._tcp.local 0 PTR Larkspur.") || strings.Count(s, " 0 ") != 3 {
+		t.Errorf("the goodbye:\n%s", s)
+	}
+	if s := got[5].show(); !strings.Contains(s, "PTR Aster._runnel") || !strings.Contains(s, "TXT name=Aster ") {
+		t.Errorf("the announcement:\n%s", s)
+	}
+}
+
+func TestANewNetworkIsToldAndTheOthersAreLeftAlone(t *testing.T) {
+	l, h := settled(t)
+	var second []string
+	send := h.send
+	h.send = func(index int, to netip.AddrPort, b []byte) {
+		if index == 2 {
+			m, _ := parse(b, func([]byte) bool { return true })
+			second = append(second, packet{message: m}.show())
+		}
+		send(index, to, b)
+	}
+	home := link{1, []netip.Prefix{netip.MustParsePrefix("192.0.2.10/24")}}
+	guest := link{2, []netip.Prefix{netip.MustParsePrefix("198.51.100.4/24")}}
+	h.setLinks(l.now, []link{home, guest})
+	if got := l.run(time.Minute); len(got) != 0 {
+		t.Errorf("sent on the old network\n%s", show(got))
+	}
+	// Each network gets the address that it can reach.
+	if len(second) != 5 || !strings.Contains(second[4], "A 198.51.100.4") || strings.Contains(second[4], "192.0.2.10") {
+		t.Errorf("sent on the new network\n%s", strings.Join(second, "\n\n"))
+	}
+	// Another address on a network is a new start there.
+	home.addrs = []netip.Prefix{netip.MustParsePrefix("192.0.2.11/24")}
+	h.setLinks(l.now, []link{home, guest})
+	got := l.run(time.Minute)
+	if len(got) != 5 || !strings.Contains(got[4].show(), "A 192.0.2.11") {
+		t.Errorf("sent for the new address\n%s", show(got))
+	}
+	h.setLinks(l.now, nil)
+	l.ask("192.0.2.50:5353", query(service, typePTR, classIN).b)
+	if got := l.run(time.Minute); len(got) != 0 || !h.tick(l.now).IsZero() {
+		t.Errorf("sent without a network\n%s", show(got))
+	}
+}
+
+func TestTheServicesTypeIsKeptWhenAnotherServerLeaves(t *testing.T) {
+	l, _ := settled(t)
+	bye := newBuilder(0, flagResponse|flagAuthority)
+	bye.record(1, types, typePTR, classIN, 0, []byte(service))
+	bye.record(1, service, typePTR, classIN, 0, []byte(newName("Aster", "_runnel", "_tcp", "local")))
+	l.ask("192.0.2.30:5353", bye.b)
+	got := l.run(time.Minute)
+	if len(got) != 1 || got[0].show() != "_services._dns-sd._udp.local 4500 PTR _runnel._tcp.local" {
+		t.Errorf("sent\n%s", show(got))
+	}
+}
+
+func TestGoodbyeLeavesNothing(t *testing.T) {
+	l, h := settled(t)
+	h.goodbye(1<<recPTR | 1<<recSRV | 1<<recTXT | 1<<recAddr)
+	got := l.packets[len(l.packets)-1].show()
+	if strings.Count(got, " 0 ") != 4 || strings.Count(got, "\n") != 3 {
+		t.Errorf("sent\n%s", got)
+	}
+}
+
+func TestNamesAreCutToWhatALabelHolds(t *testing.T) {
+	for _, c := range []struct{ name, want string }{
+		{"Larkspur", "Larkspur"},
+		{"Living room. Upstairs", "Living room. Upstairs"},
+		{"  \x07 ", "Runnel"},
+		{"", "Runnel"},
+		{strings.Repeat("a", 80), strings.Repeat("a", 63)},
+		{strings.Repeat("ä", 40), strings.Repeat("ä", 31)},
+		{"bad \xff utf", "bad  utf"},
+	} {
+		if got := newResponder(c.name, 1, "1", larkID).service(""); got != c.want {
+			t.Errorf("%q is %q, want %q", c.name, got, c.want)
+		}
+	}
+	r := newResponder(strings.Repeat("ä", 40), 1, "1", larkID)
+	if got, want := r.service(" (12)"), strings.Repeat("ä", 29)+" (12)"; got != want {
+		t.Errorf("with a number it is %q, want %q", got, want)
+	}
+}
+
+// No message is ever longer than one packet of an Ethernet network, so that
+// none needs to be split or compressed.
+func TestEveryMessageFitsInAPacket(t *testing.T) {
+	l := newLAN(t)
+	h := l.add(strings.Repeat("ä", 40), "192.0.2.10", strings.Repeat("f", 300))
+	h.version = strings.Repeat("9", 300)
+	h.n = 1000
+	h.build()
+	var addrs []netip.Prefix
+	for i := range maxAddrs {
+		addrs = append(addrs, netip.PrefixFrom(netip.AddrFrom4([4]byte{192, 0, 2, byte(10 + i)}), 24))
+	}
+	h.setLinks(l.now, []link{{1, addrs}})
+	l.run(time.Minute)
+	l.ask("192.0.2.50:40000", query(service, typeANY, classIN).b)
+	l.ask("192.0.2.50:40000", query(h.instance, typeANY, classIN).b)
+	l.run(time.Minute)
+	for _, p := range l.packets {
+		if len(p.raw) > 1472 {
+			t.Errorf("a packet of %d bytes", len(p.raw))
+		}
+	}
+}

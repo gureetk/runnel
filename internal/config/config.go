@@ -52,6 +52,9 @@ type Config struct {
 	SidecarCacheMB int
 	// LogLevel is the lowest level that is logged.
 	LogLevel slog.Level
+	// Discovery is whether the server announces itself on the local network
+	// (P6; docs/04-api.md, section 3.6).
+	Discovery bool
 	// UpdateCheck is whether the server asks GitHub once a day for a newer
 	// release (D47).
 	UpdateCheck bool
@@ -96,6 +99,7 @@ func FromEnv(getenv func(string) string) (Config, error) {
 		FFmpegMaxRSSMB: 1024,
 		SidecarCacheMB: 4096,
 		LogLevel:       slog.LevelInfo,
+		Discovery:      true,
 		UpdateCheck:    true,
 		NightlyBackup:  true,
 		Install:        InstallService,
@@ -179,6 +183,17 @@ func FromEnv(getenv func(string) string) (Config, error) {
 			c.LogLevel = slog.LevelError
 		default:
 			return Config{}, fmt.Errorf("RUNNEL_LOG=%q: want debug, info, warn or error", v)
+		}
+	}
+
+	if v := getenv("RUNNEL_DISCOVERY"); v != "" {
+		switch strings.ToLower(v) {
+		case "on":
+			c.Discovery = true
+		case "off":
+			c.Discovery = false
+		default:
+			return Config{}, fmt.Errorf("RUNNEL_DISCOVERY=%q: want on or off", v)
 		}
 	}
 

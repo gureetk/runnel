@@ -345,7 +345,7 @@ The apps live here (D105). The TV Home has a row of up to eight server picks (D1
 Do first:
 
 - The time a request takes from the TV to the server, which says how much the app's copy should hold. It is measured on the real TV after the local copy and sync are built (D106); if it shows the copy should hold less, or more, the copy changes with it. Criterion 5 needs a copy for Home while the server is away, so the question is how much is kept, not whether. The decoding test (`00-start-here.md`, section 6) is not run first: the TV starts with D37's switch off (D101).
-- Write the discovery responder and test it against Android's and Apple's browsers and against Avahi (P6). Whether the TV needs Android's local-network permission, and a multicast lock to hear the server's answers, is tried on the real TV and not assumed.
+- The discovery responder is built, and Avahi finds it (P6). Left to do: try it with Android's and Apple's browsers on a real network. Android's documentation says that the app needs the local-network permission from Android 17, and a multicast lock before T extensions 7. The app asks for both. A real TV has to confirm that they are enough.
 
 Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged. What was listed here and is built already is left out: images' keys made with a secret of the server's and a person's photo while the provider cannot be reached (D83), a poll for a pairing that reads first, the folder browser's limits, and an encoder check that keeps the last good result when it is cancelled.
 

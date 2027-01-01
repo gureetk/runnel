@@ -106,6 +106,28 @@ class SignInTest : TvTest() {
     }
 
     @Test
+    fun theFirstServerFoundTakesTheFocusUnlessAKeyWasPressed() {
+        var results by mutableStateOf(emptyList<Found>())
+        var round by mutableStateOf(0)
+        ui.setContent {
+            RunnelTheme { Frame { key(round) { ChooseServer(results, true, false, false, {}, {}, {}) } } }
+        }
+        ui.runOnIdle { results = found }
+        ui.onNodeWithText("Juniper").assertIsFocused()
+        // When the search starts anew, Android gives the focus to the only item there is.
+        ui.runOnIdle { results = emptyList(); round++ }
+        ui.onNodeWithText("Type an address").assertIsFocused()
+        ui.runOnIdle { results = found }
+        ui.onNodeWithText("Juniper").assertIsFocused()
+        // Once a key was pressed, the person chooses.
+        ui.runOnIdle { results = emptyList(); round++ }
+        ui.onNodeWithText("Type an address").assertIsFocused()
+        press(Key.DirectionUp)
+        ui.runOnIdle { results = found }
+        ui.onNodeWithText("Type an address").assertIsFocused()
+    }
+
+    @Test
     fun aLateResultDoesNotStealFocus() {
         var results by mutableStateOf(emptyList<Found>())
         ui.setContent {

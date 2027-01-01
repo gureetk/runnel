@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.nsd.NsdManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -81,7 +82,7 @@ private fun Discovery(flow: SignInFlow, permission: Boolean, settings: () -> Uni
                 timedOut = true
             }
             val nsd = context.getSystemService(NsdManager::class.java) ?: return@repeatOnLifecycle
-            TvAccounts.client.discover(nsd).catch {
+            TvAccounts.client.discover(nsd, context.applicationContext.getSystemService(WifiManager::class.java)).catch {
                 timedOut = true
                 focusAddress = true
             }.collect { result ->

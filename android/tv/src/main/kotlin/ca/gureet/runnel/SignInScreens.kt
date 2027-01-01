@@ -7,6 +7,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.*
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
@@ -81,11 +84,12 @@ internal fun ChooseServer(
     val first = remember { FocusRequester() }
     val address = remember { FocusRequester() }
     val available = servers.firstOrNull { it.server != null }
-    var hasFocused by remember { mutableStateOf(false) }
+    // Android gives the focus to the only item there is before a server is found. That is not a choice.
+    var settled by remember { mutableStateOf(false) }
     LaunchedEffect(available, focusAddress, permission) {
-        if (!hasFocused) {
-            if (available != null) first.requestFocus()
-            else if (!permission || focusAddress) address.requestFocus()
+        if (!settled && (available != null || !permission || focusAddress)) {
+            (if (available != null) first else address).requestFocus()
+            settled = true
         }
     }
     val c = LocalColors.current
@@ -97,7 +101,8 @@ internal fun ChooseServer(
         Note(stringResource(R.string.found))
         Spacer(Modifier.height(20.dp))
         Column(
-            Modifier.weight(1f, fill = false).onFocusChanged { if (it.hasFocus) hasFocused = true }
+            Modifier.weight(1f, fill = false)
+                .onPreviewKeyEvent { if (it.type == KeyEventType.KeyDown) settled = true; false }
                 .focusGroup().verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {

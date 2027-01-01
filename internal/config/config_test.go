@@ -19,7 +19,7 @@ func TestDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if c.Listen != ":8610" || c.DataDir != "/var/lib/runnel" || c.Name != "" || c.LogLevel != slog.LevelInfo ||
-		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 0 || c.FFmpegMaxRSSMB != 1024 || c.SidecarCacheMB != 4096 || !c.UpdateCheck || !c.NightlyBackup || c.FollowLinks {
+		c.HWAccel != "auto" || c.VAAPIDevice != "/dev/dri/renderD128" || c.TranscodeSlots != 0 || c.FFmpegMaxRSSMB != 1024 || c.SidecarCacheMB != 4096 || !c.Discovery || !c.UpdateCheck || !c.NightlyBackup || c.FollowLinks {
 		t.Fatalf("defaults: %+v", c)
 	}
 }
@@ -36,6 +36,7 @@ func TestValues(t *testing.T) {
 		"RUNNEL_FFMPEG_MAX_RSS_MB": "512",
 		"RUNNEL_SIDECAR_CACHE_MB":  "256",
 		"RUNNEL_TMDB_KEY":          " an-invented-key-0123 ",
+		"RUNNEL_DISCOVERY":         "OFF",
 		"RUNNEL_UPDATE_CHECK":      "Off",
 		"RUNNEL_NIGHTLY_BACKUP":    "Off",
 		"RUNNEL_INSTALL":           "Container",
@@ -57,6 +58,9 @@ func TestValues(t *testing.T) {
 	}
 	if c.LogLevel != slog.LevelDebug {
 		t.Errorf("LogLevel = %v", c.LogLevel)
+	}
+	if c.Discovery {
+		t.Error("Discovery is on with RUNNEL_DISCOVERY=OFF")
 	}
 	if c.UpdateCheck {
 		t.Error("UpdateCheck is on with RUNNEL_UPDATE_CHECK=Off")
@@ -108,6 +112,7 @@ func TestRejects(t *testing.T) {
 		{"RUNNEL_FFMPEG_MAX_RSS_MB": "10"},
 		{"RUNNEL_SIDECAR_CACHE_MB": "1"},
 		{"RUNNEL_TMDB_KEY": "an invented key"},
+		{"RUNNEL_DISCOVERY": "yes"},
 		{"RUNNEL_UPDATE_CHECK": "daily"},
 		{"RUNNEL_NIGHTLY_BACKUP": "0"},
 		{"RUNNEL_INSTALL": "docker"},
