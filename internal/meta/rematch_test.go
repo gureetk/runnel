@@ -78,7 +78,7 @@ func TestMatchChangedDuringAFetch(t *testing.T) {
 			e.scan()
 			film := e.item("movie", "Quiet Station")
 			byHand := func(id string) {
-				if err := e.db.SetOverride(ctx, film.ID, db.Override{Provider: "tmdb", Value: id}, time.Now().UnixMilli()); err != nil {
+				if _, err := e.db.SetOverride(ctx, film.ID, db.Override{Provider: "tmdb", Value: id}, time.Now().UnixMilli()); err != nil {
 					t.Error(err)
 				}
 			}
@@ -126,7 +126,7 @@ func TestForgottenMatchIsSearchedByItsNames(t *testing.T) {
 	e.page("/movie/303", tmdb.MovieQuery(), movieJSON(303, "Copper Tower", "The wrong one.", "2007-01-01"))
 	e.scan()
 	film := e.item("movie", "Salt Road")
-	if err := e.db.SetOverride(ctx, film.ID, db.Override{Provider: "tmdb", Value: "303"}, time.Now().UnixMilli()); err != nil {
+	if _, err := e.db.SetOverride(ctx, film.ID, db.Override{Provider: "tmdb", Value: "303"}, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	e.scan()
@@ -193,7 +193,7 @@ func TestAnotherTitleKeepsNothingOfTheOld(t *testing.T) {
 				if err := os.Rename(filepath.Join(e.root, folder), filepath.Join(e.root, renamed)); err != nil {
 					t.Fatal(err)
 				}
-			} else if err := e.db.SetOverride(ctx, s.ID, db.Override{Provider: "tmdb", Value: "501"}, time.Now().UnixMilli()); err != nil {
+			} else if _, err := e.db.SetOverride(ctx, s.ID, db.Override{Provider: "tmdb", Value: "501"}, time.Now().UnixMilli()); err != nil {
 				t.Fatal(err)
 			}
 			e.scan()

@@ -316,6 +316,7 @@ func (s *Server) routes() {
 	s.handle("POST "+Prefix+"/admin/items/{id}/refresh", s.json(s.admin(s.handleRefreshItem)))
 	s.handle("GET "+Prefix+"/admin/review", s.json(s.admin(s.handleReview)))
 	s.handle("GET "+Prefix+"/admin/items/{id}/candidates", s.json(s.admin(s.handleCandidates)))
+	s.handle("GET "+Prefix+"/admin/items/{id}/match", s.json(s.admin(s.handleMatchNow)))
 	s.handle("PUT "+Prefix+"/admin/items/{id}/match", s.json(s.admin(s.handleMatch)))
 	s.handle("DELETE "+Prefix+"/admin/items/{id}/match", s.json(s.admin(s.handleForgetMatch)))
 	s.handle("POST "+Prefix+"/admin/import/jellyfin/users", s.json(s.admin(s.handleJellyfinUsers)))

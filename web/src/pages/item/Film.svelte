@@ -86,7 +86,10 @@
       overview={detail.overview}
       facts={facts(detail)}
     >
-      {#snippet actions()}<Actions {detail} />{/snippet}
+      {#snippet actions()}
+        <Actions {detail} />
+        <MatchIt {detail} {token} />
+      {/snippet}
     </Head>
   </div>
 {/if}

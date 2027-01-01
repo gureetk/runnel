@@ -462,7 +462,7 @@ func TestIDNotFoundMatchedByHand(t *testing.T) {
 	e.put("Copper Tower (2007)/Copper Tower (2007).mkv")
 	e.scan()
 	tower := e.item("movie", "Copper Tower")
-	if err := e.db.SetOverride(ctx, tower.ID, db.Override{Provider: "tmdb", Value: "404"}, time.Now().UnixMilli()); err != nil {
+	if _, err := e.db.SetOverride(ctx, tower.ID, db.Override{Provider: "tmdb", Value: "404"}, time.Now().UnixMilli()); err != nil {
 		t.Fatal(err)
 	}
 	e.scan() // the build the change asks for, after which the item is fetched

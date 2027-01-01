@@ -394,7 +394,7 @@ func TestNoReaderSeesAGoneItem(t *testing.T) {
 			"SetListed":      d.SetListed(ctx, 1, id, true, 9, AllAccess()),
 			"SetSeriesPrefs": d.SetSeriesPrefs(ctx, 1, id, Prefs{SubMode: "off"}, AllAccess()),
 			"SaveProgress":   second(d.SaveProgress(ctx, 1, Progress{ItemID: id, FileID: 500, PositionMS: 700000, At: 60}, AllAccess())),
-			"SetOverride":    d.SetOverride(ctx, id, Override{Provider: "tmdb", Value: "1"}, 9),
+			"SetOverride":    second(d.SetOverride(ctx, id, Override{Provider: "tmdb", Value: "1"}, 9)),
 			"ForgetMatch":    d.ForgetMatch(ctx, id),
 		} {
 			if !errors.Is(err, ErrNotFound) {

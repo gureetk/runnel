@@ -174,7 +174,7 @@ func (b *builder) number(s *DesiredSeries) (int, error) {
 		counts = parseCounts(e.counts)
 		if !manual && b.profile == "anime" {
 			var err error
-			if o, err = animeOffsets(b.ctx, b.tx, e.id); err != nil {
+			if o, err = animeOffsets(b.ctx, b.tx.tx, e.id); err != nil {
 				return 0, err
 			}
 		}
@@ -343,7 +343,7 @@ func runningOf(ctx context.Context, tx *Tx, seriesID int64) (counts SeasonCounts
 		return nil, 0, 0, err
 	}
 	if !so.Valid {
-		o, err := animeOffsets(ctx, tx, seriesID)
+		o, err := animeOffsets(ctx, tx.tx, seriesID)
 		if err != nil {
 			return nil, 0, 0, err
 		}

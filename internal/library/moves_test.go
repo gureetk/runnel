@@ -163,7 +163,7 @@ func (e *env) watch(folder string) watched {
 	e.probed()
 	w := watched{user: e.user(), ids: map[string]int64{}}
 	w.series = byTitle(e.items(), "series", "Tidewater").ID
-	if err := e.db.SetOverride(ctx, w.series, db.Override{Provider: "tmdb", Value: "7", EpisodeOffset: 10}, 1); err != nil {
+	if _, err := e.db.SetOverride(ctx, w.series, db.Override{Provider: "tmdb", Value: "7", EpisodeOffset: 10}, 1); err != nil {
 		e.t.Fatal(err)
 	}
 	e.scan()

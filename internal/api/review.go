@@ -281,6 +281,83 @@ type matchRequest struct {
 	Numbering     string `json:"numbering"`
 }
 
+// matchNowBody is a film's or a series' match as it is, for a dialog that
+// changes it: what it is matched to, as the page shows it, and for a
+// series the numbering and the offsets kept with it.
+type matchNowBody struct {
+	Match       matchBody         `json:"match"`
+	ExternalIDs map[string]string `json:"external_ids"`
+	Title       string            `json:"title"`
+	Year        *int              `json:"year"`
+	Poster      *db.CardImage     `json:"poster"`
+	// Provider is tmdb, none for an item left unmatched, or null for one
+	// that has no TMDB id.
+	Provider      *string `json:"provider"`
+	Value         *string `json:"value"`
+	SeasonOffset  int     `json:"season_offset"`
+	EpisodeOffset int     `json:"episode_offset"`
+	Numbering     *string `json:"numbering"`
+	// AnimeLists are the offsets that Anime-Lists numbers the series by,
+	// or null.
+	AnimeLists *animeListsBody `json:"anime_lists"`
+}
+
+type animeListsBody struct {
+	SeasonOffset  int `json:"season_offset"`
+	EpisodeOffset int `json:"episode_offset"`
+}
+
+// handleMatchNow is GET /admin/items/{id}/match (docs/04-api.md, section
+// 8.4): a film's or a series' match, with what was given with it.
+func (s *Server) handleMatchNow(w http.ResponseWriter, r *http.Request) {
+	id, ok := s.pathID(w, r, "item")
+	if !ok {
+		return
+	}
+	c, err := s.db.Item(r.Context(), id, db.AllAccess())
+	if err == nil && c.Type != "movie" && c.Type != "series" {
+		s.fail(w, r, http.StatusBadRequest, "bad_request", "a film or a series has a match")
+		return
+	}
+	var now db.MatchNow
+	var m db.Match
+	if err == nil {
+		now, err = s.db.MatchNow(r.Context(), id)
+	}
+	if err == nil {
+		m, err = s.db.MatchOf(r.Context(), id, db.AllAccess())
+	}
+	if errors.Is(err, db.ErrNotFound) {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
+	b := matchNowBody{Match: matchJSON(m), ExternalIDs: m.ExternalIDs, Title: c.Title, Provider: strOrNil(now.Provider), Value: strOrNil(now.Value),
+		SeasonOffset: now.SeasonOffset, EpisodeOffset: now.EpisodeOffset, Numbering: strOrNil(now.Numbering)}
+	if c.Year > 0 {
+		b.Year = &c.Year
+	}
+	if p, ok := c.Images["poster"]; ok {
+		b.Poster = &p
+	}
+	if now.Anime.Numbering != "" {
+		b.AnimeLists = &animeListsBody{now.Anime.SeasonOffset, now.Anime.EpisodeOffset}
+	}
+	writeJSON(w, http.StatusOK, b)
+}
+
+// matchJSON is a match as an item's detail has it.
+func matchJSON(m db.Match) matchBody {
+	b := matchBody{State: m.State}
+	if m.Confidence != 0 {
+		b.Confidence = &m.Confidence
+	}
+	return b
+}
+
 // handleMatch is PUT /admin/items/{id}/match (docs/04-api.md, section
 // 8.4): a film or a series matched by hand to a TMDB id, or left
 // unmatched with provider none, kept by its folder; an episode without a
@@ -288,7 +365,8 @@ type matchRequest struct {
 // refused. Either builds the library again: a match, so that a series is
 // numbered as it says and a film leaves the collection it was in, and
 // leaving one unmatched, so that it is titled from its names. A match is
-// fetched too.
+// fetched too. What the item has already changes nothing, and nothing is
+// built.
 func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	id, ok := s.pathID(w, r, "item")
 	if !ok {
@@ -339,19 +417,37 @@ func (s *Server) handleMatch(w http.ResponseWriter, r *http.Request) {
 	}
 	o := db.Override{Provider: req.Provider, Value: req.Value, SeasonOffset: req.SeasonOffset,
 		EpisodeOffset: req.EpisodeOffset, Numbering: req.Numbering}
+	now, err := s.db.MatchNow(r.Context(), id)
+	if errors.Is(err, db.ErrNotFound) {
+		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
+		return
+	}
+	if err != nil {
+		s.internal(w, r, err)
+		return
+	}
 	switch dry, _, ok := flag(r.URL.Query(), "dry_run"); {
 	case !ok:
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "dry_run is true or false")
 		return
 	case dry:
+		if now.Same(o) && now.Anime.Numbering != "" {
+			// Nothing would change, so Anime-Lists goes on numbering it.
+			o = now.Anime
+			o.Provider, o.Value = req.Provider, req.Value
+		}
 		s.preview(w, r, c, o)
+		return
+	}
+	if now.Same(o) && c.Type != "episode" {
+		s.matchDone(w, r, id, c.LibraryID, false, nil)
 		return
 	}
 	if req.Provider == "tmdb" && !s.hasTitle(w, r, c.Type, req.Value) {
 		return
 	}
-	err = s.db.SetOverride(r.Context(), id, o, s.now().UnixMilli())
-	s.matchDone(w, r, id, c.LibraryID, err)
+	changed, err := s.db.SetOverride(r.Context(), id, o, s.now().UnixMilli())
+	s.matchDone(w, r, id, c.LibraryID, changed, err)
 }
 
 // hasTitle reports whether a match by hand to TMDB's id may be saved: it
@@ -400,15 +496,15 @@ func (s *Server) handleForgetMatch(w http.ResponseWriter, r *http.Request) {
 		s.internal(w, r, err)
 		return
 	}
-	s.matchDone(w, r, id, c.LibraryID, s.db.ForgetMatch(r.Context(), id))
+	s.matchDone(w, r, id, c.LibraryID, true, s.db.ForgetMatch(r.Context(), id))
 }
 
-// matchDone answers a change of match with the item's match, and asks for
-// its folder to be scanned and built again, which applies a match's
+// matchDone answers a change of match with the item's match and whether
+// it changed anything, and where it did, asks for its folder to be scanned and built again, which applies a match's
 // numbering and titles from its names what lost its provider's. That build
 // queues the fetch, or the search: one that ran before it would see the
 // item as the old title (D86).
-func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID int64, err error) {
+func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID int64, changed bool, err error) {
 	switch {
 	case errors.Is(err, db.ErrNotFound):
 		s.fail(w, r, http.StatusNotFound, "not_found", "no such item")
@@ -420,7 +516,7 @@ func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID
 		s.internal(w, r, err)
 		return
 	}
-	if s.scans != nil {
+	if s.scans != nil && changed {
 		root, folder, err := s.db.ItemFolder(r.Context(), id)
 		if err != nil {
 			s.internal(w, r, err)
@@ -437,14 +533,11 @@ func (s *Server) matchDone(w http.ResponseWriter, r *http.Request, id, libraryID
 		s.internal(w, r, err)
 		return
 	}
-	body := matchBody{State: m.State}
-	if m.Confidence != 0 {
-		body.Confidence = &m.Confidence
-	}
 	writeJSON(w, http.StatusOK, struct {
 		Match       matchBody         `json:"match"`
 		ExternalIDs map[string]string `json:"external_ids"`
-	}{body, m.ExternalIDs})
+		Changed     bool              `json:"changed"`
+	}{matchJSON(m), m.ExternalIDs, changed})
 }
 
 // previewSamples is the most samples a preview gives.

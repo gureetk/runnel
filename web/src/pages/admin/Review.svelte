@@ -86,7 +86,7 @@
 
   // Matched, left unmatched or left as it is: off the list at once, Undo in
   // the snackbar, and on to the next one, which gets the focus.
-  async function matched(item: ReviewItem, label: string) {
+  async function matched(item: ReviewItem, label: string, undo = () => api.forgetMatch(token, item.id) as Promise<unknown>) {
     const all = items ?? []
     const at = all.findIndex((i) => i.id === item.id)
     const rest = all.filter((i) => i.id !== item.id)
@@ -97,8 +97,7 @@
     snack.show(label, {
       label: 'Undo',
       run: () => {
-        api
-          .forgetMatch(token, item.id)
+        undo()
           .then(() => {
             snack.show(`${item.title} is waiting again`)
             load()
