@@ -105,7 +105,9 @@ var addedColumns = map[string]any{"episode_order": nil, "airing": nil, "season_c
 	// No item waits for a build before 0015.
 	"awaits_build": nil,
 	// Every user before 0017 sees all libraries, with access_gen 0 (D99).
-	"all_libraries": int64(1), "access_gen": int64(0)}
+	"all_libraries": int64(1), "access_gen": int64(0),
+	// Nothing is known of a title that was split from another before 0019.
+	"split_from": nil}
 
 // dump reads every row of the kept tables, as text, in order.
 func dump(t *testing.T, db *sql.DB, skipMeta ...string) map[string][]string {

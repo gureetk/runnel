@@ -696,12 +696,13 @@ func (t *Tx) followTitles(ctx context.Context, ids map[int64]bool) (map[int64]fo
 type print struct {
 	id, size    int64
 	fingerprint string
+	seen        int64 // when a scan first found it, in ms
 }
 
 // filesOfTitles gives the files that films, series and home videos play.
 func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]print, error) {
 	list, _ := json.Marshal(titles)
-	rows, err := t.tx.QueryContext(ctx, `SELECT COALESCE(i.series_id, i.id), f.id, f.size, COALESCE(f.fingerprint, '')
+	rows, err := t.tx.QueryContext(ctx, `SELECT COALESCE(i.series_id, i.id), f.id, f.size, COALESCE(f.fingerprint, ''), f.first_seen_at
 		FROM items i JOIN item_files l ON l.item_id = i.id JOIN files f ON f.id = l.file_id
 		WHERE i.gone_since IS NULL AND (i.id IN (SELECT value FROM json_each(?1)) OR i.series_id IN (SELECT value FROM json_each(?1)))`, string(list))
 	if err != nil {
@@ -712,7 +713,7 @@ func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]pri
 	for rows.Next() {
 		var title int64
 		var p print
-		if err := rows.Scan(&title, &p.id, &p.size, &p.fingerprint); err != nil {
+		if err := rows.Scan(&title, &p.id, &p.size, &p.fingerprint, &p.seen); err != nil {
 			return nil, err
 		}
 		out[title] = append(out[title], p)
@@ -725,11 +726,11 @@ func (t *Tx) filesOfTitles(ctx context.Context, titles []int64) (map[int64][]pri
 func copyOf(files, of []print) bool {
 	have, sizes := map[print]bool{}, map[int64]bool{}
 	for _, p := range of {
-		p.id = 0
+		p.id, p.seen = 0, 0
 		have[p], sizes[p.size] = true, true
 	}
 	for _, p := range files {
-		p.id = 0
+		p.id, p.seen = 0, 0
 		if !have[p] && (p.fingerprint != "" || !sizes[p.size]) {
 			return false
 		}

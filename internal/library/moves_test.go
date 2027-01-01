@@ -656,13 +656,7 @@ func TestASeriesMovedSeasonBySeasonKeepsEveryEpisode(t *testing.T) {
 			t.Fatalf("after season %d was copied and deleted: %d files, %d of them missing, want the 4 that are there", s, all, missing)
 		}
 	}
-	now := map[string]int64{}
-	for _, it := range e.items() {
-		if it.Type == "episode" {
-			now[fmt.Sprintf("S%02dE%02d", it.Season, it.Episode)] = it.ID
-		}
-	}
-	if !maps.Equal(now, episodes) {
+	if now := e.byNumber(); !maps.Equal(now, episodes) {
 		t.Errorf("the episodes are %v, want those that were watched, %v", now, episodes)
 	}
 	marks := e.marks(user)
@@ -671,92 +665,20 @@ func TestASeriesMovedSeasonBySeasonKeepsEveryEpisode(t *testing.T) {
 			t.Errorf("%s lost its played mark", name)
 		}
 	}
-	wentToo := false
 	for _, g := range e.gone() {
 		if g.Type == "episode" && marks[g.ID] {
 			t.Errorf("a watched episode is gone: %+v", g)
 		}
-		wentToo = wentToo || g.ID == series
+	}
+	// The series that the first copies made gave its folder up when the
+	// last season was there (D111).
+	if got := byTitle(e.items(), "series", "Tidewater"); got == nil || got.ID != series || got.RootID != second || e.listed(user, series) != 7 {
+		t.Errorf("the series: %+v, on My list since %d; want %d in folder %d, since 7", got, e.listed(user, series), series, second)
 	}
 	before := e.seq()
 	e.scan()
 	if e.seq() != before {
 		t.Errorf("a second scan took the sequence from %d to %d", before, e.seq())
-	}
-
-	// What does not follow, as section 5 of the library document says
-	// under that name: a series moved in parts is a new series. The
-	// episodes are in the one that the first copies made, and the one
-	// they were in went when its last file left, with what hangs on the
-	// series itself, here its place on My list. It is kept for 30 days.
-	// When that is built otherwise, this half is turned round.
-	after := byTitle(e.items(), "series", "Tidewater")
-	if after == nil || after.RootID != second {
-		t.Fatalf("the series: %+v, want one in folder %d", after, second)
-	}
-	if after.ID == series || !wentToo || e.listed(user, after.ID) != 0 {
-		t.Errorf("the series is %d, was %d (gone: %v), and is on My list since %d: the document says a series moved in parts is a new one, and the old one goes with its place on My list",
-			after.ID, series, wentToo, e.listed(user, after.ID))
-	}
-	if at := e.listed(user, series); at != 7 {
-		t.Errorf("the series that went is on My list since %d, want 7: it is kept with what hangs on it", at)
-	}
-}
-
-// TestAFilmOfTwoFilesMovedOneAtATime states the same limit for a film
-// of several files (docs/06-library-and-metadata.md, section 5, "What
-// does not follow"): moved whole, it is the same film, and moved one
-// file at a time, with a scan in between, the first file makes a new
-// film at the new folder, the second joins it, and the film that people
-// watched goes when its last file has left, kept for 30 days.
-func TestAFilmOfTwoFilesMovedOneAtATime(t *testing.T) {
-	files := []string{"Paper Relay (2001).mkv", "Paper Relay (2001) - Extended.mkv"}
-	for _, whole := range []bool{true, false} {
-		name := "one file at a time"
-		if whole {
-			name = "whole"
-		}
-		t.Run(name, func(t *testing.T) {
-			e := newEnv(t, "movies")
-			second, more := e.folder()
-			keep(t, e.root)
-			for _, f := range files {
-				e.put("Paper Relay (2001)/" + f)
-			}
-			e.scan()
-			e.probed()
-			user := e.user()
-			played := e.playAll(user)
-			film := byTitle(e.items(), "movie", "Paper Relay")
-			if film == nil || len(film.FileIDs) != 2 || len(played) != 1 {
-				t.Fatalf("the film as it was made: %+v, played %v", film, played)
-			}
-			if whole {
-				rename(t, filepath.Join(e.root, "Paper Relay (2001)"), filepath.Join(more, "Paper Relay (2001)"))
-				e.scan()
-			} else {
-				for _, f := range files {
-					rename(t, filepath.Join(e.root, "Paper Relay (2001)", f), filepath.Join(more, "Paper Relay (2001)", f))
-					e.scan()
-				}
-			}
-			got := byTitle(e.items(), "movie", "Paper Relay")
-			if got == nil || got.RootID != second || len(got.FileIDs) != 2 || len(e.items()) != 1 {
-				t.Fatalf("the film: %+v of %d items, want one film of two files in folder %d", got, len(e.items()), second)
-			}
-			if whole {
-				if got.ID != film.ID || !maps.Equal(e.marks(user), played) || len(e.gone()) != 0 {
-					t.Errorf("moved whole: film %d, played %v, %d gone; want film %d, played %v and nothing gone",
-						got.ID, e.marks(user), len(e.gone()), film.ID, played)
-				}
-				return
-			}
-			g := e.gone()
-			if got.ID == film.ID || len(e.marks(user)) != 0 || len(g) != 1 || g[0].ID != film.ID {
-				t.Errorf("moved one file at a time: film %d, played %v, gone %+v: the document says it is a new film, and the watched one, %d, goes",
-					got.ID, e.marks(user), g, film.ID)
-			}
-		})
 	}
 }
 

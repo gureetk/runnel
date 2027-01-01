@@ -40,6 +40,8 @@ var readsGone = map[string]struct {
 	"Tx.stillOf":           {1, "a write by id: what was fetched for a title that went meanwhile is kept with it"},
 	"forgetImages":         {1, "the downloads for a season or an episode that is gone go too"},
 	"builder.noteUnmapped": {1, "as nameIDs"},
+	"Tx.splitFrom":         {1, "the title that one was split from, by id, which may have gone since"},
+	"Tx.joinSplits":        {1, "the sweep of gone items, for what was split from them"},
 	"builder.link":         {1, "the record of a file taken from an item of another library, by the file, whether or not that item is there"},
 	"SweepGone":            {1, "the sweep reads the gone items, to remove them"},
 	"DeleteLibrary":        {1, "a library deleted takes every item with it"},

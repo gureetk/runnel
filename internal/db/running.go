@@ -142,28 +142,35 @@ func (b *builder) number(s *DesiredSeries) (int, error) {
 	// The series that has the folder, or else the one that had it and is
 	// gone, which this build takes back: its episodes are numbered as they
 	// were, and so are the items they were.
-	e := b.byKey[keyOf("series", s.RootID, s.Key)]
+	k := keyOf("series", s.RootID, s.Key)
+	e := b.byKey[k]
 	// The series that comes to this folder with its files, from another
 	// folder, another root or another library, there or gone (apply),
 	// brings its counts, and the manual match kept for the folder it had
 	// (moveOverride), unless this folder has one of its own.
 	var files []int64
 	comes := func(f *existing) {
-		if e = f; !manual {
+		if e = f; !manual && b.has(f) {
 			o, manual = b.overrides[keyOfOverride(f.rootID, f.key)]
 		}
 	}
-	if e == nil || b.givesWay(e) {
-		for _, ep := range s.Episodes {
-			files = append(files, idsOf(ep.Files)...)
+	for _, ep := range s.Episodes {
+		files = append(files, idsOf(ep.Files)...)
+	}
+	slices.Sort(files)
+	if e == nil {
+		var err error
+		if e, err = b.own(files, func(o *existing) bool { return o.typ == "series" && keyOf(o.typ, o.rootID, o.key) == k }); err != nil {
+			return 0, err
 		}
-		slices.Sort(files)
+	}
+	if e == nil || b.givesWay(e) {
 		if f := b.successor("series", files, func(o *existing) bool { return !b.wanted[keyOf(o.typ, o.rootID, o.key)] }); f != nil {
 			comes(f)
 		}
 	}
 	if e == nil {
-		e = b.goneByKey[keyOf("series", s.RootID, s.Key)]
+		e = b.goneByKey[k]
 	}
 	if e == nil {
 		if f := b.returning("series", files); f != nil {
