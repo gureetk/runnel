@@ -299,7 +299,10 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	// for again (section 6.8 there). Where that fails, the one at hand is
 	// written all the same, and what it lacks is left to be asked about
 	// later: the run is tried again, as for a season that fails.
+	// A season that TMDB fails on does not keep another from being asked
+	// for again; a TMDB that answers nothing does.
 	var failed error
+	silent := false
 	recheck := func(fetched int64, lacks func() (bool, error), again func() error) (stale bool, err error) {
 		if f.now().UnixMilli()-fetched <= Recheck.Milliseconds() {
 			return false, nil
@@ -307,10 +310,15 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		if lacking, err := lacks(); err != nil || !lacking {
 			return false, err
 		}
-		if failed == nil {
-			failed = again()
+		if silent {
+			return true, nil
 		}
-		return failed != nil, ctx.Err()
+		err = again()
+		if down := (*tmdb.UpstreamError)(nil); err != nil && (!errors.As(err, &down) || down.Away) {
+			silent = true
+		}
+		failed = errors.Join(failed, err)
+		return err != nil, ctx.Err()
 	}
 	oldDetails, err := recheck(ans.FetchedAt, func() (bool, error) { return f.db.SeriesLacks(ctx, id, s.Counts()) }, func() error {
 		ans, err := f.provider.Get(ctx, path, f.Locale.Of(query), Recheck)

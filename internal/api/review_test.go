@@ -561,6 +561,76 @@ func TestMatchPreviewAsksAgain(t *testing.T) {
 	}
 }
 
+// hangingMatches gives what is kept at once, and nothing that is asked for
+// again until the time for it is over, as a provider does that takes a
+// connection and does not answer.
+type hangingMatches struct {
+	fakeMatches
+	counts db.SeasonCounts
+	kept   map[int][2]int // a season's first and last number, as kept
+}
+
+func (f *hangingMatches) hang(ctx context.Context, age time.Duration) error {
+	if age != meta.Every {
+		<-ctx.Done()
+	}
+	return ctx.Err()
+}
+
+func (f *hangingMatches) SeasonCounts(ctx context.Context, tmdbID string, age time.Duration) (db.SeasonCounts, bool, error) {
+	err := f.hang(ctx, age)
+	return f.counts, err == nil, err
+}
+
+func (f *hangingMatches) EpisodeTitles(ctx context.Context, tmdbID string, season int, age time.Duration) (map[int]string, error) {
+	out := map[int]string{}
+	for n := f.kept[season][0]; n > 0 && n <= f.kept[season][1]; n++ {
+		out[n] = "Invented"
+	}
+	return out, f.hang(ctx, age)
+}
+
+// TestMatchPreviewWhileTheProviderHangs: time lost on asking again leaves
+// enough to read what is kept, so the preview still answers, and by what
+// the seasons kept hold.
+func TestMatchPreviewWhileTheProviderHangs(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		files    []string
+		m        hangingMatches
+		unmapped int
+	}{
+		{"a count past its kept season", []string{"[Grp] Salt Road - 013", "[Grp] Salt Road - 014", "[Grp] Salt Road - 015"},
+			hangingMatches{counts: db.SeasonCounts{{1, 13}, {2, 12}}, kept: map[int][2]int{1: {1, 12}, 2: {1, 12}}}, 0},
+		{"numbers that run on", []string{"Season 01/Salt Road - S01E01", "Season 02/Salt Road - S02E14", "Season 02/Salt Road - S02E15", "Season 03/Salt Road - S03E01"},
+			hangingMatches{counts: db.SeasonCounts{{1, 12}, {2, 12}}, kept: map[int][2]int{1: {1, 12}, 2: {13, 24}}}, 1},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			var files []string
+			for _, f := range c.files {
+				files = append(files, "Salt Road (2010)/"+f+".mkv")
+			}
+			b := newBrowseWith(t, files...)
+			b.fetches, b.matches = &fakeFetches{}, &c.m
+			key := "0000invented0000key0000"
+			if err := b.db.SetMetadataKey(context.Background(), &key, 1); err != nil {
+				t.Fatal(err)
+			}
+			id := idStr(b.series(t).ID)
+			b.deadline = 6 * time.Second
+			var got struct{ Files, Unmapped int }
+			body := `{"provider":"tmdb","value":"720","numbering":"seasons"}`
+			if c.unmapped == 0 {
+				body = `{"provider":"tmdb","value":"720","numbering":"absolute"}`
+			}
+			rec := b.call(t, "PUT", "/api/v1/admin/items/"+id+"/match?dry_run=true", b.token, "", json.RawMessage(body), &got)
+			if rec.Code != 200 || got.Files != len(c.files) || got.Unmapped != c.unmapped {
+				t.Errorf("%d %s, want %d unmapped", rec.Code, rec.Body.String(), c.unmapped)
+			}
+		})
+	}
+}
+
 // claimed takes every task of a kind that may run off the queue, as done,
 // and returns their keys in order.
 func (b *browse) claimed(t *testing.T, kind string) []string {
