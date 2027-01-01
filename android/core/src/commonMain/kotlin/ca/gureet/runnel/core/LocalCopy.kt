@@ -378,25 +378,8 @@ class LocalCopy(
                 ORDER BY s.last_played_at DESC, i.id DESC LIMIT 20
             """),
             nextUp = homeQuery("""
-                WITH last_played AS (
-                    SELECT e.series_id, e.season AS s, e.episode AS n, us.last_played_at AS t,
-                        ROW_NUMBER() OVER (PARTITION BY e.series_id ORDER BY
-                            us.last_played_at DESC, e.season DESC, e.episode DESC) AS r
-                    FROM item_state us JOIN items e ON e.id = us.item_id
-                    WHERE us.played = 1 AND e.type = 'episode' AND e.season > 0
-                        AND e.episode IS NOT NULL
-                ), nx(id, t) AS (
-                    SELECT (SELECT c.id FROM items c WHERE c.series_id = lp.series_id
-                        AND c.type = 'episode' AND c.season > 0 AND c.episode IS NOT NULL
-                        AND (c.season, c.episode) > (lp.s, lp.n)
-                        AND NOT EXISTS (SELECT 1 FROM item_state u
-                            WHERE u.item_id = c.id AND u.played = 1)
-                        ORDER BY c.season, c.episode, COALESCE(c.absolute_number, 0), c.id
-                        LIMIT 1), lp.t FROM last_played lp WHERE lp.r = 1
-                )
-                SELECT id, NULL FROM nx WHERE id IS NOT NULL AND NOT EXISTS (
-                    SELECT 1 FROM item_state u WHERE u.item_id = nx.id AND u.position_ms > 0
-                ) ORDER BY t DESC, id DESC LIMIT 20
+                $NEXT_UP
+                SELECT id, NULL FROM nx ORDER BY t DESC, id DESC LIMIT 20
             """),
             recent = homeQuery("""
                 WITH libs(id) AS (SELECT id FROM libraries WHERE new_on_home = 1),
@@ -416,6 +399,23 @@ class LocalCopy(
             """),
         )
     }
+
+    /** What the TV's own home screen shows of Continue watching and Next up: the last watched first, and a series once. */
+    suspend fun watchNext(): List<WatchNext> = onIo {
+        val rows = connection.prepare("""
+            $NEXT_UP
+            SELECT id, t FROM nx UNION ALL
+            SELECT item_id, last_played_at FROM item_state WHERE played = 0 AND position_ms > 0
+            ORDER BY 2 DESC, 1 DESC
+        """).use { rows -> buildList { while (rows.step()) add(rows.getLong(0) to nullableLong(rows, 1)) } }
+        rows.asSequence().mapNotNull { (id, at) ->
+            // The row takes films and episodes. Android asks apps to leave out everything else.
+            val card = homeCard(id)?.takeIf { it.available && (it.card.type == ItemType.MOVIE || it.card.type == ItemType.EPISODE) }
+            card?.let { WatchNext(it, it.card.wide ?: it.card.seriesId?.let { series -> homeCard(series)?.card?.images?.get("backdrop") }, at ?: 0) }
+        }.distinctBy { it.card.card.seriesId ?: it.card.card.id }.take(10).toList()
+    }
+
+    private val ItemCard.wide get() = if (type == ItemType.EPISODE) images["thumb"] else images["backdrop"]
 
     /** Store only ids, never the network cards. An empty successful answer clears the row. */
     suspend fun savePicks(ids: List<Long>) = onIo {
@@ -1267,3 +1267,25 @@ class LocalCopy(
         """.trimIndent()
     }
 }
+
+// For each series, the episode after the one that was last seen to its end, and when that was.
+private const val NEXT_UP = """WITH last_played AS (
+    SELECT e.series_id, e.season AS s, e.episode AS n, us.last_played_at AS t,
+        ROW_NUMBER() OVER (PARTITION BY e.series_id ORDER BY
+            us.last_played_at DESC, e.season DESC, e.episode DESC) AS r
+    FROM item_state us JOIN items e ON e.id = us.item_id
+    WHERE us.played = 1 AND e.type = 'episode' AND e.season > 0
+        AND e.episode IS NOT NULL
+), after(id, t) AS (
+    SELECT (SELECT c.id FROM items c WHERE c.series_id = lp.series_id
+        AND c.type = 'episode' AND c.season > 0 AND c.episode IS NOT NULL
+        AND (c.season, c.episode) > (lp.s, lp.n)
+        AND NOT EXISTS (SELECT 1 FROM item_state u
+            WHERE u.item_id = c.id AND u.played = 1)
+        ORDER BY c.season, c.episode, COALESCE(c.absolute_number, 0), c.id
+        LIMIT 1), lp.t FROM last_played lp WHERE lp.r = 1
+), nx(id, t) AS (
+    SELECT id, t FROM after WHERE id IS NOT NULL AND NOT EXISTS (
+        SELECT 1 FROM item_state u WHERE u.item_id = after.id AND u.position_ms > 0
+    )
+)"""

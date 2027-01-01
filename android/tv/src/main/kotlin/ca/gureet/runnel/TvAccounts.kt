@@ -20,8 +20,10 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -33,6 +35,16 @@ internal class TvSession(val accounts: SignIns, val sync: LibrarySync, fonts: Fo
     val reports = Reports(scope)
     val fonts = fonts?.let { Fonts(it, scope) }
 
+    /** Whose Home or player was opened last. The TV's own home screen is theirs. This and the next two are for the main thread only. */
+    var inApp: Long? = null
+    /** What is on its way to that screen. */
+    var telling: Job? = null
+    /** What is still asked of the server since the app was left. */
+    var leaving: Job? = null
+
+    /** Work that is finished even when the app is left. */
+    fun finish(work: suspend () -> Unit) = scope.launch { work() }
+
     /** Nobody is signed in any more, and nothing is to be told of them. */
     fun end() = scope.cancel()
 }
@@ -40,15 +52,16 @@ internal class TvSession(val accounts: SignIns, val sync: LibrarySync, fonts: Fo
 // Android may take it away when it needs the room. It is fetched again then.
 private fun fontsDir(context: Context) = context.cacheDir.resolve("fonts")
 
-private suspend fun clearKept(context: Context) {
+private suspend fun clearKept(context: Context, person: Long? = null) {
     clearArtwork(context)
+    WatchNextRow.clear(context, person)
     withContext(Dispatchers.IO) { fontsDir(context).deleteRecursively() }
 }
 
-/** A person's artwork goes with their copy, and so do the fonts. A reset empties the copy in place and keeps them. */
+/** A person's artwork goes with their copy, and so do the fonts and what the TV's own home screen shows. A reset empties the copy in place and keeps them. */
 private class ArtworkClearingStore(private val context: Context, private val copies: LocalCopyStore) :
     LocalCopyStore by copies {
-    override suspend fun remove(userId: Long) = copies.remove(userId).also { clearKept(context) }
+    override suspend fun remove(userId: Long) = copies.remove(userId).also { clearKept(context, userId) }
     override suspend fun removeAll() = copies.removeAll().also { clearKept(context) }
 }
 

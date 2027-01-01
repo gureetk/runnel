@@ -32,7 +32,10 @@ import kotlinx.coroutines.flow.map
 /** The player with the picture under it, for as long as its page is open. */
 @Composable
 internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
-    LaunchedEffect(page) { flow.player.start(page) }
+    LaunchedEffect(page) {
+        flow.player.start(page)
+        flow.tellTvHome(page.dashboard.home, opened = true)
+    }
     val playback = page.playback
     // The clock moves by the second, and what is buffered matters less. Drawing costs a weak TV more than that.
     val (start, calm) = remember(playback) {
@@ -66,6 +69,7 @@ internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
                 lent.value = false
                 page.behind = true
                 playback?.pause(true)
+                flow.home.left(home)
             }
         }
         lifecycle.addObserver(observer)

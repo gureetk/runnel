@@ -225,34 +225,41 @@ class SignIns private constructor(
 
     suspend fun connect(address: String, advertisedId: String? = null): Server = connecting.withLock {
         // A failed recheck must not leave the previous connection usable.
-        lock.withLock { connected = null }
-        val server = client.check(address, advertisedId)
+        val before = lock.withLock { connected.also { connected = null } }
         var dropCopies = false
-        lock.withLock {
-            if (server.address != saved.address || server.info.instanceId != saved.instanceId ||
-                server.info.name != saved.serverName || server.info.version != saved.serverVersion
-            ) {
-                val sameInstance = server.info.instanceId == saved.instanceId
-                val removed = if (sameInstance) emptyList() else saved.accounts
-                val accounts = if (sameInstance) saved.accounts else emptyList()
-                // A copy belongs to one instance and its people: another instance leaves nothing.
-                dropCopies = !sameInstance && saved.instanceId != null
-                val pending = if (dropCopies) {
-                    saved.pendingDeletes + removed.map { it.user.id }
-                } else {
-                    saved.pendingDeletes
+        val server = try {
+            val server = client.check(address, advertisedId)
+            lock.withLock {
+                if (server.address != saved.address || server.info.instanceId != saved.instanceId ||
+                    server.info.name != saved.serverName || server.info.version != saved.serverVersion
+                ) {
+                    val sameInstance = server.info.instanceId == saved.instanceId
+                    val removed = if (sameInstance) emptyList() else saved.accounts
+                    val accounts = if (sameInstance) saved.accounts else emptyList()
+                    // A copy belongs to one instance and its people: another instance leaves nothing.
+                    dropCopies = !sameInstance && saved.instanceId != null
+                    val pending = if (dropCopies) {
+                        saved.pendingDeletes + removed.map { it.user.id }
+                    } else {
+                        saved.pendingDeletes
+                    }
+                    save(
+                        accounts,
+                        server.address,
+                        server.info.instanceId,
+                        server.info.name,
+                        server.info.version,
+                        pendingDeletes = pending,
+                    )
+                    if (!sameInstance) bumpGenerations(removed)
                 }
-                save(
-                    accounts,
-                    server.address,
-                    server.info.instanceId,
-                    server.info.name,
-                    server.info.version,
-                    pendingDeletes = pending,
-                )
-                if (!sameInstance) bumpGenerations(removed)
+                connected = if (dropCopies) null else server
             }
-            connected = if (dropCopies) null else server
+            server
+        } catch (e: CancellationException) {
+            // A check that was given up says nothing of the server. What else is under way goes on.
+            if (!dropCopies) withContext(NonCancellable) { lock.withLock { connected = connected ?: before } }
+            throw e
         }
         if (dropCopies) {
             withContext(NonCancellable) { cleanup?.removeAll() }

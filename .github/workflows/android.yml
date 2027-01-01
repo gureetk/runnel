@@ -49,7 +49,7 @@ jobs:
       - name: Lint, JVM tests, gallery screenshots and APK checks
         env:
           RUNNEL_TEST_BINARY: ${{ github.workspace }}/runnel
-        run: ./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:compileReleaseKotlin
+        run: ./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:checkReleaseApk
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

@@ -23,6 +23,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import org.junit.*
@@ -76,9 +77,20 @@ class NavigationTest : TvTest() {
         override fun stop() { calls += "stop" }
         override fun release() { calls += "release" }
     }
+    /** Whose entries the TV's own home screen may have. */
+    @Volatile private var theirs = ""
+    /** What it was told to show. */
+    private val told = CopyOnWriteArrayList<String>()
+    private val tvHome = object : TvHome {
+        override suspend fun show(home: Home, entries: List<WatchNext>, cleared: Int) {
+            told += home.person.name + entries.joinToString("") { " ${it.card.card.title} ${it.card.state?.positionMs}" }
+        }
+        override suspend fun only(server: String?, people: List<Long>) { theirs = "$server $people" }
+    }
     private var theme = Colorway.Paper
     private val logins = AtomicInteger()
     @Volatile private var logoutStatus = 401
+    @Volatile private var logoutHandler: () -> Unit = {}
     private val starts = AtomicInteger()
     private val polls = AtomicInteger()
     private val writes = AtomicInteger()
@@ -137,6 +149,7 @@ class NavigationTest : TvTest() {
                     }
                     "auth/me" -> meHandler(auth)
                     "auth/logout" -> {
+                        logoutHandler()
                         if (logoutStatus != 204) it.responseHeaders.set("Content-Type", "malformed")
                         logoutStatus to "{}"
                     }
@@ -207,7 +220,7 @@ class NavigationTest : TvTest() {
 
     private fun attach() {
         ui.activityRule.scenario.onActivity { activity ->
-            flow = activity.signInFlow(settings, makePlayer = { TvPlayer(engine) }) { open() }
+            flow = activity.signInFlow(settings, makePlayer = { TvPlayer(engine) }, tvHome) { open() }
             activity.setContent { RunnelTheme(theme) { Routes(flow, true, {}) } }
         }
     }
@@ -2638,8 +2651,12 @@ class NavigationTest : TvTest() {
         say { EngineEvent.Position(it, 660_000) }
         idle { (flow.page as Page.Player).playback!!.state.value.positionMs == 660_000L }
         // Home on the remote leaves the app. The picture waits there.
+        idle { told.isNotEmpty() }
+        told.clear()
         ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
         assertEquals("pause", engine.calls.last())
+        // The TV's own home screen is in front now, and hears where the person got to.
+        idle { heard.lastOrNull() == "changes" && heard.contains("paused 660000") && told.isNotEmpty() }
         ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
         ui.waitForIdle()
         press(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
@@ -2648,13 +2665,167 @@ class NavigationTest : TvTest() {
         press(android.view.KeyEvent.KEYCODE_BACK)
         press(android.view.KeyEvent.KEYCODE_BACK)
         idle { heard.lastOrNull() == "changes" }
-        assertEquals(listOf("playing 600000", "paused 660000", "playing 660000", "stopped 660000", "changes"), heard.dropWhile { it == "changes" })
+        assertEquals(listOf("playing 600000", "paused 660000", "changes", "playing 660000", "stopped 660000", "changes"), heard.dropWhile { it == "changes" })
         assertEquals("stop", engine.calls.last())
         // The player leaves the film's own page behind, on its main button.
         awaitText("Resume")
         ui.onNodeWithText("Resume", substring = true).assertIsFocused()
         press(android.view.KeyEvent.KEYCODE_BACK)
         ui.onNode(isFocused()).assertTextContains("Amber")
+    }
+
+    @Test
+    fun theTvsHomeScreenShowsWhatThePersonInTheAppCanGoOnWith() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        assertEquals("nobody has said who they are", emptyList<String>(), told)
+        ui.onNodeWithText("Sage").performClick()
+        awaitHome()
+        idle { told.lastOrNull() == "Sage Amber 600000" }
+        // A film that is finished leaves it with the next sync.
+        val before = changesHandler
+        changesHandler = { query -> if (queryLong(query, "since") == 2L) 200 to unchangedTwoLibrariesPage.replace(""""upto":2,"latest":2""", """"upto":3,"latest":3""")
+            .replace(""""state":[]""", """"state":[{"item_id":101,"position_ms":0,"played":true,"play_count":1,"last_played_at":9,"seq":3}]""") else before(query) }
+        val hold = CountDownLatch(1)
+        val finished = changesHandler
+        changesHandler = { query -> hold.await(15, TimeUnit.SECONDS).let { finished(query) } }
+        ui.runOnUiThread { flow.home.refresh(flow.page as Page.Dashboard) }
+        // The person leaves before the answer, and the screen with them. The row hears of it all the same.
+        ui.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED)
+        hold.countDown()
+        idle { told.lastOrNull() == "Sage" }
+    }
+
+    @Test
+    fun anEntryOfTheTvsHomeScreenPlaysForThePersonWhoseItIs() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        // The app was closed. Nobody is asked who is watching.
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        idle { engine.load == 1 }
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
+        assertEquals("Sage", (flow.page as Page.Player).dashboard.home.person.name)
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+        // Another is chosen while this one waits behind the TV's home screen.
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { engine.load == 2 }
+        assertEquals("Iris", (flow.page as Page.Player).dashboard.home.person.name)
+        // What this one played is not told over what the next person is shown.
+        idle { told.lastOrNull() == "Iris Amber 600000" }
+        told.clear()
+        val sage = (flow.page as Page.Player).dashboard.home.let { it.copy(person = it.people.first { person -> person.name == "Sage" }) }
+        val left = ui.runOnUiThread<Job> { flow.home.left(sage) }
+        idle { left.isCompleted }
+        assertEquals(emptyList<String>(), told)
+        // Somebody who is not signed in here, and another server, change nothing.
+        val playing = flow.page
+        ui.runOnUiThread { flow.play(Link("alpha", 3, 101)) }
+        ui.runOnUiThread { flow.play(Link("beta", 1, 101)) }
+        ui.waitForIdle()
+        assertSame(playing, flow.page)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        awaitHome()
+        idle { told.lastOrNull() == "Iris Amber 600000" }
+    }
+
+    @Test
+    fun theLastOfTwoEntriesIsTheOneThatPlays() {
+        serveAmber(CopyOnWriteArrayList())
+        startAmber()
+        // Leaving the app asks for changes, and the server takes its time.
+        val before = changesHandler
+        val hold = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        changesHandler = { query ->
+            asked.countDown()
+            hold.await(15, TimeUnit.SECONDS)
+            before(query)
+        }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        idle { asked.count == 0L }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 102)) }
+        idle { flow.page is Page.Loading }
+        assertEquals("the old one does not wait with it", "stop", engine.calls.last())
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        ui.waitForIdle()
+        hold.countDown()
+        idle { engine.load == 2 }
+        assertEquals(101L, (flow.page as Page.Player).item)
+    }
+
+    @Test
+    fun anEntryForSomeoneWhoSignedOutOnlyOpensTheApp() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris")
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        awaitHome()
+        ui.waitForIdle()
+        assertEquals(0, engine.load)
+        assertEquals("alpha [1]", theirs)
+    }
+
+    @Test
+    fun anEntryDoesNotStopASignOutThatIsUnderWay() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        idle { flow.connected }
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        logoutHandler = {
+            asked.countDown()
+            answer.await(15, TimeUnit.SECONDS)
+        }
+        ui.runOnUiThread { flow.page = flow.logout(flow.people.first { it.name == "Sage" }) }
+        idle { asked.count == 0L }
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { engine.load == 1 }
+        answer.countDown()
+        idle { savedNames() == listOf("Iris") }
+        assertEquals("Iris", (flow.page as Page.Player).dashboard.home.person.name)
+    }
+
+    @Test
+    fun anEntryWhoseCopyCannotBeReadOffersToRebuildIt() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        val works = copyDriver
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String) =
+                if ("2" in java.io.File(fileName).name) throw android.database.sqlite.SQLiteException("Error code: 26, message: file is not a database")
+                else works.open(fileName)
+        }
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        idle { flow.page is Page.CopyProblem }
+        assertEquals("Sage", (flow.page as Page.CopyProblem).user.name)
+    }
+
+    @Test
+    fun aCopyThatWasEmptiedWhileAwayIsFetchedWhereThePersonSeesIt() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        startAmber()
+        val before = changesHandler
+        // The server was put back from an older copy.
+        changesHandler = { query -> if (queryLong(query, "since") == 2L) 200 to unchangedTwoLibrariesPage.replace(""""reset":false""", """"reset":true""") else before(query) }
+        told.clear()
+        val left = ui.runOnUiThread<Job> { flow.home.left((flow.page as Page.Player).dashboard.home) }
+        idle { left.isCompleted }
+        assertEquals("an empty copy says nothing of what was watched", emptyList<String>(), told)
+        val pages = mutableListOf<Page>()
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        idle { flow.page.also { if (pages.lastOrNull() !== it) pages += it } is Page.Dashboard && pages.size > 1 && told.lastOrNull() == "Iris Amber 600000" }
+        assertTrue(pages.any { it is Page.FirstSync })
     }
 
     @Test

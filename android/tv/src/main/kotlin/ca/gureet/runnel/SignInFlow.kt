@@ -13,6 +13,7 @@ import kotlinx.coroutines.sync.withLock
 internal class SignInFlow(
     val settings: TvSettings = TvSettings(),
     makePlayer: () -> TvPlayer = { error("Nothing to play with") },
+    private val tvHome: TvHome = object : TvHome {},
     private val open: suspend (Boolean) -> TvSession,
 ) : ViewModel() {
     lateinit var accounts: SignIns
@@ -22,6 +23,8 @@ internal class SignInFlow(
     lateinit var reports: Reports
         private set
     var fonts: Fonts? = null
+        private set
+    lateinit var session: TvSession
         private set
     val hasSession get() = ::accounts.isInitialized && ::sync.isInitialized
     lateinit var server: Destination
@@ -71,25 +74,84 @@ internal class SignInFlow(
         instanceId,
     )
 
-    fun start(erase: Boolean = false): Page.Loading = Page.Loading("", null) {
+    fun start(erase: Boolean = false): Page.Loading = Page.Loading("", null) { begin(erase) }
+
+    private suspend fun begin(erase: Boolean = false): Page {
         connected = false
         val session = try {
-            open(erase)
+            if (erase) withContext(NonCancellable) { open(true) } else open(false)
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            return@Loading Page.Storage
+            return Page.Storage
         }
+        this.session = session
         accounts = session.accounts
         sync = session.sync
         reports = session.reports
         fonts = session.fonts
         val saved = accounts.read()
         people = saved?.people.orEmpty().map { it.user }
-        if (saved == null) return@Loading Page.Choose
+        session.finish { tvHome.only(saved?.instanceId, saved?.people.orEmpty().map { it.user.id }) }
+        if (saved == null) return Page.Choose
 
         // Promptly restore a usable completed copy without waiting on /server.
-        cachedPage(serverAway = false) ?: connect(saved.address, back = null, offlineCapable = true)
+        return cachedPage(serverAway = false) ?: connect(saved.address, back = null, offlineCapable = true)
+    }
+
+    /** Plays what was chosen on the TV's own home screen, for the person it was shown for. Without them it only opens the app. */
+    fun play(link: Link) {
+        if (!hasSession) {
+            page = Page.Loading("", null) {
+                val usual = begin()
+                (if (hasSession) linked(link) else null) ?: usual
+            }
+            return
+        }
+        // Whatever is open stays if there is nobody to play it for. Otherwise it goes at once: getting there can take a while.
+        opening?.cancel()
+        opening = kept {
+            try {
+                linked(link)?.let { page = it }
+            } catch (_: SignInStorageUnavailable) {
+                page = Page.Storage
+            }
+        }
+    }
+
+    private var opening: Job? = null
+
+    private suspend fun linked(link: Link): Page? {
+        val saved = accounts.read()?.takeIf { it.instanceId == link.server } ?: return null
+        val person = saved.people.find { it.user.id == link.person } ?: return null
+        return Page.Loading("", null, copyUser = person.user) {
+            people = saved.people.map { it.user }
+            if (!::server.isInitialized || server.id != saved.instanceId) server = saved.cachedDestination()
+            when (val home = openHomeOrSync(person)) {
+                is Page.Dashboard -> Page.Player(home, link.item, fromStart = false)
+                else -> home
+            }
+        }
+    }
+
+    /** Puts what the person can go on with on the TV's own home screen, in place of what was there. */
+    fun tellTvHome(home: Home, opened: Boolean = false) {
+        if (!hasSession) return
+        val session = session
+        if (opened) session.inApp = home.person.id
+        if (session.inApp != home.person.id) return
+        session.telling?.cancel()
+        session.telling = session.finish {
+            val cleared = tvHome.cleared
+            try {
+                val saved = session.accounts.read()
+                if (saved?.instanceId != home.server.id || saved.people.none { it.user.id == home.person.id }) return@finish
+                session.sync.watchNext(home.person.id, home.server.id)?.let { tvHome.show(home, it, cleared) }
+            } catch (_: CopyStorageException) {
+                // The next sync tells it.
+            } catch (_: SignInStorageUnavailable) {
+            }
+        }
     }
 
     fun connect(
@@ -370,7 +432,7 @@ internal class SignInFlow(
      * preserving all other saved people, their credentials and their databases.
      */
     fun stopSync(person: User) = Page.Loading(if (connected) server.address else address, null) {
-        val result = accounts.logout(person.id)
+        val result = signOut(person)
         val remaining = accounts.read()?.people.orEmpty().map { it.user }
         people = remaining
         if (remaining.isEmpty()) {
@@ -403,25 +465,32 @@ internal class SignInFlow(
     fun nameOf(address: String) =
         if (::server.isInitialized && server.address == address) server.name else address.removePrefix("http://")
 
+    /** What was confirmed is done, also when something else is opened meanwhile. */
+    private suspend fun signOut(person: User) = withContext(NonCancellable) { accounts.logout(person.id) }
+
     fun logout(person: User) = Page.Loading(if (connected) server.address else address, null) {
-        val result = accounts.logout(person.id)
-        people = accounts.read()?.people.orEmpty().map { it.user }
+        val result = signOut(person)
+        val saved = accounts.read()
+        people = saved?.people.orEmpty().map { it.user }
+        session.finish { tvHome.only(saved?.instanceId, saved?.people.orEmpty().map { it.user.id }) }
         if (result == SignOut.LOCAL_ONLY) Page.Removed(person.name, start()) else resume()
     }
 
     fun leave() = Page.Loading("", null) {
-        // Never send a token to a destination that was not rechecked on this launch.
-        if (connected) {
-            for (person in accounts.read()?.people.orEmpty()) {
-                try {
-                    accounts.logout(person.user.id)
-                } catch (e: ApiError) {
-                    if (e is ApiError.AppTooOld) throw e
-                    // A server can be offline. The confirmation explains local removal.
+        withContext(NonCancellable) {
+            // Never send a token to a destination that was not rechecked on this launch.
+            if (connected) {
+                for (person in accounts.read()?.people.orEmpty()) {
+                    try {
+                        accounts.logout(person.user.id)
+                    } catch (e: ApiError) {
+                        if (e is ApiError.AppTooOld) throw e
+                        // A server can be offline. The confirmation explains local removal.
+                    }
                 }
             }
+            disconnect()
         }
-        disconnect()
         people = emptyList()
         address = ""
         Page.Choose
