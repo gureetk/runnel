@@ -200,7 +200,7 @@ class PlayerIntegrationTest : LiveServerTest() {
                 fun visit(): Pair<Playback, Reports> {
                     val person = PersonPlayServer(accounts, sync, iris, instance)
                     val reports = Reports(scope)
-                    return Playback(scope, engine, person, PersonReports(reports) { person.report(it) }, { System.nanoTime() / 1_000_000 }) to reports
+                    return Playback(scope, engine, person, PersonReports(reports, "$iris") { person.report(it) }, { System.nanoTime() / 1_000_000 }) to reports
                 }
                 suspend fun Playback.on(block: Playback.() -> Unit) = withContext(one) { block() }
                 suspend fun Playback.until(what: String, probe: (PlayerState) -> Boolean) = try {

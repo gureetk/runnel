@@ -28,7 +28,6 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
     /** The visit lasts as long as its page. */
     fun start(page: Page.Player) = flow.navigation.attend(page) {
         val home = page.dashboard.home
-        settled()
         val person = PersonPlayServer(flow.accounts, flow.sync, home.person.id, home.server.id)
         // Home may not have reached the server yet, or may have lost it since.
         suspend fun reach() {
@@ -41,11 +40,13 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         }
         val server = object : PlayServer by person {
             override suspend fun detail(id: Long): ItemDetail {
+                // Where the last visit ended has to be in the answer.
+                settled()
                 reach()
                 return person.detail(id)
             }
         }
-        val told = PersonReports(reports) {
+        val told = PersonReports(reports, "${home.server.id}/${home.person.id}") {
             withContext(Dispatchers.Main) { reach() }
             person.report(it)
         }
@@ -55,6 +56,7 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         try {
             playback.look(flow.settings.watching(home).look)
             playback.open(page.item, page.fromStart)
+            if (page.behind) playback.pause(true)
             awaitCancellation()
         } finally {
             playback.close()

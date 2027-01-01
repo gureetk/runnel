@@ -2604,6 +2604,38 @@ class NavigationTest : TvTest() {
     }
 
     @Test
+    fun soundThatIsGivenBackOnlyStartsWhatItStopped() {
+        serveAmber(CopyOnWriteArrayList())
+        startAmber()
+        val asked = org.robolectric.Shadows.shadowOf(ui.activity.getSystemService(android.media.AudioManager::class.java))
+            .lastAudioFocusRequest.audioFocusRequest
+        val listener = asked.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(asked) as android.media.AudioManager.OnAudioFocusChangeListener
+        fun change(to: Int) {
+            ui.runOnUiThread { listener.onAudioFocusChange(to) }
+            ui.waitForIdle()
+        }
+        val lost = android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        val back = android.media.AudioManager.AUDIOFOCUS_GAIN
+        change(lost)
+        assertEquals("pause", engine.calls.last())
+        change(back)
+        assertEquals("play", engine.calls.last())
+        // What the person paused stays paused.
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+        change(lost)
+        change(back)
+        assertEquals("pause", engine.calls.last())
+        // So does what is behind another app, whenever the sound was taken.
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
+        change(lost)
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        change(back)
+        change(lost)
+        change(back)
+        assertEquals("pause", engine.calls.last())
+    }
+
+    @Test
     fun aFilmThatEndsClosesThePlayer() {
         val heard = CopyOnWriteArrayList<String>()
         serveAmber(heard)

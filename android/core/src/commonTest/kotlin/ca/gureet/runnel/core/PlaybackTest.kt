@@ -79,7 +79,7 @@ class PlaybackTest {
         val engine = FakeEngine()
         val server = FakeServer(*details)
         val reports = Reports(test.backgroundScope)
-        val playback = Playback(test.backgroundScope, engine, server, PersonReports(reports) { server.report(it) }, { test.currentTime }, { byItself })
+        val playback = Playback(test.backgroundScope, engine, server, PersonReports(reports, "Iris") { server.report(it) }, { test.currentTime }, { byItself })
         val state get() = playback.state.value
         fun say(event: (Int) -> EngineEvent) {
             engine.events.trySend(event(engine.load))
@@ -390,13 +390,63 @@ class PlaybackTest {
         it.pass(60_000)
         it.server.reportFailure = null
         // The next visit reports before the old stop has had its turn.
-        val again = Playback(backgroundScope, it.engine, it.server, PersonReports(it.reports) { report -> it.server.report(report) },
+        val again = Playback(backgroundScope, it.engine, it.server, PersonReports(it.reports, "Iris") { report -> it.server.report(report) },
             { currentTime })
         again.open(1)
         runCurrent()
         it.say { load -> EngineEvent.Arrived(load) }
         it.pass(300_000)
         assertEquals(listOf("1 1 playing 0", "1 1 playing 0"), it.server.told)
+    }
+
+    @Test
+    fun anotherPersonsReportOfTheSameTitleLeavesAHeldStopAlone() = runTest {
+        val it = Stage(this, episode(1, next = null))
+        it.start(1)
+        it.at(20 * minute)
+        it.server.reportFailure = ApiError.NoAnswer()
+        it.close()
+        it.pass(60_000)
+        it.server.reportFailure = null
+        val sage = mutableListOf<String>()
+        PersonReports(it.reports, "Sage") { report -> sage += report.state }
+            .add(ProgressReport("other", 1, 1, 10, 0, "playing", "direct"))
+        it.pass(1_000)
+        assertEquals(listOf("playing"), sage)
+        assertEquals("1 2 stopped 1200000", it.server.told.last())
+    }
+
+    @Test
+    fun whatWasPausedBeforeItsFirstPictureTellsNothingUntilItPlays() = runTest {
+        val it = Stage(this, episode(1, at = 8 * minute))
+        it.open(1)
+        it.playback.pause(true)
+        it.pass(3_600_000)
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        assertEquals(emptyList(), it.server.told)
+        assertEquals(PlayPhase.PLAYING, it.state.phase)
+        it.playback.pause(false)
+        runCurrent()
+        assertEquals(listOf("1 1 playing 480000"), it.server.told)
+    }
+
+    @Test
+    fun aJumpWhileTheFileIsStillOpeningIsNotLost() = runTest {
+        val it = Stage(this, episode(1))
+        it.start(1)
+        it.at(5 * minute)
+        it.end()
+        assertEquals("load 10 at 300000 audio 1/1 subtitles none", it.engine.calls.last())
+        it.playback.steer(10 * minute)
+        it.playback.settle()
+        runCurrent()
+        assertEquals("load 10 at 900000 audio 1/1 subtitles none", it.engine.calls.last())
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.playback.steer(10_000)
+        it.playback.settle()
+        assertEquals("seek 910000 exactly", it.engine.calls.last())
     }
 
     @Test

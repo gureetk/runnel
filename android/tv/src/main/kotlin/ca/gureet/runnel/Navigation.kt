@@ -62,6 +62,8 @@ internal sealed class Page(val back: Page? = null) {
     /** The player, above whatever was open in Home. */
     class Player(val dashboard: Dashboard, val item: Long, val fromStart: Boolean) : Page(dashboard) {
         var playback by mutableStateOf<Playback?>(null)
+        /** Another app is in front of it. */
+        var behind = false
         val place = PlayerPlace()
     }
     class Licences(back: Page, val heading: String? = null) : Page(back)

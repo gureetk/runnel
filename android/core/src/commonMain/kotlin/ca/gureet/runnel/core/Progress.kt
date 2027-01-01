@@ -55,11 +55,13 @@ data class ProgressReport(
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class Reports(scope: CoroutineScope) {
-    internal class Entry(val report: ProgressReport, val stats: Deferred<EngineStats>?, val send: suspend (ProgressReport) -> Unit)
+    internal class Entry(val person: String, val report: ProgressReport, val stats: Deferred<EngineStats>?, val send: suspend (ProgressReport) -> Unit) {
+        val about get() = person to report.itemId
+    }
     private val queue = Channel<Entry>(Channel.UNLIMITED)
     private val choices = Channel<suspend () -> Unit>(Channel.UNLIMITED)
     private val now = Channel<Unit>(Channel.CONFLATED)
-    private val held = LinkedHashMap<Long, Entry>()
+    private val held = LinkedHashMap<Pair<String, Long>, Entry>()
     private val waiting = MutableStateFlow(0)
 
     init {
@@ -76,11 +78,11 @@ class Reports(scope: CoroutineScope) {
                 }
                 if (entry != null) {
                     tries = 0
-                    if (held.remove(entry.report.itemId) != null) waiting.update { it - 1 }
+                    if (held.remove(entry.about) != null) waiting.update { it - 1 }
                     val stats = entry.stats?.let { withTimeoutOrNull(2_000) { it.await() } }
                     val report = if (stats == null) entry.report else entry.report.copy(stats = ProgressReport.Stats(stats))
                     // A report of steady playing is made up for by the next. Ten seconds later there is one.
-                    if (deliver(Entry(report, null, entry.send), hold = report.state != PLAYING)) sendHeld()
+                    if (deliver(Entry(entry.person, report, null, entry.send), hold = report.state != PLAYING)) sendHeld()
                 } else if (sendHeld()) tries = 0
                 else if (++tries == RETRY_AFTER_MS.size) {
                     waiting.update { it - held.size }
@@ -106,9 +108,9 @@ class Reports(scope: CoroutineScope) {
         } catch (e: ApiError) {
             e is ApiError.NoAnswer || e is ApiError.Http && e.status in 500..599
         }
-        if (away && hold) held[entry.report.itemId] = entry
+        if (away && hold) held[entry.about] = entry
         else {
-            held.remove(entry.report.itemId)
+            held.remove(entry.about)
             waiting.update { it - 1 }
         }
         return !away
@@ -141,9 +143,9 @@ class Reports(scope: CoroutineScope) {
     }
 }
 
-/** What one visit has to tell. [send] throws [ApiError]. */
-class PersonReports(private val reports: Reports, private val send: suspend (ProgressReport) -> Unit) {
-    internal fun add(report: ProgressReport, stats: Deferred<EngineStats>? = null) = reports.add(Reports.Entry(report, stats, send))
+/** What one visit has to tell. [person] is nobody else's, on any server. [send] throws [ApiError]. */
+class PersonReports(private val reports: Reports, private val person: String, private val send: suspend (ProgressReport) -> Unit) {
+    internal fun add(report: ProgressReport, stats: Deferred<EngineStats>? = null) = reports.add(Reports.Entry(person, report, stats, send))
 
     /** A choice of tracks is saved in its turn, also when the person leaves at once. */
     internal fun keep(choice: suspend () -> Unit) = reports.keep(choice)

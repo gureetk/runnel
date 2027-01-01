@@ -102,6 +102,8 @@ class Playback(
     private var load = 0
     private var pressedAt = 0L
     private var loadedMs: Long? = null
+    // Until the engine has the file open, it has nowhere to go to in it.
+    private var fileOpen = false
     // The one more try that an early end gets, until the playback has gone on for a while (10-clients.md, 3.10).
     private var retriedAt: Long? = null
 
@@ -143,6 +145,7 @@ class Playback(
         val at = start.version.partStart(start.part) + start.atMs
         shown.update { it.copy(version = start.version, part = start.part, positionMs = at, targetMs = at, bufferedMs = at,
             audio = audio, subtitles = subtitles, forcedOnly = prefs?.subMode == "forced", waiting = keepTracks) }
+        fileOpen = false
         val source = server.source(file)
         load = engine.load(source, start.atMs, now.paused, file.video?.let(hardware) ?: true,
             engineTrack(file, audio), engineTrack(file, subtitles))
@@ -161,7 +164,10 @@ class Playback(
     private fun take(event: EngineEvent) {
         val base = now.version?.partStart(now.part) ?: return
         when (event) {
-            is EngineEvent.Loaded -> if (loadedMs == null) loadedMs = clock() - pressedAt
+            is EngineEvent.Loaded -> {
+                fileOpen = true
+                if (loadedMs == null) loadedMs = clock() - pressedAt
+            }
             is EngineEvent.Arrived -> arrived()
             is EngineEvent.Position -> {
                 // Before it has arrived the engine still says where it was, or the start of the file.
@@ -178,15 +184,24 @@ class Playback(
 
     private fun arrived() {
         if (now.phase == PlayPhase.FAILED) return
+        fileOpen = true
         // While the person is still choosing a place, this is an earlier one.
         if (steering?.isActive == true) return
-        val first = reporter?.begun == false
         // The engine also says this when it is given a new screen to draw on. Nothing has moved then.
         val moved = now.targetMs != null
         shown.update { it.copy(phase = PlayPhase.PLAYING, positionMs = it.placeMs, targetMs = null, waiting = false,
-            startedMs = it.startedMs ?: (clock() - pressedAt)) }
-        if (!first && moved) reporter?.change(now.paused)
-        else if (first) reporter?.begin(now.paused, ProgressReport.Timings(loadedMs, now.startedMs), engine.stats())
+            startedMs = it.startedMs ?: if (it.paused) null else clock() - pressedAt) }
+        if (moved) tell()
+    }
+
+    // One that was paused before its first picture has not been watched, and can wait for hours behind
+    // another app. It has nothing to tell until it plays.
+    private fun tell() {
+        val reporter = reporter ?: return
+        if (reporter.begun) reporter.change(now.paused)
+        else if (!now.paused && now.phase == PlayPhase.PLAYING) {
+            reporter.begin(false, ProgressReport.Timings(loadedMs, now.startedMs), engine.stats())
+        }
     }
 
     private fun report() = ProgressReport("", 0, now.detail?.id ?: 0, now.file?.id ?: 0, now.placeMs, "", "direct",
@@ -275,7 +290,7 @@ class Playback(
         if (now.paused == paused || now.phase == PlayPhase.FAILED || now.phase == PlayPhase.FINISHED) return
         shown.update { it.copy(paused = paused) }
         engine.pause(paused)
-        reporter?.change(paused)
+        tell()
     }
 
     /** Moves the place that a seek will go to. It goes once the person stops choosing, or at [settle]. */
@@ -308,7 +323,7 @@ class Playback(
         shown.update { it.copy(targetMs = to) }
         retriedAt = null
         val place = version.locate(to)
-        if (place.part == now.part && opening?.isActive != true) engine.seek(place.atMs, exact = abs(to - from) <= SHORT_MS)
+        if (place.part == now.part && fileOpen && opening?.isActive != true) engine.seek(place.atMs, exact = abs(to - from) <= SHORT_MS)
         else {
             // Another part, or what is being opened again after a break.
             opening?.cancel()

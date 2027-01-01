@@ -61,15 +61,17 @@ internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
     DisposableEffect(playback, lifecycle) {
         val observer = LifecycleEventObserver { _, event ->
             // A new activity for the same screen finds it playing.
+            if (event == Lifecycle.Event.ON_START) page.behind = false
             if (event == Lifecycle.Event.ON_STOP && activity?.isChangingConfigurations != true) {
                 lent.value = false
+                page.behind = true
                 playback?.pause(true)
             }
         }
         lifecycle.addObserver(observer)
         onDispose { lifecycle.removeObserver(observer) }
     }
-    Sound(runs && playback != null, lent) { playback?.pause(it) }
+    Sound(runs && playback != null, lent, { playback?.state?.value?.paused == false && !page.behind }) { playback?.pause(it) }
 
     val following by produceState<Episode?>(null, state.next?.id) {
         val next = state.next
@@ -132,9 +134,10 @@ private fun Picture(screen: Screen, video: VideoTrack?) {
 
 /** Other sound stops this one, and this one stops other sound. It also stops when its headphones go. */
 @Composable
-private fun Sound(runs: Boolean, lent: MutableState<Boolean>, pause: (Boolean) -> Unit) {
+private fun Sound(runs: Boolean, lent: MutableState<Boolean>, playing: () -> Boolean, pause: (Boolean) -> Unit) {
     val context = LocalContext.current.applicationContext
     val act by rememberUpdatedState(pause)
+    val plays by rememberUpdatedState(playing)
     val request = remember {
         AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_MEDIA)
@@ -146,7 +149,8 @@ private fun Sound(runs: Boolean, lent: MutableState<Boolean>, pause: (Boolean) -
                         act(false)
                     }
                     AudioManager.AUDIOFOCUS_LOSS, AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
-                        lent.value = change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+                        // What the person had paused stays so, and so does what is behind another app.
+                        lent.value = change == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT && (lent.value || plays())
                         act(true)
                     }
                 }
