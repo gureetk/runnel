@@ -826,12 +826,16 @@ class NavigationTest : TvTest() {
         serveTwoLibraries()
         val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
         val hold = CountDownLatch(1)
+        val sent = CountDownLatch(1)
         servePrefs(saved) {
+            sent.countDown()
             hold.await(15, TimeUnit.SECONDS)
             204
         }
         logoutStatus = 204
         changeTwoLanguages()
+        // The first one is with the server by now, and not only about to be sent.
+        idle { sent.count == 0L }
         ui.runOnIdle { flow.page = flow.leave() }
         idle { flow.page == Page.Choose }
         assertNull(runBlocking { flow.accounts.read() })
@@ -851,11 +855,15 @@ class NavigationTest : TvTest() {
         serveTwoLibraries()
         val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
         val hold = CountDownLatch(1)
+        val sent = CountDownLatch(1)
         servePrefs(saved) {
+            sent.countDown()
             hold.await(15, TimeUnit.SECONDS)
             204
         }
         changeTwoLanguages()
+        // The first one is with the server by now, and not only about to be sent.
+        idle { sent.count == 0L }
         // Home asks the server again, which takes its time, and the person goes on to another page.
         val answering = CountDownLatch(1)
         val answer = serverHandler
