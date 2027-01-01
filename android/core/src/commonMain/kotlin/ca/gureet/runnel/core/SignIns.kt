@@ -294,19 +294,14 @@ class SignIns private constructor(
         read(userId, instance) { server, token -> client.prefs(server, token) }
 
     suspend fun setPrefs(userId: Long, instance: String, prefs: TrackPrefs) =
-        read(userId, instance) { server, token -> client.setPrefs(server, token, prefs) }
+        write(userId, instance) { server, token -> client.setPrefs(server, token, prefs) }
 
     suspend fun waiting(userId: Long, instance: String, code: String): WaitingDevice =
         read(userId, instance) { server, token -> client.waiting(server, token, code) }
 
     /** Signs the waiting device in as [asUser], or as the person themselves. A code works once. */
-    suspend fun approve(userId: Long, instance: String, code: String, asUser: Long? = null) {
-        var approved = false
-        read(userId, instance) { server, token ->
-            if (!approved) client.approve(server, token, code, asUser.takeIf { it != userId })
-            approved = true
-        }
-    }
+    suspend fun approve(userId: Long, instance: String, code: String, asUser: Long? = null) =
+        write(userId, instance) { server, token -> client.approve(server, token, code, asUser.takeIf { it != userId }) }
 
     /** Everyone a device can be signed in as: the person alone, unless they can manage the server here. */
     suspend fun users(userId: Long, instance: String): List<User> {
@@ -342,7 +337,8 @@ class SignIns private constructor(
         return result
     }
 
-    private suspend fun server() = lock.withLock { checkNotNull(connected) { "Connect first" } }
+    // Another check of the server can have taken the connection away for a moment.
+    private suspend fun server() = lock.withLock { connected ?: throw ApiError.NoAnswer() }
 
     /** One authenticated call for a person; the token stays inside sign-ins (5). */
     internal suspend fun <T> withToken(userId: Long, call: suspend (Server, String) -> T): T =
@@ -366,6 +362,19 @@ class SignIns private constructor(
         throw ApiError.NoAnswer()
     }
 
+    /** As [read], for what changes something. Once the server has done it, a connection lost since says nothing of it. */
+    private suspend fun write(userId: Long, instance: String, call: suspend (Server, String) -> Unit) {
+        var done = false
+        try {
+            read(userId, instance) { server, token ->
+                if (!done) call(server, token)
+                done = true
+            }
+        } catch (e: ApiError) {
+            if (!done) throw e
+        }
+    }
+
     private class Superseded : CancellationException("Sign-in changed while the request was in flight")
 
     // Do not hold the storage lock over HTTP. A late 401 must not remove a newer token,
@@ -373,7 +382,7 @@ class SignIns private constructor(
     private suspend fun <T> authenticated(userId: Long, on: Server? = null, call: suspend (Server, SignIn) -> T): T {
         val (server, account) = lock.withLock {
             val account = saved.accounts.firstOrNull { it.user.id == userId } ?: throw ApiError.SignedOut()
-            (on ?: checkNotNull(connected) { "Connect first" }) to account
+            (on ?: connected ?: throw ApiError.NoAnswer()) to account
         }
         try {
             val result = call(server, account)

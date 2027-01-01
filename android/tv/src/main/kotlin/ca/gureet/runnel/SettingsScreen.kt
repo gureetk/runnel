@@ -231,13 +231,13 @@ private fun Languages(prefs: TrackPrefs, open: SettingsList?,
         SettingsList.Audio -> {
             title(R.string.audio_language)
             codes(prefs.audio).forEachIndexed { index, code ->
-                item(index, languageOrDefault(code), null, null, code == prefs.audio) { choose { it.copy(audio = code) } }
+                item(index, languageOrDefault(code), null, null, code == prefs.audio) { choose { it.withAudio(code) } }
             }
         }
         SettingsList.Subtitles -> {
             title(R.string.subtitle_language)
             codes(prefs.subtitles).forEachIndexed { index, code ->
-                item(index, languageOrDefault(code), null, null, code == prefs.subtitles) { choose { it.copy(subtitles = code) } }
+                item(index, languageOrDefault(code), null, null, code == prefs.subtitles) { choose { it.withSubtitles(code) } }
             }
         }
         SettingsList.Mode -> {

@@ -391,10 +391,12 @@ class LibrarySyncTest {
         val bodies = mutableListOf<String>()
         var scope = "playback"
         var listed = 0
+        var down = false
+        var afterApproval: suspend () -> Unit = {}
         val admin = """{"id":1,"name":"Iris","is_admin":true}"""
         fake { request ->
             when (request.url.encodedPath) {
-                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/server" -> if (down) throw java.io.IOException("gone") else respond(serverInfo)
                 "/api/v1/auth/login" -> respond("""{"user":$admin,"token":"t","scope":"$scope"}""")
                 "/api/v1/admin/users" -> {
                     listed++
@@ -404,6 +406,7 @@ class LibrarySyncTest {
                     bodies.add((request.body as io.ktor.http.content.TextContent).text)
                     first.complete(Unit)
                     release.await()
+                    afterApproval()
                     respond("", HttpStatusCode.NoContent)
                 }
                 else -> error("unexpected request")
@@ -424,7 +427,10 @@ class LibrarySyncTest {
             accounts.connect(ADDRESS)
             release.complete(Unit)
             approval.await()
+            // Nor does it fail when that check is cut short once the server has answered.
+            afterApproval = { down = true; assertFailsWith<ApiError.NoAnswer> { accounts.connect(ADDRESS) }; down = false }
             accounts.approve(1, "alpha", "K7Q2M8", 1)
+            accounts.connect(ADDRESS)
             assertEquals(listOf("""{"code":"K7Q2M9","user_id":2}""", """{"code":"K7Q2M8"}"""), bodies)
             assertFailsWith<ApiError.InstanceChanged> { accounts.approve(1, "beta", "K7Q2M8") }
         }
@@ -1114,7 +1120,7 @@ class LibrarySyncTest {
             assertNull(sync.state(1, "beta"), "mismatched instance must never be stored")
             assertNull(sync.state(1, "alpha"), "affected copy must be invalidated")
             assertNull(accounts.connectedServer(), "stale connection must be invalidated")
-            assertFailsWith<IllegalStateException>("stale connection must be invalidated") {
+            assertFailsWith<ApiError.NoAnswer>("stale connection must be invalidated") {
                 accounts.libraries(1)
             }
         }
@@ -1182,7 +1188,7 @@ class LibrarySyncTest {
             // Affected copy is invalidated; stale connection cleared.
             assertNull(sync.state(1, "alpha"))
             assertTrue(sync.libraries(1, "alpha").isEmpty())
-            assertFailsWith<IllegalStateException> { accounts.libraries(1) }
+            assertFailsWith<ApiError.NoAnswer> { accounts.libraries(1) }
 
             // Recheck /server without credentials -> verifies beta, wipes old accounts/copies.
             currentServerInfo = serverInfo.replace("alpha", "beta")

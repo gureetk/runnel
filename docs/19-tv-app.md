@@ -140,7 +140,7 @@ Settings opens from the person panel. The entries are on the left, and the page 
 
 ## What a screen reader says
 
-Every control has a name, and every panel and dialog a title that is spoken as it opens. The screenshot tests check both on every screen they draw. A card is one element, and its episode and time are spoken in words: "season 1 episode 4, 16 minutes left". Lists with one choice are radio buttons that say which is chosen. This is checked on the JVM, not with TalkBack on a TV.
+Every control has a name, and every panel and dialog a title that is spoken as it opens. The screenshot tests check both on every screen they draw. A card is one element, and its episode and time are spoken in words: "season 1 episode 4, 16 minutes left". In Settings and in the list of people and versions, one choice of several is a radio button that says whether it is chosen. This is checked on the JVM, not with TalkBack on a TV.
 
 ## Film and series pages
 

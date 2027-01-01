@@ -83,6 +83,7 @@ internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revis
         state.failed = found == null
         // What was found for this text stays while the server is away.
         if (found == null) {
+            state.coming = false
             if (state.answered != text) state.found = null
             return@LaunchedEffect
         }
@@ -101,7 +102,7 @@ internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revis
     // A tile can move to another row, or go. By the time the effect runs, Android has given its
     // focus to something else. The keyboard is always there.
     val held = state.tile?.takeIf { active }
-    LaunchedEffect(tiles) {
+    LaunchedEffect(tiles, state.list) {
         if (held == null) {
             if (tile == null) state.tile = null
             return@LaunchedEffect

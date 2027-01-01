@@ -324,6 +324,17 @@ class BrowseTest : TvTest() {
         gate!!.complete(Unit)
         settle()
         focused("Kettle Island")
+        // One more letter that finds the same: the list goes to the top, and back to the focus.
+        answers["lant"] = SearchResults(films)
+        ui.runOnIdle { revision++ }
+        settle()
+        down(2)
+        val last = films[7].card.title
+        focused(last)
+        answers["lante"] = SearchResults(films)
+        ui.runOnIdle { place.search.type("lante") }
+        settle()
+        focused(last)
     }
 
     @Test

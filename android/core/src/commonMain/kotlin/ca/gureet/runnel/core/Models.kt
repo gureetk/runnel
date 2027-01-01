@@ -60,7 +60,17 @@ data class TrackPrefs(
     @SerialName("audio_lang") val audio: String? = null,
     @SerialName("sub_lang") val subtitles: String? = null,
     @SerialName("sub_mode") val subMode: String,
-)
+    // What the chosen tracks looked like. They go with the language they belong to.
+    @SerialName("audio_title") val audioTitle: String? = null,
+    @SerialName("audio_channels") val audioChannels: Int? = null,
+    @SerialName("sub_title") val subTitle: String? = null,
+    @SerialName("sub_forced") val subForced: Boolean? = null,
+) {
+    fun withAudio(language: String?) =
+        if (language == audio) this else copy(audio = language, audioTitle = null, audioChannels = null)
+    fun withSubtitles(language: String?) =
+        if (language == subtitles) this else copy(subtitles = language, subTitle = null, subForced = null)
+}
 
 /** Never, only what is in another language, when the audio is in another language, and always. */
 val SUB_MODES = listOf("off", "forced", "auto", "on")

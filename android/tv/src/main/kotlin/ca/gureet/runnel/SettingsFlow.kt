@@ -143,7 +143,7 @@ internal fun SignInFlow.approve(page: Page.Approve) {
             toast = if (person.id == home.person.id) Toast(R.string.let_in_done, device.name)
                 else Toast(R.string.let_in_done_as, device.name, person.name)
             // The panel would stand before the toast.
-            if (page.back === page.dashboard) page.dashboard.panel = null
+            if (this.page === page) page.dashboard.panel = null
             if (this.page === page) page.back?.let { this.page = it }
         } catch (e: ApiError) {
             refuse(page, e)

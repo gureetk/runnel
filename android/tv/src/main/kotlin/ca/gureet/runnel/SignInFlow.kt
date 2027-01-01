@@ -168,6 +168,11 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         return checked
     }
 
+    private suspend fun disconnect() = checking.withLock {
+        accounts.disconnect()
+        connected = false
+    }
+
     private fun SavedServer.cachedDestination() = Destination(
         serverName?.ifEmpty { address } ?: address,
         address,
@@ -444,8 +449,13 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         }
     }
 
-    internal suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?, again: Boolean = false): Page? {
+    internal suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?, again: Boolean = false,
+        person: Long? = null): Page? {
         val checked = checking.withLock {
+            // Work that outlived its page must not bring back a server or a sign-in that was left since.
+            if (person != null) accounts.read().let { saved ->
+                if (saved?.instanceId != expected.id || saved.people.none { it.user.id == person }) throw ApiError.SignedOut()
+            }
             if (!again && connected && accounts.connectedServer()?.info?.instanceId == expected.id) return null
             checkLocked(expected.address)
         }
@@ -472,7 +482,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
     suspend fun <T : Any> askFrom(origin: Page, dashboard: Page.Dashboard, call: suspend (User, String) -> T): T? {
         val home = dashboard.home
         val next = try {
-            ensureConnected(home.server, connect(home.server.address, back = null), null)
+            ensureConnected(home.server, connect(home.server.address, back = null), null, person = home.person.id)
                 ?: return call(home.person, home.server.id)
         } catch (_: ApiError.SignedOut) {
             dashboard
@@ -908,8 +918,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         val remaining = accounts.read()?.people.orEmpty().map { it.user }
         people = remaining
         if (remaining.isEmpty()) {
-            accounts.disconnect()
-            connected = false
+            disconnect()
             address = ""
             if (result == SignOut.LOCAL_ONLY) Page.Removed(person.name, Page.Choose) else Page.Choose
         } else {
@@ -940,8 +949,11 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         return Page.Loading(home.server.address, settings, copyUser = home.person) {
             ensureConnected(home.server, getAgain(settings), settings, again = true)?.let { return@Loading it }
             val person = accounts.select(home.person.id)
-            sync.rebuild(person.user.id)
-            openHomeOrSync(person)
+            // From here the copy is going, and there is nothing to go back to.
+            Page.Loading(home.server.address, null, copyUser = home.person) {
+                sync.rebuild(person.user.id)
+                openHomeOrSync(person)
+            }
         }
     }
 
@@ -967,9 +979,8 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
                 }
             }
         }
-        accounts.disconnect()
+        disconnect()
         people = emptyList()
-        connected = false
         address = ""
         Page.Choose
     }

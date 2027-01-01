@@ -138,8 +138,11 @@ class NavigationTest : TvTest() {
                 }
             }
         }
+        // A request that a test holds back must not hold the others.
+        server.executor = requests
         server.start()
     }
+    private val requests = java.util.concurrent.Executors.newCachedThreadPool()
 
     @After
     fun close() {
@@ -147,6 +150,7 @@ class NavigationTest : TvTest() {
         finishPoll.countDown()
         release.complete(Unit)
         server.stop(0)
+        requests.shutdownNow()
         if (::flow.isInitialized && flow.hasSession) {
             // Allow the main looper to finish callbacks while the last copy handles close.
             val cleanup = CompletableFuture.runAsync { runBlocking { flow.sync.removeAll() } }
@@ -792,6 +796,124 @@ class NavigationTest : TvTest() {
             saved.size == 1
         }
         assertEquals("""{"audio_lang":"eng","sub_mode":"on"}""", saved.single())
+    }
+
+    /** Opens Settings and changes two languages. The server holds the first one back. */
+    private fun changeTwoLanguages() {
+        seedCompletedCopies("Iris")
+        attach()
+        openSettings()
+        press(down)
+        awaitText("English · when a file has it")
+        press(ok)
+        press(ok)
+        press(up, 6)
+        press(ok)
+        press(down)
+        press(ok)
+        press(down)
+        press(ok)
+        awaitText("Always")
+    }
+
+    private fun idle(until: () -> Boolean) = ui.waitUntil(15_000) {
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        until()
+    }
+
+    @Test
+    fun aChoiceThatIsStillWaitingNeverBringsBackAServerThatWasLeft() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        servePrefs(saved) {
+            hold.await(15, TimeUnit.SECONDS)
+            204
+        }
+        logoutStatus = 204
+        changeTwoLanguages()
+        ui.runOnIdle { flow.page = flow.leave() }
+        idle { flow.page == Page.Choose }
+        assertNull(runBlocking { flow.accounts.read() })
+        hold.countDown()
+        idle { saved.size == 1 }
+        repeat(20) {
+            Thread.sleep(25)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+        assertNull(runBlocking { flow.accounts.read() })
+        assertEquals(1, saved.size)
+        assertNull(flow.toast)
+    }
+
+    @Test
+    fun aChoiceThatTheServerTookIsNotCalledLostWhenHomeChecksTheServerMeanwhile() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        servePrefs(saved) {
+            hold.await(15, TimeUnit.SECONDS)
+            204
+        }
+        changeTwoLanguages()
+        // Home asks the server again, which takes its time, and the person goes on to another page.
+        val answering = CountDownLatch(1)
+        val answer = serverHandler
+        val checks = AtomicInteger()
+        serverHandler = {
+            checks.incrementAndGet()
+            answering.await(15, TimeUnit.SECONDS)
+            answer(it)
+        }
+        ui.runOnIdle { flow.page = flow.page.back!! }
+        idle { checks.get() > 0 }
+        ui.runOnIdle { flow.page = Page.Licences(flow.page) }
+        ui.waitForIdle()
+        hold.countDown()
+        idle { saved.size == 1 }
+        answering.countDown()
+        idle { saved.size == 2 }
+        assertNull(flow.toast)
+        assertEquals("""{"sub_mode":"on"}""", saved.last())
+    }
+
+    @Test
+    fun aTitleThatIsNewOnTheServerIsSyncedAndFound() {
+        val added = AtomicBoolean()
+        val syncs = AtomicInteger()
+        changesHandler = { query ->
+            syncs.incrementAndGet()
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> twoLibrariesPage
+                since == 2L && added.get() -> """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
+                    "libraries":[],"library_ids":[1,2],"items":[${movie(102, "Paper Comets", 3)}],
+                    "state":[],"prefs":[],"list":[],"deleted":[]
+                }"""
+                else -> """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+            }
+        }
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        settingsHandler = { _, path, auth, _ ->
+            if (path != "search") null else {
+                asked.add(auth.orEmpty())
+                200 to """{"items":[{"id":102},{"id":101}],"total":2}"""
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as Page.Dashboard).refreshedAt != null }
+        added.set(true)
+        val before = syncs.get()
+        ui.onNodeWithText("Search").performClick()
+        ui.waitForIdle()
+        press(android.view.KeyEvent.KEYCODE_A)
+        awaitText("Paper Comets")
+        ui.onNodeWithText("Amber").assertIsDisplayed()
+        assertEquals(before + 1, syncs.get())
+        assertEquals(setOf("Bearer example1"), asked.toSet())
     }
 
     @Test

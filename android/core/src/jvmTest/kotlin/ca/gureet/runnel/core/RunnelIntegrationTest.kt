@@ -68,7 +68,7 @@ class RunnelIntegrationTest {
 
                 // Nothing chosen yet. What is set replaces all of it, null languages included.
                 assertEquals(TrackPrefs(subMode = "auto"), client.prefs(server, login.token))
-                val japanese = TrackPrefs("jpn", "eng", "on")
+                val japanese = TrackPrefs("jpn", "eng", "on", "FLAC 2.0", 2, "Signs & Songs", false)
                 client.setPrefs(server, login.token, japanese)
                 assertEquals(japanese, client.prefs(server, login.token))
                 client.setPrefs(server, login.token, TrackPrefs(subMode = "off"))
