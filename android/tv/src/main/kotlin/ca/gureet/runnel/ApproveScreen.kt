@@ -47,26 +47,31 @@ internal fun ApproveScreen(page: Page.Approve, look: () -> Unit, approve: () -> 
             CodeEntry(page, look)
             return@Column
         }
-        CodeSlots(page.code)
         val c = LocalColors.current
         val first = remember { FocusRequester() }
-        Row(Modifier.width(440.dp).background(c.surface2, ControlShape).padding(16.dp)
-            .semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-            Icon(painterResource(R.drawable.ic_shows), null, Modifier.size(32.dp), tint = c.muted)
-            Column {
-                Text(device.name, color = c.ink, style = TvType.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                val client = clientName(device.client)
-                Text(if (client.isEmpty()) stringResource(R.string.will_sign_in_as, page.person.name)
-                    else stringResource(R.string.will_sign_in, client, page.person.name),
-                    color = c.muted, style = TvType.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        // The OK that entered the last character may still be held. It must not approve anything.
+        Column(Modifier.ignoreHeldOk(), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            CodeSlots(page.code)
+            Row(Modifier.width(440.dp).background(c.surface2, ControlShape).padding(16.dp)
+                .semantics(mergeDescendants = true) {}, verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Icon(painterResource(R.drawable.ic_shows), null, Modifier.size(32.dp), tint = c.muted)
+                Column {
+                    Text(device.name, color = c.ink, style = TvType.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    val client = clientName(device.client)
+                    Text(if (client.isEmpty()) stringResource(R.string.will_sign_in_as, page.person.name)
+                        else stringResource(R.string.will_sign_in, client, page.person.name),
+                        color = c.muted, style = TvType.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
             }
-        }
-        Column(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            TvButton(stringResource(R.string.approve), Modifier.fillMaxWidth().focusRequester(first), onClick = approve)
-            TvButton(stringResource(R.string.safe_cancel), Modifier.fillMaxWidth(), ButtonKind.Tonal, onClick = leave)
-            if (page.people.size > 1) TvListItem(stringResource(R.string.sign_in_as, page.person.name), R.drawable.ic_person) {
-                choosing = true
+            Column(Modifier.width(300.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                TvButton(stringResource(if (page.busy) R.string.signing_in else R.string.approve),
+                    Modifier.fillMaxWidth().focusRequester(first), onClick = approve)
+                TvButton(stringResource(R.string.safe_cancel), Modifier.fillMaxWidth(), ButtonKind.Tonal, onClick = leave)
+                if (page.people.size > 1) TvListItem(stringResource(R.string.sign_in_as, page.person.name), R.drawable.ic_person,
+                    enabled = !page.busy) {
+                    choosing = true
+                }
             }
         }
         LaunchedEffect(Unit) { first.requestFocus() }
@@ -116,7 +121,8 @@ private fun CodeEntry(page: Page.Approve, look: () -> Unit) {
                 ::type, ::delete, { enter("") }, capitals = true) { it == '\b' || it == '\u0000' || inCode(it) }
         }
         Column(Modifier.padding(top = 88.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Note(stringResource(if (page.busy) R.string.code_looking else R.string.code_wait))
+            Note(stringResource(if (page.busy) R.string.code_looking else R.string.code_wait),
+                Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             Text(stringResource(R.string.code_letters), color = c.muted, style = TvType.bodyMedium)
         }
     }

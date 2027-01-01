@@ -49,10 +49,15 @@
     <string name="sign_in_as_title">Sign in as</string>
     <string name="approve">Approve</string>
     <string name="let_in_done">%1$s is signed in</string>
+    <string name="let_in_done_as">%1$s is signed in as %2$s</string>
+    <string name="let_in_failed">%1$s was not let in. Try again with its code.</string>
 
     <string name="answers_in">Answers in %1$.2f ms</string>
     <string name="get_again">Get the library again</string>
     <string name="get_again_detail">Refreshes this TV’s copy of the library</string>
+    <string name="get_again_title">Get the library again?</string>
+    <string name="get_again_body">This clears %1$s’s copy of the library on this TV and gets it from the server again, which can take a while. Versions chosen on this TV go with it. Nobody else is affected.</string>
+    <string name="get_again_confirm">Get it again</string>
     <string name="other_server_detail">Signs everyone on this TV out</string>
     <string name="web_interface">Libraries, people and the server itself are managed in the web interface: %1$s. Scan the code to open it on a phone.</string>
 

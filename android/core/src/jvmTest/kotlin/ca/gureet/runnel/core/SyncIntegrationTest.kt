@@ -585,7 +585,7 @@ class SyncIntegrationTest {
                 sync.sync(userId)
                 suspend fun compareGrid(id: Long, token: String, library: Long) {
                     val genres = if (library == films.id) listOf(null, "Drama", "Mystery") else listOf(null)
-                    for (sort in LibrarySort.entries) for (genre in genres) for (unwatched in listOf(false, true)) {
+                    for (sort in LibrarySort.entries - LibrarySort.LISTED) for (genre in genres) for (unwatched in listOf(false, true)) {
                         val path = "items?library=$library&sort=${sort.name.lowercase()}" +
                             (genre?.let { "&genre=$it" } ?: "") + if (unwatched) "&played=false" else ""
                         val response = json.decodeFromString<JsonObject>(call("GET", server.address, path, 200, token = token))
@@ -599,6 +599,19 @@ class SyncIntegrationTest {
                 compareGrid(userId, admin.token, films.id)
                 compareGrid(userId, admin.token, showLibrary.id)
                 compareGrid(sage.id, other.token, films.id)
+                // My list and the genres are of every library that the person may see.
+                for ((id, token) in listOf(userId to admin.token, sage.id to other.token)) {
+                    for (type in listOf(null, ItemType.MOVIE, ItemType.SERIES)) for (sort in listOf(LibrarySort.LISTED, LibrarySort.TITLE)) {
+                        val path = "items?list=true&sort=${sort.name.lowercase()}" + (type?.let { "&type=${it.name.lowercase()}" } ?: "")
+                        val response = json.decodeFromString<JsonObject>(call("GET", server.address, path, 200, token = token))
+                        assertEquals(response.getValue("items").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.long },
+                            sync.grid(id, instance, GridQuery(sort = sort, listed = true, type = type)).cards.map { it.card.id }, path)
+                    }
+                    val response = json.decodeFromString<JsonObject>(call("GET", server.address, "genres", 200, token = token))
+                    assertEquals(response.getValue("genres").jsonArray.associate {
+                        it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject.getValue("items").jsonPrimitive.int
+                    }, sync.genres(id, instance).associate { it.name to it.items })
+                }
                 call("GET", server.address, "items?library=${showLibrary.id}", 404, token = other.token)
                 assertEquals(GridPage(), sync.grid(sage.id, instance, GridQuery(showLibrary.id)))
 

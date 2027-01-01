@@ -225,7 +225,7 @@ fun Banner(
     Row(
         Modifier.fillMaxWidth()
             .background(if (error) c.errorContainer else c.warningContainer, ControlShape)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp).semantics { liveRegion = LiveRegionMode.Polite },
         horizontalArrangement = Arrangement.spacedBy(12.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

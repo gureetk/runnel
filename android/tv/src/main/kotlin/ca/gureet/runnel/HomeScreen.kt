@@ -9,7 +9,6 @@ import androidx.compose.foundation.relocation.BringIntoViewRequester
 import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +59,27 @@ internal class OpenPage(val card: HomeCard? = null, val credit: Credit? = null, 
     val place = DetailPlace(card?.card?.id?.takeIf { card.card.type == ItemType.EPISODE })
 }
 
+/** Where a person is in Home. It outlives the screen, which goes while Settings is open. */
+internal class HomePlace {
+    /** The tab that is shown: Home, Search, My list or a library. */
+    var section by mutableStateOf(HOME)
+    /** The genre that a library was opened with from Search. */
+    var genre by mutableStateOf<String?>(null)
+    var more by mutableStateOf(false)
+    val pages = mutableStateListOf<OpenPage>()
+    var focused by mutableStateOf<String?>(null)
+    var returnTo by mutableStateOf<String?>(null)
+    var navigated by mutableStateOf(false)
+    val last = mutableStateMapOf<HomeRow, String>()
+    val search = SearchState()
+    private var grid: Triple<String, String?, GridState>? = null
+
+    /** The grid of the open tab, with its place while the tab stays open. */
+    fun grid(section: String, genre: String?, start: () -> GridQuery): GridState =
+        grid?.takeIf { it.first == section && it.second == genre }?.third
+            ?: GridState(start()).also { grid = Triple(section, genre, it) }
+}
+
 @Composable
 internal fun HomeScreen(
     home: Home,
@@ -74,18 +94,18 @@ internal fun HomeScreen(
     details: Details = NoDetails,
     browse: Browse = NoBrowse,
     change: (PageChange) -> Unit = {},
+    place: HomePlace = remember { HomePlace() },
 ) {
     val colors = LocalColors.current
-    // The tab that is shown: Home, Search, My list or a library.
-    var section by rememberSaveable { mutableStateOf(HOME) }
+    var section by place::section
     val libraryId = section.takeIf { it.startsWith(LIBRARY) }?.removePrefix(LIBRARY)?.toLongOrNull()
-    var more by rememberSaveable { mutableStateOf(false) }
-    val pages = remember(home.person.id, home.server.id) { mutableStateListOf<OpenPage>() }
+    var more by place::more
+    val pages = place.pages
     val browsing = pages.isEmpty()
-    var focused by rememberSaveable { mutableStateOf<String?>(null) }
-    var returnTo by rememberSaveable { mutableStateOf<String?>(null) }
-    var navigated by rememberSaveable { mutableStateOf(false) }
-    val last = remember { mutableStateMapOf<HomeRow, String>() }
+    var focused by place::focused
+    var returnTo by place::returnTo
+    var navigated by place::navigated
+    val last = place.last
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
     fun show(page: OpenPage) {
@@ -126,18 +146,18 @@ internal fun HomeScreen(
             if (index >= 0) spot = shelf.kind to index
         }
     }
-    val beside = spot?.takeIf { focused?.startsWith("${it.first.name}:") == true }?.let { (kind, index) ->
+    val beside = if (focused == ALL_LISTED) showing.firstOrNull { it.kind == HomeRow.Listed }?.let { it.key(it.cards.last()) } else spot?.takeIf { focused?.startsWith("${it.first.name}:") == true }?.let { (kind, index) ->
         showing.firstOrNull { it.kind == kind }?.let { it.key(it.cards[minOf(index, it.cards.lastIndex)]) }
             ?: (showing.firstOrNull { it.kind > kind } ?: showing.lastOrNull())?.let { target(it) }
     }
     val default = if (restoreAvatar) AVATAR else start?.let { target(it) } ?: selected
     val library = home.libraries.firstOrNull { it.id == libraryId }
-    var genre by remember { mutableStateOf<String?>(null) }
+    var genre by place::genre
     val listing = section == LIST
-    val grid = remember(home.person.id, home.server.id, section, genre) {
-        GridState(if (listing) GridQuery(listed = true, sort = LibrarySort.LISTED) else GridQuery(libraryId ?: 0L, genre = genre))
+    val grid = place.grid(section, genre) {
+        if (listing) GridQuery(listed = true, sort = LibrarySort.LISTED) else GridQuery(libraryId ?: 0L, genre = genre)
     }
-    val search = remember(home.person.id, home.server.id) { SearchState() }
+    val search = place.search
     val searching = section == SEARCH
     val gridded = library != null || listing
     val gridKeys = grid.keys
@@ -310,8 +330,8 @@ internal fun HomeScreen(
         }
 
         if (searching) {
-            SearchContent(home, search, browse, revision, requester(BODY), requester(bannerKeys.firstOrNull() ?: selected),
-                { focused = BODY }, { actions.menu = it }, refresh, { found ->
+            SearchContent(home, search, browse, revision, focused == BODY, requester(BODY), requester(bannerKeys.firstOrNull() ?: selected),
+                { focused = BODY }, { actions.menu = it }, { found ->
                     returnTo = BODY
                     found.libraries.singleOrNull()?.let { id ->
                         genre = found.name
@@ -395,8 +415,8 @@ internal fun HomeScreen(
     }
     CardPanels(actions)
     if (more) LibraryPanel(home.libraries, libraryId, dismiss = { more = false }, select = {
-        returnTo = if (libraryId == it) grid.target else null
-        if (libraryId != it) genre = null
+        returnTo = if (libraryId == it && genre == null) grid.target else null
+        genre = null
         section = LIBRARY + it
         more = false
         refresh()
@@ -410,7 +430,7 @@ private fun OpenedPage(home: Home, top: OpenPage, revision: Int, loadPage: suspe
     loadGrid: suspend (GridQuery, Int, Long?) -> GridPage?, openLibrary: (Long, String) -> Unit) {
     val open = { card: HomeCard -> show(OpenPage(card)) }
     top.genre?.let { genre ->
-        GenreScreen(home, genre, revision, top.place, details, loadGrid, open, openLibrary, change)
+        GenreScreen(home, genre, revision, top.place, details, loadGrid, open, openLibrary, close, change)
         return
     }
     top.credit?.let { credit ->

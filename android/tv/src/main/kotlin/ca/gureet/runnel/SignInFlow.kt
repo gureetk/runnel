@@ -11,6 +11,8 @@ import java.time.ZoneId
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 
 // How old the last sync may be before opening a library, a page or Home asks the server again.
 private const val REFRESH_AFTER_MS = 60_000L
@@ -55,6 +57,8 @@ internal sealed class Page(val back: Page? = null) {
         val changing get() = pendingChanges > 0
         var changeError by mutableStateOf<Int?>(null)
         var syncAttempt by mutableIntStateOf(0)
+        /** Kept here so that opening Settings, or a new activity, does not lose the person's place. */
+        val place = HomePlace()
         var refreshedAt: Long? = null
     }
     class Settings(val dashboard: Dashboard) : Page(dashboard) {
@@ -66,7 +70,9 @@ internal sealed class Page(val back: Page? = null) {
         var row by mutableIntStateOf(0)
         var prefs by mutableStateOf<TrackPrefs?>(null)
         var savedPrefs: TrackPrefs? = null
+        var saves = 0
         var away by mutableStateOf(false)
+        var loading by mutableStateOf(false)
     }
     class Licences(back: Page, val heading: String? = null) : Page(back)
     /** Letting another device in with the code that it shows. */
@@ -85,7 +91,7 @@ internal sealed class Page(val back: Page? = null) {
 }
 
 /** Shown for a moment at the bottom of whatever page is open. */
-internal class Toast(val text: Int, val name: String = "")
+internal class Toast(val text: Int, vararg val names: String)
 
 /** Only a Loading page runs its operation. Leaving the page cancels the operation. */
 internal class SignInFlow(val settings: TvSettings = TvSettings(), private val open: suspend (Boolean) -> TvSession) :
@@ -146,6 +152,21 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         private set
     val hasAccounts get() = people.isNotEmpty()
     private var connected = false
+    private val checking = Mutex()
+
+    /**
+     * Checks the server again. Settings can still be saving something while Home or another page
+     * checks it too. One waits for the other, so that neither takes the connection from under it.
+     */
+    private suspend fun check(address: String, id: String? = null): Server = checking.withLock { checkLocked(address, id) }
+
+    private suspend fun checkLocked(address: String, id: String? = null): Server {
+        connected = false
+        val checked = accounts.connect(address, id)
+        server = checked.destination()
+        connected = true
+        return checked
+    }
 
     private fun SavedServer.cachedDestination() = Destination(
         serverName?.ifEmpty { address } ?: address,
@@ -211,15 +232,12 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         back: Page? = Page.Choose,
         offlineCapable: Boolean = false,
     ): Page.Loading = Page.Loading(input, back) {
-        connected = false
         val checked = try {
-            accounts.connect(input, id)
+            check(input, id)
         } catch (e: ApiError) {
             if (!offlineCapable || !e.isTemporaryOutage()) throw e
             return@Loading cachedPageAfterOutage() ?: throw e
         }
-        server = checked.destination()
-        connected = true
         if (!checked.info.setupDone) {
             Page.Problem(R.string.setup_needed, server.address, connect(input, id, back, offlineCapable), back)
         } else {
@@ -305,9 +323,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         val expectedInstance = server.id
         val targetAddress = server.address
         return Page.Loading(targetAddress, from) {
-            val checked = accounts.connect(targetAddress)
-            server = checked.destination()
-            connected = true
+            val checked = check(targetAddress)
             checkVerifiedServer(checked, expectedInstance, targetAddress, addPerson(from), from)
                 ?.let { return@Loading it }
             people = accounts.read()?.people.orEmpty().map { it.user }
@@ -390,10 +406,8 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         val targetAddress = server.address
         pickerVerifyJob = viewModelScope.launch {
             try {
-                val checked = accounts.connect(targetAddress)
+                val checked = check(targetAddress)
                 if (this@SignInFlow.page !== page) return@launch
-                server = checked.destination()
-                connected = true
                 val redirected = checkVerifiedServer(
                     checked,
                     expectedInstance,
@@ -430,11 +444,11 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         }
     }
 
-    internal suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?): Page? {
-        if (connected && accounts.connectedServer()?.info?.instanceId == expected.id) return null
-        val checked = accounts.connect(expected.address)
-        server = checked.destination()
-        connected = true
+    internal suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?, again: Boolean = false): Page? {
+        val checked = checking.withLock {
+            if (!again && connected && accounts.connectedServer()?.info?.instanceId == expected.id) return null
+            checkLocked(expected.address)
+        }
         return checkVerifiedServer(checked, expected.id, expected.address, retry, back)
     }
 
@@ -513,6 +527,12 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         readCopy(page) { sync.itemPage(it.person.id, it.server.id, id) }
 
     fun browse(page: Page.Dashboard) = object : Browse {
+        override fun catchUp(): Boolean {
+            if (page.home.serverAway) return false
+            // A sync under way may have asked for the changes before the title was there.
+            refresh(page)
+            return true
+        }
         override suspend fun search(text: String) = ask(page) { sync.search(it.person.id, it.server.id, text) }
         override suspend fun genres() = readCopy(page) { sync.genres(it.person.id, it.server.id) }.orEmpty()
     }
@@ -574,10 +594,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
 
         try {
             // Verify server identity before sending saved credentials during foreground refresh.
-            connected = false
-            val checked = accounts.connect(targetAddress)
-            server = checked.destination()
-            connected = true
+            val checked = check(targetAddress)
             if (checked.info.instanceId != expectedServerId) {
                 // Server at this address was replaced; old accounts and copies are gone.
                 page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
@@ -834,11 +851,8 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         retry: Page,
         back: Page?,
     ): Page {
-        connected = false
         // Recheck /server without credentials before trusting the address again.
-        val checked = accounts.connect(targetAddress)
-        server = checked.destination()
-        connected = true
+        val checked = check(targetAddress)
         if (checked.info.instanceId == previousInstanceId) {
             // /server contradicted /changes; report an invalid response rather than looping.
             return Page.Problem(R.string.invalid_response, "", retry, back)
@@ -859,9 +873,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
             try {
                 perform(form, form, form.pair.server.address, previousInstanceId = form.pair.server.id) {
                     if (!connected || accounts.connectedServer()?.info?.instanceId != form.pair.server.id) {
-                        val checked = accounts.connect(form.pair.server.address)
-                        server = checked.destination()
-                        connected = true
+                        val checked = check(form.pair.server.address)
                         if (checked.info.instanceId != form.pair.server.id) {
                             people = emptyList()
                             return@perform Page.Pair(server, addingFrom = null)
@@ -926,8 +938,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
     fun getAgain(settings: Page.Settings): Page.Loading {
         val home = settings.dashboard.home
         return Page.Loading(home.server.address, settings, copyUser = home.person) {
-            connected = false
-            ensureConnected(home.server, getAgain(settings), settings)?.let { return@Loading it }
+            ensureConnected(home.server, getAgain(settings), settings, again = true)?.let { return@Loading it }
             val person = accounts.select(home.person.id)
             sync.rebuild(person.user.id)
             openHomeOrSync(person)

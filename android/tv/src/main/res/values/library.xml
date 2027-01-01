@@ -26,6 +26,7 @@
     <string name="or_more">%1$d or more</string>
     <string name="browse_genre">Browse by genre</string>
     <string name="search_none">Nothing matches “%1$s”</string>
+    <string name="search_coming">Found something new. Getting it from the server…</string>
     <string name="search_none_help">Try fewer letters, or another part of the title.</string>
     <string name="search_away">Search needs the server.</string>
     <string name="series_kind">Series</string>

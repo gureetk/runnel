@@ -29,6 +29,8 @@ internal interface Browse {
     /** Null when the server did not answer. */
     suspend fun search(text: String): SearchResults? = SearchResults(emptyList())
     suspend fun genres(): List<Genre> = emptyList()
+    /** Gets what the copy lacks. False when that can't be done now. */
+    fun catchUp(): Boolean = false
 }
 
 internal object NoBrowse : Browse
@@ -47,10 +49,14 @@ internal class SearchState {
     /** The card or genre that has the focus, or null while the keyboard has it. */
     var tile by mutableStateOf<String?>(null)
     var list by mutableStateOf(LazyListState())
+    /** The text whose results the copy did not have, so that it is caught up once for each. */
+    var caughtUp: String? = null
+    /** Titles were found that are on their way to the copy. */
+    var coming by mutableStateOf(false)
 
     fun type(text: String) {
+        if (text.isBlank() != this.text.isBlank()) list = LazyListState()
         this.text = text.take(100)
-        list = LazyListState()
     }
 }
 
@@ -59,8 +65,8 @@ private const val TYPING_MS = 150L
 
 /** [body] goes to what has the focus here, or had it last. */
 @Composable
-internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revision: Int, body: FocusRequester,
-    above: FocusRequester, focused: () -> Unit, options: (HomeCard) -> Unit, refresh: () -> Unit,
+internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revision: Int, active: Boolean,
+    body: FocusRequester, above: FocusRequester, focused: () -> Unit, options: (HomeCard) -> Unit,
     openGenre: (Genre) -> Unit, open: (HomeCard) -> Unit) {
     val c = LocalColors.current
     val text = state.text.trim()
@@ -80,22 +86,33 @@ internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revis
             if (state.answered != text) state.found = null
             return@LaunchedEffect
         }
+        // The best answers are at the top, wherever the last ones were scrolled to.
+        if (state.answered != text) state.list = LazyListState()
         state.found = found
         state.answered = text
-        // Something new on the server comes with the next sync.
-        if (found.missing) refresh()
+        state.coming = found.missing && state.caughtUp != text && browse.catchUp()
+        state.caughtUp = text.takeIf { found.missing }
     }
     val cards = state.found?.cards.orEmpty()
     val genres = if (text.isEmpty()) state.genres.orEmpty() else emptyList()
     val tiles = if (text.isEmpty()) genres.map { "genre:${it.name}" } else cards.map { "card:${it.card.id}" }
     val columns = if (text.isEmpty()) 2 else 3
     val tile = state.tile?.takeIf { it in tiles }
-    // The card that had the focus is no longer found. The keyboard is always there.
-    LaunchedEffect(state.tile, tile) {
-        if (state.tile != null && tile == null) {
-            state.tile = null
-            body.requestFocus()
+    // A tile can move to another row, or go. By the time the effect runs, Android has given its
+    // focus to something else. The keyboard is always there.
+    val held = state.tile?.takeIf { active }
+    LaunchedEffect(tiles) {
+        if (held == null) {
+            if (tile == null) state.tile = null
+            return@LaunchedEffect
         }
+        state.tile = tile
+        if (tile != null) {
+            val row = tiles.indexOf(tile) / columns
+            if (state.list.layoutInfo.visibleItemsInfo.none { it.index == row }) state.list.scrollToItem(row)
+        }
+        withFrameNanos {}
+        body.requestFocus()
     }
     val beside = remember { FocusRequester() }
     val first by remember(state.list) { derivedStateOf { state.list.firstVisibleItemIndex } }
@@ -120,8 +137,10 @@ internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revis
     }
 
     Row(Modifier.fillMaxSize().padding(top = 12.dp).onPreviewKeyEvent { event ->
-        when (val key = typed(event)) {
-            null -> return@onPreviewKeyEvent false
+        val key = typed(event) ?: return@onPreviewKeyEvent false
+        // The results are about to be others. The next letter is typed on the keyboard.
+        if (state.tile != null) state.back.requestFocus()
+        when (key) {
             '\b' -> state.type(state.text.dropLast(1))
             else -> state.type(state.text + key)
         }
@@ -156,6 +175,7 @@ internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revis
             when {
                 text.isEmpty() && genres.isEmpty() -> Unit
                 text.isNotEmpty() && state.found == null -> Unit
+                text.isNotEmpty() && cards.isEmpty() && state.coming -> Note(stringResource(R.string.search_coming))
                 text.isNotEmpty() && cards.isEmpty() -> Column(Modifier.fillMaxWidth().padding(top = 80.dp),
                     horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(painterResource(R.drawable.ic_search), null, Modifier.size(40.dp), tint = c.muted)

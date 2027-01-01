@@ -41,7 +41,7 @@ internal interface SettingsActions {
     fun addPerson() {}
     fun signOut() {}
     fun retry() {}
-    fun choose(prefs: TrackPrefs) {}
+    fun choose(change: (TrackPrefs) -> TrackPrefs) {}
     fun choose(colorway: Colorway) {}
     fun letIn() {}
     fun getAgain() {}
@@ -157,11 +157,12 @@ internal fun SettingsScreen(page: Page.Settings, home: Home, colorway: Colorway,
                     SettingsEntry.Languages -> when {
                         prefs != null -> Languages(prefs, open, ::item, ::show) {
                             leave()
-                            if (it != prefs) actions.choose(it)
+                            if (it(prefs) != prefs) actions.choose(it)
                         }
                         page.away -> {
                             Banner(stringResource(R.string.languages_away), icon = R.drawable.ic_cloud_off)
-                            item(0, stringResource(R.string.try_again), null, R.drawable.ic_refresh, act = actions::retry)
+                            item(0, stringResource(if (page.loading) R.string.wait else R.string.try_again), null, R.drawable.ic_refresh,
+                                act = actions::retry)
                         }
                         else -> Note(stringResource(R.string.wait), Modifier.padding(start = 16.dp, top = 12.dp))
                     }
@@ -217,7 +218,7 @@ private val MODES = mapOf("off" to R.string.subs_off, "forced" to R.string.subs_
 @Composable
 private fun Languages(prefs: TrackPrefs, open: SettingsList?,
     item: @Composable (Int, String, String?, Int?, Boolean?, () -> Unit) -> Unit,
-    show: (SettingsList, Int) -> Unit, choose: (TrackPrefs) -> Unit) {
+    show: (SettingsList, Int) -> Unit, choose: ((TrackPrefs) -> TrackPrefs) -> Unit) {
     val c = LocalColors.current
     @Composable
     fun title(text: Int) = Text(stringResource(text), Modifier.padding(start = 16.dp, bottom = 4.dp).semantics { heading() },
@@ -230,13 +231,13 @@ private fun Languages(prefs: TrackPrefs, open: SettingsList?,
         SettingsList.Audio -> {
             title(R.string.audio_language)
             codes(prefs.audio).forEachIndexed { index, code ->
-                item(index, languageOrDefault(code), null, null, code == prefs.audio) { choose(prefs.copy(audio = code)) }
+                item(index, languageOrDefault(code), null, null, code == prefs.audio) { choose { it.copy(audio = code) } }
             }
         }
         SettingsList.Subtitles -> {
             title(R.string.subtitle_language)
             codes(prefs.subtitles).forEachIndexed { index, code ->
-                item(index, languageOrDefault(code), null, null, code == prefs.subtitles) { choose(prefs.copy(subtitles = code)) }
+                item(index, languageOrDefault(code), null, null, code == prefs.subtitles) { choose { it.copy(subtitles = code) } }
             }
         }
         SettingsList.Mode -> {
@@ -246,7 +247,7 @@ private fun Languages(prefs: TrackPrefs, open: SettingsList?,
                     "forced" -> stringResource(R.string.subs_forced_detail)
                     "auto" -> auto
                     else -> null
-                }, null, mode == prefs.subMode) { choose(prefs.copy(subMode = mode)) }
+                }, null, mode == prefs.subMode) { choose { it.copy(subMode = mode) } }
             }
         }
         else -> {

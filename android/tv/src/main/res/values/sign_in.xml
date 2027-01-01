@@ -73,7 +73,7 @@
     <string name="first_sync_count">%1$s of %2$s items</string>
     <string name="first_sync_note">This happens once. After this, Runnel opens straight to Home.</string>
     <string name="stop_sync_title">Stop getting your library?</string>
-    <string name="stop_sync_body">This stops setup and returns to Choose your server.</string>
+    <string name="stop_sync_body">This signs %1$s out and returns to Choose your server.</string>
     <string name="stop_sync_body_other">This signs %1$s out and removes their incomplete library copy. Other saved people stay signed in.</string>
     <string name="stop_sync_confirm">Stop</string>
     <string name="server_away">The server is away. You can browse; playing needs the server.</string>

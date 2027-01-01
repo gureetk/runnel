@@ -205,6 +205,7 @@ internal sealed interface Confirmation {
     data object Erase : Confirmation
     class StopSync(val user: User, val hasOthers: Boolean) : Confirmation
     class RebuildCopy(val user: User) : Confirmation
+    class GetAgain(val settings: Page.Settings) : Confirmation
     class Logout(val user: User) : Confirmation
 }
 
@@ -215,6 +216,7 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
         Confirmation.Erase -> stringResource(R.string.erase_title)
         is Confirmation.StopSync -> stringResource(R.string.stop_sync_title)
         is Confirmation.RebuildCopy -> stringResource(R.string.rebuild_copy_title, action.user.name)
+        is Confirmation.GetAgain -> stringResource(R.string.get_again_title)
         is Confirmation.Logout -> stringResource(R.string.confirm_sign_out, action.user.name)
     }
     val body = when (action) {
@@ -223,9 +225,10 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
         is Confirmation.StopSync -> if (action.hasOthers) {
             stringResource(R.string.stop_sync_body_other, action.user.name)
         } else {
-            stringResource(R.string.stop_sync_body)
+            stringResource(R.string.stop_sync_body, action.user.name)
         }
         is Confirmation.RebuildCopy -> stringResource(R.string.rebuild_copy_body, action.user.name)
+        is Confirmation.GetAgain -> stringResource(R.string.get_again_body, action.settings.dashboard.home.person.name)
         is Confirmation.Logout -> stringResource(R.string.confirm_body)
     }
     val button = when (action) {
@@ -233,6 +236,7 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
         Confirmation.Erase -> R.string.erase
         is Confirmation.StopSync -> R.string.stop_sync_confirm
         is Confirmation.RebuildCopy -> R.string.rebuild_copy_confirm
+        is Confirmation.GetAgain -> R.string.get_again_confirm
         is Confirmation.Logout -> R.string.sign_out
     }
     TvDialog(title, body, stringResource(R.string.safe_cancel), stringResource(button), cancel, accept)
@@ -279,6 +283,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         refresh = { flow.refreshOnOpen(page) },
         details = remember(page) { flow.details(page) },
         browse = remember(page) { flow.browse(page) },
+        place = page.place,
         change = { flow.refresh(page, it) },
         loadGrid = { query, index, anchor -> flow.grid(page, query, index, anchor) },
     )
@@ -383,7 +388,7 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
         }
     }
     flow.toast?.let { toast ->
-        ToastPill(stringResource(toast.text, toast.name))
+        ToastPill(stringResource(toast.text, *toast.names))
         LaunchedEffect(toast) {
             delay(3_000)
             flow.toast = null
@@ -396,6 +401,7 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                 is Confirmation.StopSync -> flow.stopSync(action.user)
                 Confirmation.Erase -> flow.start(erase = true)
                 is Confirmation.RebuildCopy -> flow.rebuildCopy(action.user)
+                is Confirmation.GetAgain -> flow.getAgain(action.settings)
                 is Confirmation.Logout -> flow.logout(action.user)
             }
         }

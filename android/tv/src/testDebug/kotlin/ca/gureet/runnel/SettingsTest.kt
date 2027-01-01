@@ -23,7 +23,9 @@ class SettingsTest : TvTest() {
         override fun addPerson() { did.add("add") }
         override fun signOut() { did.add("sign out") }
         override fun retry() { did.add("retry") }
-        override fun choose(prefs: TrackPrefs) { did.add("${prefs.audio} ${prefs.subMode} ${prefs.subtitles}"); page.prefs = prefs }
+        override fun choose(change: (TrackPrefs) -> TrackPrefs) {
+            page.prefs = change(page.prefs!!).also { did.add("${it.audio} ${it.subMode} ${it.subtitles}") }
+        }
         override fun choose(colorway: Colorway) { this@SettingsTest.colorway = colorway }
         override fun letIn() { did.add("let in") }
         override fun getAgain() { did.add("again") }
@@ -380,6 +382,31 @@ class SettingsTest : TvTest() {
         focused("Cancel")
         ok()
         assertEquals(listOf("look K7Q2M9", "approve Kai", "leave"), did)
+    }
+
+    @Test
+    fun theKeyThatEnteredTheCodeApprovesNothing() {
+        startApprove()
+        type("K7Q2M")
+        answer = { it.device = WaitingDevice(it.code, "Bedroom TV", "runnel-androidtv/1.0.0"); it.people = people }
+        // OK on Q enters the last character, and is pressed again and held as the device appears.
+        ui.onAllNodes(isFocused()).onLast().assertTextContains("Q")
+        sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER)
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.waitForIdle()
+        focused("Approve")
+        repeat(20) { sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_CENTER, it + 1) }
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_CENTER)
+        ui.waitForIdle()
+        assertEquals(listOf("look K7Q2MQ"), did)
+        // While the server answers the person can't be changed any more.
+        ui.runOnIdle { approve.busy = true }
+        ui.waitForIdle()
+        focused("Signing in…")
+        down(3)
+        focused("Cancel")
+        ok()
+        assertEquals(listOf("look K7Q2MQ", "leave"), did)
     }
 
     @Test

@@ -385,6 +385,52 @@ class LibrarySyncTest {
     }
 
     @Test
+    fun aDeviceIsApprovedOnceAndOnlyAFullAdminSeesEveryone() = runTest {
+        val first = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val bodies = mutableListOf<String>()
+        var scope = "playback"
+        var listed = 0
+        val admin = """{"id":1,"name":"Iris","is_admin":true}"""
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond("""{"user":$admin,"token":"t","scope":"$scope"}""")
+                "/api/v1/admin/users" -> {
+                    listed++
+                    respond("""{"users":[$admin,{"id":2,"name":"Sage","is_admin":false}]}""")
+                }
+                "/api/v1/auth/pair/approve" -> {
+                    bodies.add((request.body as io.ktor.http.content.TextContent).text)
+                    first.complete(Unit)
+                    release.await()
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, _) = installation(client, Memory(), tempDir())
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            assertEquals(listOf(1L), accounts.users(1, "alpha").map { it.id })
+            assertEquals(0, listed)
+            scope = "full"
+            accounts.login("Iris", "example")
+            assertEquals(listOf(1L, 2L), accounts.users(1, "alpha").map { it.id })
+
+            val approval = async { accounts.approve(1, "alpha", "K7Q2M9", 2) }
+            first.await()
+            // The connection is checked again meanwhile. The approval that was sent is not sent twice.
+            accounts.connect(ADDRESS)
+            release.complete(Unit)
+            approval.await()
+            accounts.approve(1, "alpha", "K7Q2M8", 1)
+            assertEquals(listOf("""{"code":"K7Q2M9","user_id":2}""", """{"code":"K7Q2M8"}"""), bodies)
+            assertFailsWith<ApiError.InstanceChanged> { accounts.approve(1, "beta", "K7Q2M8") }
+        }
+    }
+
+    @Test
     fun detailsNeedAConnectionAndNeverMakeOne() = runTest {
         var down = false
         val paths = mutableListOf<String>()

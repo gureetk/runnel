@@ -692,23 +692,35 @@ class NavigationTest : TvTest() {
         changesHandler = { query -> 200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage }
     }
 
-    @Test
-    fun aLanguageIsSavedEvenWhenSettingsIsLeftAndOneThatFailsGoesBack() {
-        serveTwoLibraries()
-        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
-        val hold = CountDownLatch(1)
-        var status = 204
+    /** The server's own record of the languages. [put] can hold a write back, or refuse it with its status. */
+    private fun servePrefs(saved: MutableList<String>, put: () -> Int) {
+        var now = """"audio_lang":"eng","sub_lang":null,"sub_mode":"auto""""
         settingsHandler = { method, path, auth, body ->
             when {
                 path != "auth/me/prefs" -> null
                 auth != "Bearer example1" -> 401 to "{}"
-                method == "GET" -> 200 to """{"defaults":{"audio_lang":"eng","sub_lang":null,"sub_mode":"auto"},"series":[]}"""
-                else -> {
-                    hold.await(15, TimeUnit.SECONDS)
-                    if (status == 204) saved.add(body)
+                method == "GET" -> 200 to """{"defaults":{$now},"series":[]}"""
+                else -> put().let { status ->
+                    if (status == 204) {
+                        saved.add(body)
+                        now = body.trim('{', '}')
+                    }
                     status to "{}"
                 }
             }
+        }
+    }
+
+    private val up = android.view.KeyEvent.KEYCODE_DPAD_UP
+
+    @Test
+    fun aLanguageIsSavedEvenWhenSettingsIsLeftAndReadAfterIt() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        servePrefs(saved) {
+            hold.await(15, TimeUnit.SECONDS)
+            204
         }
         seedCompletedCopies("Iris")
         attach()
@@ -718,27 +730,68 @@ class NavigationTest : TvTest() {
         press(ok)
         press(down)
         press(ok)
-        press(android.view.KeyEvent.KEYCODE_DPAD_UP)
+        press(up)
         press(ok)
         awaitText("Forced only: lines in another language")
-        // The server has not answered yet, and the person goes back to Home.
+        // The server has not answered yet, and the person goes to Home and comes back.
         ui.runOnIdle { flow.page = flow.page.back!! }
+        openSettings()
+        press(down)
+        assertTrue(saved.isEmpty())
         hold.countDown()
-        ui.waitUntil(15_000) { saved.size == 1 }
+        awaitText("Forced only: lines in another language")
         assertEquals("""{"audio_lang":"eng","sub_mode":"forced"}""", saved.single())
+        // A change of another setting keeps the one before.
+        press(ok)
+        press(ok)
+        press(up, 6)
+        press(ok)
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            saved.size == 2
+        }
+        assertEquals("""{"sub_mode":"forced"}""", saved.last())
+    }
 
-        status = 500
+    @Test
+    fun aLanguageThatCannotBeSavedGoesBackAndNothingElseIsLost() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        var puts = 0
+        servePrefs(saved) {
+            hold.await(15, TimeUnit.SECONDS)
+            if (puts++ == 0) 503 else 204
+        }
+        seedCompletedCopies("Iris")
+        attach()
         openSettings()
         press(down)
         awaitText("English · when a file has it")
         press(ok)
+        press(ok)
+        press(up, 6)
+        press(ok)
+        awaitText("The file’s default")
         press(down)
         press(ok)
         press(down)
         press(ok)
-        awaitText("Your languages could not be saved. Try again.")
-        awaitText("Automatic: when the audio isn’t English")
-        assertEquals(1, saved.size)
+        awaitText("Always")
+        // Both are still on their way when the library is asked for again.
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        press(down, 3)
+        press(ok)
+        press(ok)
+        press(down)
+        press(ok)
+        hold.countDown()
+        awaitHome()
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            saved.size == 1
+        }
+        assertEquals("""{"audio_lang":"eng","sub_mode":"on"}""", saved.single())
     }
 
     @Test
@@ -773,9 +826,72 @@ class NavigationTest : TvTest() {
         press(ok)
         awaitText("Bedroom TV is signed in")
         assertTrue(flow.page is Page.Dashboard)
-        ui.onNodeWithText("Let a device sign in").assertIsFocused()
+        // The panel would hide what the TV says.
+        ui.onNodeWithText("Let a device sign in").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Open Iris’s person panel").assertIsFocused()
         assertEquals(listOf("GET auth/pair/K7Q2M8 Bearer example1", "GET auth/pair/K7Q2M9 Bearer example1",
             """POST auth/pair/approve Bearer example1 {"code":"K7Q2M9"}"""), asked)
+    }
+
+    @Test
+    fun anAdminLetsADeviceInAsWhoWasShownWhenApproveWasPressed() {
+        serveTwoLibraries()
+        val admin = """{"id":1,"name":"Iris","is_admin":true}"""
+        meHandler = { 200 to """{"user":$admin,"device":{"scope":"full"}}""" }
+        val approvals = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        settingsHandler = { _, path, _, body ->
+            when {
+                path == "admin/users" -> 200 to """{"users":[$admin,${user(2)}]}"""
+                path == "auth/pair/approve" -> {
+                    hold.await(15, TimeUnit.SECONDS)
+                    approvals.add(body)
+                    (if (approvals.size == 1) 204 else 410) to "{}"
+                }
+                path.startsWith("auth/pair/K7Q2") -> 200 to
+                    """{"code":"${path.takeLast(6)}","device":{"name":"Bedroom TV","client":"runnel-androidtv/1.0.0"},"expires_in_ms":1}"""
+                else -> null
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            (flow.page as Page.Dashboard).home.person.isAdmin
+        }
+        fun openApprove(code: String) {
+            openPersonPanel()
+            ui.onNodeWithText("Let a device sign in").performClick()
+            ui.waitForIdle()
+            for (char in code) press(android.view.KeyEvent.keyCodeFromString("KEYCODE_$char"))
+            awaitText("Sign in as: Iris")
+        }
+        openApprove("K7Q2M9")
+        press(down, 2)
+        press(ok)
+        press(down)
+        press(ok)
+        awaitText("will sign in as Sage")
+        press(up, 2)
+        press(ok)
+        awaitText("Signing in…")
+        // Only the answer is missing. The person goes back to Home.
+        ui.runOnIdle { flow.page = flow.page.back!! }
+        hold.countDown()
+        awaitText("Bedroom TV is signed in as Sage")
+        assertEquals("""{"code":"K7Q2M9","user_id":2}""", approvals.single())
+        ui.runOnIdle { (flow.page as Page.Dashboard).panel = null }
+
+        // One that fails after the page is left says so. The person chosen before is not kept.
+        openApprove("K7Q2M8")
+        ui.runOnIdle {
+            val page = flow.page as Page.Approve
+            flow.approve(page)
+            flow.page = page.back!!
+        }
+        awaitText("Bedroom TV was not let in. Try again with its code.")
+        assertEquals("""{"code":"K7Q2M8"}""", approvals.last())
     }
 
     @Test
@@ -788,6 +904,12 @@ class NavigationTest : TvTest() {
         press(right)
         ui.onNodeWithText("Get the library again").assertIsFocused()
         server.stop(0)
+        // It asks first, on Cancel.
+        press(ok)
+        press(ok)
+        ui.onNodeWithText("Get the library again").assertIsFocused()
+        press(ok)
+        press(down)
         press(ok)
         awaitText("No answer from")
         ui.runOnIdle { flow.page = flow.page.back!! }
@@ -800,6 +922,8 @@ class NavigationTest : TvTest() {
             if (queryLong(query, "since") == 0L) fromZero.incrementAndGet()
             200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
         }
+        press(ok)
+        press(down)
         press(ok)
         awaitHome()
         awaitText("Films")

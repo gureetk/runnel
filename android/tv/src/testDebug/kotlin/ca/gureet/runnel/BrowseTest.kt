@@ -38,14 +38,21 @@ class BrowseTest : TvTest() {
             gate?.await()
             return if (reached) answers[text] ?: SearchResults(all.filter { text in it.card.title.lowercase() }) else null
         }
-        override suspend fun genres() = genres
+        override suspend fun genres() = genreCounts
+        override fun catchUp() = true.also { catchUps++ }
     }
+    private var genreCounts = genres
+    private var catchUps = 0
+    private val place = HomePlace()
+    private var shown by mutableStateOf(true)
     private val grids = mutableListOf<GridQuery>()
     private var listed by mutableStateOf(all)
     private var revision by mutableIntStateOf(0)
     private var genreTotal = 9
+    private var empty: (Long) -> Boolean = { false }
     private fun grid(query: GridQuery, index: Int, anchor: Long?): GridPage {
         grids.add(query)
+        if (empty(query.libraryId)) return GridPage()
         val cards = when {
             query.listed -> listed.filter { query.type == null || it.card.type == query.type }
                 .let { if (query.sort == LibrarySort.TITLE) it.sortedBy { card -> card.card.title } else it }
@@ -65,7 +72,7 @@ class BrowseTest : TvTest() {
 
     private fun start(theme: Colorway = Colorway.Paper) {
         ui.setContent { RunnelTheme(theme) { Frame(true) {
-            HomeScreen(home, open = {}, revision = revision, loadGrid = { q, i, a -> grid(q, i, a) }, browse = browse,
+            if (shown) HomeScreen(home, open = {}, place = place, revision = revision, loadGrid = { q, i, a -> grid(q, i, a) }, browse = browse,
                 change = { changes.add(it) })
         } } }
         ui.waitForIdle()
@@ -278,6 +285,163 @@ class BrowseTest : TvTest() {
     }
 
     @Test
+    fun aResultOrAGenreThatMovesKeepsTheFocus() {
+        search()
+        right(10)
+        right()
+        focused("Comedy")
+        // A sync counts again, and Comedy goes past Drama, or down a row.
+        fun count(vararg order: Int) {
+            genreCounts = order.map { genres[it] } + genres.drop(order.size)
+            ui.runOnIdle { revision++ }
+            settle()
+        }
+        count(1, 0)
+        focused("Comedy")
+        count(0, 2, 3, 1)
+        focused("Comedy")
+        left(3)
+        type("lan")
+        right(10)
+        right(2)
+        focused("Kettle Island")
+        val before = answers.getValue("lan").cards
+        answers["lan"] = SearchResults(listOf(films[6]) + before)
+        ui.runOnIdle { revision++ }
+        settle()
+        focused("Kettle Island")
+        // Far down, and then back at the top.
+        answers["lan"] = SearchResults(films.filter { it != films[1] } + films[1])
+        ui.runOnIdle { revision++ }
+        settle()
+        focused("Kettle Island")
+        // A later answer to more letters, which the focus did not wait for.
+        gate = CompletableDeferred()
+        answers["lant"] = SearchResults(listOf(lantern, films[1]))
+        ui.runOnIdle { place.search.type("lant") }
+        settle()
+        focused("Kettle Island")
+        gate!!.complete(Unit)
+        settle()
+        focused("Kettle Island")
+    }
+
+    @Test
+    fun theBestAnswersAreInViewAfterEveryLetter() {
+        search()
+        answers["la"] = SearchResults(films)
+        answers["lan"] = SearchResults(listOf(lantern) + films.drop(1) + films[0])
+        type("la")
+        gate = CompletableDeferred()
+        type("n")
+        gate!!.complete(Unit)
+        settle()
+        ui.onNodeWithText("Harbor Lantern").assertIsDisplayed()
+        right(10)
+        focused("Harbor Lantern")
+        // A letter from a hardware keyboard goes to the text, and the focus to the keyboard.
+        down(2)
+        answers["lanb"] = SearchResults(all)
+        key(KeyEvent.KEYCODE_B)
+        settle()
+        ui.onNodeWithContentDescription("Search: lanb").assertExists()
+        focused("p")
+        ui.onNodeWithText("The Long Quay").assertIsDisplayed()
+    }
+
+    @Test
+    fun aResultThatGoesDoesNotCallTheFocusBackFromTheTabs() {
+        search()
+        type("lan")
+        right(10)
+        focused("Harbor Lantern")
+        up()
+        focused("Search")
+        right(2)
+        focused("Films")
+        answers["lan"] = SearchResults(listOf(films[1]))
+        ui.runOnIdle { revision++ }
+        settle()
+        focused("Films")
+    }
+
+    @Test
+    fun aTitleThatIsNewToTheCopyIsFetchedOnceAndSaidToBeComing() {
+        search()
+        answers["lan"] = SearchResults(emptyList(), missing = true)
+        type("lan")
+        ui.onNodeWithText("Found something new. Getting it from the server…").assertIsDisplayed()
+        assertEquals(1, catchUps)
+        // The sync did not bring it. It is not asked for again and again.
+        ui.runOnIdle { revision++ }
+        settle()
+        assertEquals(1, catchUps)
+        ui.onNodeWithText("Nothing matches “lan”").assertIsDisplayed()
+        answers["lan"] = SearchResults(listOf(lantern))
+        ui.runOnIdle { revision++ }
+        settle()
+        ui.onNodeWithText("Harbor Lantern").assertIsDisplayed()
+    }
+
+    @Test
+    fun whatWasSearchedForIsThereAfterSettings() {
+        search()
+        type("lan")
+        right(10)
+        right()
+        focused("Northbound Lanterns")
+        ui.runOnIdle { shown = false }
+        ui.waitForIdle()
+        ui.runOnIdle { shown = true }
+        settle()
+        focused("Northbound Lanterns")
+        ui.onNodeWithContentDescription("Search: lan").assertExists()
+        // A library opened by a genre keeps it, and its place.
+        left(2)
+        key(KeyEvent.KEYCODE_DEL, 3)
+        settle()
+        right(10)
+        right()
+        ok()
+        focused("The Long Quay")
+        right(2)
+        focused("Orchard of Glass")
+        ui.runOnIdle { shown = false }
+        ui.waitForIdle()
+        ui.runOnIdle { shown = true }
+        settle()
+        focused("Orchard of Glass")
+        ui.onNodeWithText("Genre: Comedy").assertExists()
+    }
+
+    @Test
+    fun aGenreRowThatGoesGivesTheFocusToTheNextAndTheLastOneClosesThePage() {
+        home = home.copy(libraries = home.libraries + LocalLibrary(3, "Shorts", LibraryKind.MOVIES, true, 1, 1, emptyList()))
+        genreCounts = listOf(Genre("Drama", 9, listOf(1, 2, 3)))
+        var gone = emptySet<Long>()
+        empty = { it in gone }
+        search()
+        right(10)
+        focused("Drama")
+        ok()
+        down()
+        focused("Harbor Lantern")
+        fun lose(vararg ids: Long) {
+            gone = gone + ids.toSet()
+            ui.runOnIdle { revision++ }
+            settle()
+        }
+        lose(1)
+        focused("Harbor Lantern")
+        lose(2)
+        focused("The Long Quay")
+        ui.onNodeWithText("Shorts").assertIsDisplayed()
+        lose(3)
+        focused("Drama")
+        ui.onNodeWithText("Browse by genre").assertIsDisplayed()
+    }
+
+    @Test
     fun aGenreOfOneLibraryOpensItFilteredAndOneOfSeveralHasAPage() {
         search()
         right(10)
@@ -382,6 +546,14 @@ class BrowseTest : TvTest() {
         ok()
         focused("The Long Quay")
         ui.onNodeWithText("Sort: Date added").assertExists()
+        back(); back()
+        down()
+        right(20)
+        focused("See all")
+        // Another device takes one off the list. The row ends with a card again.
+        ui.runOnIdle { home = home.copy(rows = HomeRows(listed = home.rows.listed.dropLast(1))) }
+        settle()
+        focused("Orchard of Glass")
     }
 
     private fun states(theme: Colorway) {

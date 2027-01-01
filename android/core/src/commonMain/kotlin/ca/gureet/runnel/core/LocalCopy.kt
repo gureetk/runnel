@@ -6,6 +6,8 @@ import androidx.sqlite.SQLiteDriver
 import androidx.sqlite.SQLiteStatement
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
@@ -355,8 +357,15 @@ class LocalCopy(
     }
 
     /** Today's cards of these items, in this order, without those the copy does not have. */
-    internal suspend fun cards(instance: String, ids: List<Long>): List<HomeCard> = onIo {
-        if (closed || meta("instance_id") != instance) emptyList() else ids.mapNotNull { homeCard(it) }
+    internal suspend fun cards(instance: String, ids: List<Long>): List<HomeCard> {
+        val asked = currentCoroutineContext()
+        return onIo {
+            if (closed || meta("instance_id") != instance) emptyList() else ids.mapNotNull {
+                // The next letter of a search waits for the copy. Nobody wants the rest of this answer then.
+                asked.ensureActive()
+                homeCard(it)
+            }
+        }
     }
 
     /** Bounded Home rows. [recentSince] is the start of the day 30 days ago, in milliseconds. */
