@@ -347,7 +347,7 @@ Do first:
 - The time a request takes from the TV to the server, which says how much the app's copy should hold. It is measured on the real TV after the local copy and sync are built (D106); if it shows the copy should hold less, or more, the copy changes with it. Criterion 5 needs a copy for Home while the server is away, so the question is how much is kept, not whether. The decoding test (`00-start-here.md`, section 6) is not run first: the TV starts with D37's switch off (D101).
 - Write the discovery responder and test it against Android's and Apple's browsers and against Avahi (P6). Whether the TV needs Android's local-network permission, and a multicast lock to hear the server's answers, is tried on the real TV and not assumed.
 
-Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged. What was listed here and is built already is left out: images' keys made with a secret of the server's and a person's photo while the provider cannot be reached (D83), a poll for a pairing that reads first, the folder browser's limits, and an encoder check that keeps the last good result when it is cancelled.
+Server work beside the app. None of it waits for the app, and the stage is not built until all of it is merged. **Built, 1 January 2027:** every line of this list is merged (D112 to D121). The responder above is not. What was listed here and is built already is left out: images' keys made with a secret of the server's and a person's photo while the provider cannot be reached (D83), a poll for a pairing that reads first, the folder browser's limits, and an encoder check that keeps the last good result when it is cancelled.
 
 - Limits on signing in: a try is counted before its password is hashed, and a setup code is checked before anything is hashed; a slower limit for each name; a setting that names the proxies whose word on a client's address is taken; and a cap on the pairings one address may have waiting.
 - The codes of waiting pairings are no longer in the admin's list of them.
@@ -363,7 +363,7 @@ Server work beside the app. None of it waits for the app, and the stage is not b
 - `hdr` says the transfer, the Dolby Vision profile and HDR10+. A re-encode of a Dolby Vision profile that the server cannot map is refused, with the reason.
 - `X-Content-Type-Options: nosniff` on the API and on media, and a health check in the image and in the compose file.
 
-**Exit, on a real TV:**
+**Exit, on a real TV.** `19-tv-app.md` says where each criterion stands and holds the list of what to try, in order. None has been tried.
 
 1. Sign in by pairing code. Browse, search, play, resume and move to the next episode, with the remote alone.
 2. For files the TV decodes: Play to first frame within 0.5 s, median of 20 starts from `play_log`. Audio switch within 0.1 s.
