@@ -42,6 +42,12 @@
   let seriesOpen = $state(false)
   // The pane is made anew for each item, so neither of them changes.
   const match = untrack(() => new MatchRead(token, item.id))
+  // The button that was pressed goes: the focus waits at the title, before
+  // what comes in its place.
+  function again() {
+    document.getElementById('item-h')?.focus()
+    match.read()
+  }
   const current = $derived(match.now)
   const unlisted = $derived(item.type === 'series' && notListed(item.why))
   // Another title is looked for only when asked, where the series waits for
@@ -119,7 +125,7 @@
       {#if item.series_id}<Button variant="text" onclick={() => here.go(`/item/${item.series_id}`)}>Open the series</Button>{/if}
     </div>
   {:else if match.problem}
-    <Banner kind="error" action="Try again" onaction={() => match.read()}>The match it has could not be read. {match.problem}</Banner>
+    <Banner kind="error" action="Try again" onaction={again}>The match it has could not be read. {match.problem}</Banner>
   {:else if !current}
     <p class="t-body-m ink2">Reading the match it has…</p>
   {:else}
