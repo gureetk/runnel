@@ -22,8 +22,9 @@ import (
 // played the original plays it where it is now, and follows it there
 // when items are built.
 
-// Orphan is a file that is missing, that an item plays, and that has a
-// fingerprint, by which a copy of it can be known.
+// Orphan is a file that is missing, or whose folder is about to go
+// (PlayedIn), that an item plays, and that has a fingerprint, by which a
+// copy of it can be known.
 type Orphan struct {
 	ID           int64
 	RootID       int64
@@ -31,16 +32,28 @@ type Orphan struct {
 	RelPath      string
 	Size         int64
 	Fingerprint  string
-	MissingSince int64
+	MissingSince int64 // 0 for one that is not missing
+	Video        bool  // a home video plays it, and no film or episode
 }
 
 // Orphans lists the files that are missing, have a fingerprint and play
 // an item, in id order. A library at rest has none.
 func (d *DB) Orphans(ctx context.Context) ([]Orphan, error) {
-	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.library_id, f.rel_path, f.size, f.fingerprint, f.missing_since
+	return d.orphans(ctx, `f.missing_since IS NOT NULL`)
+}
+
+// orphans lists the files that a condition selects, that have a
+// fingerprint and that play an item: first those of items that hold what a
+// person did, or whose title does, and then in id order. Of identical
+// files of which one copy is left, one that someone watched takes it.
+func (d *DB) orphans(ctx context.Context, where string, args ...any) ([]Orphan, error) {
+	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.library_id, f.rel_path, f.size, f.fingerprint, COALESCE(f.missing_since, 0),
+		  COALESCE((SELECT i.type = 'video' FROM item_files l JOIN items i ON i.id = l.item_id WHERE l.file_id = f.id AND i.gone_since IS NULL LIMIT 1), 0)
 		FROM files f JOIN roots r ON r.id = f.root_id
-		WHERE f.missing_since IS NOT NULL AND f.fingerprint IS NOT NULL AND f.kind = 'video'
-		  AND EXISTS (SELECT 1 FROM item_files l WHERE l.file_id = f.id) ORDER BY f.id`)
+		WHERE `+where+` AND f.fingerprint IS NOT NULL AND f.kind = 'video'
+		  AND EXISTS (SELECT 1 FROM item_files l WHERE l.file_id = f.id)
+		ORDER BY EXISTS (SELECT 1 FROM item_files l JOIN items e ON e.id = l.item_id JOIN items i ON i.id = COALESCE(e.series_id, e.id)
+		  WHERE l.file_id = f.id AND e.gone_since IS NULL AND (e.id IN `+watchedItems+` OR `+holdsItself+`)) DESC, f.id`, args...)
 	if err != nil {
 		return nil, fmt.Errorf("db: read missing files: %w", err)
 	}
@@ -48,7 +61,7 @@ func (d *DB) Orphans(ctx context.Context) ([]Orphan, error) {
 	var out []Orphan
 	for rows.Next() {
 		var o Orphan
-		if err := rows.Scan(&o.ID, &o.RootID, &o.LibraryID, &o.RelPath, &o.Size, &o.Fingerprint, &o.MissingSince); err != nil {
+		if err := rows.Scan(&o.ID, &o.RootID, &o.LibraryID, &o.RelPath, &o.Size, &o.Fingerprint, &o.MissingSince, &o.Video); err != nil {
 			return nil, fmt.Errorf("db: read missing files: %w", err)
 		}
 		out = append(out, o)
@@ -66,7 +79,10 @@ type FileCopy struct {
 	RootPath    string
 	RelPath     string
 	Size        int64
+	MtimeNS     int64  // as the last scan found it
 	Fingerprint string // "" until the file is probed
+	Video       bool   // its library is one of home videos
+	Missing     bool   // the last scan did not find it any more
 }
 
 // How near a copy lies to where a missing file was.
@@ -110,7 +126,12 @@ func (c *FileCopy) Nearer(d *FileCopy, missing Orphan) bool {
 // that may be copies of the given missing files: each has the size of one
 // of them, and its fingerprint, or no fingerprint yet. In id order; which
 // of several a missing file takes is for Nearer to say.
-func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan) ([]FileCopy, error) {
+//
+// Given folders that are about to go, it lists the files outside them,
+// those of roots that are away and those that are missing among the rest:
+// a root that is away holds every file it held, a file that is missing may
+// have been moved on, and what has no copy goes for good.
+func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan, leaving ...int64) ([]FileCopy, error) {
 	if len(orphans) == 0 {
 		return nil, nil
 	}
@@ -120,11 +141,13 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan) ([]FileCopy, error)
 	}
 	sizeList, _ := json.Marshal(slices.Sorted(maps.Keys(sizes)))
 	printList, _ := json.Marshal(slices.Sorted(maps.Keys(prints)))
-	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.library_id, r.path, f.rel_path, f.size, COALESCE(f.fingerprint, '')
-		FROM files f JOIN roots r ON r.id = f.root_id
-		WHERE f.missing_since IS NULL AND f.kind = 'video' AND r.available = 1 AND f.size IN (SELECT value FROM json_each(?1))
+	rows, err := d.r.QueryContext(ctx, `SELECT f.id, f.root_id, r.library_id, r.path, f.rel_path, f.size, f.mtime_ns, COALESCE(f.fingerprint, ''),
+		  b.kind = 'videos', f.missing_since IS NOT NULL
+		FROM files f JOIN roots r ON r.id = f.root_id JOIN libraries b ON b.id = r.library_id
+		WHERE f.kind = 'video' AND (?3 OR (f.missing_since IS NULL AND r.available = 1)) AND f.size IN (SELECT value FROM json_each(?1))
+		  AND f.root_id NOT IN (SELECT value FROM json_each(?4))
 		  AND (f.fingerprint IS NULL OR f.fingerprint IN (SELECT value FROM json_each(?2))) ORDER BY f.id`,
-		string(sizeList), string(printList))
+		string(sizeList), string(printList), len(leaving) > 0, listOf(slices.Values(leaving)))
 	if err != nil {
 		return nil, fmt.Errorf("db: read copies of missing files: %w", err)
 	}
@@ -132,7 +155,7 @@ func (d *DB) CopiesOf(ctx context.Context, orphans []Orphan) ([]FileCopy, error)
 	var out []FileCopy
 	for rows.Next() {
 		var c FileCopy
-		if err := rows.Scan(&c.ID, &c.RootID, &c.LibraryID, &c.RootPath, &c.RelPath, &c.Size, &c.Fingerprint); err != nil {
+		if err := rows.Scan(&c.ID, &c.RootID, &c.LibraryID, &c.RootPath, &c.RelPath, &c.Size, &c.MtimeNS, &c.Fingerprint, &c.Video, &c.Missing); err != nil {
 			return nil, fmt.Errorf("db: read copies of missing files: %w", err)
 		}
 		out = append(out, c)
@@ -340,45 +363,16 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 			if !own {
 				continue
 			}
+			var places []placed
 			for _, p := range group {
-				// The items that played the copy play nothing now, and
-				// those of the file play it where the copy was.
-				items, err := tx.tx.QueryContext(ctx, `SELECT item_id FROM item_files WHERE file_id IN (?, ?)`, p.x.id, p.y.id)
-				if err != nil {
-					return err
-				}
-				for items.Next() {
-					var id int64
-					if err := items.Scan(&id); err != nil {
-						items.Close()
-						return err
-					}
-					stamp = append(stamp, id)
-				}
-				items.Close()
-				if err := items.Err(); err != nil {
-					return err
-				}
-				// The tracks beside the copy are the file's now. No item
-				// that plays the copy holds watch state (untouched), but a
-				// state that names it is told that it went.
-				if err := tx.forgetFiles(ctx, `SELECT ?`, p.y.id); err != nil {
-					return err
-				}
-				for _, q := range []string{
-					`DELETE FROM external_tracks WHERE file_id = ?1`,
-					`UPDATE external_tracks SET file_id = ?1 WHERE file_id = ?2`,
-					`DELETE FROM files WHERE id = ?2`,
-				} {
-					if _, err := tx.tx.ExecContext(ctx, q, p.x.id, p.y.id); err != nil {
-						return err
-					}
-				}
-				if _, err := tx.tx.ExecContext(ctx,
-					`UPDATE files SET root_id = ?, rel_path = ?, kind = ?, size = ?, mtime_ns = ?, missing_since = NULL WHERE id = ?`,
-					p.y.root, p.y.rel, p.y.kind, p.r.Size, p.r.MtimeNS, p.x.id); err != nil {
-					return fmt.Errorf("file %d to %q: %w", p.x.id, p.y.rel, err)
-				}
+				places = append(places, placed{p.x.id, p.y.id, p.y.root, p.y.rel, p.y.kind, 0, p.r})
+			}
+			items, err := tx.takePlaces(ctx, places)
+			if err != nil {
+				return err
+			}
+			stamp = append(stamp, items...)
+			for _, p := range group {
 				res.Made = append(res.Made, Reunited{FileID: p.x.id, FromLibrary: p.x.library, FromRoot: p.x.root, FromPath: p.x.rel,
 					ToLibrary: p.y.library, ToRoot: p.y.root, ToPath: p.y.rel})
 			}
@@ -393,6 +387,71 @@ func (d *DB) Reunite(ctx context.Context, pairs []Reunion, settledBefore int64) 
 		return Reunions{}, fmt.Errorf("db: reunite files with their copies: %w", err)
 	}
 	return res, nil
+}
+
+// placed is a file and the copy whose place it takes.
+type placed struct {
+	file, copied int64
+	root         int64 // the copy's
+	rel, kind    string
+	missing      int64   // since when the copy was missing too, or 0
+	r            Reunion // the copy's size and time on disk
+}
+
+// takePlaces gives files the places of their copies: each file's row
+// takes its copy's root, path and kind, with its size and time on disk,
+// and the copy's row goes. It returns the items that played either, for
+// their stamp: those of a copy play nothing now, and those of a file play
+// it where the copy was.
+func (t *Tx) takePlaces(ctx context.Context, all []placed) ([]int64, error) {
+	files, copies := make([]int64, len(all)), make([]int64, len(all))
+	for i, p := range all {
+		files[i], copies[i] = p.file, p.copied
+	}
+	fileList, copyList := listOf(slices.Values(files)), listOf(slices.Values(copies))
+	items, err := t.playersOf(ctx, `SELECT value FROM json_each(?) UNION SELECT value FROM json_each(?)`, fileList, copyList)
+	if err != nil {
+		return nil, err
+	}
+	// The tracks beside a copy are the file's now. No item that plays a
+	// copy holds watch state (untouched), or the state names the file by
+	// now (stateFiles); one that names the copy still is told that it went.
+	if err := t.forgetFiles(ctx, `SELECT value FROM json_each(?)`, copyList); err != nil {
+		return nil, err
+	}
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM external_tracks WHERE file_id IN (SELECT value FROM json_each(?))`, fileList); err != nil {
+		return nil, err
+	}
+	rows, err := t.tx.QueryContext(ctx, `SELECT DISTINCT file_id FROM external_tracks WHERE file_id IN (SELECT value FROM json_each(?))`, copyList)
+	if err != nil {
+		return nil, err
+	}
+	tracks, err := idSet(rows)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range all {
+		if !tracks[p.copied] {
+			continue
+		}
+		if _, err := t.tx.ExecContext(ctx, `UPDATE external_tracks SET file_id = ? WHERE file_id = ?`, p.file, p.copied); err != nil {
+			return nil, err
+		}
+	}
+	if _, err := t.tx.ExecContext(ctx, `DELETE FROM files WHERE id IN (SELECT value FROM json_each(?))`, copyList); err != nil {
+		return nil, err
+	}
+	move, err := t.tx.PrepareContext(ctx, `UPDATE files SET root_id = ?, rel_path = ?, kind = ?, size = ?, mtime_ns = ?, missing_since = ? WHERE id = ?`)
+	if err != nil {
+		return nil, err
+	}
+	defer move.Close()
+	for _, p := range all {
+		if _, err := move.ExecContext(ctx, p.root, p.rel, p.kind, p.r.Size, p.r.MtimeNS, nullInt(p.missing), p.file); err != nil {
+			return nil, fmt.Errorf("file %d to %q: %w", p.file, p.rel, err)
+		}
+	}
+	return items, nil
 }
 
 // untouched reports whether nothing of a person's hangs on a copy: on the

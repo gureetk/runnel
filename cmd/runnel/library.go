@@ -284,7 +284,7 @@ func libraryMoveRoot(ctx context.Context, c *adminClient, root int64, path strin
 				continue
 			}
 			body := map[string]any{"move_roots": []map[string]any{{"id": root, "path": path}}}
-			if err := c.doFor(ctx, api.LibraryLimit, "PATCH", "/admin/libraries/"+strconv.FormatInt(l.ID, 10), body, nil); err != nil {
+			if err := c.doFor(ctx, api.ChangeLimit, "PATCH", "/admin/libraries/"+strconv.FormatInt(l.ID, 10), body, nil); err != nil {
 				return err
 			}
 			fmt.Fprintf(stdout, "Folder %d of library %d, %s, is at %s now; it was at %s.\nNothing was removed. "+
@@ -387,7 +387,7 @@ func libraryChange(ctx context.Context, c *adminClient, id int64, ch libraryChan
 		Kind    string `json:"kind"`
 		Profile string `json:"profile"`
 	}
-	if err := c.doFor(ctx, api.LibraryLimit, "PATCH", "/admin/libraries/"+strconv.FormatInt(id, 10), body, &changed); err != nil {
+	if err := c.doFor(ctx, api.ChangeLimit, "PATCH", "/admin/libraries/"+strconv.FormatInt(id, 10), body, &changed); err != nil {
 		return err
 	}
 	kind := changed.Kind

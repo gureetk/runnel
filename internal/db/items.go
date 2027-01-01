@@ -70,13 +70,19 @@ func (d *DB) FilmsPlaying(ctx context.Context, files []int64) (map[int64][]int64
 	if err != nil {
 		return nil, err
 	}
-	rows, err := d.r.QueryContext(ctx, `SELECT l.item_id, l.file_id FROM item_files l JOIN items i ON i.id = l.item_id
-		WHERE i.type = 'movie' AND i.gone_since IS NULL
-		AND l.item_id IN (SELECT item_id FROM item_files WHERE file_id IN (SELECT value FROM json_each(?)))
-		ORDER BY l.item_id, l.file_id`, string(list))
+	rows, err := d.r.QueryContext(ctx, filmsPlaying+` ORDER BY l.item_id, l.file_id`, string(list))
 	if err != nil {
 		return nil, fmt.Errorf("db: read the films that play files: %w", err)
 	}
+	return scanFilmsPlaying(rows)
+}
+
+// filmsPlaying is FilmsPlaying's query, without its order.
+const filmsPlaying = `SELECT l.item_id, l.file_id FROM item_files l JOIN items i ON i.id = l.item_id
+	WHERE i.type = 'movie' AND i.gone_since IS NULL
+	AND l.item_id IN (SELECT item_id FROM item_files WHERE file_id IN (SELECT value FROM json_each(?)))`
+
+func scanFilmsPlaying(rows *sql.Rows) (map[int64][]int64, error) {
 	defer rows.Close()
 	out := map[int64][]int64{}
 	for rows.Next() {
@@ -224,6 +230,9 @@ type existing struct {
 	// file it plays lies here (outside: one that is there does not). For
 	// a series, its episodes' files.
 	foreign, outside bool
+	// behind is an item that plays a file of a folder that is about to go
+	// (builder.leaving), which the build does not read.
+	behind bool
 }
 
 // live reports whether the item is there once this build has run.
@@ -363,6 +372,24 @@ type builder struct {
 	takenAt      map[int64]topFolder   // where the titles of other libraries that lose their files lie (taken)
 	movedFrom    map[int64]bool        // source libraries that lost an item to b.lib in this build
 	profile      string                // the library's profile; "" until read
+	// For the build in which titles follow their files out of folders
+	// that are about to go (follow). leaving are those folders: none of
+	// their files is read, so an item that plays nothing else plays
+	// nothing, and the items left in them are the removal's to delete.
+	// yields are the titles that give their folder up though they still
+	// play files, and first those that take one before others that could.
+	leaving, yields, first map[int64]bool
+	ignored                map[int64]bool // the files of leaving
+	heldBelow              *Scope         // when set, told of the top folders that were not built
+}
+
+// givesWay reports whether an item that has a title's key gives way to
+// the one that played the title's files and would follow them: one that
+// plays no file, as one made of copies whose places the files took. An
+// episode whose file stays behind in a folder that is about to go is no
+// such item: where its series now has another file of it, it plays that.
+func (b *builder) givesWay(e *existing) bool {
+	return (e.empty() && !e.behind) || b.yields[e.id]
 }
 
 func keyOf(typ string, root int64, key string) string {
@@ -412,6 +439,16 @@ func (b *builder) load() error {
 	b.touched = map[int64]bool{}
 	b.retitled = map[int64]bool{}
 	b.movedFrom = map[int64]bool{}
+	b.ignored = nil
+	if len(b.leaving) > 0 {
+		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT id FROM files WHERE root_id IN (SELECT value FROM json_each(?))`, listOf(maps.Keys(b.leaving)))
+		if err != nil {
+			return err
+		}
+		if b.ignored, err = idSet(rows); err != nil {
+			return err
+		}
+	}
 
 	// A film or a series is in the scope by its folder, a season or an
 	// episode by its series'. The items that are gone are read with the
@@ -556,7 +593,9 @@ func (b *builder) load() error {
 			if err := links.Scan(&item, &file, &label, &part, &away); err != nil {
 				return err
 			}
-			if e := b.items[item]; e != nil && !e.gone {
+			if e := b.items[item]; e != nil && !e.gone && b.ignored[file] {
+				e.behind = true
+			} else if e != nil && !e.gone {
 				e.links[file] = link{label.String, part}
 				b.itemOf[file] = item
 				if e.lowest == 0 || file < e.lowest {
@@ -579,7 +618,7 @@ func (b *builder) load() error {
 			if err := held.Scan(&item, &file, &away); err != nil {
 				return err
 			}
-			if e := b.items[item]; e != nil && e.gone {
+			if e := b.items[item]; e != nil && e.gone && !b.ignored[file] {
 				e.held[file] = true
 				b.heldBy[file] = append(b.heldBy[file], e)
 				if e.lowest == 0 || file < e.lowest {
@@ -694,6 +733,7 @@ func (b *builder) successor(typ string, files []int64, free func(*existing) bool
 	for _, f := range files {
 		have[f] = true
 	}
+	var found *existing
 	for _, f := range files {
 		e := b.items[b.itemOf[f]]
 		if typ == "series" && e != nil && e.typ == "episode" {
@@ -702,9 +742,14 @@ func (b *builder) successor(typ string, files []int64, free func(*existing) bool
 		if e == nil || e.typ != typ || e.matched || !free(e) || (e.lowest != 0 && !have[e.lowest]) || (e.foreign && e.outside) {
 			continue
 		}
-		return e
+		if len(b.first) == 0 || b.first[e.id] {
+			return e
+		}
+		if found == nil {
+			found = e
+		}
 	}
-	return nil
+	return found
 }
 
 // returning finds the item of type typ that is gone, and that played
@@ -809,7 +854,11 @@ func (b *builder) rest(held Scope, films []DesiredFilm, series []DesiredSeries, 
 		return errors.New("db: build the items: what was held is held again")
 	}
 	r := builder{ctx: b.ctx, tx: b.tx, lib: b.lib, scope: b.scope, without: out, allow: b.allow, sortTitle: b.sortTitle,
-		now: b.now, res: b.res, overrides: b.overrides, profile: b.profile}
+		now: b.now, res: b.res, overrides: b.overrides, profile: b.profile, leaving: b.leaving, yields: b.yields, first: b.first,
+		heldBelow: b.heldBelow}
+	if b.heldBelow != nil {
+		*b.heldBelow = out
+	}
 	if err := r.load(); err != nil {
 		return err
 	}
@@ -844,7 +893,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 	// person watched last is what they find.
 	//
 	// An item that has the key and plays no file gives way to the one
-	// that played the files and would follow them (empty): it was made
+	// that played the files and would follow them (givesWay): it was made
 	// of a copy of them, found before the originals were deleted, and
 	// the files have taken the copies' places since (Reunite).
 	// read is the films and series this build writes: what waits for a
@@ -861,7 +910,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if e == nil || e.matched {
 			e = b.own(idsOf(f.Files), func(o *existing) bool { return o.typ == f.typ() && keyOf(o.typ, o.rootID, o.key) == k })
 		}
-		if e == nil || e.empty() {
+		if e == nil || b.givesWay(e) {
 			if o := b.successor(f.typ(), idsOf(f.Files), func(o *existing) bool { return !wantedFilm[keyOf(o.typ, o.rootID, o.key)] }); o != nil {
 				e = o
 			}
@@ -901,7 +950,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 		if e == nil || e.matched {
 			e = b.own(seriesFiles[i], func(o *existing) bool { return o.typ == "series" && keyOf(o.typ, o.rootID, o.key) == k })
 		}
-		if e == nil || e.empty() {
+		if e == nil || b.givesWay(e) {
 			if o := b.successor("series", seriesFiles[i], func(o *existing) bool { return !wantedSeries[keyOf(o.typ, o.rootID, o.key)] }); o != nil {
 				e = o
 			}
@@ -1014,7 +1063,7 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 					})
 				}
 			}
-			if e == nil || e.empty() {
+			if e == nil || b.givesWay(e) {
 				if o := b.successor("episode", idsOf(ep.Files), free); o != nil {
 					e = o
 				}
@@ -1061,6 +1110,10 @@ func (b *builder) apply(films []DesiredFilm, series []DesiredSeries, unmapped []
 			continue
 		}
 		if t := b.items[e.seriesID]; e.foreign && (t == nil || !t.matched) {
+			continue
+		}
+		// What is left in a folder that is about to go is the removal's.
+		if t := b.titleOf(e); t != nil && b.leaving[t.rootID] && !t.matched {
 			continue
 		}
 		leaving = append(leaving, e)
@@ -1643,10 +1696,14 @@ func (b *builder) comesBack(e *existing) error {
 }
 
 // stampUserRows stamps every row of watch state, of My list and of track
-// choices that hangs on an item.
+// choices that hangs on an item. One that says that the item was taken off
+// My list, or that a choice was reset, keeps its stamp: a client that
+// dropped the item holds nothing that it takes away, and the stamp is all
+// that says when a person did it (inheritTitles).
 func (b *builder) stampUserRows(e *existing) error {
-	for _, t := range []struct{ table, item string }{{"user_state", "item_id"}, {"user_list", "item_id"}, {seriesPrefs.name, seriesPrefs.id}, {seasonPrefs.name, seasonPrefs.id}} {
-		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? ORDER BY user_id`, e.id)
+	for _, t := range []struct{ table, item, says string }{{"user_state", "item_id", "1"}, {"user_list", "item_id", "listed_at IS NOT NULL"},
+		{seriesPrefs.name, seriesPrefs.id, "sub_mode IS NOT NULL"}, {seasonPrefs.name, seasonPrefs.id, "sub_mode IS NOT NULL"}} {
+		rows, err := b.tx.tx.QueryContext(b.ctx, `SELECT user_id FROM `+t.table+` WHERE `+t.item+` = ? AND `+t.says+` ORDER BY user_id`, e.id)
 		if err != nil {
 			return err
 		}

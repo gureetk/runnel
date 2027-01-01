@@ -121,26 +121,27 @@ func TestMigrationsMatchTheDocument(t *testing.T) {
 // to the schema is a new migration, whose hash is added here in the pull
 // request that adds it (docs/03-data-model.md, section 7).
 var frozen = map[string]string{
-	"0001_init.sql":           "5010988cbfe70f4bc90dfdb9a0ad6fb61a804a1be5112e2f815251fa62211399",
-	"0002_images_key.sql":     "30619ab3332855b014e2b53a973894525eb1067db27df05c71dab7b137ac545b",
-	"0003_kinds.sql":          "1a95e78d74b6632c9dc2ed4df474f52a1c66d12cc2e52a71da4f3866f0496340",
-	"0004_episode_order.sql":  "fabac24f706b4f58f656aa4231570d6fb8c1314dae0852bce0743d0eba654602",
-	"0005_airing.sql":         "1f96f4c086b638cdfb12d3fb7a29b0b5f294501e2bbe63d7ae6d5ffec4a4e287",
-	"0007_anime.sql":          "ecf9bc7954fc02def792e858af7248f774a24edc44792e4074f85e3b721fe729",
-	"0008_created.sql":        "351576075eeb7fd2ffd0b234518b0874a3c2e35c25d8604314e1c4bba3f6c7cf",
-	"0009_new_on_home.sql":    "4ac1625b94eb38aedfd54cad2d3530b84e2a32d158d122f3ecae6b1e0073c32e",
-	"0006_season_counts.sql":  "a62fe5bad1fb22e48b156d2ba3253434afd037cd5a55627b56254e4c70b0c0bd",
-	"0010_gone.sql":           "8f03c1995b03dc2248283f75de7199b5bf18706e4159356e3030293dd35c48d8",
-	"0011_probe_facts.sql":    "14818bcaba1fe4c6aa5d266bdd60fb1c8fb57a0f6f4ca2e62fb3b86079192655",
-	"0012_token_scope.sql":    "365e0b6ee6a9c270ca409b93db0b08ea21b36a54e00fe8c5088ca7e776038aa8",
-	"0013_track_flags.sql":    "3f4412c389ba85aaf3c9561d747e1d472b19580dc7abb6448c586d9f70006f5f",
-	"0014_image_secret.sql":   "3d577d1a4e4f0863dd49d1e24dcf6c826c3e2ea7b86368d71e2e7543583f75f6",
-	"0015_awaits_build.sql":   "ff07d81dcd7c5313e5a73c190549b7bcdd9f70f69d55bba7a7549443f43f47d5",
-	"0016_file_ids.sql":       "25cc4211671896fd92bec0cc474a08680a970d1570423cd01029bd3142b0e344",
-	"0017_library_access.sql": "b2c5d80a5eb015f451c4a55395b94db8849297607df2d1e898deea14bbf8ff8a",
-	"0018_item_names.sql":     "8c5d509b55e4c55a9bd967d6448c7e0cddfe345f751fe9c14e7186780ea07213",
-	"0019_prefs_levels.sql":   "7502bc1dfca048f69e1be2993916cb3677ea2063c41393d55318314294147695",
-	"0020_listed.sql":         "b2dafff4148d8acb63cc391e80161d5c7bf0b0ac90c6a7496012b22e3aec6b3a",
+	"0001_init.sql":            "5010988cbfe70f4bc90dfdb9a0ad6fb61a804a1be5112e2f815251fa62211399",
+	"0002_images_key.sql":      "30619ab3332855b014e2b53a973894525eb1067db27df05c71dab7b137ac545b",
+	"0003_kinds.sql":           "1a95e78d74b6632c9dc2ed4df474f52a1c66d12cc2e52a71da4f3866f0496340",
+	"0004_episode_order.sql":   "fabac24f706b4f58f656aa4231570d6fb8c1314dae0852bce0743d0eba654602",
+	"0005_airing.sql":          "1f96f4c086b638cdfb12d3fb7a29b0b5f294501e2bbe63d7ae6d5ffec4a4e287",
+	"0007_anime.sql":           "ecf9bc7954fc02def792e858af7248f774a24edc44792e4074f85e3b721fe729",
+	"0008_created.sql":         "351576075eeb7fd2ffd0b234518b0874a3c2e35c25d8604314e1c4bba3f6c7cf",
+	"0009_new_on_home.sql":     "4ac1625b94eb38aedfd54cad2d3530b84e2a32d158d122f3ecae6b1e0073c32e",
+	"0006_season_counts.sql":   "a62fe5bad1fb22e48b156d2ba3253434afd037cd5a55627b56254e4c70b0c0bd",
+	"0010_gone.sql":            "8f03c1995b03dc2248283f75de7199b5bf18706e4159356e3030293dd35c48d8",
+	"0011_probe_facts.sql":     "14818bcaba1fe4c6aa5d266bdd60fb1c8fb57a0f6f4ca2e62fb3b86079192655",
+	"0012_token_scope.sql":     "365e0b6ee6a9c270ca409b93db0b08ea21b36a54e00fe8c5088ca7e776038aa8",
+	"0013_track_flags.sql":     "3f4412c389ba85aaf3c9561d747e1d472b19580dc7abb6448c586d9f70006f5f",
+	"0014_image_secret.sql":    "3d577d1a4e4f0863dd49d1e24dcf6c826c3e2ea7b86368d71e2e7543583f75f6",
+	"0015_awaits_build.sql":    "ff07d81dcd7c5313e5a73c190549b7bcdd9f70f69d55bba7a7549443f43f47d5",
+	"0016_file_ids.sql":        "25cc4211671896fd92bec0cc474a08680a970d1570423cd01029bd3142b0e344",
+	"0017_library_access.sql":  "b2c5d80a5eb015f451c4a55395b94db8849297607df2d1e898deea14bbf8ff8a",
+	"0018_item_names.sql":      "8c5d509b55e4c55a9bd967d6448c7e0cddfe345f751fe9c14e7186780ea07213",
+	"0019_prefs_levels.sql":    "7502bc1dfca048f69e1be2993916cb3677ea2063c41393d55318314294147695",
+	"0020_listed.sql":          "b2dafff4148d8acb63cc391e80161d5c7bf0b0ac90c6a7496012b22e3aec6b3a",
+	"0021_user_state_file.sql": "10956edc72e9ccab564a33234ba543ae426a2b08ee66041515d0badb62f381ce",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {
@@ -167,7 +168,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 20 || SchemaVersion() != 20 {
+	if err != nil || v != 21 || SchemaVersion() != 21 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -187,7 +188,7 @@ func TestSchema(t *testing.T) {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "20", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "21", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)
@@ -557,9 +558,9 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 		if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE files DROP COLUMN created_at`); err != nil {
 			return err
 		}
-		// What 0010, 0017, 0018 and 0019 make outside items and libraries goes too.
+		// What 0010 and 0017 to 0021 make outside items and libraries goes too.
 		if _, err := tx.tx.ExecContext(ctx, `DROP TABLE gone_files; DROP INDEX tombstones_item; DROP TABLE user_libraries;
-			DROP TABLE item_names; DROP TABLE season_prefs; DROP TABLE library_prefs`); err != nil {
+			DROP TABLE item_names; DROP TABLE season_prefs; DROP TABLE library_prefs; DROP INDEX user_state_file`); err != nil {
 			return err
 		}
 		// The columns the second version of the probe added go too.

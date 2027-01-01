@@ -233,6 +233,7 @@ func TestNotListedInAnExistingLibrary(t *testing.T) {
 	id, whole := e.itemIn("Salt Road (2010) [tmdbid-700]").ID, e.itemIn("Ferry Signal (2012) [tmdbid-701]").ID
 	e.db.Close()
 	e.exec(`ALTER TABLE items DROP COLUMN listed`)
+	e.exec(`DROP INDEX user_state_file`)
 	e.exec(`UPDATE meta SET value = '19' WHERE key = 'schema_version'`)
 
 	before := e.requests()

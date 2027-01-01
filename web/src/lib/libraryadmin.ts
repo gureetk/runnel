@@ -148,13 +148,18 @@ export const heldChanged = 'What the scan would change is not what was shown any
 export const removingFolder =
   "Removing a folder removes what was built from it at once, with everyone's progress in it. It is not kept for 30 days, as what a scan finds missing is. The files stay on disk. A folder that is only at another path now is moved, not removed: nothing is lost then."
 
-// emptiedFolder says, beside it, what to do first with a folder whose
-// files were all moved into another folder, as when a disk is retired:
-// an empty folder reads as a disk that is away, so nothing has followed
-// its files, and removing it as it is loses what was built from it
-// (docs/06-library-and-metadata.md, section 2.1).
+// emptiedFolder says, beside it, what happens to a folder whose files
+// were all moved into another folder, as when a disk is retired: what was
+// built from it follows them, where a scan has found them
+// (docs/06-library-and-metadata.md, section 2.1, "A folder taken out").
 export const emptiedFolder =
-  "If its files were moved into another folder, do not remove it while it is empty: an empty folder reads as a disk that is away, so nothing has followed its files yet. Put any file into it and scan the library first. What was built from it then follows its files, with everyone's progress, and the folder can be removed after."
+  "If its files were moved into another folder that Runnel scans, scan that library before you remove this one. What was built from it then follows its files, with everyone's progress. What no scan has found somewhere else is removed."
+
+// addedToo says, where folders are added and removed in one go, that the
+// new ones are scanned only once that is saved, so nothing can follow its
+// files into them.
+export const addedToo =
+  "The folders added here are scanned only after saving. If the files of the removed folder are in one of them, save the new folder first, and remove the old one once its scan is done."
 
 // movingFolder says what giving a folder another path does.
 export const movingFolder =

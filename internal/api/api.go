@@ -46,6 +46,13 @@ const (
 	// library, with what hangs on them, or open folders on disks that are
 	// asleep (folderLimit) and follow the links of others (db.LinksLimit).
 	LibraryLimit = 2 * time.Minute
+	// ChangeLimit is for a change to a library. A folder that is taken out
+	// is looked for file by file elsewhere first, and its titles follow
+	// their files: 50,000 files took 9 s in a development sandbox, and
+	// 87 s on an eighth of one of its processors
+	// (docs/06-library-and-metadata.md, section 2.1). Browsers give a call
+	// up after 5 minutes.
+	ChangeLimit = 4 * time.Minute
 	// ReportLimit is for the parse report, which reads and plans a library
 	// as a build does.
 	ReportLimit = 2 * time.Minute
@@ -373,7 +380,7 @@ func (s *Server) routes() {
 	s.handle("PATCH "+Prefix+"/admin/settings", s.json(s.admin(s.handlePatchSettings)))
 	s.handle("GET "+Prefix+"/admin/libraries", s.json(s.admin(s.handleAdminLibraries)))
 	s.handle("POST "+Prefix+"/admin/libraries", s.slow(LibraryLimit, s.admin(s.handleCreateLibrary)))
-	s.handle("PATCH "+Prefix+"/admin/libraries/{id}", s.slow(LibraryLimit, s.admin(s.handleChangeLibrary)))
+	s.handle("PATCH "+Prefix+"/admin/libraries/{id}", s.slow(ChangeLimit, s.admin(s.handleChangeLibrary)))
 	s.handle("DELETE "+Prefix+"/admin/libraries/{id}", s.slow(LibraryLimit, s.admin(s.handleDeleteLibrary)))
 	s.handle("GET "+Prefix+"/admin/fs", s.slow(foldersLimit, s.admin(s.handleFS)))
 	s.handle("GET "+Prefix+"/admin/tasks", s.json(s.admin(s.handleTasks)))

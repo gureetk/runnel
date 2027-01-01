@@ -3,14 +3,19 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
@@ -644,5 +649,173 @@ func TestAFolderRemovedAndAddedAgain(t *testing.T) {
 	}
 	if len(scans.forgot) != 0 {
 		t.Errorf("folders watched no more: %v", scans.forgot)
+	}
+}
+
+// TestRemoveAFolderWhoseFilesWereMoved: a folder is taken out after its
+// film was moved into another library. The film goes there with its id,
+// what was watched of it and its place on My list; a client's copy that
+// is brought up to date is the one a client makes anew; and both
+// libraries are scanned. Another film of the folder, found nowhere else,
+// is deleted.
+func TestRemoveAFolderWhoseFilesWereMoved(t *testing.T) {
+	ts := newTestServer(t)
+	scans := &scansAsked{}
+	ts.scans = scans
+	ctx := context.Background()
+	local := "127.0.0.1:40000"
+	films, err := ts.db.CreateLibrary(ctx, "Films", "movies", "default", []string{t.TempDir(), t.TempDir()}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	kids, err := ts.db.CreateLibrary(ctx, "Kids", "movies", "default", []string{t.TempDir()}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b := &browse{testServer: ts}
+	ts.addUser(t, "ada", "correct horse", true)
+	var a loginAnswer
+	ts.call(t, "POST", "/api/v1/auth/login", "", "", login("ada", "correct horse", "d"), &a)
+	b.token = a.Token
+
+	seen := []db.SeenFile{
+		{RelPath: "Salt Road (2005)/Salt Road (2005).mkv", Kind: "video", Size: 1001, MtimeNS: 1},
+		{RelPath: "Amber Atlas (1969)/Amber Atlas (1969).mkv", Kind: "video", Size: 1002, MtimeNS: 1},
+	}
+	b.applyAndBuild(t, films, db.ScanChanges{New: seen}, 0)
+	b.applyAndBuild(t, kids, db.ScanChanges{New: seen[:1]}, 0)
+	for _, root := range []int64{films.Roots[0].ID, kids.Roots[0].ID} {
+		known, _ := ts.db.KnownFiles(ctx, root)
+		for _, k := range known {
+			if _, err := ts.db.SaveProbe(ctx, db.ProbeTarget{FileID: k.ID, Size: k.Size, MtimeNS: k.MtimeNS}, model.Probe{},
+				fmt.Sprintf("%d-invented", k.Size), 1, 1); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	var film int64
+	items, _ := ts.db.LibraryItems(ctx, films.ID)
+	for _, it := range items {
+		if it.Title == "Salt Road" {
+			film = it.ID
+		}
+		b.call(t, "PUT", "/api/v1/items/"+idStr(it.ID)+"/played", b.token, "", nil, nil)
+		b.call(t, "PUT", "/api/v1/items/"+idStr(it.ID)+"/list", b.token, "", nil, nil)
+	}
+	kept := newCopy()
+	b.sync(t, b.token, 500, kept)
+	if len(kept.items) != 3 || len(kept.state) != 2 || len(kept.list) != 2 {
+		t.Fatalf("%d items, %d states, %d on My list", len(kept.items), len(kept.state), len(kept.list))
+	}
+
+	if rec := ts.call(t, "PATCH", "/api/v1/admin/libraries/"+idStr(films.ID), ts.adminToken, local,
+		map[string]any{"remove_roots": []int64{films.Roots[0].ID}}, nil); rec.Code != 200 {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	if got := scans.got(); !slices.Equal(got, []int64{films.ID, kids.ID}) {
+		t.Errorf("scans asked for: %v, want both libraries", got)
+	}
+	items, _ = ts.db.LibraryItems(ctx, kids.ID)
+	if left, _ := ts.db.LibraryItems(ctx, films.ID); len(left) != 0 || len(items) != 1 || items[0].ID != film {
+		t.Fatalf("Films holds %+v and Kids %+v, want film %d in Kids", left, items, film)
+	}
+	b.sync(t, b.token, 500, kept)
+	fresh := newCopy()
+	b.sync(t, b.token, 500, fresh)
+	if d := kept.diff(fresh); d != "" {
+		t.Fatalf("the copy kept up to date differs from a fresh one: %s", d)
+	}
+	if len(fresh.items) != 1 || len(fresh.state) != 1 || len(fresh.list) != 1 {
+		t.Errorf("%d items, %d states, %d on My list, want the one film with its own", len(fresh.items), len(fresh.state), len(fresh.list))
+	}
+}
+
+// TestAFolderThatCannotBeTakenOutInTime: a change that runs out of time is
+// answered, over a real connection: 503 busy, with when to try again, and
+// nothing is changed. Before, the connection's writes ended at the same
+// moment as the change did, so it was closed without an answer.
+func TestAFolderThatCannotBeTakenOutInTime(t *testing.T) {
+	ts := newTestServer(t)
+	ctx := context.Background()
+	films, err := ts.db.CreateLibrary(ctx, "Films", "movies", "default", []string{t.TempDir(), t.TempDir()}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The route, with less time than it has.
+	mux := http.NewServeMux()
+	mux.Handle("PATCH /api/v1/admin/libraries/{id}", ts.slow(time.Second, ts.admin(ts.handleChangeLibrary)))
+	srv := httptest.NewServer(mux)
+	defer srv.Close()
+	takeOut := func(root int64) (*http.Response, apiError, error) {
+		body, _ := json.Marshal(map[string]any{"remove_roots": []int64{root}})
+		req, _ := http.NewRequest("PATCH", srv.URL+"/api/v1/admin/libraries/"+idStr(films.ID), bytes.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+ts.adminToken)
+		resp, err := http.DefaultClient.Do(req)
+		var e apiError
+		if err == nil {
+			defer resp.Body.Close()
+			json.NewDecoder(resp.Body).Decode(&e)
+		}
+		return resp, e, err
+	}
+	// writing holds the one writing connection, as a build of a large
+	// library does, until the function it returns is called.
+	writing := func() func() {
+		began, end, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+		go func() {
+			defer close(done)
+			ts.db.Write(ctx, func(context.Context, *db.Tx) error { close(began); <-end; return nil })
+		}()
+		<-began
+		return func() { close(end); <-done }
+	}
+
+	release := writing()
+	resp, e, err := takeOut(films.Roots[0].ID)
+	release()
+	if err != nil {
+		t.Fatalf("out of time: no answer: %v", err)
+	}
+	if resp.StatusCode != 503 || e.Error.Code != "busy" || resp.Header.Get("Retry-After") != "60" {
+		t.Fatalf("out of time: %d %+v, Retry-After %q, want 503 busy", resp.StatusCode, e, resp.Header.Get("Retry-After"))
+	}
+	if lib, err := ts.db.Library(ctx, films.ID, db.AllAccess()); err != nil || len(lib.Roots) != 2 {
+		t.Fatalf("%+v (%v), want the library as it was", lib, err)
+	}
+}
+
+// deadlined is an answer that keeps the deadline its writes are given.
+type deadlined struct {
+	*httptest.ResponseRecorder
+	at time.Time
+}
+
+func (d *deadlined) SetWriteDeadline(t time.Time) error { d.at = t; return nil }
+
+// TestAChangeHasTimeForALargeFolder: a change to a library has longer than
+// another call that deletes items, since the titles of a folder that is
+// taken out follow their files first (docs/06-library-and-metadata.md,
+// section 2.1, has what that took).
+func TestAChangeHasTimeForALargeFolder(t *testing.T) {
+	ts := newTestServer(t)
+	lib, err := ts.db.CreateLibrary(context.Background(), "Films", "movies", "default", []string{t.TempDir()}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		method string
+		limit  time.Duration
+	}{{"PATCH", ChangeLimit}, {"DELETE", LibraryLimit}} {
+		req := httptest.NewRequest(c.method, "/api/v1/admin/libraries/"+idStr(lib.ID), strings.NewReader(`{"name": "Cinema"}`))
+		req.RemoteAddr = local
+		req.Header.Set("Authorization", "Bearer "+ts.adminToken)
+		rec, start := &deadlined{ResponseRecorder: httptest.NewRecorder()}, time.Now()
+		ts.Handler().ServeHTTP(rec, req)
+		if got := rec.at.Sub(start).Round(time.Second); got != c.limit+jsonDeadline || rec.Code >= 300 {
+			t.Errorf("%s: %d, answered within %v, want %v and then %v", c.method, rec.Code, got, c.limit, jsonDeadline)
+		}
+	}
+	if ChangeLimit < 2*time.Minute+time.Minute {
+		t.Errorf("a change has %v, and 50,000 files took 110 s on a slow machine", ChangeLimit)
 	}
 }

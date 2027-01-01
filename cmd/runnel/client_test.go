@@ -108,7 +108,7 @@ func TestTheSubcommandsWaitAsLongAsTheServerWorks(t *testing.T) {
 		"GET /admin/import/jellyfin":        0,
 		"POST /admin/libraries":             api.LibraryLimit,
 		"GET /admin/libraries":              0,
-		"PATCH /admin/libraries/1":          api.LibraryLimit,
+		"PATCH /admin/libraries/1":          api.ChangeLimit,
 		"DELETE /admin/libraries/1":         api.LibraryLimit,
 	} {
 		if got := w[call]; got < limit+25*time.Second || got > limit+30*time.Second {
