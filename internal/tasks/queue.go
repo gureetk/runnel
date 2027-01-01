@@ -236,14 +236,27 @@ func (q *Queue) names() []string {
 
 // dispatch takes as many tasks of each kind as may run: of network work
 // always, and of the rest while the gate is open. idle is true when
-// nothing runs and nothing was taken. gated is the channel that is closed
+// nothing ran as it began and nothing was taken, so that no work is left
+// that may run now. gated is the channel that is closed
 // when the gate opens, when dispatch left a kind alone because the gate was
 // closed, and nil when it did not.
 func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle bool, gated <-chan struct{}, err error) {
 	q.mu.Lock()
 	kinds := append([]*kind(nil), q.kinds...)
-	q.mu.Unlock()
+	// What runs is counted before any kind's tasks are looked at. A run may
+	// queue work, as a match queues its item's fetch, and end while this
+	// looks. Counted after, such a run is not seen, and nor is what it
+	// queued for a kind that was looked at already: nothing would seem to
+	// be left. A run that is counted wakes the queue when it ends, and it
+	// looks again.
 	idle = true
+	ran := make([]bool, len(kinds))
+	for i, k := range kinds {
+		if k.running > 0 {
+			ran[i], idle = true, false
+		}
+	}
+	q.mu.Unlock()
 	now := q.now().UnixMilli()
 	// may looks at the gate once, and keeps the channel of a closed one.
 	may := func(k *kind) bool {
@@ -256,7 +269,7 @@ func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle
 		}
 		return open
 	}
-	for _, k := range kinds {
+	for i, k := range kinds {
 		took := false
 		for err == nil && may(k) {
 			q.mu.Lock()
@@ -283,12 +296,9 @@ func (q *Queue) dispatch(ctx context.Context, wg *sync.WaitGroup) (claimed, idle
 			go q.run(ctx, k, t, wg)
 		}
 		q.mu.Lock()
-		end := k.busy && k.running == 0 && !took && may(k)
+		end := k.busy && !ran[i] && !took && may(k)
 		if end {
 			k.busy = false
-		}
-		if k.running > 0 {
-			idle = false
 		}
 		q.mu.Unlock()
 		if end && k.End != nil {

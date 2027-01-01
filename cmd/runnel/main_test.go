@@ -112,16 +112,25 @@ func startServerIn(t *testing.T, data string, change ...func(*config.Config)) *r
 	done := make(chan error, 1)
 	go func() { done <- runServer(ctx, cfg, log, last) }()
 
+	// The server listens once it has checked what it can encode, and each of
+	// the check's encodes has 3 seconds (docs/05-playback.md, section 8). How
+	// long that takes is the machine's, and is not what a test that starts a
+	// server is about. So this waits for what the server does, and not for a
+	// time: it listens, or it ends and says why.
 	addr := ""
 	re := regexp.MustCompile(`msg=listening addr=(\S+)`)
-	for deadline := time.Now().Add(10 * time.Second); addr == "" && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+	look := time.NewTicker(10 * time.Millisecond)
+	defer look.Stop()
+	for addr == "" {
+		select {
+		case err := <-done:
+			cancel()
+			t.Fatalf("the server did not start: %v\n%s", err, logs.String())
+		case <-look.C:
+		}
 		if m := re.FindStringSubmatch(logs.String()); m != nil {
 			addr = m[1]
 		}
-	}
-	if addr == "" {
-		cancel()
-		t.Fatalf("the server did not start:\n%s", logs.String())
 	}
 	stopped := false
 	r := &running{addr: addr, data: data, logs: logs}
