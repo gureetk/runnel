@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
+import android.os.SystemClock
+import android.view.KeyEvent
+import android.view.inspector.WindowInspector
 import androidx.compose.runtime.*
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
@@ -36,14 +39,46 @@ class DetailTest : TvTest() {
     private fun down() = press(Key.DirectionDown)
     private fun up() = press(Key.DirectionUp)
     private fun focused(text: String) = ui.onNode(isFocused()).assertTextContains(text).assertIsDisplayed()
-    private fun hold(text: String) {
-        ui.onNodeWithText(text).performKeyInput { keyDown(Key.DirectionCenter) }
-        ui.mainClock.advanceTimeBy(1200)
-        ui.onNodeWithText(text).performKeyInput { keyUp(Key.DirectionCenter) }
+
+    // The long press starts on an episode, but its repeats and release go to the new window.
+    private fun sendOk(action: Int, downTime: Long, repeat: Int = 0) {
+        ui.runOnIdle {
+            val event = KeyEvent(downTime, SystemClock.uptimeMillis(), action, KeyEvent.KEYCODE_DPAD_CENTER, repeat)
+            WindowInspector.getGlobalWindowViews().last { it.isShown }.dispatchKeyEvent(event)
+        }
     }
+
+    private fun hold(text: String, option: String) {
+        ui.onNodeWithText(text).assertIsFocused()
+        val start = SystemClock.uptimeMillis()
+        sendOk(KeyEvent.ACTION_DOWN, start)
+        ui.mainClock.advanceTimeBy(1200)
+        ui.onNodeWithText(option).assertIsFocused()
+        for (repeat in 1..3) sendOk(KeyEvent.ACTION_DOWN, start, repeat)
+        sendOk(KeyEvent.ACTION_UP, start)
+        ui.waitForIdle()
+    }
+
     private fun dismiss(text: String) {
         ui.onNodeWithText(text).assertIsFocused().performKeyInput { pressKey(Key.Back) }
         ui.waitForIdle()
+    }
+
+    @Test
+    fun heldOkNeedsAFreshPressToMarkTheEpisode() {
+        val changes = mutableListOf<PageChange>()
+        ui.setContent { RunnelTheme { Frame(true) {
+            DetailScreen(home, series, 31L) { changes.add(it) }
+        } } }
+        hold("2. A Silver Thread", "Mark as played")
+        assertEquals(emptyList<PageChange>(), changes)
+        ui.onNodeWithText("Mark as played").assertIsFocused()
+        val start = SystemClock.uptimeMillis()
+        sendOk(KeyEvent.ACTION_DOWN, start)
+        sendOk(KeyEvent.ACTION_UP, start)
+        ui.waitForIdle()
+        assertEquals(listOf(PageChange(31, ItemChange.PLAYED, true)), changes)
+        focused("2. A Silver Thread")
     }
 
     @Test fun paper() = detail(Colorway.Paper)
@@ -107,12 +142,12 @@ class DetailTest : TvTest() {
         down()
         focused("2. A Silver Thread")
         shot("episodes")
-        hold("2. A Silver Thread")
+        hold("2. A Silver Thread", "Mark as played")
         ui.onNodeWithText("Mark as played").assertIsFocused()
         shot("options")
         dismiss("Mark as played")
         focused("2. A Silver Thread")
-        hold("2. A Silver Thread")
+        hold("2. A Silver Thread", "Mark as played")
         ui.onNodeWithText("Mark as played").performKeyInput { pressKey(Key.DirectionCenter) }
         assertEquals(PageChange(31, ItemChange.PLAYED, true), requests.last())
         // Simulate a committed update that inserts an episode before the focused one.
@@ -156,7 +191,7 @@ class DetailTest : TvTest() {
         focused("Season 1")
         down()
         focused("1. The Breakwater")
-        hold("1. The Breakwater")
+        hold("1. The Breakwater", "Mark as unplayed")
         ui.onNodeWithText("Mark as unplayed").assertIsFocused()
         shot("played-options")
         dismiss("Mark as unplayed")

@@ -18,6 +18,7 @@ import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
@@ -50,7 +51,7 @@ class NavigationTest : TvTest() {
         200 to """{"user":${user(id)},"device":{"scope":"playback"}}"""
     }
     @Volatile private var pairPollHandler: (() -> Pair<Int, String>)? = null
-    @Volatile private var playedHandler: ((String, String?) -> Pair<Int, String>)? = null
+    @Volatile private var playedHandler: ((String, String, String?) -> Pair<Int, String>)? = null
     @Volatile private var pickHandler: (() -> Pair<Int, String>)? = null
     @Volatile private var copyDriver: androidx.sqlite.SQLiteDriver = AndroidSQLiteDriver()
     @Volatile private var blockCopyDelete: ((Long) -> Boolean)? = null
@@ -95,7 +96,7 @@ class NavigationTest : TvTest() {
                 val request = it.requestBody.bufferedReader().readText()
                 val auth = it.requestHeaders.getFirst("Authorization")
                 if (it.requestURI.path.endsWith("/login")) logins.incrementAndGet()
-                val (status, response) = when (it.requestURI.path.removePrefix("/api/v1/")) {
+                val (status, response) = when (val path = it.requestURI.path.removePrefix("/api/v1/")) {
                     "server" -> serverHandler(auth)
                     "auth/pair/start" -> {
                         starts.incrementAndGet()
@@ -116,7 +117,8 @@ class NavigationTest : TvTest() {
                         logoutStatus to "{}"
                     }
                     "libraries" -> 200 to """{"libraries":[]}"""
-                    "items/101/played" -> playedHandler?.invoke(it.requestMethod, auth) ?: (404 to "{}")
+                    "items/101/played", "items/201/played" ->
+                        playedHandler?.invoke(path, it.requestMethod, auth) ?: (404 to "{}")
                     "home/pick" -> pickHandler?.invoke() ?: (404 to "{}")
                     "changes" -> changesWithAuth?.invoke(it.requestURI.rawQuery, auth) ?: changesHandler(it.requestURI.rawQuery)
                     else -> 404 to "{}"
@@ -871,6 +873,44 @@ class NavigationTest : TvTest() {
     }
 
     @Test
+    fun aSecondChangeWaitsForTheFirstPutAndSync() {
+        val calls = CopyOnWriteArrayList<String>()
+        val releaseFirst = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        playedHandler = { path, method, auth ->
+            calls.add("$method $path")
+            val release = if (path == "items/101/played") releaseFirst else releaseSecond
+            if (auth == "Bearer example1" && release.await(15, TimeUnit.SECONDS)) 204 to "" else 503 to "{}"
+        }
+        changesHandler = { query ->
+            if (calls.isNotEmpty()) calls.add("sync")
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        val page = ui.runOnIdle { flow.page as Page.Dashboard }
+        try {
+            ui.runOnIdle { flow.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
+            ui.waitUntil(15_000) { ui.runOnIdle { calls.isNotEmpty() } }
+            ui.runOnIdle {
+                flow.refresh(page, PageChange(201, ItemChange.PLAYED, true))
+                flow.refreshOnResume(page)
+            }
+            assertEquals(listOf("PUT items/101/played"), calls)
+            releaseFirst.countDown()
+            ui.waitUntil(15_000) { ui.runOnIdle { calls.size >= 3 || !page.changing } }
+            assertEquals(listOf("PUT items/101/played", "sync", "PUT items/201/played"), calls)
+            assertTrue(ui.runOnIdle { page.changing })
+        } finally {
+            releaseFirst.countDown()
+            releaseSecond.countDown()
+        }
+        ui.waitUntil(15_000) { ui.runOnIdle { !page.changing } }
+        assertEquals(listOf("PUT items/101/played", "sync", "PUT items/201/played", "sync"), calls)
+    }
+
+    @Test
     fun gridReadRetriesAndAnOpenFilmWaitsForTheFeedBeforeShowingPlayed() {
         val reads = AtomicInteger()
         val driver = AndroidSQLiteDriver()
@@ -890,8 +930,8 @@ class NavigationTest : TvTest() {
         val marked = AtomicBoolean(false)
         val feed = CountDownLatch(1)
         val releaseFeed = CountDownLatch(1)
-        playedHandler = { method, auth ->
-            if (auth == "Bearer example1" && method == "PUT") {
+        playedHandler = { path, method, auth ->
+            if (path == "items/101/played" && auth == "Bearer example1" && method == "PUT") {
                 marked.set(true)
                 204 to ""
             } else 503 to "{}"

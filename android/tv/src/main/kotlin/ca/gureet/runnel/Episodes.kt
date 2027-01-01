@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.*
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -70,6 +71,7 @@ internal fun SeasonBar(page: ItemPage, selected: Season, top: Boolean, focusChip
 @Composable
 internal fun EpisodeRows(home: Home, rows: List<Episode>, target: Episode, focus: FocusRequester,
     chips: Boolean, play: (Episode) -> Unit, hold: (Episode) -> Unit) {
+    val manager = LocalFocusManager.current
     // Keep the preceding episode in view where possible. Only compose the visible window.
     val start = (rows.indexOf(target) - 1).coerceAtLeast(0)
     Column(Modifier.padding(top = if (chips) 108.dp else 48.dp).fillMaxSize()
@@ -77,7 +79,12 @@ internal fun EpisodeRows(home: Home, rows: List<Episode>, target: Episode, focus
         verticalArrangement = Arrangement.spacedBy(8.dp)) {
         for (episode in rows.subList(start, minOf(rows.size, start + 3))) key(episode.id) {
             val modifier = if (episode == target) Modifier.focusRequester(focus) else Modifier
-            EpisodeItem(home, episode, modifier, { play(episode) }, { hold(episode) })
+            EpisodeItem(home, episode, modifier, { play(episode) }) {
+                // The release goes to the panel. End the row's press so it can be held again after Back.
+                manager.clearFocus()
+                focus.requestFocus()
+                hold(episode)
+            }
         }
     }
 }
@@ -122,7 +129,7 @@ internal fun EpisodeOptions(series: String, episode: Episode, dismiss: () -> Uni
     val c = LocalColors.current
     Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
         val focus = remember { FocusRequester() }
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss), contentAlignment = Alignment.CenterEnd) {
+        Box(Modifier.fillMaxSize().background(c.scrim).ignoreHeldOk().dismissOnBack(dismiss), contentAlignment = Alignment.CenterEnd) {
             Column(Modifier.width(400.dp).fillMaxHeight().background(c.surface2).padding(SafeArea),
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(episode.title, color = c.ink, style = TvType.titleLarge, maxLines = 3, overflow = TextOverflow.Ellipsis)

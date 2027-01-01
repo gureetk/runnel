@@ -47,7 +47,8 @@ internal sealed class Page(val back: Page? = null) {
         var home by mutableStateOf(initialHome)
         var panel by mutableStateOf<PanelItem?>(null)
         var copyRevision by mutableIntStateOf(0)
-        var changing by mutableStateOf(false)
+        var pendingChanges by mutableIntStateOf(0)
+        val changing get() = pendingChanges > 0
         var changeError by mutableStateOf<Int?>(null)
         var syncAttempt by mutableIntStateOf(0)
     }
@@ -409,18 +410,19 @@ internal class SignInFlow(private val open: suspend (Boolean) -> TvSession) : Vi
     fun refreshOnResume(page: Page.Dashboard) = refresh(page)
 
     fun refresh(page: Page.Dashboard, change: PageChange? = null) {
-        // Serialize writes with refreshes. A retry can interrupt a slow pick, never a mark.
-        if (this.page !== page || !hasSession || page.changing) return
+        if (this.page !== page || !hasSession) return
+        // Each change syncs before the next one starts. Only a plain refresh can be interrupted.
+        if (page.changing && change == null) return
         val previous = refreshJob
-        previous?.cancel()
+        if (!page.changing) previous?.cancel()
         refreshTarget = page
-        page.changing = change != null
+        if (change != null) page.pendingChanges++
         refreshJob = viewModelScope.launch {
             try {
                 previous?.join()
                 if (this@SignInFlow.page === page) refreshDashboard(page, change)
             } finally {
-                if (change != null) page.changing = false
+                if (change != null) page.pendingChanges--
             }
         }
     }
