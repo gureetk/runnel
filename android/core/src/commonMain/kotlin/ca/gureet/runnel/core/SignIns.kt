@@ -10,6 +10,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.JsonObject
 import kotlin.concurrent.Volatile
 import kotlin.uuid.Uuid
 
@@ -224,34 +225,41 @@ class SignIns private constructor(
 
     suspend fun connect(address: String, advertisedId: String? = null): Server = connecting.withLock {
         // A failed recheck must not leave the previous connection usable.
-        lock.withLock { connected = null }
-        val server = client.check(address, advertisedId)
+        val before = lock.withLock { connected.also { connected = null } }
         var dropCopies = false
-        lock.withLock {
-            if (server.address != saved.address || server.info.instanceId != saved.instanceId ||
-                server.info.name != saved.serverName || server.info.version != saved.serverVersion
-            ) {
-                val sameInstance = server.info.instanceId == saved.instanceId
-                val removed = if (sameInstance) emptyList() else saved.accounts
-                val accounts = if (sameInstance) saved.accounts else emptyList()
-                // A copy belongs to one instance and its people: another instance leaves nothing.
-                dropCopies = !sameInstance && saved.instanceId != null
-                val pending = if (dropCopies) {
-                    saved.pendingDeletes + removed.map { it.user.id }
-                } else {
-                    saved.pendingDeletes
+        val server = try {
+            val server = client.check(address, advertisedId)
+            lock.withLock {
+                if (server.address != saved.address || server.info.instanceId != saved.instanceId ||
+                    server.info.name != saved.serverName || server.info.version != saved.serverVersion
+                ) {
+                    val sameInstance = server.info.instanceId == saved.instanceId
+                    val removed = if (sameInstance) emptyList() else saved.accounts
+                    val accounts = if (sameInstance) saved.accounts else emptyList()
+                    // A copy belongs to one instance and its people: another instance leaves nothing.
+                    dropCopies = !sameInstance && saved.instanceId != null
+                    val pending = if (dropCopies) {
+                        saved.pendingDeletes + removed.map { it.user.id }
+                    } else {
+                        saved.pendingDeletes
+                    }
+                    save(
+                        accounts,
+                        server.address,
+                        server.info.instanceId,
+                        server.info.name,
+                        server.info.version,
+                        pendingDeletes = pending,
+                    )
+                    if (!sameInstance) bumpGenerations(removed)
                 }
-                save(
-                    accounts,
-                    server.address,
-                    server.info.instanceId,
-                    server.info.name,
-                    server.info.version,
-                    pendingDeletes = pending,
-                )
-                if (!sameInstance) bumpGenerations(removed)
+                connected = if (dropCopies) null else server
             }
-            connected = if (dropCopies) null else server
+            server
+        } catch (e: CancellationException) {
+            // A check that was given up says nothing of the server. What else is under way goes on.
+            if (!dropCopies) withContext(NonCancellable) { lock.withLock { connected = connected ?: before } }
+            throw e
         }
         if (dropCopies) {
             withContext(NonCancellable) { cleanup?.removeAll() }
@@ -289,6 +297,56 @@ class SignIns private constructor(
             client.change(server, token, id, change, value)
         }
 
+    /** What the person wants to hear and read, on every device (7.8). */
+    suspend fun prefs(userId: Long, instance: String): TrackPrefs =
+        read(userId, instance) { server, token -> client.prefs(server, token) }
+
+    suspend fun setPrefs(userId: Long, instance: String, prefs: TrackPrefs) =
+        write(userId, instance) { server, token -> client.setPrefs(server, token, prefs) }
+
+    /** Keeps a choice for the season or the series [id]. */
+    suspend fun setPrefs(userId: Long, instance: String, id: Long, prefs: TrackPrefs) =
+        write(userId, instance) { server, token -> client.setPrefs(server, token, id, prefs) }
+
+    /** What is told of a playback. The number in it keeps one that is sent twice from counting twice. */
+    suspend fun progress(userId: Long, instance: String, report: ProgressReport) =
+        write(userId, instance) { server, token -> client.progress(server, token, report) }
+
+    internal suspend fun file(userId: Long, instance: String, id: Long): MediaFile =
+        read(userId, instance) { server, token -> client.file(server, token, id) }
+
+    internal suspend fun media(userId: Long, instance: String, path: String, query: List<Pair<String, String>> = emptyList()): MediaSource =
+        read(userId, instance) { server, token -> client.media(server, token, path, query) }
+
+    /** What the connected server encodes. It is as the server said when it was last checked. */
+    suspend fun encoders(userId: Long, instance: String): Encoders =
+        read(userId, instance) { server, _ -> server.info.transcode }
+
+    internal suspend fun prepare(userId: Long, instance: String, file: Long, body: JsonObject): String? =
+        read(userId, instance) { server, token -> client.prepare(server, token, file, body) }
+
+    /** [begin] gives what takes the pieces. It is called again when the whole has to come again. */
+    internal suspend fun attachment(userId: Long, instance: String, file: MediaFile, idx: Int, begin: () -> (ByteArray, Int) -> Unit) =
+        read(userId, instance) { server, token -> client.attachment(server, token, file, idx, begin()) }
+
+    /** The ways that the person's videos are coded. */
+    suspend fun formats(userId: Long, instance: String): List<LibraryFormat> =
+        read(userId, instance) { server, token -> client.libraries(server, token) }.flatMap { it.formats }.distinct()
+
+    suspend fun waiting(userId: Long, instance: String, code: String): WaitingDevice =
+        read(userId, instance) { server, token -> client.waiting(server, token, code) }
+
+    /** Signs the waiting device in as [asUser], or as the person themselves. A code works once. */
+    suspend fun approve(userId: Long, instance: String, code: String, asUser: Long? = null) =
+        write(userId, instance) { server, token -> client.approve(server, token, code, asUser.takeIf { it != userId }) }
+
+    /** Everyone a device can be signed in as: the person alone, unless they can manage the server here. */
+    suspend fun users(userId: Long, instance: String): List<User> {
+        val person = read()?.people?.firstOrNull { it.user.id == userId } ?: throw ApiError.SignedOut()
+        if (!person.canAdminister) return listOf(person.user)
+        return read(userId, instance) { server, token -> client.users(server, token) }
+    }
+
     suspend fun libraries(userId: Long): List<Library> = authenticated(userId) { server, account ->
         client.libraries(server, account.token)
     }
@@ -316,18 +374,52 @@ class SignIns private constructor(
         return result
     }
 
-    private suspend fun server() = lock.withLock { checkNotNull(connected) { "Connect first" } }
+    // Another check of the server can have taken the connection away for a moment.
+    private suspend fun server() = lock.withLock { connected ?: throw ApiError.NoAnswer() }
 
     /** One authenticated call for a person; the token stays inside sign-ins (5). */
     internal suspend fun <T> withToken(userId: Long, call: suspend (Server, String) -> T): T =
         authenticated(userId) { server, account -> call(server, account.token) }
 
+    /**
+     * A read that runs beside a refresh. A refresh checks the server again and replaces the
+     * connection, which says nothing about this answer: ask again on the new one.
+     */
+    internal suspend fun <T> read(userId: Long, instance: String, call: suspend (Server, String) -> T): T {
+        repeat(3) {
+            // While a check is under way there is no connection to ask on. Wait for its outcome.
+            val server = connecting.withLock { connectedServer() } ?: throw ApiError.NoAnswer()
+            if (server.info.instanceId != instance) throw ApiError.InstanceChanged()
+            try {
+                return authenticated(userId, server) { _, account -> call(server, account.token) }
+            } catch (_: Superseded) {
+                currentCoroutineContext().ensureActive()
+            }
+        }
+        throw ApiError.NoAnswer()
+    }
+
+    /** As [read], for what changes something. Once the server has done it, a connection lost since says nothing of it. */
+    private suspend fun write(userId: Long, instance: String, call: suspend (Server, String) -> Unit) {
+        var done = false
+        try {
+            read(userId, instance) { server, token ->
+                if (!done) call(server, token)
+                done = true
+            }
+        } catch (e: ApiError) {
+            if (!done) throw e
+        }
+    }
+
+    private class Superseded : CancellationException("Sign-in changed while the request was in flight")
+
     // Do not hold the storage lock over HTTP. A late 401 must not remove a newer token,
     // and a late 200 after sign-out, disconnect or replacement login must not proceed.
-    private suspend fun <T> authenticated(userId: Long, call: suspend (Server, SignIn) -> T): T {
+    private suspend fun <T> authenticated(userId: Long, on: Server? = null, call: suspend (Server, SignIn) -> T): T {
         val (server, account) = lock.withLock {
             val account = saved.accounts.firstOrNull { it.user.id == userId } ?: throw ApiError.SignedOut()
-            checkNotNull(connected) { "Connect first" } to account
+            (on ?: connected ?: throw ApiError.NoAnswer()) to account
         }
         try {
             val result = call(server, account)
@@ -335,7 +427,7 @@ class SignIns private constructor(
                 if (connected !== server ||
                     saved.accounts.none { it.user.id == account.user.id && it.token == account.token }
                 ) {
-                    throw CancellationException("Sign-in changed while the request was in flight")
+                    throw Superseded()
                 }
             }
             return result

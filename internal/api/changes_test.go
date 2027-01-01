@@ -7,12 +7,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/http"
 	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/gureetk/runnel/internal/auth"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/library"
 	"github.com/gureetk/runnel/internal/model"
@@ -577,7 +579,7 @@ func TestETags(t *testing.T) {
 		if r := get(`W/"other", ` + tag); r.Code != 304 {
 			t.Fatalf("%s with its tag in a list: %d", target, r.Code)
 		}
-		// A change anywhere moves the tag.
+		// A change of the person's own moves the tag.
 		b.call(t, "PUT", "/api/v1/items/"+idStr(film.ID)+"/list", b.token, "", nil, nil)
 		b.call(t, "DELETE", "/api/v1/items/"+idStr(film.ID)+"/list", b.token, "", nil, nil)
 		if r := get(tag); r.Code != 200 || r.Header().Get("ETag") == tag {
@@ -594,6 +596,127 @@ func TestETags(t *testing.T) {
 	// Other calls are not to be stored.
 	if cc := b.call(t, "GET", "/api/v1/libraries", b.token, "", nil, nil).Header().Get("Cache-Control"); cc != "no-store" {
 		t.Fatalf("libraries: %q", cc)
+	}
+}
+
+// etagged is what sends an ETag, for a film: a list, Home, the pick of the
+// day and a detail.
+func etagged(film cardBody) []string {
+	return []string{"/api/v1/items?library=1", "/api/v1/home", "/api/v1/home/pick", "/api/v1/items/" + idStr(film.ID)}
+}
+
+// TestETagsOfTwoPeople: what is one person's alone, such as their progress
+// every ten seconds while they watch, leaves what another person's browser
+// kept as it was, and moves their own. A change to the catalogue, a start of
+// the server among them, moves both (D118).
+func TestETagsOfTwoPeople(t *testing.T) {
+	b := newBrowse(t)
+	b.start(t)
+	film := b.film(t, "Paper Comets")
+	series := b.series(t)
+	file := b.detail(t, b.token, film.ID).Files
+	ada, bo := b.token, b.signIn(t, "bo", false, "tablet")
+	tags := func(token string) []string {
+		t.Helper()
+		var out []string
+		for _, target := range etagged(film) {
+			rec := b.call(t, "GET", target, token, "", nil, nil)
+			if rec.Code != 200 || rec.Header().Get("ETag") == "" {
+				t.Fatalf("%s: %d %q", target, rec.Code, rec.Header().Get("ETag"))
+			}
+			out = append(out, rec.Header().Get("ETag"))
+		}
+		return out
+	}
+	// kept is how each of a person's pages is answered with its tag from
+	// before, all 200 or all 304.
+	kept := func(name, token string, tags []string, want int) {
+		t.Helper()
+		for i, target := range etagged(film) {
+			rec := b.callHeaders(t, "GET", target, token, http.Header{"If-None-Match": {tags[i]}}, nil)
+			if rec.Code != want {
+				t.Errorf("%s: %s with its tag from before: %d, want %d", name, target, rec.Code, want)
+			}
+		}
+	}
+	call := func(method, target, token string, body any, want int) {
+		t.Helper()
+		if rec := b.call(t, method, target, token, "", body, nil); rec.Code != want {
+			t.Fatalf("%s %s: %d %s", method, target, rec.Code, rec.Body.String())
+		}
+	}
+	for _, c := range []struct {
+		name  string
+		write func()
+	}{
+		{"progress", func() {
+			// The film is a second long, so that a stop near its end is what
+			// a report can change (docs/04-api.md, section 7.6).
+			call("POST", "/api/v1/progress", ada, map[string]any{"session": "s1", "item_id": film.ID, "file_id": (*file)[0].ID,
+				"position_ms": 950, "state": "stopped", "mode": "direct", "seq": 1}, 204)
+			if !b.state(t, ada, film.ID).Played {
+				t.Fatal("the report changed nothing")
+			}
+		}},
+		{"a mark as unplayed", func() { call("DELETE", "/api/v1/items/"+idStr(film.ID)+"/played", ada, nil, 204) }},
+		{"a film listed", func() { call("PUT", "/api/v1/items/"+idStr(film.ID)+"/list", ada, nil, 204) }},
+		{"a series' track choice", func() {
+			call("PUT", "/api/v1/items/"+idStr(series.ID)+"/prefs", ada, map[string]any{"sub_mode": "off"}, 204)
+		}},
+		{"a track default for a library", func() {
+			call("PUT", "/api/v1/libraries/"+idStr(film.LibraryID)+"/prefs", ada, map[string]any{"sub_mode": "off"}, 204)
+		}},
+		{"track defaults", func() { call("PUT", "/api/v1/auth/me/prefs", ada, map[string]any{"sub_mode": "on"}, 204) }},
+	} {
+		mine, theirs := tags(ada), tags(bo)
+		c.write()
+		kept(c.name+", the other person", bo, theirs, 304)
+		kept(c.name+", the person", ada, mine, 200)
+	}
+
+	both := func(name string, write func()) {
+		t.Helper()
+		mine, theirs := tags(ada), tags(bo)
+		write()
+		kept(name, ada, mine, 200)
+		kept(name, bo, theirs, 200)
+	}
+	both("a library renamed", func() { call("PATCH", "/api/v1/admin/libraries/1", ada, map[string]any{"name": "Pictures"}, 200) })
+	both("a start of the server", func() { b.restart(t, nil) })
+
+	// Fewer libraries for one person is that person's alone.
+	limited, err := b.db.UserByToken(context.Background(), auth.HashToken(bo))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mine, theirs := tags(ada), tags(bo)
+	call("PATCH", "/api/v1/admin/users/"+idStr(limited.User.ID), ada, map[string]any{"libraries": []int64{1}}, 200)
+	kept("another's access, the admin", ada, mine, 304)
+	kept("another's access, the person", bo, theirs, 200)
+}
+
+// TestATagIsNoNewerThanTheAccessItWasReadWith: a person's libraries are
+// read with their token, before the tag is made. When they change in
+// between, the answer is still of the old ones, so its tag must be too: a
+// tag of the new ones would have that answer confirmed from then on.
+func TestATagIsNoNewerThanTheAccessItWasReadWith(t *testing.T) {
+	f := newAccessFixture(t)
+	ctx := context.Background()
+	u, err := f.db.UserByToken(ctx, auth.HashToken(f.noorToken))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.db.ChangeUser(ctx, f.noor.ID, db.UserChange{SetLibraries: true, Libraries: []int64{}}); err != nil {
+		t.Fatal(err)
+	}
+	const target = "/api/v1/items?library=1"
+	old := httptest.NewRecorder()
+	f.handleItems(old, withCaller(httptest.NewRequest("GET", target, nil), callerWith(u)))
+	if old.Code != 200 || old.Header().Get("ETag") == "" {
+		t.Fatalf("the request that the change overtook: %d %q", old.Code, old.Header().Get("ETag"))
+	}
+	if rec := f.callHeaders(t, "GET", target, f.noorToken, http.Header{"If-None-Match": {old.Header().Get("ETag")}}, nil); rec.Code == 304 {
+		t.Fatal("an answer of the libraries from before is confirmed after they changed")
 	}
 }
 
@@ -621,6 +744,8 @@ func TestAnETagOfAnotherEpochIsNotAnswered304(t *testing.T) {
 		}
 		b.startAgain(testEpoch)
 		before := get("").Header().Get("ETag")
+		// Nobody has played or listed anything: every change so far was the
+		// catalogue's, whose value is where the sequence stands.
 		if !strings.Contains(before, "-"+testEpoch+"-"+strconv.FormatInt(seq, 10)+"-") || get(before).Code != 304 {
 			t.Fatalf("%s: tag %q, and %d with it", target, before, get(before).Code)
 		}

@@ -3,15 +3,18 @@
 package jellyfin
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"net/http"
 	"os"
 	"path"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sort"
 	"strings"
@@ -72,8 +75,11 @@ type Report struct {
 	NotJoined  int            `json:"not_joined"` // films and episodes
 	Series     int            `json:"series_joined"`
 	SeriesNot  int            `json:"series_not_joined"`
-	Matches    int            `json:"matches"` // films and series whose provider ids are written
-	States     map[string]int `json:"states"`  // by the name of the person here
+	Matches    int            `json:"matches"`            // films and series whose provider ids are written
+	States     map[string]int `json:"states"`             // by the name of the person here
+	Added      int            `json:"added"`              // films, episodes and home videos whose added date is written
+	Listed     map[string]int `json:"listed"`             // favourites put on My list, by the name of the person here
+	LeftOut    *int           `json:"favorites_left_out"` // favourites of kinds that do not go on My list; nil when Jellyfin could not count them
 	Missing    []Missing      `json:"missing"`
 	MoreMissed int            `json:"missing_more"`
 	Error      *string        `json:"error"`
@@ -103,7 +109,9 @@ type Importer struct {
 	Matched func(ctx context.Context)
 
 	mu      sync.Mutex
-	current *Report // the queued or running import's, or nil
+	current *Report  // the queued or running import's, or nil
+	req     *Request // what that import was asked, with Jellyfin's key: nowhere but here
+	begun   bool     // the queue has given that import to a worker
 }
 
 // NewImporter keeps its report under dataDir/import.
@@ -114,15 +122,23 @@ func NewImporter(d *db.DB, dataDir string, gate Gate, log *slog.Logger) *Importe
 // Kind is the import's kind of background work, one at a time.
 func (im *Importer) Kind() tasks.Kind { return tasks.Kind{Name: "import", Limit: 1, Run: im.runTask} }
 
-// stored is a queued import, as the task's payload keeps it until the run
-// ends.
-type stored struct {
-	URL    string            `json:"url"`
-	APIKey string            `json:"api_key"`
-	Users  map[string]string `json:"users"`
-	Paths  []PathMap         `json:"paths"`
-	DryRun bool              `json:"dry_run"`
+// queued is what the import's task keeps in the database: enough to say of
+// a run that a restart ended which one it was. What was asked is not in it,
+// because Jellyfin's key is: the key is in this process's memory and
+// nowhere else (D115).
+type queued struct {
+	DryRun bool  `json:"dry_run"`
+	At     int64 `json:"at"`
 }
+
+// errStopped is why a run that a restart ended failed.
+var errStopped = errors.New("The server stopped before this import had ended. It keeps Jellyfin's key in memory only, so it cannot go on by itself: start the import again. What was written stays, and nothing is written twice.")
+
+// errCanceled is why a run that was taken out of the queue failed.
+var errCanceled = errors.New("The import was cancelled before it began.")
+
+// errBroken is why a run that a fault of the server's own ended failed.
+var errBroken = errors.New("The import stopped on a fault of the server's own, which its log tells more of. What was written stays, and nothing is written twice: it can be started again.")
 
 type person struct {
 	jellyfinID, here string
@@ -150,7 +166,8 @@ func (im *Importer) Start(ctx context.Context, req Request) error {
 	if err != nil {
 		return err
 	}
-	payload, err := json.Marshal(stored{req.URL, req.APIKey, req.Users, req.Paths, req.DryRun})
+	rep := newReport(req.DryRun, version, people, im.Now())
+	payload, err := json.Marshal(queued{rep.DryRun, rep.At})
 	if err != nil {
 		return err
 	}
@@ -159,10 +176,17 @@ func (im *Importer) Start(ctx context.Context, req Request) error {
 	if im.current != nil {
 		return ErrRunning
 	}
+	// One that ended while Jellyfin was asked has its task for a moment yet,
+	// and a task that runs takes no new payload.
+	if n, err := im.db.CountTasks(ctx, "import", "queued", "running"); err != nil {
+		return err
+	} else if n > 0 {
+		return ErrRunning
+	}
 	if err := im.db.AddTask(ctx, "import", "jellyfin", 0, string(payload), im.Now().UnixMilli()); err != nil {
 		return err
 	}
-	im.current = newReport(req.DryRun, version, people, im.Now())
+	im.current, im.req, im.begun = rep, &req, false
 	if im.Queued != nil {
 		im.Queued()
 	}
@@ -170,15 +194,41 @@ func (im *Importer) Start(ctx context.Context, req Request) error {
 }
 
 func newReport(dry bool, version string, people []person, now time.Time) *Report {
-	rep := &Report{State: "running", DryRun: dry, At: now.UnixMilli(), Version: version, States: map[string]int{}}
+	rep := &Report{State: "running", DryRun: dry, At: now.UnixMilli(), Version: version, States: map[string]int{}, Listed: map[string]int{}, LeftOut: new(int)}
 	for _, p := range people {
-		rep.States[p.here] = 0
+		rep.States[p.here], rep.Listed[p.here] = 0, 0
 	}
 	return rep
 }
 
+// Recover ends the import that was queued or running when the server last
+// stopped: its key went with that process, so nothing can carry it on, and
+// its report says that it failed and why. It is called at start, before the
+// queue runs. A version before this one kept the whole request in the task,
+// the key with it: such a task ends the same way, and is taken out of the
+// database, key and all.
+func (im *Importer) Recover(ctx context.Context) error {
+	payloads, err := im.db.DropTasks(ctx, "import")
+	if err != nil || len(payloads) == 0 {
+		return err
+	}
+	var was queued
+	// One that cannot be read is still an import that ended.
+	_ = json.Unmarshal([]byte(payloads[0]), &was)
+	if last, err := im.last(); err == nil && was.At != 0 && last.At == was.At && last.FinishedAt != nil {
+		return nil // it had ended, and only the queue had not written so
+	}
+	rep := newReport(was.DryRun, "", nil, im.Now())
+	if was.At != 0 {
+		rep.At = was.At
+	}
+	im.finish(rep, errStopped, 0)
+	return nil
+}
+
 // busy reports whether an import is queued or running.
 func (im *Importer) busy(ctx context.Context) bool {
+	im.settle(ctx)
 	im.mu.Lock()
 	running := im.current != nil
 	im.mu.Unlock()
@@ -187,6 +237,27 @@ func (im *Importer) busy(ctx context.Context) bool {
 	}
 	n, err := im.db.CountTasks(ctx, "import", "queued", "running")
 	return err != nil || n > 0
+}
+
+// settle ends an import whose task an admin took out of the queue before a
+// worker had it (docs/04-api.md, section 8.3): nothing else would, and the
+// key would stay in memory and the next import be refused until a restart.
+func (im *Importer) settle(ctx context.Context) {
+	im.mu.Lock()
+	rep := im.current
+	if rep == nil || im.begun {
+		im.mu.Unlock()
+		return
+	}
+	n, err := im.db.CountTasks(ctx, "import", "queued", "running")
+	canceled := err == nil && n == 0
+	if canceled {
+		im.begun = true // one caller ends it
+	}
+	im.mu.Unlock()
+	if canceled {
+		im.finish(rep, errCanceled, 0)
+	}
 }
 
 // resolve reads Jellyfin's version and users, and finds the people that
@@ -230,20 +301,39 @@ func (im *Importer) resolve(ctx context.Context, c *Client, req Request) (string
 
 // runTask runs a queued import. A failure is the report's, not the
 // queue's: the import is not tried again by itself. A run that the
-// server's stop cuts short is queued again at the next start.
+// server's stop cuts short ends as failed at the next start (Recover).
+// A panic ends the run as failed too. Left to the queue, which tries a
+// task again, the run would be the current one until a restart, with its
+// key, and would count everything a second time.
 func (im *Importer) runTask(ctx context.Context, t db.Task) error {
-	var req stored
-	if err := json.Unmarshal([]byte(t.Payload), &req); err != nil {
-		return fmt.Errorf("import task: %w", err)
-	}
 	im.mu.Lock()
-	rep := im.current
-	if rep == nil {
-		rep = newReport(req.DryRun, "", nil, im.Now())
-		im.current = rep
-	}
+	rep, req := im.current, im.req
+	im.begun = true
 	im.mu.Unlock()
 	start := time.Now()
+	defer func() {
+		v := recover()
+		if v == nil {
+			return
+		}
+		said := fmt.Sprint(v)
+		if req != nil {
+			said = strings.ReplaceAll(said, req.APIKey, "…")
+		}
+		im.log.Error("panic in the Jellyfin import", "panic", said, "stack", string(debug.Stack()))
+		im.mu.Lock()
+		running := rep != nil && im.current == rep
+		im.mu.Unlock()
+		if running {
+			im.finish(rep, errBroken, time.Since(start))
+		}
+	}()
+	if rep == nil || req == nil {
+		// A task that no Start of this process queued, which Recover had
+		// not taken out.
+		im.finish(newReport(false, "", nil, im.Now()), errStopped, 0)
+		return nil
+	}
 	err := func() error {
 		c, err := New(req.URL, req.APIKey, im.HTTP)
 		if err != nil {
@@ -257,13 +347,14 @@ func (im *Importer) runTask(ctx context.Context, t db.Task) error {
 		rep.Version = version
 		for _, p := range people {
 			rep.States[p.here] += 0
+			rep.Listed[p.here] += 0
 		}
 		im.mu.Unlock()
 		return im.passes(ctx, c, Request{Paths: req.Paths, DryRun: req.DryRun}, people, rep)
 	}()
 	if ctx.Err() != nil {
 		im.mu.Lock()
-		im.current = nil
+		im.current, im.req = nil, nil
 		im.mu.Unlock()
 		return ctx.Err()
 	}
@@ -277,7 +368,8 @@ func (im *Importer) runTask(ctx context.Context, t db.Task) error {
 	return nil
 }
 
-// finish ends a run: its report is kept, and the next import may start.
+// finish ends a run: its report is kept, its key is forgotten, and the next
+// import may start.
 func (im *Importer) finish(rep *Report, err error, took time.Duration) {
 	im.mu.Lock()
 	at := im.Now().UnixMilli()
@@ -290,18 +382,22 @@ func (im *Importer) finish(rep *Report, err error, took time.Duration) {
 	}
 	final := *rep
 	im.mu.Unlock()
+	leftOut := any("unknown")
+	if final.LeftOut != nil {
+		leftOut = *final.LeftOut
+	}
 	if werr := im.save(final); werr != nil {
 		im.log.Error("cannot keep the Jellyfin import's report", "err", werr)
 	}
 	im.mu.Lock()
-	im.current = nil
+	im.current, im.req = nil, nil
 	im.mu.Unlock()
 	// A run holds every joined item and a page at a time; give what it
 	// freed back before idling (docs/02-architecture.md, section 8).
 	db.FreeMemory()
 	im.log.Info("Jellyfin import "+final.State, "dry_run", final.DryRun, "joined", final.Joined, "not_joined", final.NotJoined,
 		"series_joined", final.Series, "series_not_joined", final.SeriesNot, "matches", final.Matches, "states", final.States,
-		"ms", took.Milliseconds(), "err", err)
+		"added", final.Added, "listed", final.Listed, "favorites_left_out", leftOut, "ms", took.Milliseconds(), "err", err)
 }
 
 // Report is the queued or running import's report, or else the last
@@ -309,32 +405,30 @@ func (im *Importer) finish(rep *Report, err error, took time.Duration) {
 // with full, and otherwise the first MissingShown. ErrNoReport: no import
 // has run.
 func (im *Importer) Report(ctx context.Context, full bool) (Report, error) {
+	im.settle(ctx)
 	im.mu.Lock()
 	var rep Report
 	running := im.current != nil
 	if running {
 		rep = *im.current
 		rep.Missing = append([]Missing(nil), im.current.Missing...)
-		rep.States = make(map[string]int, len(im.current.States))
-		for k, v := range im.current.States {
-			rep.States[k] = v
+		rep.States, rep.Listed = maps.Clone(im.current.States), maps.Clone(im.current.Listed)
+		if rep.State != "running" {
+			// It is ending. Whoever reads that it is done may start the
+			// next at once, so it is not said before that one is taken.
+			rep.State, rep.FinishedAt, rep.Error = "running", nil, nil
 		}
 	}
 	im.mu.Unlock()
 	if !running && im.busy(ctx) {
-		// Queued again by a stop, and not running yet.
-		return Report{State: "running", States: map[string]int{}, Missing: []Missing{}}, nil
+		// It has ended, and the queue has yet to write so: until then
+		// another is refused.
+		return Report{State: "running", States: map[string]int{}, Listed: map[string]int{}, LeftOut: new(int), Missing: []Missing{}}, nil
 	}
 	if !running {
-		b, err := os.ReadFile(im.file)
-		if errors.Is(err, os.ErrNotExist) {
-			return Report{}, ErrNoReport
-		}
-		if err != nil {
+		var err error
+		if rep, err = im.last(); err != nil {
 			return Report{}, err
-		}
-		if err := json.Unmarshal(b, &rep); err != nil {
-			return Report{}, fmt.Errorf("jellyfin: read the last report: %w", err)
 		}
 	}
 	if !full && len(rep.Missing) > MissingShown {
@@ -342,6 +436,27 @@ func (im *Importer) Report(ctx context.Context, full bool) (Report, error) {
 	}
 	if rep.Missing == nil {
 		rep.Missing = []Missing{}
+	}
+	if rep.Listed == nil {
+		// A report of a version before this one, which brought no favourites.
+		rep.Listed, rep.LeftOut = map[string]int{}, new(int)
+	}
+	return rep, nil
+}
+
+// last is the last import's report, read from the data directory, or
+// ErrNoReport.
+func (im *Importer) last() (Report, error) {
+	b, err := os.ReadFile(im.file)
+	if errors.Is(err, os.ErrNotExist) {
+		return Report{}, ErrNoReport
+	}
+	if err != nil {
+		return Report{}, err
+	}
+	var rep Report
+	if err := json.Unmarshal(b, &rep); err != nil {
+		return Report{}, fmt.Errorf("jellyfin: read the last report: %w", err)
 	}
 	return rep, nil
 }
@@ -353,7 +468,9 @@ func (im *Importer) Report(ctx context.Context, full bool) (Report, error) {
 // not see, so a pass for a person is for their play state alone, and an
 // item that no person's listing holds is still joined. An item that a
 // person's pass holds and the first did not is joined there. It waits at
-// the playback gate before each page.
+// the playback gate before each page. The days that items were added and
+// the favourites are gathered on the way, the earliest day where two rows
+// of Jellyfin's are one item here, and written last, each once.
 func (im *Importer) passes(ctx context.Context, c *Client, req Request, people []person, rep *Report) error {
 	libs, err := im.db.Libraries(ctx, db.AllAccess())
 	if err != nil {
@@ -368,7 +485,28 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 	seen := map[string]bool{}        // Jellyfin's item ids that were joined, or counted as not
 	joined := map[string]db.Joined{} // Jellyfin's item id -> the item here, once joined
 	dry := db.NewDryStates()         // what a dry run's earlier pages would have written
+	added := map[int64]db.ImportAdded{}
+	listed := map[[2]int64]int64{} // the person here and the item -> the day it was added there, or 0
 	for _, p := range append([]person{{}}, people...) {
+		if p.id != 0 {
+			n, err := c.OtherFavorites(ctx, p.jellyfinID)
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			im.mu.Lock()
+			switch {
+			case err != nil:
+				// The count only informs: an import that would do all its work
+				// does not fail for it.
+				im.log.Warn("Jellyfin could not count the favourites that the import leaves out", "person", p.here, "err", err)
+				rep.LeftOut = nil
+			case rep.LeftOut != nil:
+				// A new number: a report handed out holds the one before.
+				sum := *rep.LeftOut + n
+				rep.LeftOut = &sum
+			}
+			im.mu.Unlock()
+		}
 		for offset := 0; ; {
 			if err := im.gate.Wait(ctx); err != nil {
 				return err
@@ -380,6 +518,10 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 			var matches []db.ImportMatch
 			var states []db.ImportState
 			for _, it := range page.Items {
+				at := it.Added()
+				if at > im.Now().UnixMilli() {
+					at = 0 // a clock was wrong there: it says nothing
+				}
 				if !seen[it.ID] {
 					seen[it.ID] = true
 					j, why, err := im.join(ctx, it, roots, req.Paths)
@@ -395,7 +537,23 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 					}
 				}
 				j, ok := joined[it.ID]
-				if ok && p.id != 0 && it.UserData != nil && (j.Type == "movie" || j.Type == "episode" || j.Type == "video") {
+				if !ok {
+					continue
+				}
+				plays := j.Type == "movie" || j.Type == "episode" || j.Type == "video"
+				if was, ok := added[j.ItemID]; plays && at > 0 && (!ok || at < was.At) {
+					added[j.ItemID] = db.ImportAdded{ItemID: j.ItemID, FileID: j.FileID, At: at}
+				}
+				if p.id == 0 || it.UserData == nil {
+					continue
+				}
+				if it.UserData.IsFavorite && j.Type != "episode" {
+					key := [2]int64{p.id, j.ItemID}
+					if was, ok := listed[key]; !ok || was == 0 || (at > 0 && at < was) {
+						listed[key] = at
+					}
+				}
+				if plays {
 					d := it.UserData
 					states = append(states, db.ImportState{UserID: p.id, ItemID: j.ItemID, FileID: j.FileID, Played: d.Played,
 						PlayCount: d.PlayCount, LastPlayedAt: d.LastPlayed(), PositionMS: d.PositionMS()})
@@ -425,6 +583,39 @@ func (im *Importer) passes(ctx context.Context, c *Client, req Request, people [
 				break
 			}
 		}
+	}
+	dates := slices.SortedFunc(maps.Values(added), func(a, b db.ImportAdded) int { return cmp.Compare(a.ItemID, b.ItemID) })
+	for batch := range slices.Chunk(dates, PageSize) {
+		if err := im.gate.Wait(ctx); err != nil {
+			return err
+		}
+		n, err := im.db.ImportAddedDates(ctx, batch, !req.DryRun)
+		if err != nil {
+			return err
+		}
+		im.mu.Lock()
+		rep.Added += n
+		im.mu.Unlock()
+	}
+	// After the days, which a favourite without one of its own takes.
+	var favorites []db.ImportListed
+	for _, key := range slices.SortedFunc(maps.Keys(listed), func(a, b [2]int64) int { return slices.Compare(a[:], b[:]) }) {
+		favorites = append(favorites, db.ImportListed{UserID: key[0], ItemID: key[1], At: listed[key]})
+	}
+	for batch := range slices.Chunk(favorites, PageSize) {
+		if err := im.gate.Wait(ctx); err != nil {
+			return err
+		}
+		n, err := im.db.ImportList(ctx, batch, !req.DryRun)
+		if err != nil {
+			return err
+		}
+		im.mu.Lock()
+		for _, p := range people {
+			rep.Listed[p.here] += n[p.id]
+			delete(n, p.id) // two of Jellyfin's users may be one person here
+		}
+		im.mu.Unlock()
 	}
 	return nil
 }

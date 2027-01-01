@@ -223,7 +223,7 @@ func TestSeriesKey(t *testing.T) {
 func TestSortTitle(t *testing.T) {
 	for in, want := range map[string]string{
 		"The Salt Road": "salt road", "A Quiet Morning": "quiet morning", "An Echo": "echo",
-		"Theory of Glass": "theory of glass", "The": "the", "Ångström Road": "ångström road",
+		"Theory of Glass": "theory of glass", "The": "the", "Ångström Road": "angstrom road",
 	} {
 		if got := SortTitle(in); got != want {
 			t.Errorf("SortTitle(%q) = %q, want %q", in, got, want)

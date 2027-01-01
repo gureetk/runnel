@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { count, day, entries, libraryCount, scanLine } from './words.ts'
+import { count, day, entries, libraryCount, scanLine, tooMany } from './words.ts'
 
 test('counts read as the design writes them', () => {
   assert.equal(count(1284, 'film', 'films'), '1,284 films')
@@ -34,4 +34,12 @@ test("a library's scan in a sentence", () => {
   assert.equal(scanLine({ ...l, items: 103, scan: { state: 'idle' } }), 'Films is scanned: it holds 103 films.')
   const away = { id: 1, path: '/srv/films', available: false, last_scan: { at: 1, ms: 1, added: 0, changed: 0, removed: 0, error: 'the folder is away' } }
   assert.equal(scanLine({ ...l, roots: [away], scan: { state: 'failed' } }), 'Films could not be scanned: the folder is away.')
+})
+
+test('too many tries says how long to wait', () => {
+  assert.equal(tooMany(null), 'Too many tries. Wait a minute and try again.')
+  assert.equal(tooMany(12), 'Too many tries. Wait a minute and try again.')
+  assert.equal(tooMany(60), 'Too many tries. Wait a minute and try again.')
+  assert.equal(tooMany(61), 'Too many tries. Wait 2 minutes and try again.')
+  assert.equal(tooMany(600), 'Too many tries. Wait 10 minutes and try again.')
 })

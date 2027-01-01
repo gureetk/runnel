@@ -5,7 +5,6 @@
     <string name="resume">Resume</string>
     <string name="play_episode">Play %1$s</string>
     <string name="play_start">Play from start</string>
-    <string name="play_later">Playing comes in a later version.</string>
     <string name="not_available">Not available</string>
     <string name="film_away">The disk holding this film is away.</string>
     <string name="video_away">The disk holding this video is away.</string>
@@ -32,8 +31,85 @@
     <string name="absolute_episode">E %1$d</string>
     <string name="number_range">%1$s–%2$d</string>
     <string name="episode_range">%1$s–E%2$d</string>
+    <string name="absolute_spoken">episode %1$d</string>
+    <string name="episode_spoken">season %1$d episode %2$d</string>
+    <string name="range_spoken">%1$s to %2$d</string>
+    <plurals name="hours_spoken">
+        <item quantity="one">%1$d hour</item>
+        <item quantity="other">%1$d hours</item>
+    </plurals>
+    <plurals name="minutes_left_spoken">
+        <item quantity="one">%1$d minute left</item>
+        <item quantity="other">%1$d minutes left</item>
+    </plurals>
     <string name="episode_title">%1$s. %2$s</string>
-    <string name="episode_options">Episode options</string>
+    <string name="card_options">Options</string>
+    <string name="collection">Collection</string>
+    <string name="films">Films</string>
+    <string name="resume_film">Resume %1$s</string>
+    <string name="in_progress">%1$d in progress</string>
+    <string name="collection_played">Mark the collection as played</string>
+    <string name="collection_unplayed">Mark the collection as unplayed</string>
+    <string name="confirm_films">This changes every film in %1$s.</string>
+    <string name="cast_crew">Cast and crew</string>
+    <string name="see_all">See all</string>
+    <string name="go_series">Go to series</string>
+    <string name="versions">Versions</string>
+    <string name="no_details">No details yet. The title comes from the file’s name. The server will try again, and an admin can match it in the web interface.</string>
+    <string name="in_library">In this library</string>
+    <string name="person_away">Their titles will show here when the server answers.</string>
+    <string name="file_details">File details</string>
+    <string name="facts_label">File details: %1$s</string>
+    <string name="getting_facts">Getting the file’s details…</string>
+    <string name="no_facts">The file’s details could not be loaded.</string>
+    <string name="file_away">The disk holding this file is away.</string>
+    <string name="version_heading">Version</string>
+    <string name="version_number">Version %1$d</string>
+    <string name="part_number">Part %1$d</string>
+    <string name="video_heading">Video</string>
+    <string name="audio_heading">Audio</string>
+    <string name="subtitles">Subtitles</string>
+    <string name="file_heading">File</string>
+    <string name="resolution">Resolution</string>
+    <string name="codec">Codec</string>
+    <string name="bit_depth">%1$d-bit</string>
+    <string name="range">Range</string>
+    <string name="frame_rate">Frame rate</string>
+    <string name="fps">%1$s fps</string>
+    <string name="track_number">Track %1$d</string>
+    <string name="unknown_language">Unknown language</string>
+    <string name="default_track">Default</string>
+    <string name="forced">Forced</string>
+    <string name="sdh">SDH</string>
+    <string name="external_file">External file</string>
+    <string name="mono">Mono</string>
+    <string name="stereo">Stereo</string>
+    <string name="container">Container</string>
+    <string name="size">Size</string>
+    <string name="duration">Duration</string>
+    <string name="bit_rate">Bit rate</string>
+    <string name="megabits">%1$s Mb/s</string>
+    <string name="chapters">Chapters</string>
+    <plurals name="film_count">
+        <item quantity="one">%1$d film</item>
+        <item quantity="other">%1$d films</item>
+    </plurals>
+    <plurals name="title_count">
+        <item quantity="one">%1$d title in this library</item>
+        <item quantity="other">%1$d titles in this library</item>
+    </plurals>
+    <plurals name="version_count">
+        <item quantity="one">%1$d version</item>
+        <item quantity="other">%1$d versions</item>
+    </plurals>
+    <plurals name="part_count">
+        <item quantity="one">%1$d part</item>
+        <item quantity="other">%1$d parts</item>
+    </plurals>
+    <plurals name="channel_count">
+        <item quantity="one">%1$d channel</item>
+        <item quantity="other">%1$d channels</item>
+    </plurals>
     <string name="minutes">%1$d min</string>
     <string name="hours">%1$d h %2$d min</string>
     <plurals name="unplayed_count">

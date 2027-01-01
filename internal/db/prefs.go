@@ -147,7 +147,7 @@ func (t *Tx) setPrefs(ctx context.Context, tab prefsTable, userID, id int64, p P
 	case p == cur.prefs():
 		return nil
 	}
-	seq, err := t.Seq(ctx)
+	seq, err := t.SeqOf(ctx, userID)
 	if err != nil {
 		return err
 	}
@@ -282,7 +282,7 @@ func (d *DB) writePrefs(ctx context.Context, fn func(context.Context, *Tx) error
 
 // SetDefaultPrefs stores a user's track defaults. /changes does not carry
 // them (docs/04-api.md, section 7.8), but a detail's prefs show them, so a
-// change takes a sequence value, on no row, and the ETags of details move.
+// change takes a sequence value, on no row, and their ETags move.
 func (d *DB) SetDefaultPrefs(ctx context.Context, userID int64, p Prefs) error {
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		audio, channels, sub, forced := nullString(p.AudioLang), nullInt(int64(p.AudioChannels)), nullString(p.SubLang), nullBool(p.SubForced)
@@ -297,7 +297,7 @@ func (d *DB) SetDefaultPrefs(ctx context.Context, userID int64, p Prefs) error {
 			return err
 		}
 		if n, _ := res.RowsAffected(); n > 0 {
-			_, err = tx.Seq(ctx)
+			_, err = tx.SeqOf(ctx, userID)
 		}
 		return err
 	})

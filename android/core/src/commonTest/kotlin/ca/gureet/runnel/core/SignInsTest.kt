@@ -7,6 +7,9 @@ import io.ktor.http.content.TextContent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import kotlin.test.*
@@ -134,7 +137,7 @@ class SignInsTest {
             val first = accounts.login("Iris", "example")
             val reopened = SignIns.open(client, storage, "é".repeat(51))
             assertEquals(SavedServer(ADDRESS, "alpha", listOf(first), "Orchid", "dev"), reopened.read())
-            assertFailsWith<IllegalStateException> { reopened.select(1) }
+            assertFailsWith<ApiError.NoAnswer> { reopened.select(1) }
             reopened.connect(ADDRESS)
             val pairing = reopened.startPairing()
             assertEquals(2000L, pairing.pollEveryMs)
@@ -271,6 +274,33 @@ class SignInsTest {
             release.complete(Unit)
             pending.await()
             assertEquals(listOf(person), accounts.read()?.people)
+        }
+    }
+
+    @Test
+    fun aCheckThatIsGivenUpTakesNoConnectionFromWhatIsUnderWay() = runTest {
+        val checking = CompletableDeferred<Unit>()
+        var checks = 0
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> if (checks++ == 0) respond(INFO) else {
+                    checking.complete(Unit)
+                    awaitCancellation()
+                }
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/auth/me/prefs" -> respond("""{"defaults":{"audio_lang":"eng","sub_lang":null,"sub_mode":"off"},"series":[]}""")
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val accounts = SignIns.open(client, Memory(), "TV")
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            // Home checks the server again, and is left before the answer.
+            val check = launch { accounts.connect(ADDRESS) }
+            checking.await()
+            val asked = async { accounts.prefs(1, "alpha") }
+            check.cancelAndJoin()
+            assertEquals("eng", asked.await().audio)
         }
     }
 

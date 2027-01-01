@@ -179,10 +179,41 @@ func TestASlowEncodeIsCut(t *testing.T) {
 	}
 }
 
+// TestAnEncodeKilledForMemoryRunsAgain: an encode whose ffmpeg the system
+// kills is made once more, and what the second says counts.
+func TestAnEncodeKilledForMemoryRunsAgain(t *testing.T) {
+	for _, c := range []struct {
+		kills string // how many encodes with libx264 are killed
+		want  string
+	}{
+		{"1", ""},
+		{"2", "the system killed ffmpeg, as it does when memory runs out"},
+	} {
+		ffmpeg, log := fakeFFmpeg(t, "libx264 libsvtav1", "never", "never")
+		b, err := os.ReadFile(ffmpeg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		script := strings.Replace(string(b), "\nexit 0\n", "\ncase \"$*\" in *libx264*) [ $(grep -c libx264 "+log+") -le "+c.kills+" ] && kill -9 $$ ;; esac\nexit 0\n", 1)
+		if err := os.WriteFile(ffmpeg, []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		res := Check{FFmpeg: ffmpeg, HWAccel: HWNone}.Run(context.Background())
+		if row := res.Rows[3]; row.Works != (c.want == "") || row.Error != c.want {
+			t.Errorf("killed %s times: %+v", c.kills, row)
+		}
+		if !res.Rows[11].Works {
+			t.Errorf("the encoder after it: %+v", res.Rows[11])
+		}
+		if b, _ := os.ReadFile(log); strings.Count(string(b), "libx264") != 2 {
+			t.Errorf("killed %s times, it was asked %d times", c.kills, strings.Count(string(b), "libx264"))
+		}
+	}
+}
+
 // TestAnEncoderThatHangsIsNotAskedAgain: a target that times out keeps the
 // other rows of its encoder from being tried, and the GPU's from being
-// tried after one of them hung, so that a check with many rows stays inside
-// a JSON route's deadline.
+// tried after one of them hung, so that a check with many rows ends soon.
 func TestAnEncoderThatHangsIsNotAskedAgain(t *testing.T) {
 	cases := []struct {
 		slow    string

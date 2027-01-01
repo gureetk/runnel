@@ -10,7 +10,14 @@ data class HomeCard(
     val listedAt: Long? = null,
     val newEpisodes: Int? = null,
     val available: Boolean = card.available,
-)
+    /** On a series: its numbered episodes outside the specials that are not played (D51). */
+    val unplayed: Int? = null,
+    /** On a series with episodes: how many are not played, the specials too, as marking it takes them all. */
+    val left: Int? = null,
+) {
+    val played get() = if (card.type == ItemType.SERIES) left == 0
+        else state?.played == true
+}
 
 data class HomeRows(
     val picks: List<HomeCard> = emptyList(),
@@ -19,6 +26,15 @@ data class HomeRows(
     val recent: List<HomeCard> = emptyList(),
     val listed: List<HomeCard> = emptyList(),
 )
+
+/** An entry for the TV's own home screen, with a picture of 16:9 and when the person was last there. */
+data class WatchNext(val card: HomeCard, val image: CardImage?, val at: Long)
+
+/** What a search found. [more] says that the server may have left some out, [missing] that the copy lacks some. */
+data class SearchResults(val cards: List<HomeCard>, val more: Boolean = false, val missing: Boolean = false)
+
+/** The most that one search asks for, which is the most the server gives. */
+internal const val SEARCH_LIMIT = 100
 
 @Serializable
 internal data class PickAnswer(val day: String, val count: Int, val pick: PickEntry?)

@@ -124,6 +124,43 @@ func (d *DB) ClaimTask(ctx context.Context, kind string, now int64) (t Task, ok 
 	return t, ok, nil
 }
 
+// DropTasks takes every task of a kind out of the queue, whatever its
+// state, and returns the payloads of those that were queued or running. It
+// is for a kind that cannot go on after a restart (docs/03-data-model.md,
+// section 4). What the rows held is written over with zeros, not only
+// marked free, since an import's payload once held a key: SQLite's
+// secure_delete does that
+// (https://www.sqlite.org/pragma.html#pragma_secure_delete).
+func (d *DB) DropTasks(ctx context.Context, kind string) ([]string, error) {
+	var out []string
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		if _, err := tx.tx.ExecContext(ctx, `PRAGMA secure_delete = ON`); err != nil {
+			return err
+		}
+		defer tx.tx.ExecContext(context.WithoutCancel(ctx), `PRAGMA secure_delete = OFF`)
+		rows, err := tx.tx.QueryContext(ctx, `DELETE FROM tasks WHERE kind = ? RETURNING state, COALESCE(payload, '')`, kind)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		out = nil
+		for rows.Next() {
+			var state, payload string
+			if err := rows.Scan(&state, &payload); err != nil {
+				return err
+			}
+			if state == "queued" || state == "running" {
+				out = append(out, payload)
+			}
+		}
+		return rows.Err()
+	})
+	if err != nil {
+		return nil, fmt.Errorf("db: drop the %s tasks: %w", kind, err)
+	}
+	return out, nil
+}
+
 // Outcome is how a run of a task ended.
 type Outcome int
 

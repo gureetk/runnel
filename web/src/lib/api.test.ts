@@ -116,3 +116,17 @@ test('the calls go to the names of the API: prefs under the item, many marked by
     { method: 'GET', url: '/api/v1/items?library=1&played=false', body: undefined },
   ])
 })
+
+test('a video that no re-encode would mend says why', async () => {
+  const { media } = await import('./api.ts')
+  const real = globalThis.fetch
+  const answer = (body: object) => (globalThis.fetch = (async () => new Response(JSON.stringify(body), { status: 409 })) as unknown as typeof fetch)
+  try {
+    answer({ error: { code: 'unsupported', message: 'm' }, supported: { video: ['h264'], depth10: [] }, reason: 'dolby_vision' })
+    await assert.rejects(media('rn_x', '/files/1/video.mp4'), (e: unknown) => e instanceof ApiError && e.code === 'unsupported' && e.reason === 'dolby_vision')
+    answer({ error: { code: 'unsupported', message: 'm' }, supported: { video: [], depth10: [] } })
+    await assert.rejects(media('rn_x', '/files/1/video.mp4'), (e: unknown) => e instanceof ApiError && e.code === 'unsupported' && e.reason === undefined)
+  } finally {
+    globalThis.fetch = real
+  }
+})

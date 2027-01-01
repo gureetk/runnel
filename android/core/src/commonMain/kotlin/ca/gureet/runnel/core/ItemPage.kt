@@ -26,14 +26,34 @@ data class Season(val id: Long, val number: Int, val episodes: List<Episode>) {
     val unplayed = episodes.count { !it.played }
 }
 
-/** Episodes arrive in the server's list order, including its UTF-8 title tie-break. */
-data class ItemPage(val item: HomeCard, val episodes: List<Episode> = emptyList()) {
+/**
+ * Episodes arrive in the server's list order, including its UTF-8 title tie-break.
+ * A film's page has its collection and that collection's films. A collection's page has its own.
+ */
+data class ItemPage(
+    val item: HomeCard,
+    val episodes: List<Episode> = emptyList(),
+    val collection: HomeCard? = null,
+    val films: List<HomeCard> = emptyList(),
+    val kept: KeptDetail? = null,
+    /** On a series, the details of the episode that Play would start. */
+    val keptEpisode: KeptDetail? = null,
+) {
     val seasons = episodes.groupBy { it.seasonId }.map { (id, rows) -> Season(id, rows.first().season, rows) }
     val absolute = episodes.any { it.absolute != null }
     val unplayed = episodes.count { it.season > 0 && it.number != null && !it.played }
     val played = if (item.card.type == ItemType.SERIES) episodes.isNotEmpty() && episodes.all { it.played }
+        else if (item.card.type == ItemType.COLLECTION) films.isNotEmpty() && films.all { it.played }
         else item.state?.played == true
     val resume = episodes.resumeEpisode()
+    /** On a collection: the first film not played, in order, which its main button plays. */
+    val nextFilm = films.firstOrNull { !it.played }
+    /** The item whose file the main button plays, with what is known of that file. */
+    val playing = if (item.card.type == ItemType.SERIES) keptEpisode else kept
+    val playingId = if (item.card.type == ItemType.SERIES) resume?.id else item.card.id
+    /** What to ask the server for: nothing kept, or kept from before the card last changed. */
+    val stale = listOfNotNull(item.card.id.takeIf { kept?.current == false },
+        resume?.id.takeIf { keptEpisode?.current == false })
 }
 
 // internal/db/state.go, resumeOf. Only the middle step excludes specials and unnumbered

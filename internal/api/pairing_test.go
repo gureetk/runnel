@@ -113,12 +113,11 @@ func TestPairing(t *testing.T) {
 	r, _ := ts.startPairing(t, "192.0.2.9:4000", "tv-3")
 	var list struct {
 		Pairings []struct {
-			Code        string            `json:"code"`
 			Device      map[string]string `json:"device"`
 			ExpiresInMS int64             `json:"expires_in_ms"`
 		} `json:"pairings"`
 	}
-	if rec := ts.call(t, "GET", "/api/v1/admin/pairings", ada, "", nil, &list); rec.Code != 200 || len(list.Pairings) != 1 || list.Pairings[0].Code != r.Code {
+	if rec := ts.call(t, "GET", "/api/v1/admin/pairings", ada, "", nil, &list); rec.Code != 200 || len(list.Pairings) != 1 || list.Pairings[0].Device["name"] != "Bedroom TV" {
 		t.Fatalf("waiting: %d %+v", rec.Code, list)
 	}
 	if ms := list.Pairings[0].ExpiresInMS; ms <= 0 || ms > 600_000 {
@@ -156,19 +155,29 @@ func TestPairing(t *testing.T) {
 func TestPairingLimits(t *testing.T) {
 	ts := newTestServer(t)
 	ada := ts.signIn(t, "ada", true, "phone")
-	// Ten starts a minute from one address.
+	// Ten starts a minute from one address, each approved and collected
+	// before the next, so that the cap on those that wait is not what ends
+	// them (TestPairingsOfOneAddress).
 	for i := range 10 {
-		if _, code := ts.startPairing(t, "192.0.2.1:1", "tv-"+strconv.Itoa(i)); code != 200 {
+		p, code := ts.startPairing(t, "192.0.2.1:1", "tv-"+strconv.Itoa(i))
+		if code != 200 {
 			t.Fatalf("start %d: %d", i, code)
 		}
+		if rec := ts.call(t, "POST", "/api/v1/auth/pair/approve", ada, "", map[string]any{"code": p.Code}, nil); rec.Code != 204 {
+			t.Fatalf("approve %d: %d", i, rec.Code)
+		}
+		ts.call(t, "POST", "/api/v1/auth/pair/poll", "", "", map[string]string{"code": p.Code, "secret": p.Secret}, nil)
 	}
 	rec := ts.call(t, "POST", "/api/v1/auth/pair/start", "", "192.0.2.1:1", map[string]any{"device": map[string]string{"id": "tv-x"}}, nil)
-	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+	if rec.Code != 429 || rec.Header().Get("Retry-After") != "60" {
 		t.Fatalf("the eleventh start: %d", rec.Code)
 	}
+	ts.advance(time.Minute)
 	// Twenty waiting at once, whoever starts them.
-	for i := range 10 {
-		ts.startPairing(t, "192.0.2.2:1", "tv-b"+strconv.Itoa(i))
+	for i := range 20 {
+		if _, code := ts.startPairing(t, "192.0.2."+strconv.Itoa(10+i/5)+":1", "tv-b"+strconv.Itoa(i)); code != 200 {
+			t.Fatalf("waiting %d: %d", i+1, code)
+		}
 	}
 	if _, code := ts.startPairing(t, "192.0.2.3:1", "tv-c"); code != 429 {
 		t.Fatalf("the twenty-first waiting: %d", code)
@@ -215,8 +224,8 @@ func TestLocalTokenBehindAProxy(t *testing.T) {
 	if code := approve("", map[string]any{"code": p.Code, "user_id": 1}); code != 204 {
 		t.Fatalf("from the server's own host: %d", code)
 	}
-	// The limits stay keyed by the address a request arrived from, never by
-	// what a header says.
+	// The limits stay keyed by the address a request arrived from, not by
+	// what a header says: no proxy is named here (TestClientAddr).
 	for i := range 10 {
 		req := httptest.NewRequest("POST", "/api/v1/auth/pair/start", strings.NewReader(`{"device":{"id":"d`+strconv.Itoa(i)+`"}}`))
 		req.RemoteAddr = "127.0.0.1:5001"
@@ -230,5 +239,20 @@ func TestLocalTokenBehindAProxy(t *testing.T) {
 	ts.Handler().ServeHTTP(rec, req)
 	if rec.Code != 429 {
 		t.Fatalf("a new header gets around the limit: %d", rec.Code)
+	}
+}
+
+// TestPairingsListHasNoCodes: an admin's list of what waits says which
+// devices, and not with which codes (D112).
+func TestPairingsListHasNoCodes(t *testing.T) {
+	ts := newTestServer(t)
+	ada := ts.signIn(t, "ada", true, "phone")
+	p, _ := ts.startPairing(t, "192.0.2.1:1", "tv")
+	rec := ts.call(t, "GET", "/api/v1/admin/pairings", ada, "", nil, nil)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Bedroom TV") {
+		t.Fatalf("waiting: %d %s", rec.Code, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), p.Code) || strings.Contains(rec.Body.String(), `"code"`) {
+		t.Fatalf("the list gives the code: %s", rec.Body.String())
 	}
 }

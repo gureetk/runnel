@@ -26,11 +26,12 @@ jobs:
       - name: Build the server for the core integration tests
         working-directory: .
         run: go build -tags sqlite_fts5 ./cmd/runnel
-      - name: ffmpeg, for the core sync, Home, grid and detail page tests
+      - name: ffmpeg and mpv, for the core tests against a real server
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg
+          sudo apt-get install -y --no-install-recommends ffmpeg mpv
           ffmpeg -hide_banner -version | head -1
+          mpv --version | head -1
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -48,7 +49,7 @@ jobs:
       - name: Lint, JVM tests, gallery screenshots and APK checks
         env:
           RUNNEL_TEST_BINARY: ${{ github.workspace }}/runnel
-        run: ./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:compileReleaseKotlin
+        run: ./gradlew :core:jvmTest :tv:lintDebug :tv:testDebugUnitTest :tv:checkDebugApk :tv:checkReleaseApk
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

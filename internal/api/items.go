@@ -14,6 +14,7 @@ import (
 	"strconv"
 
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/model"
 	"github.com/gureetk/runnel/internal/play"
 )
 
@@ -438,9 +439,26 @@ type videoBody struct {
 	PixFmt   string  `json:"pix_fmt"`
 	FPS      float64 `json:"fps"`
 	HDR      *string `json:"hdr"`
+	hdrBody
 	// MP4Codecs is the stream's name as a browser asks about it, null when
 	// a page cannot be given the stream as it is (section 2.2).
 	MP4Codecs *string `json:"mp4_codecs"`
+}
+
+// hdrBody is what hdr sums up in one word (docs/04-api.md, section 2.2).
+type hdrBody struct {
+	Transfer  *string `json:"transfer"`
+	DVProfile *int    `json:"dv_profile"`
+	DVCompat  *int    `json:"dv_compat"` // 0 is none, and null no Dolby Vision
+	HDR10Plus bool    `json:"hdr10plus"`
+}
+
+func hdrJSON(s model.Stream) hdrBody {
+	b := hdrBody{Transfer: strOrNil(s.Transfer), HDR10Plus: s.HDR10Plus}
+	if dv := s.DolbyVision; dv != nil {
+		b.DVProfile, b.DVCompat = &dv.Profile, &dv.Compat
+	}
+	return b
 }
 
 // audioBody and subtitleBody are a file's tracks: its own streams, by
@@ -544,7 +562,7 @@ func fileJSON(f db.FileDetail) fileBody {
 				continue // the first video stream is the one shown
 			}
 			v := videoBody{Idx: s.Index, Codec: s.Codec, Profile: strOrNil(s.Profile), Width: s.Width, Height: s.Height,
-				BitDepth: s.BitDepth, PixFmt: s.PixFmt, HDR: strOrNil(s.HDR), MP4Codecs: strOrNil(play.MP4Codecs(s))}
+				BitDepth: s.BitDepth, PixFmt: s.PixFmt, HDR: strOrNil(s.HDR), hdrBody: hdrJSON(s), MP4Codecs: strOrNil(play.MP4Codecs(s))}
 			if s.FPSDen > 0 {
 				v.FPS = math.Round(float64(s.FPSNum)/float64(s.FPSDen)*1000) / 1000
 			}
