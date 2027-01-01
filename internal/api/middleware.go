@@ -28,7 +28,8 @@ func requestID(ctx context.Context) string {
 }
 
 // base is the middleware every request passes through, outermost first:
-// recover, request id, log (docs/02-architecture.md, section 9). The log
+// recover, request id, log (docs/02-architecture.md, section 9), and the one
+// header that every answer carries. The log
 // line has the method, the path, the status and the time taken, and never
 // the query string, which can carry a token.
 func (s *Server) base(next http.Handler) http.Handler {
@@ -38,6 +39,10 @@ func (s *Server) base(next http.Handler) http.Handler {
 		rand.Read(b[:])
 		id := hex.EncodeToString(b[:])
 		r = r.WithContext(context.WithValue(r.Context(), requestIDKey, id))
+		// A browser takes every answer for what its Content-Type says, and
+		// guesses nothing from its bytes: a file of a library, or a name in
+		// an error, is never run as a script or shown as a page.
+		w.Header().Set("X-Content-Type-Options", "nosniff")
 		sw := &statusWriter{ResponseWriter: w}
 		// A health check every few seconds would keep the server from
 		// ever counting as quiet.
