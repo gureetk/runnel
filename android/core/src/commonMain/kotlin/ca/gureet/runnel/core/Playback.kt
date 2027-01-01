@@ -47,6 +47,8 @@ enum class PlayProblem {
     STREAM,
     /** The server has no room to convert it now. */
     BUSY,
+    /** A kind of Dolby Vision that the server cannot convert (D117). */
+    DOLBY,
     SERVER,
 }
 
@@ -359,6 +361,7 @@ class Playback(
             waitedForRoom = true
             return true
         } catch (e: ApiError.Unsupported) {
+            if (e.reason.isNotEmpty()) throw e
             val height = e.maxHeight
             if (height != null && request.conversion.maxHeight.let { it == null || it > height }) maxHeight = height
             else if (!refused.add(request.conversion.codec)) throw e
@@ -385,6 +388,7 @@ class Playback(
         fail(when (e) {
             is ApiError.NoAnswer -> PlayFailure(PlayProblem.AWAY)
             is ApiError.Busy -> PlayFailure(PlayProblem.BUSY, "busy · 503", reason = e.reason, holders = e.holders)
+            is ApiError.Unsupported -> PlayFailure(if (e.reason == "dolby_vision") PlayProblem.DOLBY else PlayProblem.SERVER)
             is ApiError.Http -> PlayFailure(when (e.status) {
                 404 -> PlayProblem.GONE
                 503 -> PlayProblem.DISK
@@ -396,7 +400,7 @@ class Playback(
 
     private fun fail(failure: PlayFailure) {
         val reached = now.placeMs
-        val could = now.conversion != null && failure.problem in setOf(PlayProblem.BUSY, PlayProblem.STREAM, PlayProblem.SERVER)
+        val could = now.conversion != null && failure.problem in setOf(PlayProblem.BUSY, PlayProblem.DOLBY, PlayProblem.STREAM, PlayProblem.SERVER)
         finish()
         shown.update { it.copy(phase = PlayPhase.FAILED, failure = failure.copy(asItIs = could), positionMs = reached, targetMs = null, waiting = false) }
     }

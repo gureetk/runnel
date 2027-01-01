@@ -804,6 +804,19 @@ class PlaybackTest {
     }
 
     @Test
+    fun aVideoThatNoCodecHelpsIsNotAskedForInAnother() = runTest {
+        val it = stage(converted(1))
+        it.open(1)
+        it.server.answers += ApiError.Unsupported(null, "dolby_vision")
+        it.end(failed = true)
+        assertEquals(1, it.engine.load)
+        assertEquals(PlayProblem.DOLBY to true, it.state.failure?.run { problem to asItIs })
+        it.playback.playAsItIs()
+        runCurrent()
+        assertEquals("load 10 at 0 audio 1/1 subtitles none in software", it.engine.calls.last())
+    }
+
+    @Test
     fun aStreamThatBreaksOffIsAskedForOnceMoreAndNeverCountsAsTheEnd() = runTest {
         val it = stage(converted(1, next = 2), converted(2))
         it.start(1)

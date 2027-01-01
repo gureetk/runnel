@@ -49,6 +49,7 @@
     <string name="play_unopened">The file could not be opened, also not when it was tried once more.</string>
     <string name="play_busy">The server is busy converting another video.</string>
     <string name="play_full">The server has no room to convert another video now.</string>
+    <string name="play_dolby">The server cannot convert this kind of Dolby Vision. Without converting, its colours may be wrong.</string>
     <string name="holder">%1$s is watching on %2$s.</string>
     <string name="holder_paused">%1$s has paused on %2$s.</string>
     <string name="someone">Someone</string>
