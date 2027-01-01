@@ -247,7 +247,18 @@ The goal is one figure: under 30 MB resident at rest, which is a real library lo
 ## 9. HTTP
 
 - Read header timeout 5 s. Idle timeout 2 minutes.
-- JSON routes: 15 s to respond.
+- JSON routes: 15 s to respond. The calls of administration that can take longer have a limit of their own for their work, and then 15 s to say that it passed:
+
+  | Call | Limit | Why |
+  |---|---|---|
+  | `POST /admin/backup` | 10 minutes | The whole database is written and read back, on a disk that may be slow, after the write before it. |
+  | `POST /admin/encoders/check` | 2 minutes | A listing and twelve encodes of up to 3 s each, and a second more for each that has to be killed: 52 s at most, and as much for a check before it. |
+  | `POST`, `PATCH` and `DELETE /admin/libraries` | 2 minutes | What a library or a folder held is deleted in one transaction. Folders are opened, on disks that may be asleep, for 30 s at most (`04-api.md`, section 8.2). |
+  | `GET /admin/parse-report` | 2 minutes | It plans the libraries as a build does. |
+  | `GET /admin/fs` | 1 minute | It opens every folder inside one. |
+  | `POST /admin/import/jellyfin` and `…/users` | 1 minute | Each asks Jellyfin twice. |
+
+  In a development sandbox, on 1 January 2027, with 20,000 generated items that were not probed, none took a second: the copy 0.07 s, the report 0.4 s, and deleting a library of 17,000 items 0.7 s. The limits leave room for larger databases, slower processors and slower disks, and are not measured there. Every call's work ends when its client goes away, where it can be ended: a copy is given up and a deletion is undone. An open that hangs on a dead network mount cannot be: it is left to itself, and no more than four are. The subcommands wait longer than these limits (section 6), and the web interface sets none of its own, so that it waits as long as the browser does.
 - `/files/…/raw`, `/files/…/sidecar.mkv`, `/files/…/transcode.mkv`, `/files/…/video.mp4`, `/files/…/audio.mp4`: no write deadline. They last as long as the player keeps them. A transcode's connection gives up a client that leaves what it was sent unacknowledged for 30 seconds (`TCP_USER_TIMEOUT`), and the limit is lifted while the client is paused and answers (`05-playback.md`, section 5).
 - The API is under `/api/v1`. The web interface is served from `/`, as files compressed at build time, with names that change when their content does.
 - Middleware, in order: recover, request id, log (method, path, status, time; never the query string), the client check (an official client below `api.min_client` is refused, `04-api.md`, section 1; it reads one header and keeps nothing between requests), authenticate, gzip for JSON. A `GET /healthz` that answers `200` is logged at debug level, so that a health check every few seconds does not fill the log. Gzip runs at its fastest level, with writers kept between requests: a writer at the default level holds much more memory.

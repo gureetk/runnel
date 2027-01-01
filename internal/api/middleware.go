@@ -112,13 +112,27 @@ func (s *Server) refuseOldClient(w http.ResponseWriter, r *http.Request) bool {
 // respond, after which its context ends and its writes fail.
 func (s *Server) json(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Not every ResponseWriter can take a deadline (a test recorder
-		// cannot); without one the context still ends.
-		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(s.deadline))
-		ctx, cancel := context.WithTimeout(r.Context(), s.deadline)
-		defer cancel()
-		gzipJSON(h).ServeHTTP(w, r.WithContext(ctx))
+		answerWithin(w, r, h, s.deadline, s.deadline)
 	})
+}
+
+// slow is json for a call of administration that can take longer: its
+// context ends after limit, and it then has the time a JSON route has to
+// say so. The context ends at once when the client goes away.
+func (s *Server) slow(limit time.Duration, h http.HandlerFunc) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		answerWithin(w, r, h, limit, limit+s.deadline)
+	})
+}
+
+// answerWithin gives h's context work to run, and its answer until answer.
+func answerWithin(w http.ResponseWriter, r *http.Request, h http.HandlerFunc, work, answer time.Duration) {
+	// Not every ResponseWriter can take a deadline (a test recorder
+	// cannot); without one the context still ends.
+	_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(answer))
+	ctx, cancel := context.WithTimeout(r.Context(), work)
+	defer cancel()
+	gzipJSON(h).ServeHTTP(w, r.WithContext(ctx))
 }
 
 // statusWriter remembers the status a handler sent, for the log line. It

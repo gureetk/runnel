@@ -13,6 +13,8 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
+	"time"
 
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/model"
@@ -180,20 +182,75 @@ func (s *Server) handleScan(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, struct{}{})
 }
 
+// folderLimit is how long the folders a call lists have to open, together.
+// A disk that was asleep has started by then; a network mount whose server
+// is gone may never answer.
+const folderLimit = 30 * time.Second
+
+// foldersOpening is how many folders are opened at once, over every call.
+// An open that hangs on a dead mount cannot be ended, and holds a thread
+// until the mount answers: this is how many it can hold.
+const foldersOpening = 4
+
 // validFolders answers 400 and reports false unless every path is an
-// absolute path to a folder that the server can open.
+// absolute path to a folder that the server can read.
 func (s *Server) validFolders(w http.ResponseWriter, r *http.Request, paths []string) bool {
+	ctx, cancel := context.WithTimeout(r.Context(), s.folderLimit)
+	defer cancel()
 	for _, p := range paths {
 		if !filepath.IsAbs(p) {
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "a folder is an absolute path: "+p)
 			return false
 		}
-		if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		if err := s.opens(ctx, p); errors.Is(err, context.DeadlineExceeded) {
+			s.fail(w, r, http.StatusBadRequest, "bad_request", "the folder did not open in time, as when its disk or its network mount is away: "+p)
+			return false
+		} else if err != nil {
 			s.fail(w, r, http.StatusBadRequest, "bad_request", "not a folder this server can open: "+p)
 			return false
 		}
 	}
 	return true
+}
+
+// opens is openFolder, for as long as ctx lasts.
+func (s *Server) opens(ctx context.Context, p string) error {
+	select {
+	case s.opening <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	opened := make(chan error, 1)
+	go func() {
+		defer func() { <-s.opening }()
+		opened <- s.openFolder(p)
+	}()
+	select {
+	case err := <-opened:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// openFolder reads one name from the folder at p, and nothing of what it
+// names, so that no link in it is followed. That takes the permission to
+// list the folder, and p with "/." after it the one to go into it.
+func openFolder(p string) error {
+	if fi, err := os.Stat(p + "/."); err != nil {
+		return err
+	} else if !fi.IsDir() {
+		return syscall.ENOTDIR
+	}
+	f, err := os.Open(p)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	if _, err := f.Readdirnames(1); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
 }
 
 type scanStateBody struct {
@@ -561,7 +618,7 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	names, err := folderNames(r.Context(), p)
-	if r.Context().Err() != nil {
+	if s.outOfTime(w, r) {
 		return
 	}
 	if err != nil {
@@ -583,7 +640,7 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 		names, body.Truncated = names[:fsMaxFolders], true
 	}
 	for _, name := range names {
-		if r.Context().Err() != nil {
+		if s.outOfTime(w, r) {
 			return // the request is over: nobody reads the rest
 		}
 		child := filepath.Join(p, name)
@@ -593,10 +650,21 @@ func (s *Server) handleFS(w http.ResponseWriter, r *http.Request) {
 		}
 		body.Folders = append(body.Folders, f)
 	}
-	if r.Context().Err() != nil {
+	if s.outOfTime(w, r) {
 		return
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// outOfTime reports whether a request is over before its folders were
+// read, and answers one whose time ran out. A client that went reads no
+// answer.
+func (s *Server) outOfTime(w http.ResponseWriter, r *http.Request) bool {
+	err := r.Context().Err()
+	if errors.Is(err, context.DeadlineExceeded) {
+		s.fail(w, r, http.StatusServiceUnavailable, "unavailable", "the folders did not open in time, as when a disk or a network mount is away")
+	}
+	return err != nil
 }
 
 // folderNames lists the folders in dir, and the links to folders, leaving

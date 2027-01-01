@@ -29,6 +29,30 @@ const Prefix = "/api/v1"
 // (docs/02-architecture.md, section 9).
 const jsonDeadline = 15 * time.Second
 
+// How long the calls of administration that can take longer than
+// jsonDeadline have for their work (docs/02-architecture.md, section 9).
+// The subcommands wait as long (cmd/runnel/client.go).
+const (
+	// BackupLimit is for a copy of the whole database, read back to check
+	// it, which also waits for the write before it.
+	BackupLimit = 10 * time.Minute
+	// EncodersLimit is for the check of the encoders: a listing and twelve
+	// encodes of at most 3 s each, and as much for a check before it.
+	EncodersLimit = 2 * time.Minute
+	// LibraryLimit is for what may delete every item of a folder or a
+	// library, with what hangs on them, or open folders on disks that are
+	// asleep (folderLimit).
+	LibraryLimit = 2 * time.Minute
+	// ReportLimit is for the parse report, which reads and plans a library
+	// as a build does.
+	ReportLimit = 2 * time.Minute
+	// JellyfinLimit is for a call that asks a Jellyfin server twice.
+	JellyfinLimit = time.Minute
+	// foldersLimit is for the folder browser, which opens each folder
+	// inside one.
+	foldersLimit = time.Minute
+)
+
 // Info holds the facts about this server that do not change while it runs.
 type Info struct {
 	// Name is shown by clients: the environment's, or the host name, which
@@ -165,8 +189,12 @@ type Server struct {
 	prepareHold   time.Duration    // prepareHold, shorter in tests
 	warmLife      time.Duration    // warmLife, shorter in tests
 
-	logins      *auth.Limiter // wrong passwords, by address
-	names       *auth.Limiter // wrong passwords, by the name or the person they were for (D112)
+	logins      *auth.Limiter      // wrong passwords, by address
+	names       *auth.Limiter      // wrong passwords, by the name or the person they were for (D112)
+	opening     chan struct{}      // the library folders being opened, each to be read for a call
+	openFolder  func(string) error // openFolder, another in tests
+	folderLimit time.Duration      // folderLimit, shorter in tests
+
 	pairStarts  *auth.Limiter // pairings started, by address
 	pairLookups *auth.Limiter // pairing codes looked up or approved, by token
 	pairWaits   pairWaits     // the pairings that wait, by address
@@ -234,6 +262,9 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		firstByteHold: firstByteHold,
 		prepareHold:   prepareHold,
 		warmLife:      warmLife,
+		opening:       make(chan struct{}, foldersOpening),
+		openFolder:    openFolder,
+		folderLimit:   folderLimit,
 		logins:        auth.NewLimiter(loginTries, time.Minute, now),
 		names:         auth.NewLimiter(nameTries, nameWindow, now),
 		proxies:       c.Proxies,
@@ -314,23 +345,23 @@ func (s *Server) routes() {
 	s.handle("GET "+Prefix+"/admin/settings", s.json(s.admin(s.handleSettings)))
 	s.handle("PATCH "+Prefix+"/admin/settings", s.json(s.admin(s.handlePatchSettings)))
 	s.handle("GET "+Prefix+"/admin/libraries", s.json(s.admin(s.handleAdminLibraries)))
-	s.handle("POST "+Prefix+"/admin/libraries", s.json(s.admin(s.handleCreateLibrary)))
-	s.handle("PATCH "+Prefix+"/admin/libraries/{id}", s.json(s.admin(s.handleChangeLibrary)))
-	s.handle("DELETE "+Prefix+"/admin/libraries/{id}", s.json(s.admin(s.handleDeleteLibrary)))
-	s.handle("GET "+Prefix+"/admin/fs", s.json(s.admin(s.handleFS)))
+	s.handle("POST "+Prefix+"/admin/libraries", s.slow(LibraryLimit, s.admin(s.handleCreateLibrary)))
+	s.handle("PATCH "+Prefix+"/admin/libraries/{id}", s.slow(LibraryLimit, s.admin(s.handleChangeLibrary)))
+	s.handle("DELETE "+Prefix+"/admin/libraries/{id}", s.slow(LibraryLimit, s.admin(s.handleDeleteLibrary)))
+	s.handle("GET "+Prefix+"/admin/fs", s.slow(foldersLimit, s.admin(s.handleFS)))
 	s.handle("GET "+Prefix+"/admin/tasks", s.json(s.admin(s.handleTasks)))
 	s.handle("POST "+Prefix+"/admin/tasks/cancel", s.json(s.admin(s.handleWork(false))))
 	s.handle("POST "+Prefix+"/admin/tasks/retry", s.json(s.admin(s.handleWork(true))))
 	s.handle("POST "+Prefix+"/admin/scan", s.json(s.admin(s.handleScan)))
 	s.handle("POST "+Prefix+"/admin/libraries/{id}/refresh", s.json(s.admin(s.handleRefreshLibrary)))
-	s.handle("GET "+Prefix+"/admin/parse-report", s.json(s.admin(s.handleParseReport)))
+	s.handle("GET "+Prefix+"/admin/parse-report", s.slow(ReportLimit, s.admin(s.handleParseReport)))
 	s.handle("POST "+Prefix+"/admin/items/{id}/refresh", s.json(s.admin(s.handleRefreshItem)))
 	s.handle("GET "+Prefix+"/admin/review", s.json(s.admin(s.handleReview)))
 	s.handle("GET "+Prefix+"/admin/items/{id}/candidates", s.json(s.admin(s.handleCandidates)))
 	s.handle("PUT "+Prefix+"/admin/items/{id}/match", s.json(s.admin(s.handleMatch)))
 	s.handle("DELETE "+Prefix+"/admin/items/{id}/match", s.json(s.admin(s.handleForgetMatch)))
-	s.handle("POST "+Prefix+"/admin/import/jellyfin/users", s.json(s.admin(s.handleJellyfinUsers)))
-	s.handle("POST "+Prefix+"/admin/import/jellyfin", s.json(s.admin(s.handleStartImport)))
+	s.handle("POST "+Prefix+"/admin/import/jellyfin/users", s.slow(JellyfinLimit, s.admin(s.handleJellyfinUsers)))
+	s.handle("POST "+Prefix+"/admin/import/jellyfin", s.slow(JellyfinLimit, s.admin(s.handleStartImport)))
 	s.handle("GET "+Prefix+"/admin/import/jellyfin", s.json(s.admin(s.handleImportReport)))
 	s.handle("GET "+Prefix+"/admin/playlog", s.json(s.admin(s.handlePlaylog)))
 	s.handle("GET "+Prefix+"/admin/stats", s.json(s.admin(s.handleStats)))
@@ -338,8 +369,8 @@ func (s *Server) routes() {
 	s.handle("DELETE "+Prefix+"/admin/sessions/{session}", s.json(s.admin(s.handleStopSession)))
 	s.handle("GET "+Prefix+"/admin/encoders", s.json(s.admin(s.handleEncoders)))
 	s.handle("GET "+Prefix+"/admin/update", s.json(s.admin(s.handleUpdate)))
-	s.handle("POST "+Prefix+"/admin/encoders/check", s.json(s.admin(s.handleCheckEncoders)))
-	s.handle("POST "+Prefix+"/admin/backup", s.json(s.admin(s.handleBackup)))
+	s.handle("POST "+Prefix+"/admin/encoders/check", s.slow(EncodersLimit, s.admin(s.handleCheckEncoders)))
+	s.handle("POST "+Prefix+"/admin/backup", s.slow(BackupLimit, s.admin(s.handleBackup)))
 
 	s.handle("GET "+healthPath, http.HandlerFunc(s.handleHealth))
 

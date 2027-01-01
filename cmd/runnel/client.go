@@ -47,7 +47,7 @@ func newAdminClient(cfg config.Config) (*adminClient, error) {
 	return &adminClient{
 		base:  "http://" + localAddress(cfg.Listen) + api.Prefix,
 		token: token,
-		http:  &http.Client{Timeout: 30 * time.Second},
+		http:  &http.Client{},
 	}, nil
 }
 
@@ -73,8 +73,21 @@ type apiError struct {
 
 func (e *apiError) Error() string { return e.Message + " (" + e.Code + ")" }
 
+// patience is how long an answer is waited for past the limit the server
+// gives its own work, which is time for it to say that the limit passed.
+const patience = 30 * time.Second
+
 // do sends body as JSON and decodes the answer into out, when out is not nil.
 func (c *adminClient) do(ctx context.Context, method, path string, body, out any) error {
+	return c.doFor(ctx, 0, method, path, body, out)
+}
+
+// doFor is do for a call that can take the server long: limit is the time
+// it has there, such as api.BackupLimit.
+func (c *adminClient) doFor(ctx context.Context, limit time.Duration, method, path string, body, out any) error {
+	wait := limit + patience
+	waited, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
 	var payload io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
@@ -83,7 +96,7 @@ func (c *adminClient) do(ctx context.Context, method, path string, body, out any
 		}
 		payload = bytes.NewReader(b)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, c.base+path, payload)
+	req, err := http.NewRequestWithContext(waited, method, c.base+path, payload)
 	if err != nil {
 		return err
 	}
@@ -92,6 +105,9 @@ func (c *adminClient) do(ctx context.Context, method, path string, body, out any
 		req.Header.Set("Content-Type", "application/json")
 	}
 	resp, err := c.http.Do(req)
+	if errors.Is(err, context.DeadlineExceeded) {
+		return fmt.Errorf("the server at %s did not answer in %s", c.base, wait)
+	}
 	if err != nil {
 		return fmt.Errorf("cannot reach the server at %s: is runnel serve running? (%w)", c.base, err)
 	}
