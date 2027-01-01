@@ -18,17 +18,29 @@ data class ItemDetail(
     val title: String = "",
     @SerialName("series_id") val seriesId: Long? = null,
     @SerialName("series_title") val seriesTitle: String? = null,
+    @SerialName("season_id") val seasonId: Long? = null,
     val season: Int? = null,
     val episode: Int? = null,
     @SerialName("episode_end") val episodeEnd: Int? = null,
     val absolute: Int? = null,
     val state: WatchState? = null,
     val play: CardPlay? = null,
-    /** The tracks to start on: the person's choice for the series, or else their own (7.8). */
+    /** The tracks to start on: the most specific choice that the person has (7.8, D110). */
     val prefs: TrackPrefs? = null,
+    /** Their choices at the levels behind it, in order. Null from a server without `prefs_levels`. */
+    @SerialName("prefs_fallback") val prefsFallback: List<TrackPrefs>? = null,
     /** The episode after this one, in the series' order. */
     val next: NextEpisode? = null,
 ) {
+    /** What the tracks are chosen by, the most specific first. */
+    val levels: List<TrackPrefs> get() = listOfNotNull(prefs) + prefsFallback.orEmpty()
+
+    /**
+     * Where a pick made in this episode is kept: its season, which the server takes for the series too.
+     * A server without the levels knows only series. A film keeps none.
+     */
+    val keepsPicks: Long? get() = if (type != ItemType.EPISODE) null else if (prefsFallback != null) seasonId else seriesId
+
     val versions: List<Version> get() = files.groupBy { it.label.orEmpty() }.map { (label, parts) -> Version(label, parts) }
 
     /**

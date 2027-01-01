@@ -306,7 +306,7 @@ func TestUpgradeFrom16KeepsAllLibrariesAndCarriesOnEpoch(t *testing.T) {
 		for _, q := range []string{
 			`DROP INDEX user_state_file`,
 			`DROP INDEX items_split_from`, `ALTER TABLE items DROP COLUMN split_from`,
-			`DROP TABLE item_names`,
+			`DROP TABLE item_names`, `DROP TABLE season_prefs`, `DROP TABLE library_prefs`,
 			`DROP TABLE user_libraries`,
 			`ALTER TABLE users DROP COLUMN all_libraries`,
 			`ALTER TABLE users DROP COLUMN access_gen`,

@@ -22,7 +22,7 @@
     <string name="subs_forced_detail">Forced only: lines in another language</string>
     <string name="subs_auto_detail">Automatic: when the audio isn’t %1$s</string>
     <string name="subs_auto_default">Automatic: when the audio isn’t the file’s default</string>
-    <string name="languages_note">A choice made while watching a series is kept for that series and wins over these. Films use these unless you pick a track while watching.</string>
+    <string name="languages_note">A choice made while watching a series wins over these, and so does a library’s own default, which is set in the web interface. Anything else uses these, unless you pick a track while watching.</string>
     <string name="languages_away">Your languages could not be loaded.</string>
     <string name="languages_unsaved">Your languages could not be saved. Try again.</string>
 

@@ -97,7 +97,7 @@ class Reports(scope: CoroutineScope) {
             for (choice in choices) try {
                 choice()
             } catch (_: ApiError) {
-                // The tracks play as chosen. Only the next visit does not know of it.
+                // The tracks play as chosen. Only another season, and the next visit, do not know of it.
             }
         }
     }

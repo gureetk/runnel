@@ -74,6 +74,7 @@ var features = []string{
 	"folded_titles",   // sort_title and a search leave out the accents of Latin letters, and a search of one or two letters reads original and alternative titles (D119)
 	"meta_language",   // metadata_language in GET /admin/settings: the language of titles and details, and the country of age ratings (D120)
 	"same_series",     // why.reason "same_series", and why.same_as, on the review list: a series that shares a provider's id with another of its library (D121)
+	"prefs_levels",    // a track choice for a season and a default for a library: prefs_fallback in a detail, PUT and DELETE /libraries/{id}/prefs, a season's id in /items/{id}/prefs, season_prefs and library_prefs in /changes (D110)
 }
 
 // revision is api.revision: it rises by one with each name in features, so

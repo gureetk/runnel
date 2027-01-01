@@ -139,8 +139,9 @@ var frozen = map[string]string{
 	"0016_file_ids.sql":        "25cc4211671896fd92bec0cc474a08680a970d1570423cd01029bd3142b0e344",
 	"0017_library_access.sql":  "b2c5d80a5eb015f451c4a55395b94db8849297607df2d1e898deea14bbf8ff8a",
 	"0018_item_names.sql":      "8c5d509b55e4c55a9bd967d6448c7e0cddfe345f751fe9c14e7186780ea07213",
-	"0019_user_state_file.sql": "309a5f25d16d6a3384b402dfa9fd6bffc12a4d40cc02311f4b27a747f4c0d00f",
-	"0020_split_from.sql":      "2bc209fc27e29f9701acf9a5f0b1e1d960ca5e4b6c74661568874cd08fdb20e0",
+	"0019_prefs_levels.sql":    "7502bc1dfca048f69e1be2993916cb3677ea2063c41393d55318314294147695",
+	"0020_user_state_file.sql": "3c4716e13fbfe600589038066b063825988f131c36f180acf5750e1308007691",
+	"0021_split_from.sql":      "1f5a4749f6f292bf32902980963f87c5ac98e17409f80f44439dc256488e7557",
 }
 
 func TestMigrationsAreFrozen(t *testing.T) {
@@ -167,7 +168,7 @@ func TestSchema(t *testing.T) {
 	ctx := context.Background()
 
 	v, err := d.schemaVersion(ctx)
-	if err != nil || v != 20 || SchemaVersion() != 20 {
+	if err != nil || v != 21 || SchemaVersion() != 21 {
 		t.Fatalf("schema version %d (%v), embedded %d", v, err, SchemaVersion())
 	}
 
@@ -182,12 +183,12 @@ func TestSchema(t *testing.T) {
 		tables = append(tables, n)
 	}
 	rows.Close()
-	want := "anime_map anime_sources anime_titles chapters credits external_ids external_tracks files gone_files images item_files item_genres item_names items items_fts libraries meta overrides pairings people play_log provider_cache roots series_prefs streams tasks tokens tombstones user_libraries user_list user_state users"
+	want := "anime_map anime_sources anime_titles chapters credits external_ids external_tracks files gone_files images item_files item_genres item_names items items_fts libraries library_prefs meta overrides pairings people play_log provider_cache roots season_prefs series_prefs streams tasks tokens tombstones user_libraries user_list user_state users"
 	if got := strings.Join(tables, " "); got != want {
 		t.Fatalf("tables:\n got %s\nwant %s", got, want)
 	}
 
-	for key, want := range map[string]string{"schema_version": "20", "seq": "0", "tombstone_floor": "0"} {
+	for key, want := range map[string]string{"schema_version": "21", "seq": "0", "tombstone_floor": "0"} {
 		var got string
 		if err := d.r.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&got); err != nil || got != want {
 			t.Errorf("meta %s = %q (%v), want %q", key, got, err, want)
@@ -557,8 +558,9 @@ func TestAnOlderDatabaseIsMigrated(t *testing.T) {
 		if _, err := tx.tx.ExecContext(ctx, `ALTER TABLE files DROP COLUMN created_at`); err != nil {
 			return err
 		}
-		// What 0010 and 0017 to 0019 make outside items and libraries goes too.
-		if _, err := tx.tx.ExecContext(ctx, `DROP TABLE gone_files; DROP INDEX tombstones_item; DROP TABLE user_libraries; DROP TABLE item_names; DROP INDEX user_state_file`); err != nil {
+		// What 0010 and 0017 to 0020 make outside items and libraries goes too.
+		if _, err := tx.tx.ExecContext(ctx, `DROP TABLE gone_files; DROP INDEX tombstones_item; DROP TABLE user_libraries;
+			DROP TABLE item_names; DROP TABLE season_prefs; DROP TABLE library_prefs; DROP INDEX user_state_file`); err != nil {
 			return err
 		}
 		// The columns the second version of the probe added go too.

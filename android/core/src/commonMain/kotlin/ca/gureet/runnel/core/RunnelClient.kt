@@ -234,8 +234,8 @@ class RunnelClient internal constructor(
         if (reply.status != 204) throw ApiError.InvalidResponse()
     }
 
-    internal suspend fun setPrefs(server: Server, token: String, series: Long, prefs: TrackPrefs) {
-        val reply = request(server.address, "/items/$series/prefs", token,
+    internal suspend fun setPrefs(server: Server, token: String, id: Long, prefs: TrackPrefs) {
+        val reply = request(server.address, "/items/$id/prefs", token,
             body = json.encodeToJsonElement(prefs).jsonObject, method = HttpMethod.Put)
         if (reply.status != 204) throw ApiError.InvalidResponse()
     }

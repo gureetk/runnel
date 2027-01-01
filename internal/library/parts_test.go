@@ -298,7 +298,7 @@ func TestASeriesMovedInPartsThatSomeoneTook(t *testing.T) {
 			case "matched by hand":
 				err = e.db.SetOverride(ctx, there, db.Override{Provider: "tmdb", Value: "9"}, 9)
 			case "tracks chosen":
-				err = e.db.SetSeriesPrefs(ctx, w.user, there, db.Prefs{AudioLang: "ja", SubMode: "off"}, db.AllAccess())
+				err = e.db.SetItemPrefs(ctx, w.user, there, db.Prefs{AudioLang: "ja", SubMode: "off"}, db.AllAccess())
 			default:
 				e.list(w.user, there, 9)
 				err = e.db.SetListed(ctx, w.user, there, false, 10, db.AllAccess())

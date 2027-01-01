@@ -88,11 +88,16 @@ private fun Track(title: String, detail: String?, chosen: Boolean, modifier: Mod
     TvListItem(title, null, modifier.semantics { selected = chosen }, detail, role = Role.RadioButton,
         lead = { Radio(chosen, it) }, trail = null, onClick = pick)
 
-/** A series keeps the choice. A film starts as the person's settings say, each time (04-api.md, 7.8). */
+/** A season keeps the choice, and a film none (04-api.md, 7.8). A server from before the levels knows only series. */
 @Composable
 private fun Remembered(detail: ItemDetail?) {
     val series = detail?.seriesTitle ?: return
-    Text(stringResource(R.string.remembered, series), Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+    val season = detail.season
+    Text(when {
+        detail.prefsFallback == null || season == null -> stringResource(R.string.remembered, series)
+        season == 0 -> stringResource(R.string.remembered_specials, series)
+        else -> stringResource(R.string.remembered_season, season, series)
+    }, Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
         color = LocalColors.current.muted, style = TvType.bodyMedium)
 }
 

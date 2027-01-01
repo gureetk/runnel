@@ -304,8 +304,9 @@ class SignIns private constructor(
     suspend fun setPrefs(userId: Long, instance: String, prefs: TrackPrefs) =
         write(userId, instance) { server, token -> client.setPrefs(server, token, prefs) }
 
-    suspend fun setPrefs(userId: Long, instance: String, series: Long, prefs: TrackPrefs) =
-        write(userId, instance) { server, token -> client.setPrefs(server, token, series, prefs) }
+    /** Keeps a choice for the season or the series [id]. */
+    suspend fun setPrefs(userId: Long, instance: String, id: Long, prefs: TrackPrefs) =
+        write(userId, instance) { server, token -> client.setPrefs(server, token, id, prefs) }
 
     /** What is told of a playback. The number in it keeps one that is sent twice from counting twice. */
     suspend fun progress(userId: Long, instance: String, report: ProgressReport) =

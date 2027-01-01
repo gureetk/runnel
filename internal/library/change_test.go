@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -230,7 +231,7 @@ func TestAFolderTakenOutWhoseCopySomeoneWatched(t *testing.T) {
 		other := e.another()
 		e.list(w.user, copied, 9)
 		e.list(other, copied, 8)
-		if err := e.db.SetSeriesPrefs(context.Background(), other, copied, db.Prefs{AudioLang: "ja", SubMode: "off"}, db.AllAccess()); err != nil {
+		if err := e.db.SetItemPrefs(context.Background(), other, copied, db.Prefs{AudioLang: "ja", SubMode: "off"}, db.AllAccess()); err != nil {
 			t.Fatal(err)
 		}
 		e.takeOut(first)
@@ -241,8 +242,8 @@ func TestAFolderTakenOutWhoseCopySomeoneWatched(t *testing.T) {
 		if !maps.Equal(e.marks(w.user), w.played) {
 			t.Errorf("played %v, want %v", e.marks(w.user), w.played)
 		}
-		if p, err := e.db.PrefsFor(context.Background(), other, w.series, db.AllAccess()); err != nil || p.AudioLang != "ja" {
-			t.Errorf("the other person's tracks: %+v (%v), want Japanese", p, err)
+		if p := e.tracks(other, w.series); p.AudioLang != "ja" {
+			t.Errorf("the other person's tracks: %+v, want Japanese", p)
 		}
 	})
 
@@ -827,6 +828,31 @@ func TestAFolderTakenOutWaitsForNoOtherBuild(t *testing.T) {
 	})
 }
 
+// tracks is a person's own track choice for a series, if they made one.
+func (e *env) tracks(user, series int64) db.Prefs {
+	e.t.Helper()
+	levels, err := e.db.PrefLevels(context.Background(), user, db.PrefsAt{Series: series}, db.AllAccess())
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	if levels[0].Level != db.LevelSeries {
+		return db.Prefs{}
+	}
+	return levels[0].Prefs
+}
+
+// season is the id of a season of a series, by its number.
+func (e *env) season(series int64, n int) int64 {
+	e.t.Helper()
+	for _, it := range e.items() {
+		if it.Type == "season" && it.SeriesID == series && it.Season == n {
+			return it.ID
+		}
+	}
+	e.t.Fatalf("no season %d of series %d", n, series)
+	return 0
+}
+
 // TestAFolderTakenOutWithWhatSomeoneTookBack: of a title and the one that
 // its copies made, a person listed and took off My list, or chose tracks
 // for and reset, one or the other. What they did last holds, also where
@@ -890,7 +916,7 @@ func TestAFolderTakenOutWithWhatSomeoneTookBack(t *testing.T) {
 						if w == "off" {
 							p = db.Prefs{}
 						}
-						if err := e.db.SetSeriesPrefs(ctx, user, id, p, db.AllAccess()); err != nil {
+						if err := e.db.SetItemPrefs(ctx, user, id, p, db.AllAccess()); err != nil {
 							t.Fatal(err)
 						}
 					}
@@ -925,8 +951,8 @@ func TestAFolderTakenOutWithWhatSomeoneTookBack(t *testing.T) {
 				if got := e.listed(user, s.ID) != 0; got != c.holds {
 					t.Errorf("on My list: %v, want %v", got, c.holds)
 				}
-				if got, err := e.db.PrefsFor(ctx, user, s.ID, db.AllAccess()); err != nil || got.AudioLang != c.by {
-					t.Errorf("track choices: %+v (%v), want %q", got, err, c.by)
+				if got := e.tracks(user, s.ID); got.AudioLang != c.by {
+					t.Errorf("track choices: %+v, want %q", got, c.by)
 				}
 			})
 		}
@@ -1185,5 +1211,142 @@ func TestAFolderTakenOutForOneThatIsAway(t *testing.T) {
 			}
 			e.same(w, second, away)
 		})
+	}
+}
+
+// TestAFolderTakenOutWithChoicesForSeasons: of a series and the one that
+// its copies made, a person chose tracks for seasons or for the whole. Each
+// season keeps its last choice, and a choice for the whole of either ends
+// those made before it.
+func TestAFolderTakenOutWithChoicesForSeasons(t *testing.T) {
+	ctx := context.Background()
+	for _, c := range []struct {
+		name          string
+		did           string // in order: which series, "1" or "2" of its seasons or "all", and the language, or "-" for a reset
+		whole         string
+		first, second string
+	}{
+		{"a season of each", "old:1:ja new:2:fr", "fr", "ja", "fr"},
+		{"the same season, the copies' last", "old:1:ja new:1:fr", "fr", "fr", ""},
+		{"the same season, the title's last", "new:1:fr old:1:ja", "ja", "ja", ""},
+		{"the whole of the copies' last", "old:1:ja old:2:de new:all:fr", "fr", "", ""},
+		{"the whole of the title's last", "new:1:fr old:all:ja", "ja", "", ""},
+		{"a season after the whole of the other", "old:all:ja new:1:fr", "fr", "fr", ""},
+		{"a reset of the whole last", "old:1:ja new:all:fr new:all:-", "", "", ""},
+		{"a reset of the whole, and its season, last", "old:1:ja new:2:fr new:all:-", "", "", ""},
+		{"a reset of the same season last", "new:1:fr old:1:ja old:1:-", "ja", "", ""},
+	} {
+		for _, to := range []string{"another folder", "another library"} {
+			t.Run(c.name+", to "+to, func(t *testing.T) {
+				e := newEnv(t, "shows")
+				_, more := e.folder()
+				now := e
+				if to != "another folder" {
+					now = e.library("Other", "shows")
+					more = now.root
+				}
+				keep(t, e.root)
+				for _, f := range []string{"Season 01/Tidewater S01E01.mkv", "Season 01/Tidewater S01E02.mkv", "Season 02/Tidewater S02E01.mkv"} {
+					e.put("Tidewater/" + f)
+				}
+				e.scan()
+				e.probed()
+				user := e.user()
+				ids := map[string]int64{}
+				series := map[string]int64{"old": byTitle(e.items(), "series", "Tidewater").ID}
+				copyTree(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
+				e.scan()
+				now.scan()
+				now.probed()
+				for _, it := range append(e.items(), now.items()...) {
+					if it.Type == "series" && it.ID != series["old"] {
+						series["new"] = it.ID
+					}
+				}
+				for which, id := range series {
+					ids[which+":all"] = id
+					for n := 1; n <= 2; n++ {
+						of := e
+						if which == "new" {
+							of = now
+						}
+						ids[fmt.Sprintf("%s:%d", which, n)] = of.season(id, n)
+					}
+				}
+				for _, d := range strings.Fields(c.did) {
+					at := strings.LastIndex(d, ":")
+					p := db.Prefs{AudioLang: d[at+1:], SubMode: "off"}
+					if p.AudioLang == "-" {
+						p = db.Prefs{}
+					}
+					if err := e.db.SetItemPrefs(ctx, user, ids[d[:at]], p, db.AllAccess()); err != nil {
+						t.Fatal(d, err)
+					}
+				}
+				e.drained()
+				e.scan()
+				if now == e {
+					e.takeOut(e.lib.Roots[0].ID)
+				} else {
+					e.takeOut(e.lib.Roots[0].ID, now)
+				}
+				s := byTitle(now.items(), "series", "Tidewater")
+				if s == nil {
+					t.Fatalf("no series: %+v", now.items())
+				}
+				got := []string{e.tracks(user, s.ID).AudioLang}
+				for n := 1; n <= 2; n++ {
+					var own string
+					levels, err := e.db.PrefLevels(ctx, user, db.PrefsAt{Season: now.season(s.ID, n)}, db.AllAccess())
+					if err != nil {
+						t.Fatal(err)
+					}
+					if levels[0].Level == db.LevelSeason {
+						own = levels[0].AudioLang
+					}
+					got = append(got, own)
+				}
+				if want := []string{c.whole, c.first, c.second}; !slices.Equal(got, want) {
+					t.Errorf("the series and its seasons: %q, want %q", got, want)
+				}
+			})
+		}
+	}
+}
+
+// TestAFolderTakenOutWithAChoiceForASeasonAlone: a choice for a season is
+// something that a person did with the series, also where the series itself
+// has none: it is the one that is kept, and not its copies' that someone
+// listed.
+func TestAFolderTakenOutWithAChoiceForASeasonAlone(t *testing.T) {
+	ctx := context.Background()
+	e := newEnv(t, "shows")
+	_, more := e.folder()
+	keep(t, e.root)
+	e.put("Tidewater/Season 01/Tidewater S01E01.mkv")
+	e.scan()
+	e.probed()
+	old, user := byTitle(e.items(), "series", "Tidewater").ID, e.user()
+	if err := e.db.SetSeasonOnlyPrefs(ctx, user, e.season(old, 1), db.Prefs{AudioLang: "ja", SubMode: "off"}, db.AllAccess()); err != nil {
+		t.Fatal(err)
+	}
+	copyTree(t, filepath.Join(e.root, "Tidewater"), filepath.Join(more, "Tidewater"))
+	e.scan()
+	e.probed()
+	for _, it := range e.items() {
+		if it.Type == "series" && it.ID != old {
+			e.list(user, it.ID, 9)
+		}
+	}
+	e.drained()
+	e.scan()
+	e.takeOut(e.lib.Roots[0].ID)
+	s := byTitle(e.items(), "series", "Tidewater")
+	if s == nil || s.ID != old || e.listed(user, old) != 9 {
+		t.Fatalf("the series: %+v, want %d, on My list", s, old)
+	}
+	levels, err := e.db.PrefLevels(ctx, user, db.PrefsAt{Season: e.season(old, 1)}, db.AllAccess())
+	if err != nil || levels[0].Level != db.LevelSeason || levels[0].AudioLang != "ja" {
+		t.Errorf("the season's tracks: %+v (%v), want Japanese", levels, err)
 	}
 }
