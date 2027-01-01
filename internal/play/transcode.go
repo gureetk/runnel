@@ -112,6 +112,8 @@ func (e *BusyError) Is(target error) bool { return target == ErrNoSlot }
 type FailedError struct {
 	// Message is what ffmpeg said last, or why nothing was tried.
 	Message string
+	// Tried are the rungs that were, in order.
+	Tried []FailedRung
 }
 
 func (e *FailedError) Error() string { return "ffmpeg stopped before its first output: " + e.Message }
@@ -123,6 +125,8 @@ type InputError struct {
 	Missing bool
 	// Message is what ffmpeg said.
 	Message string
+	// Text is its last lines, for the playback log (lastLines).
+	Text string
 }
 
 func (e *InputError) Error() string { return "ffmpeg could not open the file: " + e.Message }
@@ -159,6 +163,9 @@ type Ended struct {
 	Why End
 	// Said is what ffmpeg said, when it failed.
 	Said string
+	// Text is its last lines, when it failed or went past its memory
+	// limit, for the playback log (lastLines).
+	Text string
 	// Err is the write's error, for a client that went.
 	Err error
 }
@@ -606,6 +613,8 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 		message string
 	}
 	var failed []blamed
+	// tried are the rungs that failed, blamed or not.
+	var tried []FailedRung
 	// remember keeps the failures of this request's rungs: a rung below
 	// worked, or the request ended before it could tell.
 	remember := func() {
@@ -627,8 +636,10 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 		c, err := t.start(ctx, src, tg, r, release, p)
 		if err == nil {
 			remember()
+			c.Fell = tried
 			return c, nil
 		}
+		tried = append(tried, FailedRung{Rung: r, Encoder: Encoder(tg, r), Text: textOf(err)})
 		var input *InputError
 		switch {
 		case ctx.Err() != nil || errors.Is(err, ErrClosed):
@@ -640,7 +651,7 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 			// much.
 			remember()
 			release()
-			return nil, &FailedError{Message: err.Error()}
+			return nil, &FailedError{Message: err.Error(), Tried: tried}
 		case errors.As(err, &input):
 			release()
 			t.log.Warn("ffmpeg could not open the file; no rung is blamed", "rung", r.String(),
@@ -676,7 +687,7 @@ func (t *Transcoder) begin(ctx context.Context, src Source, tg Target, inPlace, 
 	if tooLarge {
 		message += " (software was not tried: above 1080p it needs a memory limit of 2048 MB; ask for max_h=1080)"
 	}
-	return nil, &FailedError{Message: message}
+	return nil, &FailedError{Message: message, Tried: tried}
 }
 
 // CopyEncoder is the Encoder of a child that has no video encoder: it
@@ -703,7 +714,7 @@ func (t *Transcoder) Page(ctx context.Context, src Source, ps PageStream) (*Chil
 	case ctx.Err() != nil || errors.Is(err, ErrClosed) || errors.As(err, &input):
 		return nil, err
 	}
-	return nil, &FailedError{Message: err.Error()}
+	return nil, &FailedError{Message: err.Error(), Tried: []FailedRung{{Encoder: CopyEncoder, Text: textOf(err)}}}
 }
 
 // Codecs names what a stream made for a page holds, from the header it
@@ -764,7 +775,7 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 	cmd.Stdout = in
 	stderr := &tail{}
 	cmd.Stderr = stderr
-	c.cmd, c.out, c.stderr = cmd, out, stderr
+	c.cmd, c.out, c.stderr, c.path = cmd, out, stderr, src.Path
 	c.exited, c.started = make(chan struct{}), time.Now()
 	if mp4 {
 		c.meter.mp4 = &mp4Clock{}
@@ -815,7 +826,7 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 		c.kill(EndFailed)
 		<-c.exited
 		c.forget()
-		return nil, err
+		return nil, &startError{error: err, text: c.text(err)}
 	}
 	var got told
 	select {
@@ -850,7 +861,7 @@ func (t *Transcoder) run(ctx context.Context, src Source, c *Child, args []strin
 	case c.overRSS.Load():
 		return fail(errOverRSS)
 	case input:
-		return fail(&InputError{Missing: missing, Message: c.said()})
+		return fail(&InputError{Missing: missing, Message: c.said(), Text: c.text(nil)})
 	}
 	if c.taken() {
 		return fail(errTaken(c.said()))
@@ -913,8 +924,11 @@ type Child struct {
 	Rung    Rung
 	Encoder string
 	Target  Target
+	// Fell are the rungs above this one that failed for this request.
+	Fell []FailedRung
 
 	cmd     *exec.Cmd
+	path    string // the file it reads
 	out     *os.File
 	buf     []byte
 	first   [][]byte // ffmpeg's output read ahead, not relayed yet
@@ -1037,7 +1051,7 @@ func (c *Child) Relay(w io.Writer, flush func() error) error {
 			// The client went, or the write was cut off because the
 			// stream was stopped: the reason given first stands.
 			c.because(EndClient)
-			return &Ended{Why: c.reason(), Err: err}
+			return c.ended(err)
 		}
 		return nil
 	}
@@ -1071,9 +1085,21 @@ func (c *Child) Relay(w io.Writer, flush func() error) error {
 		return nil
 	}
 	c.because(EndFailed)
-	e := &Ended{Why: c.reason()}
-	if e.Why == EndFailed {
-		e.Said = c.said()
+	return c.ended(nil)
+}
+
+// ended is the stream's end, for the reason given first. err is the write's
+// error, for one that failed.
+func (c *Child) ended(err error) *Ended {
+	e := &Ended{Why: c.reason(), Err: err}
+	switch e.Why {
+	case EndFailed:
+		if err == nil {
+			e.Said = c.said()
+		}
+		e.Text = c.text(nil)
+	case EndMemory:
+		e.Text = c.text(errOverRSS)
 	}
 	return e
 }
@@ -1286,8 +1312,9 @@ func residentOf(pid int) (int64, bool) {
 
 // tail keeps the last 4 KiB written to it: ffmpeg's errors.
 type tail struct {
-	mu sync.Mutex
-	b  []byte
+	mu  sync.Mutex
+	b   []byte
+	cut bool // more was written than is kept: b may begin within a line
 }
 
 const tailSize = 4 << 10
@@ -1297,7 +1324,7 @@ func (t *tail) Write(p []byte) (int, error) {
 	defer t.mu.Unlock()
 	t.b = append(t.b, p...)
 	if len(t.b) > tailSize {
-		t.b = t.b[len(t.b)-tailSize:]
+		t.b, t.cut = t.b[len(t.b)-tailSize:], true
 	}
 	return len(p), nil
 }

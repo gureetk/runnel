@@ -47,6 +47,8 @@ enum class PlayProblem {
     STREAM,
     /** The server has no room to convert it now. */
     BUSY,
+    /** A kind of Dolby Vision that the server cannot convert (D117). */
+    DOLBY,
     SERVER,
 }
 
@@ -127,6 +129,8 @@ class Playback(
     private var warmed = false
     /** The person wants it without, or the server did not take the codec or the height. */
     private var asItIs = false
+    /** The person plays what the server cannot convert at all without converting it. They are asked once in a visit. */
+    private var unmappedToo = false
     private val refused = mutableSetOf<String>()
     private var maxHeight: Int? = null
     private var waitedForRoom = false
@@ -178,7 +182,7 @@ class Playback(
     // Starts a part. The tracks are chosen for each file by the same rule, since each has its own.
     private suspend fun play(start: PlayStart, keepTracks: Boolean = false, exact: Boolean = false) {
         val whole = start.version.files[start.part]
-        val conversion = if (asItIs) null else whole.video?.takeIf { !decoding.plays(it) }
+        val conversion = if (asItIs || unmappedToo && whole.video?.unmapped == true) null else whole.video?.takeIf { !decoding.plays(it) }
             ?.conversion(decoding, server.encoders(), refused, maxHeight)
         val file = if (conversion == null) whole else whole.converted
         val audio = if (keepTracks) now.audio else file.startAudio(prefs)
@@ -311,7 +315,7 @@ class Playback(
         }
         shown.update { it.copy(positionMs = it.lengthMs ?: it.positionMs, targetMs = null) }
         val next = now.next?.takeIf { nextByItself() && !now.staying }
-        if (next != null) open(next.id, fromStart = false)
+        if (next != null) open(next.id)
         else {
             finish()
             shown.update { it.copy(phase = PlayPhase.FINISHED) }
@@ -359,6 +363,7 @@ class Playback(
             waitedForRoom = true
             return true
         } catch (e: ApiError.Unsupported) {
+            if (e.reason.isNotEmpty()) throw e
             val height = e.maxHeight
             if (height != null && request.conversion.maxHeight.let { it == null || it > height }) maxHeight = height
             else if (!refused.add(request.conversion.codec)) throw e
@@ -385,6 +390,7 @@ class Playback(
         fail(when (e) {
             is ApiError.NoAnswer -> PlayFailure(PlayProblem.AWAY)
             is ApiError.Busy -> PlayFailure(PlayProblem.BUSY, "busy · 503", reason = e.reason, holders = e.holders)
+            is ApiError.Unsupported -> PlayFailure(if (e.reason == "dolby_vision") PlayProblem.DOLBY else PlayProblem.SERVER)
             is ApiError.Http -> PlayFailure(when (e.status) {
                 404 -> PlayProblem.GONE
                 503 -> PlayProblem.DISK
@@ -396,7 +402,7 @@ class Playback(
 
     private fun fail(failure: PlayFailure) {
         val reached = now.placeMs
-        val could = now.conversion != null && failure.problem in setOf(PlayProblem.BUSY, PlayProblem.STREAM, PlayProblem.SERVER)
+        val could = now.conversion != null && failure.problem in setOf(PlayProblem.BUSY, PlayProblem.DOLBY, PlayProblem.STREAM, PlayProblem.SERVER)
         finish()
         shown.update { it.copy(phase = PlayPhase.FAILED, failure = failure.copy(asItIs = could), positionMs = reached, targetMs = null, waiting = false) }
     }
@@ -410,6 +416,7 @@ class Playback(
 
     /** Plays the file without converting it, in software where it has to be. */
     fun playAsItIs() {
+        if (now.failure?.problem == PlayProblem.DOLBY) unmappedToo = true
         open(now.detail?.id ?: return, file = now.file?.id, atMs = now.positionMs, asItIs = true)
     }
 

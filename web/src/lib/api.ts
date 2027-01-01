@@ -14,12 +14,16 @@ export class ApiError extends Error {
   retryAfter: number | null
   // busy is what a 503 busy says beside its error (section 7.3).
   busy?: Busy
-  constructor(status: number, code: string, message: string, retryAfter: number | null = null, busy?: Busy) {
+  // reason is why a 409 unsupported is one that no other codec or size
+  // would change, such as "dolby_vision" (section 7.3).
+  reason?: string
+  constructor(status: number, code: string, message: string, retryAfter: number | null = null, busy?: Busy, reason?: string) {
     super(message)
     this.status = status
     this.code = code
     this.retryAfter = retryAfter
     this.busy = busy
+    this.reason = reason
   }
 }
 
@@ -186,6 +190,9 @@ export interface ImportReport {
   series_not_joined: number
   matches: number
   states: Record<string, number>
+  added: number
+  listed: Record<string, number>
+  favorites_left_out: number | null
   missing: { type: string; path: string; reason: string }[]
   missing_more: number
   error: string | null
@@ -341,7 +348,8 @@ export interface UpdateState {
   install: 'service' | 'container'
 }
 
-// PlayRow is one row of the start-time log (section 8.7).
+// PlayRow is one row of the playback log (section 8.7): a start, or what
+// went wrong (play_failures).
 export interface PlayRow {
   id: number
   at: number
@@ -359,6 +367,12 @@ export interface PlayRow {
   hardware: boolean | null
   dropped_frames: number | null
   encoder: string | null
+  outcome: 'played' | 'start_failed' | 'busy' | 'fell_back' | 'died' | string
+  reason: string | null
+  error: string | null
+  // tried are the encoders that gave no output, in the order they were
+  // tried.
+  tried: { decode?: string; encoder: string; error: string }[]
 }
 
 export interface SettingsChange {
@@ -476,6 +490,13 @@ export interface MediaFile {
     bit_depth: number | null
     fps: number | null
     hdr: string | null
+    // What hdr sums up (section 2.2; hdr_facts): the transfer, pq or hlg,
+    // the Dolby Vision profile with what its base layer is compatible with,
+    // 0 for nothing, and HDR10+.
+    transfer?: string | null
+    dv_profile?: number | null
+    dv_compat?: number | null
+    hdr10plus?: boolean
     // mp4_codecs names the stream as a browser asks about it, or null when
     // it cannot be given to a page as it is (section 2.2; browser_streams).
     mp4_codecs?: string | null
@@ -730,7 +751,8 @@ export async function media(token: string, path: string, query: Query = {}, sign
     const e = (data as { error?: { code?: string; message?: string } } | null)?.error
     const ra = Number(res.headers.get('Retry-After'))
     const busy = e?.code === 'busy' ? (data as Busy) : undefined
-    const err = new ApiError(res.status, e?.code ?? 'internal', e?.message ?? res.statusText, Number.isFinite(ra) && ra > 0 ? ra : null, busy)
+    const reason = e?.code === 'unsupported' ? (data as { reason?: string }).reason : undefined
+    const err = new ApiError(res.status, e?.code ?? 'internal', e?.message ?? res.statusText, Number.isFinite(ra) && ra > 0 ? ra : null, busy, reason)
     if (res.status === 401 && err.code === 'unauthorized') hooks.refused(token)
     throw err
   }
@@ -751,6 +773,7 @@ export const api = {
   approve: (token: string, code: string, userID?: number, full = false) =>
     call<void>('POST', '/auth/pair/approve', { token, body: approval(code, userID, full) }),
   stats: (token: string) => call<Stats>('GET', '/admin/stats', { token }),
+  serverLog: (token: string) => call<{ lines: string[] }>('GET', '/admin/log', { token }),
   sessions: (token: string) => call<{ sessions: Session[] }>('GET', '/admin/sessions', { token }),
   stopSession: (token: string, id: string) => call<void>('DELETE', `/admin/sessions/${encodeURIComponent(id)}`, { token }),
   tasks: (token: string) => call<{ work: Task[] }>('GET', '/admin/tasks', { token }),

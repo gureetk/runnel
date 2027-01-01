@@ -624,6 +624,7 @@ CREATE TABLE user_libraries (
 
 - A file's identity is `(root_id, rel_path)`. Its `fingerprint` is the size plus a hash of the first and last 64 KiB: two small reads.
 - A scan that finds a new path whose fingerprint equals that of a file of the same root with `missing_since` set, or one that this scan did not see where it was, treats it as a move: it updates `rel_path` and clears `missing_since`. The file keeps its id, its probe, its items and its watch state.
+- `first_seen_at` is the day the file counts as added, from which a build works out `items.added_at`. It is when a scan found the file; on the first scan that finds files in its folder of a library, when the file was last changed (D114); and the day another server gives, once an import has brought it (D115; `06-library-and-metadata.md`, sections 5 and 7). So it does not say in which order files were found. Their ids do.
 - A changed `size` or `mtime_ns` resets `probe_version` to 0 and queues a probe.
 - `probe_version` is a number in the code. Raising it re-probes every file once, after a change to how probe output is mapped.
 - A root that cannot be listed, or lists empty when it held files before, is marked `available = 0` and skipped. None of its files is marked missing. Nothing in a folder below a root that cannot be read is marked missing either.
@@ -746,7 +747,7 @@ CREATE TABLE user_libraries (
 **My list**
 
 - One row per user and item, for films, series and home videos only (`04-api.md`, section 4.7).
-- Taking an item off the list keeps the row, sets `listed_at` to NULL and stamps a new `updated_seq`, so that `/changes` can say it went. Such a row is deleted once its `updated_seq` is at or below `meta.tombstone_floor`.
+- Taking an item off the list keeps the row, sets `listed_at` to NULL and stamps a new `updated_seq`, so that `/changes` can say it went. Such a row is deleted once its `updated_seq` is at or below `meta.tombstone_floor`. While it is there, an import from Jellyfin does not put the item back (`06-library-and-metadata.md`, section 7).
 - Resetting a series' track choice works the same way: the `series_prefs` row stays, with every choice NULL: `sub_mode`, the two languages, and the four that migration 0013 added. A row is a reset when its `sub_mode` is NULL, and a write that resets clears them all, so a title never outlives the choice it belonged to.
 - **A track choice is kept as it was sent** (`04-api.md`, section 7.8). The two languages, the audio track's title and channels, the subtitle track's title and its forced flag are what the person's pick looked like, at the time of the pick. The server does not check them against any file: the next episode's tracks are not the same tracks, and which of them the choice names is the client's to say (`10-clients.md`, section 3). `sub_forced` is NULL for a choice that did not record it, 1 and 0 for one that did. A write that changes none of the seven writes nothing and takes no sequence value, as it did for three.
 
@@ -785,18 +786,19 @@ CREATE TABLE user_libraries (
 - A pairing is deleted an hour after it expires or is claimed. Until then a lookup can say that the code has expired. The deleting is done when a pairing starts, and a row older than the hour answers as if it were gone already.
 - **Library access** (D99). Each user has `all_libraries` (default 1) and rows in `user_libraries`. An admin (`is_admin = 1`) always sees every library; their `all_libraries` flag and `user_libraries` rows are kept while they are an admin and take effect again if admin status is removed. A non-admin with `all_libraries = 1` sees every library, including libraries added later; one with `all_libraries = 0` sees only the libraries in `user_libraries`. Watch state, My list and series preferences for a hidden library stay in the database and return if access is restored. A file's library is the library of its folder (`files.root_id` → `roots.library_id`), which may temporarily differ from its item's library while a build catches up or is held; a limited user sees a file only if its folder's library is allowed.
 
-**Background work and the start-time log**
+**Background work and the playback log**
 
 - A task carries the library it works for, where it has one. Removing a library removes its queued work.
 - An `image` task is keyed `image:<item>:<kind>` for a local file and `tmdb:<item>:<kind>` for a provider's image. A thumb's waits behind every other: it is queued with `run_after = 1` where the others have 0, and the queue takes the lowest `run_after` first, then the lowest id. Listing a season's episodes sets its thumbs' to 0.
 - A `fetch` task is keyed `item:<id>`, for a film or a series. Its `payload` is `{"force":true}` for an item's refresh, which asks the provider whatever the age of what it has, and NULL otherwise.
-- The Jellyfin import's task, of no library, keeps its request in `payload`, the Jellyfin key with it, until its run ends. Its done row then goes like any other.
+- The Jellyfin import's task, of no library, has the `payload` `{"dry_run":true,"at":1795200000000}`, and nothing of Jellyfin's address or key: those are in the server's memory only (D115). Its done row goes like any other. One that is there at a start belongs to a run that the stop ended: it is deleted, its content overwritten with `PRAGMA secure_delete`, and the report says that the run failed.
 - A `done` row stays until no row of its kind and library is queued or running. Then all of them are deleted together. Progress is counted from that: the `done` rows out of all rows.
 - A `failed` row stays until it is retried or cancelled. A failed probe of a file that has changed since goes when the scan sees the change, and the file is probed afresh.
-- A row left `running` by a server that stopped is queued again at the next start, and that run does not count in `attempts`.
+- A row left `running` by a server that stopped is queued again at the next start, and that run does not count in `attempts`. The Jellyfin import's is the exception, above.
 - A probe queued again while it runs, for a file that changed meanwhile, stays queued when the run ends, and runs again.
-- `play_log` keeps its newest 1,000 rows (P7). Inserting a row deletes what is older.
-- A `play_log` row comes from the first progress report of a playback that carries timings or stats (`04-api.md`, section 7.6). Its `mode` is the report's, so it can also be `remux` (section 7.9 there), which the comment in migration 0001 leaves out. When the session had a transcode, `server_first_byte_ms`, the encoder in `detail` and `warmed` come from the session's last stream (`05-playback.md`, section 5). `detail` keeps the user's name, the device's name and client, the item's title and the client's stats as they were, so that the row still reads the same after the device signs out or the item goes. The `stopped` report of the same session may carry the stats again: its decoder, hardware and dropped frames replace those in `detail`, each that it gives, and nothing else in the row changes (D64). A row that the log no longer keeps is left as it is. Removing a user sets `user_id` to NULL in their rows.
+- `play_log` has two kinds of row: starts, and failures, which have an `outcome` in `detail` (D116). It keeps the newest 1,000 starts (P7) and the newest 200 failures. Inserting a row deletes what is older of its own kind.
+- A failure's row is written by the server itself: a start that failed, a `503 busy`, a fall down the encoder ladder that no report has told of, and a stream that died (`04-api.md`, section 8.7). `detail` has its `outcome`, its `reason`, ffmpeg's last lines as `error`, and the rungs that failed as `tried`. Its times are NULL, and its item is the first that plays the file. It is written after the client has its answer, and the server's stop waits for it. When a report makes the start's row of a playback that fell, in any of its streams so far, that row takes `tried`, and the failure's row is deleted in the same transaction.
+- A start's `play_log` row comes from the first progress report of a playback that carries timings or stats (`04-api.md`, section 7.6). Its `mode` is the report's, so it can also be `remux` (section 7.9 there), which the comment in migration 0001 leaves out. When the session had a transcode, `server_first_byte_ms`, the encoder in `detail` and `warmed` come from the session's last stream (`05-playback.md`, section 5). `detail` keeps the user's name, the device's name and client, the item's title and the client's stats as they were, so that the row still reads the same after the device signs out or the item goes. The `stopped` report of the same session may carry the stats again: its decoder, hardware and dropped frames replace those in `detail`, each that it gives, and nothing else in the row changes (D64). A row that the log no longer keeps is left as it is. Removing a user sets `user_id` to NULL in their rows.
 
 **Search index**
 
@@ -1164,10 +1166,11 @@ FROM tasks
 GROUP BY kind, library_id;
 ```
 
-**Trimming the start-time log** to its newest 1,000 rows:
+**Trimming the playback log** after a start was added, to its newest 1,000 starts. After a failure the condition is `= 1`, and the number 200:
 
 ```sql
-DELETE FROM play_log WHERE id <= (SELECT MAX(id) FROM play_log) - 1000;
+DELETE FROM play_log WHERE id IN (SELECT id FROM play_log
+  WHERE (json_extract(detail, '$.outcome') IS NOT NULL) = 0 ORDER BY id DESC LIMIT -1 OFFSET 1000);
 ```
 
 ## 7. Migrations

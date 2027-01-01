@@ -35,8 +35,8 @@ sealed class ApiError : Exception() {
     class InstanceChanged : ApiError()
     /** No room to convert a video now, why, and who is watching where (04-api.md, section 7.3). */
     class Busy(val reason: String, val holders: List<SlotHolder>, val retryAfterSeconds: Long?) : ApiError()
-    /** The server does not make what was asked for, or makes it no higher than [maxHeight]. */
-    class Unsupported(val maxHeight: Int?) : ApiError()
+    /** The server does not make what was asked for, or makes it no higher than [maxHeight]. [reason] is about the video: no other codec helps. */
+    class Unsupported(val maxHeight: Int?, val reason: String = "") : ApiError()
     class Http(val status: Int, val detail: String?) : ApiError()
 }
 
@@ -384,7 +384,7 @@ class RunnelClient internal constructor(
             status == 403 && code == "playback_only" -> ApiError.PlaybackOnly()
             status == 503 && code == "busy" -> ApiError.Busy(failure.reason, failure.holders,
                 response.headers[HttpHeaders.RetryAfter]?.toLongOrNull())
-            status == 409 && code == "unsupported" -> ApiError.Unsupported(failure.maxHeight)
+            status == 409 && code == "unsupported" -> ApiError.Unsupported(failure.maxHeight, failure.reason)
             path.startsWith("/auth/pair/") && (status == 410 || (status == 404 && code == "not_found")) ->
                 ApiError.Expired()
             path == "/server" && status < 500 && failure == null -> ApiError.NotRunnel()

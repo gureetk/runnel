@@ -184,7 +184,8 @@ Everything on the card, and what a detail screen and the player need besides: th
       "bit_rate": 1736000,
       "attachments_bytes": 759720,
       "video": {"idx": 0, "codec": "av1", "profile": "Main", "width": 1920, "height": 1080,
-                "bit_depth": 10, "pix_fmt": "yuv420p10le", "fps": 23.976, "hdr": null, "mp4_codecs": "av01.0.08M.10"},
+                "bit_depth": 10, "pix_fmt": "yuv420p10le", "fps": 23.976, "hdr": null, "transfer": null, "dv_profile": null, "dv_compat": null, "hdr10plus": false,
+                "mp4_codecs": "av01.0.08M.10"},
       "audio": [
         {"idx": 1, "codec": "opus", "channels": 2, "layout": "stereo", "lang": "jpn", "title": null, "default": true, "forced": false, "comment": false, "original": true, "dub": false, "mp4_codecs": "opus", "external_id": null, "in_transcode": true},
         {"idx": 2, "codec": "opus", "channels": 2, "layout": "stereo", "lang": "eng", "title": null, "default": false, "forced": false, "comment": false, "original": false, "dub": true, "mp4_codecs": "opus", "external_id": null, "in_transcode": true}
@@ -219,6 +220,7 @@ Everything on the card, and what a detail screen and the player need besides: th
 | `files[].attachments_bytes` | Fonts and other attachments: what a transcode with `fonts=true` sends ahead of its first frame (7.3). |
 | `files[].video.fps` | Frames per second as a number. |
 | `files[].video.hdr` | The kind of high dynamic range: `hdr10` for PQ, `hlg`, or `dv` for Dolby Vision, which wins over the transfer a Dolby Vision file also carries. Null for standard dynamic range. An HDR10+ file says `hdr10`: its metadata goes frame by frame (`06-library-and-metadata.md`, section 3). A card's `play.hdr` (2.1) is the same value. A list that may grow (1). |
+| `files[].video.transfer`, `dv_profile`, `dv_compat`, `hdr10plus` | What `hdr` sums up, as the probe read it. `transfer` is `pq` or `hlg`, for Dolby Vision the base layer's, and null for standard dynamic range. `dv_profile` is the profile of the Dolby Vision record, such as 5, 7 or 8, and `dv_compat` what a player without Dolby Vision sees in the base layer: 0 for nothing, 1 for HDR10, 2 for SDR, 4 for HLG; both null without a record. `hdr10plus` is true when the first frame carries HDR10+. A video whose `dv_profile` is 5, or 10 or more with a `dv_compat` of 0, is not re-encoded (7.3). They come with `hdr_facts` (3.1). A card's `play` has `hdr` alone: a card is sent to a copy again only when its item changes (1, Upgrades), so a copy could not tell a fact that is absent from one it was never sent. |
 | `mp4_codecs` | On the video and on each audio stream: the stream's name as a browser asks about it, for the `codecs` part of `video/mp4; codecs="…"`. Null when a page cannot be given the stream as it is: MP4 cannot carry its codec, such as DTS or MPEG-2, no browser said it plays it, as MPEG layer 2, or its profile is not one the server can name; and null on a file beside the video. For a page (7.9). |
 | `files[].attachments` | Fonts and other files attached to the video. A client fetches them once, from `/files/{id}/attachments/{idx}`, and keeps them for as long as the file's `fingerprint` is the same (7.9). |
 | `files[].subtitles[].external_id`, `files[].audio[].external_id` | Set when the track is a file next to the video. It is fetched from `/files/{id}/external/{external_id}`. Such a track has `idx` null. It is not probed: its `codec` comes from its extension, and is null where that does not say, and an audio file's `channels` and `layout` are null (`06-library-and-metadata.md`, section 4.7). The file's own streams come first. |
@@ -343,8 +345,8 @@ No authentication. What a client reads first, to check an address it found (3.6)
   "setup_done": true,
   "api": {
     "version": 1,
-    "revision": 38,
-    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick"],
+    "revision": 43,
+    "features": ["changes", "collections", "credits", "list", "pairing", "prepare", "min_client", "no_route", "encoder_trips", "transcode_ended", "backup", "held_builds", "busy_holders", "prepare_limit", "progress_seq", "extracts", "in_transcode", "epoch", "media_token", "token_scope", "sign_out_others", "move_roots", "track_flags", "card_order", "state_file", "card_play", "sync_total", "library_formats", "card_season", "body_limit", "if_seq", "idempotency", "auto_slots", "vp9_av1", "nightly_copy", "browser_streams", "library_access", "home_pick", "import_added", "play_failures", "server_log", "hdr_facts", "dolby_vision"],
     "min_client": {"runnel-web": "0.0.0", "runnel-androidtv": "0.0.0", "runnel-android": "0.0.0", "runnel-ios": "0.0.0", "runnel-desktop": "0.0.0"}
   },
   "transcode": {"hw": "vaapi", "video": ["hevc", "h264", "vp9", "av1"], "depth10": ["hevc", "vp9", "av1"], "slots": 16, "slots_auto": true}
@@ -399,6 +401,11 @@ No authentication. What a client reads first, to check an address it found (3.6)
   - `browser_streams`: `GET /files/{id}/video.mp4` and `audio.mp4`, fragmented MP4 for a page; `GET /files/{id}/external/{external_id}.ass`; `mp4_codecs` on `files[].video` and `files[].audio[]`; and `container` and `extract` in `prepare` (7.9, 2.2, 7.5).
   - `library_access`: per-person library access: `libraries` on `GET /admin/users`, `POST /admin/users` and `PATCH /admin/users/{id}`, enforced across all content, media and change-feed routes (4, 5, 8.6; D99).
   - `home_pick`: `GET /home/pick`, one per-person daily pick of a visible film or series for the top of Home (4.2; D103).
+  - `import_added`: `added`, `listed` and `favorites_left_out` in the report of `GET /admin/import/jellyfin`: the days that items were added there, and the favourites that went onto My list (8.5; D115).
+  - `play_failures`: `outcome`, `reason`, `error` and `tried` in `GET /admin/playlog`, which also has a row for a start that failed, a `503 busy`, a fall down the ladder and a stream that died (8.7; D116).
+  - `server_log`: `GET /admin/log`, the server's last log lines (8.7).
+  - `hdr_facts`: `transfer`, `dv_profile`, `dv_compat` and `hdr10plus` on `files[].video` (2.2).
+  - `dolby_vision`: `reason` `"dolby_vision"` in a `409 unsupported`, for a Dolby Vision video that the server cannot map and does not re-encode (7.3; D117).
 - **A rename has no name here.** D75 changed some names before any app used them: `expires_in_ms` and `poll_every_ms`, the prefs call and the call that marks several items, and the spelling of a boolean. The API has the new names and no others, and `features` does not say which server has them: a client written against this document uses them.
 - `api.revision` is a whole number that rises by one with each name in `features`. A client is built against one, and a server below it is too old for that client: the client says so, and does not go on to call what that server may not have.
 - `api.min_client` gives, for each official client (3.2), the oldest version this server still serves. `0.0.0` serves every version. A client below it is refused with `client_too_old` (1), and a client that reads this first can say so before it has made a call.
@@ -805,7 +812,7 @@ Behaviour:
 
 VP9 and AV1 (D77) are made like the others: the same ladder, the same Matroska stream, the same limits. The stream holds VP9 profile 0 or 2, or AV1 Main, by `depth`. What a player does with them is untested (`05-playback.md`, section 4.2). A software encode of either takes more of the processors than H.264 does, and a machine that cannot keep up with real time shows it as `behind` (7.3, below).
 
-Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. It is also the answer for VP9 or AV1 above 1080p that only software could encode, while a child's memory limit is under 2,048 MB (`05-playback.md`, section 4.2): the body then has `"max_h": 1080` beside `supported`, and the same request with that `max_h` is served. `503` with code `busy` when no transcode can be let in and nothing gives way (above), with why (`reason`) and who holds each slot (below), and `Retry-After`: 5 seconds, or for `starting` the seconds until another may start. `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error, in which the file is named without its path. A file replaced since its probe, an MP4 with `mov_text` subtitles where the probe found SubRip, is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
+Errors: `400` for a bad parameter. `404` for a file that is unknown or not offered for playback (7.2). `409` with code `unsupported` for a codec or depth the server cannot encode, and for a file without video, with what it can encode in the body: `{"error": {…}, "supported": {"video": ["h264"], "depth10": []}}`. It is also the answer for VP9 or AV1 above 1080p that only software could encode, while a child's memory limit is under 2,048 MB (`05-playback.md`, section 4.2): the body then has `"max_h": 1080` beside `supported`, and the same request with that `max_h` is served. And it is the answer for a Dolby Vision video whose base layer is no picture without Dolby Vision (2.2, `dv_profile`), with `"reason": "dolby_vision"` beside `supported` (D117): the server cannot map its colours, and no other codec, depth or size changes that. A client does not ask again for another one: it plays the file as it is where its player can show it, and otherwise says why it cannot. The file as it is (7.2) and its video copied for a page (7.9) are not refused. A `reason` that a client does not know, or none, is an `unsupported` like any other. `503` with code `busy` when no transcode can be let in and nothing gives way (above), with why (`reason`) and who holds each slot (below), and `Retry-After`: 5 seconds, or for `starting` the seconds until another may start. `503` with code `unavailable` when the file is, also when ffmpeg is the first to find it gone, and while the server stops. `500` with code `encode_failed` when ffmpeg stopped before its first output, or gave none in 10 seconds, on every rung of the ladder left to try, or could not read a file that is there (`05-playback.md`, section 4.3), with ffmpeg's first and last lines of error, in which the file is named without its path. A file replaced since its probe, an MP4 with `mov_text` subtitles where the probe found SubRip, is one such: with `subs=all` it answers `500 encode_failed`, `[matroska] Subtitle codec 94213 is not supported. … [out#0/matroska] Nothing was written into output file, because at least one of its streams received no packets.` with ffmpeg 6.1.1 (ffmpeg 8.0.1 names the codec: `Subtitle codec mov_text (94213) is not supported.`); with `subs=none` it plays.
 
 **Who holds the slots.** The body of `503 busy` says why, and who holds each slot, so that a client can say who is watching, and where:
 
@@ -910,7 +917,7 @@ Sent every 10 seconds while playing, and at once on pause, resume, seek and stop
 | `state` | `playing`, `paused` or `stopped`. |
 | `mode` | `direct`, `transcode`, `sidecar` (a transcode with audio from the sidecar) or `remux` (a browser playing copied video, 7.9). |
 | `audio_idx`, `sub_idx` | Optional. The tracks playing. Not stored. |
-| `timings`, `stats` | Optional. Sent with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row. For a `transcode` or `sidecar` playback the row also gets the server's side, from the session's last stream, where that stream is of the report's `file_id`: its first byte, its encoder and whether it claimed a warm-up (7.3). The `stopped` report sends `stats` again, for the whole playback: its `decoder`, `hardware` and `dropped_frames` replace the row's, each that it gives, so that the row keeps the frames dropped by the end and not the count at the start. `timings` and `warmed` stay as the start gave them. |
+| `timings`, `stats` | Optional. Sent with the first report after playback starts. The server keeps them in `play_log`: the first report of a session that carries them makes the row of its start. What goes wrong the server logs by itself (8.7, `outcome`). For a `transcode` or `sidecar` playback the row also gets the server's side, from the session's last stream, where that stream is of the report's `file_id`: its first byte, its encoder and whether it claimed a warm-up (7.3). The `stopped` report sends `stats` again, for the whole playback: its `decoder`, `hardware` and `dropped_frames` replace the row's, each that it gives, so that the row keeps the frames dropped by the end and not the count at the start. `timings` and `warmed` stay as the start gave them. |
 
 Returns `204`, also for a report that changes nothing (below). `400` when a field is missing or malformed, `seq` is below 1, the item is not a film, an episode or a home video, or the file is not one of its files. `404` when there is no such item. An item that a scan took out of the library while it was being played (section 5) still takes the reports of that playback, with `204`: those that name a file it played when it went. Its position is kept on the server with the item, which is not in `/changes` meanwhile, and is there if the item comes back. A stop marks such an item played only when it played one file; with versions or parts, which the server no longer tells apart for it, a stop keeps the position. A report for it with any other file is `404`, as every other call that names it is. What the server does with a report (D64):
 
@@ -1022,7 +1029,7 @@ Behaviour:
 - **A seek** outside what is buffered: stop both requests, empty both buffers, ask again with the new `start_ms`.
 - **An audio switch**: stop the audio request, empty the audio buffer, ask for the other `track` from the current position. The video request is untouched.
 - A page that reads no more of a stream, as a paused one does, holds its ffmpeg and nothing else. One that was stalled long enough behind a proxy that ends it asks again, as after any early end.
-- Errors as in 7.3, and `409` with code `unsupported` for a stream that cannot be copied, its `mp4_codecs` null, when a copy is asked for, and for an audio track that cannot be decoded.
+- Errors as in 7.3, the `reason` `dolby_vision` of a re-encode among them, and `409` with code `unsupported` for a stream that cannot be copied, its `mp4_codecs` null, when a copy is asked for, and for an audio track that cannot be decoded.
 - An admin's stop (8.7) ends a session's streams, copies too. `GET /admin/sessions` lists a copy by its progress reports, with `mode` `remux` and no `transcode`.
 - A page asks for both streams with `fetch` and sends the header, so it needs no media token and puts no token in an address. The calls take `?t=<media token>` all the same, as every `GET` call under `/files/{id}/` does, the subtitle and font calls below too.
 
@@ -1241,6 +1248,9 @@ The import itself is in `06-library-and-metadata.md`, section 7.
   "series_not_joined": 1,
   "matches": 3361,
   "states": {"ada": 5120, "noor": 2210},
+  "added": 10391,
+  "listed": {"ada": 48, "noor": 12},
+  "favorites_left_out": 7,
   "missing": [{"type": "movie", "path": "/media/films/Old Film (1999)/Old Film (1999).mkv", "reason": "no file at that path here"}],
   "missing_more": 0,
   "error": null
@@ -1249,9 +1259,11 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 
 - `state` is `running`, `done` or `failed`, and `error` says why a run failed. `missing` holds the first 100 rows that did not join, each with its `type` (`movie`, `series`, `episode` or `video`, Jellyfin's type as named here), Jellyfin's path and the reason.
 - Without `dry_run` the import is a dry run: it writes only with `"dry_run": false`.
-- `joined` and `not_joined` count Jellyfin's films, episodes and videos, the items that are one file each, which exit criterion 2 of stage 2 is about. `series_joined` and `series_not_joined` count its series. `matches` counts the films and series whose provider ids are written. `states` counts, for each person here, the films, episodes and home videos whose play state is written. A dry run counts what the import would write.
+- `joined` and `not_joined` count Jellyfin's films, episodes and videos, the items that are one file each, which exit criterion 2 of stage 2 is about. `series_joined` and `series_not_joined` count its series. `matches` counts the films and series whose provider ids are written. `states` counts, for each person here, the films, episodes and home videos whose play state is written. `added` counts the films, episodes and home videos whose `added_at` becomes the day they were added to Jellyfin. `listed` counts, for each person here, the favourites that go onto their My list, and `favorites_left_out` the favourites of every person mapped that are no film, series or home video, or null when Jellyfin failed to count them for one of them, which does not fail the import. A dry run counts what the import would write.
 - Jellyfin's user names and the names of people here are compared without case. A user Jellyfin does not have, a person who is not here, or a path to rewrite that is not absolute is `400` with code `bad_request`.
 - `full` is `true` or `false`.
+- A run that the server's stop cut short, or that was still queued then, is `failed` after the restart, and is not taken up again: the key was in memory only (`06-library-and-metadata.md`, section 7).
+- A redirect is not followed. It is `502` with code `upstream`, and the message names the scheme and host it points to.
 - `400` with code `bad_key` when Jellyfin refuses the key. `502` with code `upstream` when it cannot be reached, or answers with something the server does not read.
 - `url` is Jellyfin's address, `http` or `https`, with its base path if it has one. `api_key` is a key made in Jellyfin's dashboard: 1 to 200 printable characters, without `"` or `,`. Either one missing or malformed is `400` with code `bad_request`.
 - `version` is the `Version` that Jellyfin's `GET /System/Info/Public` gives. The users are listed by name.
@@ -1283,7 +1295,8 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | `GET /admin/encoders` | What the server found it can encode, and when it checked, and the rungs of the ladder that failed lately. |
 | `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds, and four minutes at most. `503` with code `busy` while a transcode is running. |
 | `GET /admin/stats` | Memory, the database, counts and limits. |
-| `GET /admin/playlog` | The start-time log, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 rows (P7). |
+| `GET /admin/log` | The server's last log lines, without the requests that were answered without an error. |
+| `GET /admin/playlog` | The playback log, which is also called the start-time log: how long each playback took to start, and what went wrong, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 starts (P7), and beside them the last 200 failures (D116). |
 
 `GET /admin/sessions`:
 
@@ -1361,11 +1374,37 @@ A row of `GET /admin/playlog`:
   {"id": 412, "at": 1795200000000, "user": {"id": 1, "name": "ada"}, "device": "Living room TV", "client": "runnel-androidtv/1.0.0",
    "item_id": 4812, "title": "Harbor Lantern · S1 E5", "mode": "transcode", "warmed": true,
    "server_first_byte_ms": 140, "client_loaded_ms": 310, "client_playing_ms": 640,
-   "decoder": "mediacodec", "hardware": true, "dropped_frames": 0, "encoder": "hevc_vaapi"}
+   "decoder": "mediacodec", "hardware": true, "dropped_frames": 0, "encoder": "hevc_vaapi",
+   "outcome": "played", "reason": null, "error": null, "tried": []}
 ], "next": null}
 ```
 
-A row is a snapshot: it keeps the person's and the device's names and the title as they were, also after the device signs out or the item goes. Once the person is removed, `user.id` is null. `decoder`, `hardware` and `dropped_frames` are the stop's, where the session's `stopped` report gave them, and the first report's otherwise (7.6). A field the report did not carry is null, and `server_first_byte_ms` and `encoder` are null for a direct playback. Medians are the page's own arithmetic over the rows it has.
+A row is a snapshot: it keeps the person's and the device's names and the title as they were, also after the device signs out or the item goes. Once the person is removed, `user.id` is null. `decoder`, `hardware` and `dropped_frames` are the stop's, where the session's `stopped` report gave them, and the first report's otherwise (7.6). A field the report did not carry is null, and `server_first_byte_ms` and `encoder` are null for a direct playback. Medians are the page's own arithmetic over the rows it has whose `outcome` is `played`.
+
+`outcome` is `played` for a start, which its player's report makes. Every other row is a failure, which the server writes by itself (D116). A list that may grow (1).
+
+| `outcome` | What happened | `reason` | What ffmpeg said |
+|---|---|---|---|
+| `start_failed` | A stream was asked for, and ffmpeg gave no output. | `encode_failed`, or `unavailable` for a file that ffmpeg was the first to find gone: the code it was answered with. | In `tried`, one entry for each rung of the ladder (`05-playback.md`, section 4.3), or in `error` where ffmpeg could not open the file, which no other rung would mend. |
+| `busy` | A transcode was refused with `503 busy`. | The `reason` of the answer (7.3), such as `slots`. | Nothing ran. |
+| `fell_back` | A stream came from a lower rung than the first, and its player has not reported its start. | null | In `tried`, the rungs above `encoder`. |
+| `died` | ffmpeg failed while its stream was being sent. | `failed` or `memory`, as in `transcode_ended` above. | In `error`. |
+
+- **One row for a playback that fell and then played,** however many streams it took. Its start's row, `played`, has the rungs that failed in `tried`, whichever stream of its session and file they failed for before the report, and also when the player then played the file as it is. A `fell_back` row written before its report came goes as the start's row is written. A stream that falls after the report, as of a seek, makes no row: the server's log has it. `tried` holds only the rungs that failed for this request: one skipped because it failed lately is in `GET /admin/encoders`.
+- An entry of `tried` has `decode` and `encoder`, as in `tripped` above, and `error`. `encoder` is `copy` and `decode` left out for a stream with no video encoder (7.9). `error` is why the server killed ffmpeg, if it did, and the last lines ffmpeg wrote, 1,000 bytes of them at most, or how it exited when it wrote nothing. In all of it the file is named without its path, an address is without its query, and what cannot be printed is taken out.
+- A failure's `mode` is `transcode`, or `remux` for a stream that copies the video or carries the sound (7.9). Its item is found from the file. Its times are null, so that nothing that reads them takes a failure for a start.
+- **A client that asks again and again makes one row.** A failure is logged once in ten minutes for a device, a file, a `mode`, an `outcome` and a `reason`, and at most 200 are logged in ten minutes in all. So a player that retries a `503` every 5 seconds is one row, and no number of failures takes the place of a start. A restart of the server forgets what it logged lately.
+- **No answer waits for its row.** The row is written after the answer, which matters while a scan writes to the database. At most 16 failures wait so at once, and one more is not logged; the server's log then says so. A row may therefore appear a moment after its failure.
+- A `prepare` that fails or is refused is not logged, nor is a request that a newer one of its device replaced, a client that went before the first output, a `409`, or a stream that ended for any other reason: an admin's stop, a seek, or a stalled stream that gave way.
+
+`GET /admin/log`:
+
+```json
+{"lines": ["time=2026-12-28T10:42:07.120Z level=INFO msg=listening addr=[::]:8610 version=v0.4.0 data=/var/lib/runnel schema=17",
+  "time=2026-12-28T10:42:31.004Z level=INFO msg=request id=5f0c2a9b1d3e method=GET path=/api/v1/home status=401 ms=1"]}
+```
+
+What the server wrote to its log, as it wrote it, at the level in force (`RUNNEL_LOG`), the newest last: the last 500 lines since it started, 128 KiB at most, a line longer than 2 KiB cut. One kind of line is left out: that of a request which was answered without an error, with a status below 400. The web interface's Overview alone makes three requests every 5 seconds, which would fill the 500 lines in 14 minutes and push out the warning someone came to read. Those lines are in the server's own output, as before. The lines kept are in memory only. The server logs no token, no key and no request's query. What can stand in its log and is no admin's business is taken out of these lines: the first run's setup code, and a pairing code in the path of its lookup (3.3). So is anything that looks like a token or a key, should one reach a line. Paths of files are in them: that is why they are for admins.
 
 `GET /healthz`, outside `/api/v1`, answers `200` with no authentication, with `ok` as plain text. It reads nothing: it says that the server is up and answering, for a supervisor or a container's health check. A check that passes is logged at debug level only (`02-architecture.md`, section 9).
 
@@ -1416,7 +1455,7 @@ From D65. The server copies its whole database file into `backup/` in its data d
 | 404 | `not_found` | No such item, file, image, person or pairing code. |
 | 404 | `no_route` | A call this document describes, and that this server has not built yet, such as `GET /files/{id}/sidecar.mkv` before stage 10 (1). |
 | 404 | `not_ready` | The sidecar of this file is not built yet (7.4), on a server that has the call. |
-| 409 | `unsupported` | The server cannot encode what was asked, or a subtitle track of pictures was asked for as text (7.9). |
+| 409 | `unsupported` | The server cannot encode what was asked, or cannot map the colours of a Dolby Vision video (7.3, `reason`), or a subtitle track of pictures was asked for as text (7.9). |
 | 500 | `encode_failed` | ffmpeg stopped before its first output, on every way the server has to encode the file (7.3). |
 | 500 | `extract_failed` | ffmpeg could not copy a file's attachments or subtitle tracks out of it (7.9). The message is what it said, the file named without its path. |
 | 409 | `setup_done` | The first person already exists. |

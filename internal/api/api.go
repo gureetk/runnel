@@ -128,6 +128,9 @@ type Config struct {
 	// Anime downloads the anime profile's files once an admin agrees.
 	// Nil downloads none.
 	Anime AnimeFiles
+	// LogLines gives the server's last log lines, the newest last
+	// (logtail.Ring). Nil gives none.
+	LogLines func() []string
 	// StartedAt is when the server started; the API's own start when zero.
 	StartedAt time.Time
 	// Web serves the web interface at every address outside /api/, /img/
@@ -175,6 +178,7 @@ type Server struct {
 	matches    Matches
 	anime      AnimeFiles
 	envKey     string
+	logLines   func() []string
 	startedAt  time.Time
 	web        http.Handler
 	posters    string // the provider's image address, for candidates' posters
@@ -210,6 +214,9 @@ type Server struct {
 
 	touchMu sync.Mutex
 	touched map[int64]int64 // token id -> when its use was last written
+
+	failures loggedFailures // what the playback log was told of lately
+	failing  chan struct{}  // holds one for each failure that is being logged
 
 	idem idempotency // the answers of calls that took an Idempotency-Key
 
@@ -258,6 +265,8 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		anime:         c.Anime,
 		envKey:        c.TMDBKey,
 		streams:       transcodeStreams{running: map[*transcodeStream]bool{}, last: map[sessionKey]*transcodeStream{}},
+		failing:       make(chan struct{}, failuresWaiting),
+		logLines:      c.LogLines,
 		startedAt:     c.StartedAt,
 		web:           c.Web,
 		posters:       cmp.Or(c.ProviderImages, tmdb.ImageBase),
@@ -371,6 +380,7 @@ func (s *Server) routes() {
 	s.handle("POST "+Prefix+"/admin/import/jellyfin", s.slow(JellyfinLimit, s.admin(s.handleStartImport)))
 	s.handle("GET "+Prefix+"/admin/import/jellyfin", s.json(s.admin(s.handleImportReport)))
 	s.handle("GET "+Prefix+"/admin/playlog", s.json(s.admin(s.handlePlaylog)))
+	s.handle("GET "+Prefix+"/admin/log", s.json(s.admin(s.handleLog)))
 	s.handle("GET "+Prefix+"/admin/stats", s.json(s.admin(s.handleStats)))
 	s.handle("GET "+Prefix+"/admin/sessions", s.json(s.admin(s.handleSessions)))
 	s.handle("DELETE "+Prefix+"/admin/sessions/{session}", s.json(s.admin(s.handleStopSession)))

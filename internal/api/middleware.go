@@ -12,6 +12,8 @@ import (
 	"runtime/debug"
 	"strings"
 	"time"
+
+	"github.com/gureetk/runnel/internal/logtail"
 )
 
 type ctxKey int
@@ -69,7 +71,13 @@ func (s *Server) base(next http.Handler) http.Handler {
 			if r.URL.Path == healthPath && status == http.StatusOK {
 				level = slog.LevelDebug
 			}
-			s.log.Log(r.Context(), level, "request", "id", id, "method", r.Method, "path", r.URL.Path,
+			// Every request that went well stays out of the lines that an
+			// admin reads, which are few (logtail.Routine).
+			ctx := r.Context()
+			if v == nil && status < http.StatusBadRequest {
+				ctx = logtail.Routine(ctx)
+			}
+			s.log.Log(ctx, level, "request", "id", id, "method", r.Method, "path", r.URL.Path,
 				"status", status, "ms", time.Since(start).Milliseconds())
 			if v == http.ErrAbortHandler {
 				// The handler gave up on a client that went away. Let

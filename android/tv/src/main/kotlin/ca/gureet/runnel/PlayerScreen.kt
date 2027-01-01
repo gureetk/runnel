@@ -472,6 +472,7 @@ private fun Failed(type: ItemType?, started: Boolean, failure: PlayFailure, firs
                 PlayProblem.GONE -> R.string.play_gone
                 PlayProblem.STREAM -> if (started) R.string.play_stream else R.string.play_unopened
                 PlayProblem.BUSY -> if (failure.reason in setOf("memory", "behind", "cpu")) R.string.play_full else R.string.play_busy
+                PlayProblem.DOLBY -> R.string.play_dolby
                 PlayProblem.SERVER -> R.string.play_server
             }), color = c.ink, style = TvType.bodyLarge)
             for (holder in failure.holders.take(3)) Text(holder.sentence(), color = c.ink, style = TvType.bodyLarge)

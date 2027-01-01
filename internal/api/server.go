@@ -66,6 +66,11 @@ var features = []string{
 	"browser_streams", // video.mp4, audio.mp4 and /external/{id}.ass for a page, mp4_codecs, and container and extract in prepare
 	"library_access",  // per-person library access on GET/POST/PATCH /admin/users, enforced on every route and /changes (D99)
 	"home_pick",       // GET /home/pick: one per-person daily pick of a visible film or series for the top of Home (D103)
+	"import_added",    // added, listed and favorites_left_out in the report of the Jellyfin import: the days items were added there, and favourites (D115)
+	"play_failures",   // outcome, reason, error and tried in GET /admin/playlog: a start that failed, a 503 busy, a fall down the ladder and a stream that died are rows too (D116)
+	"server_log",      // GET /admin/log: the server's last log lines
+	"hdr_facts",       // transfer, dv_profile, dv_compat and hdr10plus on files[].video
+	"dolby_vision",    // reason "dolby_vision" in 409 unsupported: a Dolby Vision video that cannot be mapped is not re-encoded (D117)
 }
 
 // revision is api.revision: it rises by one with each name in features, so

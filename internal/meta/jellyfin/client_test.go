@@ -6,8 +6,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/gureetk/runnel/internal/meta/jellyfin/standin"
@@ -129,7 +131,7 @@ func TestItems(t *testing.T) {
 	}
 	q := s.Requests()[0].URL.Query()
 	for k, v := range map[string]string{"recursive": "true", "includeItemTypes": "Movie,Series,Episode,Video", "excludeLocationTypes": "Virtual",
-		"fields": "Path,ProviderIds", "enableUserData": "true", "enableImages": "false", "sortBy": "SortName", "startIndex": "0",
+		"fields": "Path,ProviderIds,DateCreated", "collapseBoxSetItems": "false", "enableUserData": "true", "enableImages": "false", "sortBy": "SortName", "startIndex": "0",
 		"limit": "500", "userId": "4a3c19a6d4ce4e1f9f1c2d3e4f5a6b7c"} {
 		if q.Get(k) != v {
 			t.Errorf("%s=%q, want %q", k, q.Get(k), v)
@@ -177,5 +179,78 @@ func TestAPositionBelowNothingIsNothing(t *testing.T) {
 		if got := (UserData{PositionTicks: ticks}).PositionMS(); got != want {
 			t.Errorf("%d ticks: %d ms, want %d", ticks, got, want)
 		}
+	}
+}
+
+// TestNoRedirectIsFollowed: the key goes to the address that was typed and
+// nowhere else, also on the same host, where Go would send it on. The error
+// says which server the redirect names, and nothing else of its address.
+func TestNoRedirectIsFollowed(t *testing.T) {
+	asked := 0
+	other := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { asked++ }))
+	defer other.Close()
+	s, url := standIn(t)
+	for _, c := range []struct{ to, says, not string }{
+		{other.URL + "/sign-in/hush?rd=hush", "a redirect to " + other.URL + ", which", "hush"},
+		{"https://ada:hush@media.invalid/", "a redirect to https://media.invalid, which", "hush"},
+		{"/jellyfin/hush", "another path of the same address", "hush"},
+		{"https://" + s.Key + ".invalid/", "a redirect to https://….invalid, which", s.Key},
+		{"ftp://media.invalid/", "a redirect, which is not followed", "media.invalid"},
+		{"https://media.invalid<b>/", "a redirect, which is not followed", "media.invalid"},
+	} {
+		s.Redirect = c.to
+		before := len(s.Requests())
+		// A client that was given follows none either.
+		for _, hc := range []*http.Client{nil, {}} {
+			j, _ := New(url, s.Key, hc)
+			_, err := j.Users(context.Background())
+			var up *UpstreamError
+			if !errors.As(err, &up) || !strings.Contains(err.Error(), c.says) || strings.Contains(err.Error(), c.not) {
+				t.Errorf("to %s: %v, want it to say %q and not %q", c.to, err, c.says, c.not)
+			}
+		}
+		if n := len(s.Requests()) - before; n != 2 {
+			t.Errorf("to %s: %d requests for two calls", c.to, n)
+		}
+	}
+	if asked != 0 {
+		t.Errorf("the server that a redirect named was asked %d times", asked)
+	}
+}
+
+// TestNoErrorHoldsTheKey: a server that writes the key into its status line
+// does not get it into the report or the log.
+func TestNoErrorHoldsTheKey(t *testing.T) {
+	const key = "0123456789abcdef0123456789abcdef"
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			conn, err := l.Accept()
+			if err != nil {
+				return
+			}
+			conn.Read(make([]byte, 4096))
+			fmt.Fprintf(conn, "HTTP/1.1 500 no %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", key)
+			conn.Close()
+		}
+	}()
+	c, _ := New("http://"+l.Addr().String(), key, nil)
+	if _, err := c.Users(context.Background()); err == nil || !strings.Contains(err.Error(), "500 no …") {
+		t.Fatalf("%v", err)
+	}
+}
+
+func TestAdded(t *testing.T) {
+	for date, want := range map[string]int64{"2020-05-01T10:00:00.0000000Z": 1588327200000, "0001-01-01T00:00:00.0000000Z": 0, "soon": 0} {
+		if got := (Item{DateCreated: &date}).Added(); got != want {
+			t.Errorf("%s: %d, want %d", date, got, want)
+		}
+	}
+	if got := (Item{}).Added(); got != 0 {
+		t.Errorf("no date: %d", got)
 	}
 }

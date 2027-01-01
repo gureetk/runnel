@@ -44,6 +44,8 @@ class RunnelClientTest {
         assertFailsWith<ApiError.Busy> { client.attachment(server, "token", file, 4) { _, _ -> } }
         answer = Triple(HttpStatusCode.Conflict, """{"error":{"code":"unsupported"},"supported":{"video":[]},"max_h":1080}""", headersOf())
         assertEquals(1080, assertFailsWith<ApiError.Unsupported> { client.prepare(server, "token", 7, body) }.maxHeight)
+        answer = Triple(HttpStatusCode.Conflict, """{"error":{"code":"unsupported"},"supported":{"video":["h264"]},"reason":"dolby_vision"}""", headersOf())
+        assertEquals("dolby_vision", assertFailsWith<ApiError.Unsupported> { client.prepare(server, "token", 7, body) }.reason)
         answer = Triple(HttpStatusCode.OK, """{"ticket":"p_1","expires_in_ms":30000,"sidecar":{"ready":false}}""", headersOf())
         assertEquals("p_1", client.prepare(server, "token", 7, body))
         answer = Triple(HttpStatusCode.NoContent, "", headersOf())

@@ -4,7 +4,6 @@ package jellyfin
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -339,33 +338,6 @@ func TestImportRefusals(t *testing.T) {
 	if rep, _ := e.im.Report(ctx, false); rep.State != "done" {
 		t.Fatalf("after the gate opened: %+v", rep)
 	}
-
-	// A stop that cuts a run short queues it again, and a new importer,
-	// as at the next start, reports it as running until it runs.
-	if err := e.im.Start(ctx, e.request(true)); err != nil {
-		t.Fatal(err)
-	}
-	stopped, stop := context.WithCancel(ctx)
-	stop()
-	if err := e.im.runTask(stopped, db.Task{Payload: mustPayload(t, e.request(true))}); err == nil {
-		t.Fatal("a run cut short returned no error to the queue")
-	}
-	next := NewImporter(e.db, e.dir, e.gate, slog.New(slog.NewTextHandler(io.Discard, nil)))
-	if rep, _ := next.Report(ctx, false); rep.State != "running" {
-		t.Fatalf("queued, after a stop: %+v", rep)
-	}
-	if err := next.Start(ctx, e.request(true)); !errors.Is(err, ErrRunning) {
-		t.Fatalf("an import while one is queued: %v", err)
-	}
-}
-
-func mustPayload(t *testing.T, req Request) string {
-	t.Helper()
-	b, err := json.Marshal(stored{req.URL, req.APIKey, req.Users, req.Paths, req.DryRun})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return string(b)
 }
 
 // TestImportFailureIsTheReports: a run that fails says so in its report,

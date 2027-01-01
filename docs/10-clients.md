@@ -103,7 +103,7 @@ These come from how the server is built. A design that fights them cannot be mad
    - keeps its own order of the codecs it decodes on this device, best first, and asks for the first that the server lists. The server's list is in no order of preference. The order is the client's to make, and it has to come from what the device decodes in hardware, which differs by device, and for what it decodes only in software from the decoding test of `00-start-here.md`, section 6. The TV app asks Android's list of decoders for those that are hardware, and their profiles and sizes (`19-tv-app.md`): untested on a TV;
    - asks for `depth=8` when its device decodes the codec only at 8 bits, and leaves `depth` out otherwise, so that a 10-bit source stays 10-bit where the server can (H.264 is 8-bit only). A codec in `transcode.depth10` is one the server encodes at 10 bits;
    - asks for H.264 at 8 bits where it knows nothing better, as the web player does (`04-api.md`, section 7.9), and where the server lists it;
-   - does not ask for a codec that is not listed, and on `409 unsupported` reads `supported` and asks again once for another it decodes, as it does for any codec. A `409` with `max_h` in its body is about the size, not the codec: the client asks again for the same codec with that `max_h`;
+   - does not ask for a codec that is not listed, and on `409 unsupported` reads `supported` and asks again once for another it decodes, as it does for any codec. A `409` with `max_h` in its body is about the size, not the codec: the client asks again for the same codec with that `max_h`. One with `"reason": "dolby_vision"` is about the file (D117): no other codec is asked for, and the client plays the file as it is where its player can show it, or says that it cannot be played here;
    - takes a codec it does not know in the list as `other` and leaves it out of its choice (rule 9).
 
    **A codec that is always asked for.** A client may have a setting that always converts to one codec, which the person turns on and which is off until then. With it on, the client:
@@ -153,7 +153,7 @@ All of it is in `04-api.md`. In a designer's terms:
 - A one-time import from Jellyfin, with a dry-run report before anything is written.
 - What the server can encode. Playbacks in progress. A log of how long playbacks took to start.
 
-**Not there in version 1.** Trailers, playlists, favourites, personal ratings, recommendations, parental controls, downloads for offline viewing, casting to another device, music, live TV. (Cast and crew, collections and a watchlist were on this list. They are in version 1 now: D33. Choosing which whole libraries a person sees is in too — D99 — and is not parental controls, which stay out: no age-rating or single-title limits, and no PIN on switching person.) Do not design for these as if they exist. If a design needs one, it goes in the list of asks (section 8), and it is decided before it is drawn in detail.
+**Not there in version 1.** Trailers, playlists, favourites, personal ratings, recommendations, parental controls, downloads for offline viewing, casting to another device, music, live TV. (Cast and crew, collections and a watchlist were on this list. They are in version 1 now: D33. A Jellyfin user's favourites go onto My list when Jellyfin is imported, D115, and are not favourites here. Choosing which whole libraries a person sees is in too — D99 — and is not parental controls, which stay out: no age-rating or single-title limits, and no PIN on switching person.) Do not design for these as if they exist. If a design needs one, it goes in the list of asks (section 8), and it is decided before it is drawn in detail.
 
 ## 5. Screens
 
@@ -177,7 +177,7 @@ All of it is in `04-api.md`. In a designer's terms:
 4. **People and devices**, with approval of pairing codes.
 5. **Review and match.**
 6. **Import from Jellyfin.**
-7. **Playback**: what can be encoded, limits, the start-time log.
+7. **Playback**: what can be encoded, limits, the playback log.
 8. **About.**
 
 **Only on some surfaces**
