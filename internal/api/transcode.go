@@ -6,6 +6,7 @@ import (
 	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -20,6 +21,7 @@ import (
 	"time"
 
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/model"
 	"github.com/gureetk/runnel/internal/play"
 )
 
@@ -117,6 +119,12 @@ type transcodeStream struct {
 	// holds no slot and is no transcode.
 	page *pageKey
 	copy bool
+
+	// tried are the rungs of the ladder that failed for this stream, and for
+	// those before it in its playback, and telling is what the playback log
+	// was told of that (playfail.go). add sets both.
+	tried   []db.TriedRung
+	telling *telling
 }
 
 // pageKey names the streams of a page that replace one another: a token has
@@ -212,6 +220,7 @@ func (ss *transcodeStreams) add(st *transcodeStream, p *startingStream, now int6
 	}
 	delete(ss.starting, p)
 	st.order, st.page, st.copy = p.order, p.page, p.copy
+	st.tried, st.telling = triedRungs(st.child.Fell), &telling{}
 	for k, v := range ss.last {
 		if e := v.ended.Load(); e != 0 && now-e > sessionIdle {
 			delete(ss.last, k)
@@ -223,6 +232,11 @@ func (ss *transcodeStreams) add(st *transcodeStream, p *startingStream, now int6
 		ss.made++
 		st.id = "s_" + strconv.FormatInt(ss.made, 10)
 	} else if !st.copy {
+		// A seek or another track is a stream more of the same playback,
+		// which has one row in the playback log, whichever of them fell.
+		if before := ss.last[st.key]; before != nil && before.fileID == st.fileID {
+			st.tried, st.telling = addRungs(before.tried, st.tried), before.telling
+		}
 		ss.last[st.key] = st
 	}
 	return true
@@ -478,6 +492,15 @@ func (s *Server) unsupported(w http.ResponseWriter, message string) {
 // unsupportedAbove is unsupported for a codec that the server encodes, and
 // not at this size: maxH, when not 0, is the max_h to ask with instead.
 func (s *Server) unsupportedAbove(w http.ResponseWriter, message string, maxH int) {
+	s.unsupportedFor(w, message, maxH, "")
+}
+
+// unmappedDolbyVision is the reason of an unsupported for a file that no
+// other codec, depth or size would change (docs/04-api.md, section 7.3).
+const unmappedDolbyVision = "dolby_vision"
+
+// unsupportedFor is unsupported with a reason, when not "".
+func (s *Server) unsupportedFor(w http.ResponseWriter, message string, maxH int, reason string) {
 	video, depth10 := s.lastEncoders().Video()
 	var b struct {
 		errorBody
@@ -485,11 +508,12 @@ func (s *Server) unsupportedAbove(w http.ResponseWriter, message string, maxH in
 			Video   []string `json:"video"`
 			Depth10 []string `json:"depth10"`
 		} `json:"supported"`
-		MaxH int `json:"max_h,omitempty"`
+		MaxH   int    `json:"max_h,omitempty"`
+		Reason string `json:"reason,omitempty"`
 	}
 	b.Error.Code, b.Error.Message = "unsupported", message
 	b.Supported.Video, b.Supported.Depth10 = video, depth10
-	b.MaxH = maxH
+	b.MaxH, b.Reason = maxH, reason
 	writeJSON(w, http.StatusConflict, b)
 }
 
@@ -610,6 +634,7 @@ func (s *Server) serveTranscode(w http.ResponseWriter, r *http.Request, page boo
 		gaveUp()
 	}
 	if s.startFailed(w, r, id, t, src.Path, err) {
+		s.logNoStart(r, id, "transcode", err)
 		return
 	}
 	st := &transcodeStream{key: sessionKey{user: c.user.ID, id: q.Get("session")}, child: child, tokenID: c.tokenID, fileID: id,
@@ -652,6 +677,10 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, st *transco
 	if !s.streams.add(st, pending, s.now().UnixMilli()) {
 		return false
 	}
+	// Last of all, when its slot is free. Nothing waits for it: the stream's
+	// last chunk goes out when the handler returns.
+	var err error
+	defer func() { s.logEnd(r, st, err) }()
 	defer child.Stop()
 	// The client's going ends the stream at once, wherever it is.
 	stopWhenGone := context.AfterFunc(r.Context(), func() { child.StopFor(play.EndClient) })
@@ -675,7 +704,7 @@ func (s *Server) relayStream(w http.ResponseWriter, r *http.Request, st *transco
 	header(h)
 	w.WriteHeader(http.StatusOK)
 	first := true
-	err := child.Relay(stallWriter{w, st, s.now}, func() error {
+	err = child.Relay(stallWriter{w, st, s.now}, func() error {
 		if err := rc.Flush(); err != nil && !errors.Is(err, http.ErrNotSupported) {
 			return err
 		}
@@ -924,6 +953,7 @@ type playable struct {
 	// carries it.
 	audio               map[int]bool
 	available, hasVideo bool
+	dolbyVision         *model.DolbyVision // the video's, or nil
 }
 
 // playSource reads a file to make a stream from. It answers the request
@@ -957,7 +987,7 @@ func (s *Server) playSource(w http.ResponseWriter, r *http.Request, id int64) (p
 			// The probe's first video stream, which is never a cover's
 			// picture, with what the command does to it: its turn and its
 			// deinterlacing (docs/05-playback.md, section 4.1).
-			p.hasVideo = true
+			p.hasVideo, p.dolbyVision = true, st.DolbyVision
 			src.Video, src.Codec, src.Profile, src.Depth = st.Index, st.Codec, st.Profile, st.BitDepth
 			src.Width, src.Height, src.Rotation, src.Interlaced = st.Width, st.Height, st.Rotation, st.FieldOrder != ""
 		case st.Kind == "audio":
@@ -995,6 +1025,11 @@ func (s *Server) transcodeRequest(w http.ResponseWriter, r *http.Request, id int
 		s.fail(w, r, http.StatusBadRequest, "bad_request", "start_ms is not before the file's end")
 	case !p.hasVideo:
 		s.unsupported(w, "the file has no video to encode")
+	case p.dolbyVision.Unmapped():
+		// What ffmpeg decodes is not a picture to re-encode: every client
+		// would show it in wrong colours (D117).
+		s.unsupportedFor(w, fmt.Sprintf("this is Dolby Vision profile %d without a compatible base layer: the server cannot map its colours, so it is not re-encoded",
+			p.dolbyVision.Profile), 0, unmappedDolbyVision)
 	case s.transcodes == nil || !hw && !sw:
 		s.unsupported(w, "this server cannot encode "+t.V+" at "+strconv.Itoa(t.Depth)+" bits")
 	case !hw && s.transcodes.TooLarge(src, t):

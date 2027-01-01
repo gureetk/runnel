@@ -4,6 +4,7 @@ package api
 
 import (
 	"bytes"
+	"cmp"
 	"net/http"
 	"os"
 	"strconv"
@@ -16,7 +17,7 @@ type playlogCursor struct {
 	I int64 `json:"i"`
 }
 
-// handlePlaylog is GET /admin/playlog: the start-time log, newest first
+// handlePlaylog is GET /admin/playlog: the playback log, newest first
 // (docs/04-api.md, section 8.7).
 func (s *Server) handlePlaylog(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
@@ -66,6 +67,11 @@ func (s *Server) handlePlaylog(w http.ResponseWriter, r *http.Request) {
 		Hardware          *bool    `json:"hardware"`
 		DroppedFrames     *int64   `json:"dropped_frames"`
 		Encoder           *string  `json:"encoder"`
+		// Outcome is "played", or a failure's kind (db.PlayFailed …).
+		Outcome string         `json:"outcome"`
+		Reason  *string        `json:"reason"`
+		Error   *string        `json:"error"`
+		Tried   []db.TriedRung `json:"tried"`
 	}
 	body := struct {
 		Rows []rowBody `json:"rows"`
@@ -80,13 +86,27 @@ func (s *Server) handlePlaylog(w http.ResponseWriter, r *http.Request) {
 		b := rowBody{ID: p.ID, At: p.At, Device: strOrNil(p.Device), Client: strOrNil(p.Client), ItemID: int64OrNil(p.ItemID),
 			Title: strOrNil(p.Title), Mode: p.Mode, Warmed: p.Warmed, ServerFirstByteMS: p.ServerFirstByteMS,
 			ClientLoadedMS: p.LoadedMS, ClientPlayingMS: p.PlayingMS, Decoder: strOrNil(p.Decoder), Hardware: p.Hardware,
-			DroppedFrames: p.DroppedFrames, Encoder: strOrNil(p.Encoder)}
+			DroppedFrames: p.DroppedFrames, Encoder: strOrNil(p.Encoder),
+			Outcome: cmp.Or(p.Outcome, "played"), Reason: strOrNil(p.Reason), Error: strOrNil(p.Error), Tried: p.Tried}
+		if b.Tried == nil {
+			b.Tried = []db.TriedRung{}
+		}
 		if p.UserID != 0 || p.User != "" {
 			b.User = &userRef{ID: int64OrNil(p.UserID), Name: p.User}
 		}
 		body.Rows = append(body.Rows, b)
 	}
 	writeJSON(w, http.StatusOK, body)
+}
+
+// handleLog is GET /admin/log: the server's last log lines, the newest last
+// (docs/04-api.md, section 8.7).
+func (s *Server) handleLog(w http.ResponseWriter, r *http.Request) {
+	lines := []string{}
+	if s.logLines != nil {
+		lines = s.logLines()
+	}
+	writeJSON(w, http.StatusOK, map[string][]string{"lines": lines})
 }
 
 // residentBytes is the process's resident memory, from /proc/self/statm,

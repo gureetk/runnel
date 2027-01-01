@@ -215,7 +215,7 @@ func TestRunningCountLeft(t *testing.T) {
 	}
 }
 
-// TestNotListedInAnExistingLibrary: a library from before 0018 learns
+// TestNotListedInAnExistingLibrary: a library from before `listed` learns
 // which episodes the provider does not list at the next start, without a
 // step by hand. Only the series that may have one are read again, from the
 // answers kept, so nothing is asked of the provider (docs/03-data-model.md,
@@ -233,7 +233,7 @@ func TestNotListedInAnExistingLibrary(t *testing.T) {
 	id, whole := e.itemIn("Salt Road (2010) [tmdbid-700]").ID, e.itemIn("Ferry Signal (2012) [tmdbid-701]").ID
 	e.db.Close()
 	e.exec(`ALTER TABLE items DROP COLUMN listed`)
-	e.exec(`UPDATE meta SET value = '17' WHERE key = 'schema_version'`)
+	e.exec(`UPDATE meta SET value = '18' WHERE key = 'schema_version'`)
 
 	before := e.requests()
 	e.open("http://127.0.0.1:1") // nobody answers there

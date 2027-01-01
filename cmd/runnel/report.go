@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/gureetk/runnel/internal/api"
 )
 
 const reportUsage = `Usage: runnel report [--library <id>] [--class explicit|anchored|dash|guess|unnumbered|none|all] [--noted]
@@ -82,7 +84,7 @@ func report(ctx context.Context, c *adminClient, library int64, class string, no
 		q.Set("noted", "true")
 	}
 	var b reportBody
-	if err := c.do(ctx, "GET", "/admin/parse-report?"+q.Encode(), nil, &b); err != nil {
+	if err := c.doFor(ctx, api.ReportLimit, "GET", "/admin/parse-report?"+q.Encode(), nil, &b); err != nil {
 		return err
 	}
 	for _, l := range b.Libraries {

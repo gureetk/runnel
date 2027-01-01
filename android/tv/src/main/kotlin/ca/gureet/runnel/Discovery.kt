@@ -3,6 +3,7 @@ package ca.gureet.runnel
 
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.ext.SdkExtensions
 import ca.gureet.runnel.core.ApiError
@@ -15,6 +16,8 @@ import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.onCompletion
+import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -25,7 +28,7 @@ import kotlin.coroutines.resume
 
 /** Collect while looking for servers, after obtaining local network access. */
 @Suppress("DEPRECATION")
-internal fun RunnelClient.discover(nsd: NsdManager): Flow<DiscoveryResult> =
+internal fun RunnelClient.discover(nsd: NsdManager, wifi: WifiManager?): Flow<DiscoveryResult> =
     callbackFlow {
         val listener = object : NsdManager.DiscoveryListener {
             override fun onServiceFound(service: NsdServiceInfo) {
@@ -54,6 +57,16 @@ internal fun RunnelClient.discover(nsd: NsdManager): Flow<DiscoveryResult> =
             if (canStopResolution()) nsd.stopServiceResolution(listener)
         }
     }) { candidate -> discoverCandidate { candidate } }
+        .holding(if (managesMulticast()) null else wifi?.createMulticastLock("runnel"))
+
+/**
+ * Wi-Fi drops multicast packets, which the servers' answers are, unless something asks for them.
+ * Before T extensions 7 that is the app's job while it looks (NsdManager's documentation).
+ */
+internal fun <T> Flow<T>.holding(lock: WifiManager.MulticastLock?): Flow<T> =
+    if (lock == null) this else onStart { lock.acquire() }.onCompletion { if (lock.isHeld) lock.release() }
+
+private fun managesMulticast() = canStopResolution()
 
 private fun canStopResolution() = Build.VERSION.SDK_INT >= 34 ||
     (Build.VERSION.SDK_INT >= 33 && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.TIRAMISU) >= 7)

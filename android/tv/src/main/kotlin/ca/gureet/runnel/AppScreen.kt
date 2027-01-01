@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.net.nsd.NsdManager
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
@@ -46,7 +47,7 @@ internal fun AppScreen(flow: SignInFlow) {
             if (access != null) access = allowed()
         }
     }
-    RunnelTheme {
+    RunnelTheme(flow.settings.colorway) {
         access?.let { granted ->
             Routes(flow, granted) {
                 context.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
@@ -69,11 +70,14 @@ private fun Discovery(flow: SignInFlow, permission: Boolean, settings: () -> Uni
     val servers = remember(permission) { mutableStateListOf<Found>() }
     var focusAddress by remember { mutableStateOf(false) }
     var timedOut by remember { mutableStateOf(false) }
+    var search by remember { mutableIntStateOf(0) }
     LaunchedEffect(permission, lifecycle) {
         if (!permission) return@LaunchedEffect
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             servers.clear()
             timedOut = false
+            focusAddress = false
+            search++
             launch {
                 delay(5_000)
                 focusAddress = true
@@ -81,7 +85,7 @@ private fun Discovery(flow: SignInFlow, permission: Boolean, settings: () -> Uni
                 timedOut = true
             }
             val nsd = context.getSystemService(NsdManager::class.java) ?: return@repeatOnLifecycle
-            TvAccounts.client.discover(nsd).catch {
+            TvAccounts.client.discover(nsd, context.applicationContext.getSystemService(WifiManager::class.java)).catch {
                 timedOut = true
                 focusAddress = true
             }.collect { result ->
@@ -99,7 +103,7 @@ private fun Discovery(flow: SignInFlow, permission: Boolean, settings: () -> Uni
             }
         }
     }
-    ChooseServer(servers, permission, timedOut, focusAddress,
+    ChooseServer(servers, permission, timedOut, focusAddress, search,
         { flow.page = flow.connect(it.address, it.id) }, { flow.page = Page.Type }, settings)
 }
 
@@ -141,31 +145,14 @@ private fun PasswordRoute(flow: SignInFlow, page: Page.Password) {
 }
 
 @Composable
-private fun ServerRoute(flow: SignInFlow, page: Page.ServerDetails, change: () -> Unit) {
-    val server = page.dashboard.home.server
-    var time by remember { mutableStateOf<Double?>(null) }
-    LaunchedEffect(page) {
-        time = try {
-            responseTime { TvAccounts.client.check(server.address, server.id) }
-        } catch (e: ApiError.AppTooOld) {
-            flow.page = Page.Update(e.minimum)
-            null
-        } catch (_: ApiError) {
-            Double.NaN
-        }
-    }
-    ServerScreen(server, time, engineVersion(), change)
-}
-
-@Composable
 internal fun Failure(
     message: String, storage: Boolean, retry: () -> Unit, other: () -> Unit, settings: (() -> Unit)? = null,
-    password: (() -> Unit)? = null, manage: (() -> Unit)? = null,
+    password: (() -> Unit)? = null, manage: (() -> Unit)? = null, title: String? = null,
 ) {
     val first = remember { FocusRequester() }
     Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(24.dp)) {
         Brand()
-        Spacer(Modifier.height(40.dp))
+        if (title == null) Spacer(Modifier.height(40.dp)) else Box(Modifier.padding(top = 20.dp)) { Headline(title) }
         Banner(message, error = true)
         if (settings != null) Note(stringResource(R.string.permission_help))
         Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -222,6 +209,7 @@ internal sealed interface Confirmation {
     data object Erase : Confirmation
     class StopSync(val user: User, val hasOthers: Boolean) : Confirmation
     class RebuildCopy(val user: User) : Confirmation
+    class GetAgain(val settings: Page.Settings) : Confirmation
     class Logout(val user: User) : Confirmation
 }
 
@@ -232,6 +220,7 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
         Confirmation.Erase -> stringResource(R.string.erase_title)
         is Confirmation.StopSync -> stringResource(R.string.stop_sync_title)
         is Confirmation.RebuildCopy -> stringResource(R.string.rebuild_copy_title, action.user.name)
+        is Confirmation.GetAgain -> stringResource(R.string.get_again_title)
         is Confirmation.Logout -> stringResource(R.string.confirm_sign_out, action.user.name)
     }
     val body = when (action) {
@@ -240,9 +229,10 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
         is Confirmation.StopSync -> if (action.hasOthers) {
             stringResource(R.string.stop_sync_body_other, action.user.name)
         } else {
-            stringResource(R.string.stop_sync_body)
+            stringResource(R.string.stop_sync_body, action.user.name)
         }
         is Confirmation.RebuildCopy -> stringResource(R.string.rebuild_copy_body, action.user.name)
+        is Confirmation.GetAgain -> stringResource(R.string.get_again_body, action.settings.dashboard.home.person.name)
         is Confirmation.Logout -> stringResource(R.string.confirm_body)
     }
     val button = when (action) {
@@ -250,6 +240,7 @@ internal fun Confirm(action: Confirmation, cancel: () -> Unit, accept: () -> Uni
         Confirmation.Erase -> R.string.erase
         is Confirmation.StopSync -> R.string.stop_sync_confirm
         is Confirmation.RebuildCopy -> R.string.rebuild_copy_confirm
+        is Confirmation.GetAgain -> R.string.get_again_confirm
         is Confirmation.Logout -> R.string.sign_out
     }
     TvDialog(title, body, stringResource(R.string.safe_cancel), stringResource(button), cancel, accept)
@@ -268,16 +259,20 @@ private fun FirstSyncRoute(flow: SignInFlow, page: Page.FirstSync, stop: () -> U
 private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Confirmation) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(page, page.syncAttempt) {
-        flow.ensureDashboardRefresh(page, page.syncAttempt)
+        flow.home.ensureRefresh(page, page.syncAttempt)
     }
+    LaunchedEffect(page) { flow.tellTvHome(page.home, opened = true) }
     DisposableEffect(page, lifecycle) {
         var stopped = false
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
             when (event) {
-                Lifecycle.Event.ON_STOP -> stopped = true
+                Lifecycle.Event.ON_STOP -> {
+                    stopped = true
+                    if (flow.hasSession) flow.home.left(page.home)
+                }
                 Lifecycle.Event.ON_RESUME -> if (stopped) {
                     stopped = false
-                    flow.refreshOnResume(page)
+                    flow.home.refreshOnResume(page)
                 }
                 else -> {}
             }
@@ -292,10 +287,13 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         rebuildCopy = { prompt(Confirmation.RebuildCopy(page.home.person)) },
         restoreAvatar = page.panel != null,
         revision = page.copyRevision,
-        loadPage = { flow.itemPage(page, it.card.seriesId ?: it.card.id) },
-        refresh = { flow.refreshOnResume(page) },
-        change = { flow.refresh(page, it) },
-        loadGrid = { query, index, anchor -> flow.grid(page, query, index, anchor) },
+        loadPage = { flow.home.itemPage(page, it.card.seriesId ?: it.card.id) },
+        refresh = { flow.home.refreshOnOpen(page) },
+        details = remember(page) { flow.home.details(page) },
+        browse = remember(page) { flow.home.browse(page) },
+        place = page.place,
+        change = { flow.home.refresh(page, it) },
+        loadGrid = { query, index, anchor -> flow.home.grid(page, query, index, anchor) },
     )
     page.changeError?.let { Notice(stringResource(it)) { page.changeError = null } }
     page.panel?.let { initial ->
@@ -305,7 +303,8 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
                 PanelItem.People -> flow.page = if (page.home.people.size == 1)
                     flow.addPerson(page)
                 else Page.Watching(page.home.people, page.home.person.id, page)
-                PanelItem.Server -> flow.page = Page.ServerDetails(page)
+                PanelItem.Settings -> flow.page = Page.Settings(page)
+                PanelItem.Device -> flow.page = Page.Approve(page, page)
                 PanelItem.SignOut -> prompt(Confirmation.Logout(page.home.person))
             }
         }
@@ -323,7 +322,9 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
         if (page !is Page.Password || !page.busy) page.back?.let { flow.page = it }
     }
     key(page) {
-        Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync) {
+        if (page is Page.Player) PlayerRoute(flow, page)
+        else Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync || page is Page.Settings ||
+            page is Page.Approve || page is Page.Licences) {
             when (page) {
                 Page.Choose -> Discovery(flow, permission, settings)
                 Page.Type -> Address(flow.address) {
@@ -361,14 +362,16 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                     manage = if (flow.hasAccounts &&
                         (page.message == R.string.no_answer || page.message == R.string.server_error)) {
                         { flow.page = Page.Manage(flow.people, page) }
-                    } else null)
+                    } else null,
+                    title = if (page.message == R.string.no_answer) stringResource(R.string.cant_reach, flow.nameOf(page.detail))
+                        else null)
                 is Page.Manage -> ManagePeople(page.people) { prompt = Confirmation.Logout(it) }
                 is Page.Removed -> Removed(page.name) { flow.page = page.next }
                 is Page.Approved -> {
                     PairScreen(page.server, page.adding, CodeDisplay("", null, page.person.user.name), {}, {}, {})
                     LaunchedEffect(page) {
                         delay(1_000)
-                        flow.page = flow.home(page.person)
+                        flow.page = flow.enter(page.person)
                     }
                 }
                 is Page.Pair -> PairingRoute(flow, page, prompt != null, change)
@@ -387,8 +390,18 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                     )
                 }
                 is Page.Dashboard -> DashboardRoute(flow, page) { prompt = it }
-                is Page.ServerDetails -> ServerRoute(flow, page, change)
+                is Page.Settings -> SettingsRoute(flow, page, change)
+                is Page.Licences -> LicencesScreen(page.heading)
+                is Page.Approve -> ApproveRoute(flow, page)
+                is Page.Player -> Unit
             }
+        }
+    }
+    flow.toast?.let { toast ->
+        ToastPill(stringResource(toast.text, *toast.names))
+        LaunchedEffect(toast) {
+            delay(3_000)
+            flow.toast = null
         }
     }
     prompt?.let { action ->
@@ -398,6 +411,7 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                 is Confirmation.StopSync -> flow.stopSync(action.user)
                 Confirmation.Erase -> flow.start(erase = true)
                 is Confirmation.RebuildCopy -> flow.rebuildCopy(action.user)
+                is Confirmation.GetAgain -> flow.getAgain(action.settings)
                 is Confirmation.Logout -> flow.logout(action.user)
             }
         }

@@ -373,3 +373,103 @@ func TestACopyOfAClosedDatabase(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+// TestWritesGoOnDuringACopy: a copy waits for no write and keeps none
+// waiting. What was not committed when it began is not in it.
+func TestWritesGoOnDuringACopy(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	d, _ := openTemp(t)
+	set := func(ctx context.Context, tx *Tx, key string) error {
+		_, err := tx.tx.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, 'x')`, key)
+		return err
+	}
+	if err := d.Write(ctx, func(ctx context.Context, tx *Tx) error { return set(ctx, tx, "before") }); err != nil {
+		t.Fatal(err)
+	}
+
+	// While the copy is read back, another write is made.
+	sound := checkCopy
+	defer func() { checkCopy = sound }()
+	checkCopy = func(ctx context.Context, path string) error {
+		short, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if err := d.Write(short, func(ctx context.Context, tx *Tx) error { return set(ctx, tx, "after") }); err != nil {
+			t.Errorf("a write while the copy is checked: %v", err)
+		}
+		return sound(ctx, path)
+	}
+	// A write is half done as the copy begins, and until it has its file.
+	var c Copy
+	copied := make(chan error, 1)
+	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
+		if err := set(ctx, tx, "during"); err != nil {
+			return err
+		}
+		written := make(chan struct{})
+		inner := checkCopy
+		checkCopy = func(ctx context.Context, path string) error { close(written); return inner(ctx, path) }
+		go func() {
+			var err error
+			c, err = d.RequestedBackup(ctx)
+			copied <- err
+		}()
+		select {
+		case <-written:
+		case <-time.After(5 * time.Second):
+			t.Error("the copy waits for the write")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := <-copied; err != nil {
+		t.Fatal(err)
+	}
+	for key, want := range map[string]int{"before": 1, "during": 0, "after": 0} {
+		if n := rowCount(t, openRaw(t, c.Path), `SELECT count(*) FROM meta WHERE key = '`+key+`'`); n != want {
+			t.Errorf("the copy has %d of the row written %s it", n, key)
+		}
+		if n := rowCount(t, d.r, `SELECT count(*) FROM meta WHERE key = '`+key+`'`); n != 1 {
+			t.Errorf("the database lacks the row written %s the copy", key)
+		}
+	}
+}
+
+// TestCopiesOneAtATime: a copy waits for the one before it, since each
+// deletes what a copy cut short left, and Close waits for both.
+func TestCopiesOneAtATime(t *testing.T) {
+	d, path := openTemp(t)
+	began, back := make(chan struct{}, 2), make(chan struct{})
+	sound := checkCopy
+	defer func() { checkCopy = sound }()
+	checkCopy = func(ctx context.Context, path string) error {
+		began <- struct{}{}
+		<-back
+		return sound(ctx, path)
+	}
+	errs := make(chan error, 2)
+	go func() { _, err := d.RequestedBackup(context.Background()); errs <- err }()
+	<-began
+	short, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, _, err := d.NightlyBackup(short, time.Now()); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a copy while another is made: %v", err)
+	}
+	go func() { errs <- d.Close() }()
+	select {
+	case err := <-errs:
+		t.Errorf("the database was closed while it was copied: %v", err)
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(back)
+	for range 2 {
+		if err := <-errs; err != nil {
+			t.Error(err)
+		}
+	}
+	if got := namesIn(t, backupDir(path)); len(got) != 1 || strings.HasSuffix(got[0], ".partial") {
+		t.Errorf("backup/ holds %q", got)
+	}
+}

@@ -104,7 +104,7 @@ var addedColumns = map[string]any{"episode_order": nil, "airing": nil, "season_c
 	"audio_title": nil, "audio_channels": nil, "sub_title": nil, "sub_forced": nil,
 	// No item waits for a build before 0015.
 	"awaits_build": nil,
-	// Nothing was fetched here before 0018, so nothing is known of what the
+	// Nothing was fetched here before listed was added, so nothing is known of what the
 	// provider lists.
 	"listed": nil,
 	// Every user before 0017 sees all libraries, with access_gen 0 (D99).

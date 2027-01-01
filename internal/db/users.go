@@ -194,10 +194,15 @@ type TokenUser struct {
 	User       model.User
 	Scope      model.Scope // what the token may do (D62)
 	Access     Access      // which libraries the user may see (D99)
+	// Seq is the sequence value of the last change to what is the user's
+	// alone (Tx.SeqOf), read in the statement that read Access: an ETag
+	// built from it is never newer than the access its answer was read with.
+	Seq int64
 }
 
 // tokenUserColumns are read by scanTokenUser, from tokens t and users u.
-var tokenUserColumns = `t.id, t.last_used_at, t.scope, u.id, u.name, u.is_admin, ` + accessColumn("u")
+var tokenUserColumns = `t.id, t.last_used_at, t.scope, u.id, u.name, u.is_admin, ` + accessColumn("u") + `,
+	COALESCE((SELECT CAST(value AS INTEGER) FROM meta WHERE key = '` + personSeqKey + `' || u.id), 0)`
 
 // scanTokenUser reads tokenUserColumns, and then what more follows them.
 func scanTokenUser(row *sql.Row, more ...any) (TokenUser, error) {
@@ -205,7 +210,7 @@ func scanTokenUser(row *sql.Row, more ...any) (TokenUser, error) {
 	var last sql.NullInt64
 	var scope string
 	var rawAccess sql.NullString
-	err := row.Scan(append([]any{&t.TokenID, &last, &scope, &t.User.ID, &t.User.Name, &t.User.IsAdmin, &rawAccess}, more...)...)
+	err := row.Scan(append([]any{&t.TokenID, &last, &scope, &t.User.ID, &t.User.Name, &t.User.IsAdmin, &rawAccess, &t.Seq}, more...)...)
 	if errors.Is(err, sql.ErrNoRows) {
 		return TokenUser{}, ErrNotFound
 	}

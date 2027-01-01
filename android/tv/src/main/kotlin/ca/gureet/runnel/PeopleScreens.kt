@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
 import androidx.compose.runtime.*
@@ -24,8 +23,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import ca.gureet.runnel.core.CopyStorageFailure
 import ca.gureet.runnel.core.LocalLibrary
 import ca.gureet.runnel.core.HomeRows
@@ -158,72 +155,45 @@ internal data class Home(
     val rows: HomeRows = HomeRows(),
 )
 
-internal enum class PanelItem { People, Server, SignOut }
+internal enum class PanelItem { People, Settings, Device, SignOut }
 
 @Composable
 internal fun PersonPanel(home: Home, initial: PanelItem, dismiss: () -> Unit, select: (PanelItem) -> Unit) {
     val c = LocalColors.current
-    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        val first = remember { FocusRequester() }
-        fun target(item: PanelItem) = if (item == initial) Modifier.focusRequester(first) else Modifier
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss).semantics { paneTitle = home.person.name },
-            contentAlignment = Alignment.CenterEnd,
-        ) {
-            Column(Modifier.width(400.dp).fillMaxHeight().background(c.surface2)
-                .padding(start = 24.dp, end = 48.dp, top = 36.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Avatar(home.person, 56)
+    SidePanel(home.person.name, dismiss, padding = PaddingValues(start = 24.dp, end = 48.dp, top = 36.dp), header = {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Avatar(home.person, 56)
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(home.person.name, color = c.ink, style = TvType.titleLarge, maxLines = 1,
                     overflow = TextOverflow.Ellipsis)
                 Text(stringResource(R.string.signed_in_on, home.server.name, home.device), color = c.muted,
                     style = TvType.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.height(12.dp))
-                val others = home.people.filter { it.id != home.person.id }
-                TvListItem(stringResource(if (others.isEmpty()) R.string.add_one else R.string.switch_person),
-                    if (others.isEmpty()) R.drawable.ic_plus else R.drawable.ic_person,
-                    target(PanelItem.People), others.takeIf { it.isNotEmpty() }?.joinToString { it.name },
-                ) { select(PanelItem.People) }
-                TvListItem(stringResource(R.string.server), R.drawable.ic_server,
-                    modifier = target(PanelItem.Server)) { select(PanelItem.Server) }
-                TvListItem(stringResource(R.string.sign_out_person, home.person.name), R.drawable.ic_signout,
-                    modifier = target(PanelItem.SignOut)) { select(PanelItem.SignOut) }
             }
         }
-        LaunchedEffect(Unit) { first.requestFocus() }
+        Spacer(Modifier.height(12.dp))
+    }) { first ->
+        fun target(item: PanelItem) = if (item == initial) Modifier.focusRequester(first) else Modifier
+        val others = home.people.filter { it.id != home.person.id }
+        TvListItem(stringResource(if (others.isEmpty()) R.string.add_one else R.string.switch_person),
+            if (others.isEmpty()) R.drawable.ic_plus else R.drawable.ic_person,
+            target(PanelItem.People), alsoHere(others),
+        ) { select(PanelItem.People) }
+        TvListItem(stringResource(R.string.settings), R.drawable.ic_settings,
+            modifier = target(PanelItem.Settings)) { select(PanelItem.Settings) }
+        TvListItem(stringResource(R.string.let_in), R.drawable.ic_pair,
+            modifier = target(PanelItem.Device)) { select(PanelItem.Device) }
+        TvListItem(stringResource(R.string.sign_out_person, home.person.name), R.drawable.ic_signout,
+            modifier = target(PanelItem.SignOut)) { select(PanelItem.SignOut) }
     }
 }
 
+/** "Sam and Ilse are signed in here too", or null when nobody else is. */
 @Composable
-internal fun ServerScreen(server: Destination, time: Double?, version: String?, change: () -> Unit) {
-    val c = LocalColors.current
-    val first = remember { FocusRequester() }
-    Row(horizontalArrangement = Arrangement.spacedBy(40.dp)) {
-        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
-            Brand()
-            Headline(stringResource(R.string.server))
-            val measurement = when {
-                time == null -> stringResource(R.string.measuring)
-                time.isNaN() -> stringResource(R.string.unavailable)
-                else -> stringResource(R.string.milliseconds, time)
-            }
-            for ((label, value) in listOf(
-                R.string.name to server.name, R.string.server_address to server.address,
-                R.string.version to server.version, R.string.response_time to measurement,
-            )) {
-                Row {
-                    Note(stringResource(label), Modifier.width(152.dp))
-                    Text(value, color = c.ink, style = TvType.titleSmall.tabular,
-                        maxLines = 2, overflow = TextOverflow.Ellipsis)
-                }
-            }
-            if (version != null) Text(version, color = c.muted, style = TvType.bodyMedium.tabular)
-            TvButton(stringResource(R.string.other_server), Modifier.focusRequester(first), onClick = change)
-        }
-        Column(Modifier.width(280.dp).padding(top = 64.dp), verticalArrangement = Arrangement.spacedBy(20.dp)) {
-            Qr(server.address, Modifier.size(150.dp))
-            Note(stringResource(R.string.manage_server))
-        }
+internal fun alsoHere(others: List<User>): String? {
+    val names = others.map { it.name }
+    return when (names.size) {
+        0 -> null
+        1 -> stringResource(R.string.one_here, names[0])
+        else -> stringResource(R.string.more_here, names.dropLast(1).joinToString(), names.last())
     }
-    LaunchedEffect(Unit) { first.requestFocus() }
 }

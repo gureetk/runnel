@@ -39,6 +39,11 @@ type ReviewItem struct {
 	// Matched is true for one that is matched, and is on the list for
 	// something else.
 	Matched bool
+	// SameID is another series of the library that shares a provider's id
+	// with this one, 0 for none (sameSeries), with its title and its
+	// folder (D121).
+	SameID              int64
+	SameTitle, SamePath string
 }
 
 // unlisted is true for an episode x of the series i that the provider does
@@ -46,17 +51,35 @@ type ReviewItem struct {
 // an admin has left it so.
 const unlisted = `x.series_id = i.id AND x.type = 'episode' AND x.season_number >= 1 AND x.episode_number IS NOT NULL AND x.gone_since IS NULL AND x.listed`
 
+// sameSeries is the id of another series of the library of the series i
+// that shares a provider's id with it, the first made of several, or NULL.
+// In a library with the anime profile one that has an AniDB id is an entry
+// of the anime files, and the same only as another of that entry: TMDB has
+// one series for several (docs/06-library-and-metadata.md, section 6.5),
+// and a match by hand takes the AniDB id off one of them, which says
+// nothing of the others. One that an admin has matched by hand is as they
+// said, whatever another shares with it.
+const sameSeries = `(SELECT min(o.id) FROM external_ids mine
+	JOIN external_ids its ON its.provider = mine.provider AND its.value = mine.value AND its.item_id <> mine.item_id
+	JOIN items o ON o.id = its.item_id AND o.type = 'series' AND o.library_id = i.library_id AND o.gone_since IS NULL
+	WHERE mine.item_id = i.id AND i.type = 'series' AND i.match_state IN ('matched', 'review')
+	  AND mine.provider IN ('tmdb', 'imdb', 'tvdb', 'anidb', 'anilist', 'mal')
+	  AND (mine.provider = 'anidb' OR NOT EXISTS (SELECT 1 FROM libraries al JOIN external_ids e ON e.item_id = i.id AND e.provider = 'anidb'
+	        WHERE al.id = i.library_id AND al.profile = 'anime')))`
+
 // onReview is true for what is on the review list as unmatched (?1 set)
 // or as review (?2 set): a film or a series by its match_state, a matched
 // one whose folder fits no rule of its grouping folder (D59) until an
-// admin has matched it or left it unmatched, a matched series with an
-// episode that the provider does not list, until an admin leaves it so (06
-// §6.8), and an episode without a number that is not left as it is, as
-// review. An item that is gone is not on the list (D59).
+// admin has matched it or left it unmatched, a matched series that is the
+// same as another of its library (sameSeries) until then too, a matched
+// series with an episode that the provider does not list, until an admin
+// leaves it so (06 §6.8), and an episode without a number that is not left
+// as it is, as review. An item that is gone is not on the list (D59).
 const onReview = `(i.gone_since IS NULL AND ((i.type IN ('movie', 'series') AND ((?1 AND i.match_state = 'unmatched') OR (?2 AND i.match_state = 'review')))
 	OR (?2 AND i.type IN ('movie', 'series') AND i.match_state = 'matched' AND i.stray = 1)
 	OR (?2 AND i.type = 'series' AND i.match_state IN ('matched', 'manual') AND (EXISTS (SELECT 1 FROM items x WHERE ` + unlisted + ` = 0)
 	  OR (json_extract(i.match_note, '$.reason') = 'unmapped' AND NOT EXISTS (SELECT 1 FROM items x WHERE ` + unlisted + ` = -1))))
+	OR (?2 AND i.type = 'series' AND i.match_state = 'matched' AND ` + sameSeries + ` IS NOT NULL)
 	OR (?2 AND i.type = 'episode' AND i.episode_number IS NULL AND i.match_state <> 'ignored')))`
 
 // ReviewAfter is where a page of the review list starts: after the item
@@ -85,11 +108,13 @@ func (d *DB) Review(ctx context.Context, unmatched, review bool, after *ReviewAf
 		i.match_state, COALESCE(i.match_confidence, 0), COALESCE(i.match_note, ''),
 		COALESCE(i.series_id, 0), COALESCE(s.title, ''), COALESCE(i.season_number, 0), COALESCE(i.stray, 0),
 		(SELECT count(*) FROM items x WHERE `+unlisted+` = 0), (SELECT count(x.absolute_number) FROM items x WHERE `+unlisted+` = 0),
-		(SELECT count(*) FROM items x WHERE `+unlisted+` = -1)
+		(SELECT count(*) FROM items x WHERE `+unlisted+` = -1),
+		COALESCE(o.id, 0), COALESCE(o.title, ''), COALESCE((SELECT path FROM roots WHERE id = o.root_id), ''), COALESCE(o.path_key, '')
 		FROM items i JOIN libraries l ON l.id = i.library_id
 		LEFT JOIN roots r ON r.id = COALESCE(i.root_id, (SELECT f.root_id FROM item_files x JOIN files f ON f.id = x.file_id
 		  WHERE x.item_id = i.id LIMIT 1))
 		LEFT JOIN items s ON s.id = i.series_id
+		LEFT JOIN items o ON o.id = `+sameSeries+`
 		WHERE `+onReview+cond+` ORDER BY i.library_id, i.sort_title, i.id LIMIT ?`+fmt.Sprint(len(args)), args...)
 	if err != nil {
 		return nil, fmt.Errorf("db: read the review list: %w", err)
@@ -98,14 +123,17 @@ func (d *DB) Review(ctx context.Context, unmatched, review bool, after *ReviewAf
 	var out []ReviewItem
 	for rows.Next() {
 		var it ReviewItem
-		var root, rel string
+		var root, rel, sameRoot, sameRel string
 		if err := rows.Scan(&it.ID, &it.LibraryID, &it.Library, &it.Type, &it.Title, &it.SortTitle, &it.Year, &root, &rel,
 			&it.State, &it.Confidence, &it.Note, &it.SeriesID, &it.SeriesTitle, &it.Season, &it.Stray,
-			&it.Unlisted, &it.Running, &it.Left); err != nil {
+			&it.Unlisted, &it.Running, &it.Left, &it.SameID, &it.SameTitle, &sameRoot, &sameRel); err != nil {
 			return nil, err
 		}
 		if root != "" && rel != "" {
 			it.Path = path.Join(root, rel)
+		}
+		if sameRoot != "" && sameRel != "" {
+			it.SamePath = path.Join(sameRoot, sameRel)
 		}
 		if it.Type == "episode" || it.State == "matched" || it.State == "manual" {
 			it.Matched = it.Type != "episode"
@@ -240,6 +268,9 @@ type MatchNow struct {
 	// Stray is a title that is on the review list for its folder while it
 	// is matched (D59), until an admin has matched it.
 	Stray bool
+	// Twice is a matched series that is there for another of its library
+	// with the same id (D121), until then too.
+	Twice bool
 }
 
 // Same reports whether an item matched so has what o says already, so
@@ -250,7 +281,7 @@ func (m MatchNow) Same(o Override) bool {
 	switch m.State {
 	case "manual", "ignored":
 	case "matched":
-		if m.Stray {
+		if m.Stray || m.Twice {
 			return false
 		}
 	default:
@@ -273,12 +304,12 @@ func (d *DB) MatchNow(ctx context.Context, id int64) (MatchNow, error) {
 func matchNow(ctx context.Context, q rowQuerier, id int64) (MatchNow, error) {
 	var m MatchNow
 	var tmdb string
-	err := q.QueryRowContext(ctx, `SELECT i.match_state, COALESCE(i.stray, 0), COALESCE(x.value, ''), COALESCE(o.season_offset, 0),
+	err := q.QueryRowContext(ctx, `SELECT i.match_state, COALESCE(i.stray, 0), `+sameSeries+` IS NOT NULL, COALESCE(x.value, ''), COALESCE(o.season_offset, 0),
 		COALESCE(o.episode_offset, 0), COALESCE(o.numbering, '') FROM items i
 		LEFT JOIN external_ids x ON x.item_id = i.id AND x.provider = 'tmdb'
 		LEFT JOIN overrides o ON o.root_id = i.root_id AND o.path_key = i.path_key
 		WHERE i.id = ? AND i.gone_since IS NULL`, id).
-		Scan(&m.State, &m.Stray, &tmdb, &m.SeasonOffset, &m.EpisodeOffset, &m.Numbering)
+		Scan(&m.State, &m.Stray, &m.Twice, &tmdb, &m.SeasonOffset, &m.EpisodeOffset, &m.Numbering)
 	if errors.Is(err, sql.ErrNoRows) {
 		return MatchNow{}, ErrNotFound
 	}

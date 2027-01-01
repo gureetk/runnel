@@ -34,6 +34,77 @@ class LocalCopyTest {
     }
 
     @Test
+    fun gridKeepsThePlaceOfAnAnchorThatLeftTheList() = runBlocking {
+        newStore().open(7).use { copy ->
+            val films = (1L..40L).map { movie(it, title = "Film ${it.toString().padStart(2, '0')}") }
+            copy.applyPage(page(upto = 40, items = films, libraries = listOf(library(1))))
+            val query = GridQuery(1)
+            suspend fun position(index: Int, anchor: Long) = copy.grid("instance-one", query, index, anchor).index
+            assertEquals(30, position(30, anchor = 404))
+            assertEquals(39, position(75, anchor = 404), "past the end is the last item")
+            assertEquals(4, position(30, anchor = 5), "an anchor that is there wins")
+        }
+    }
+
+    @Test
+    fun myListIsAGridOfEveryLibrary() = runBlocking {
+        newStore().open(7).use { copy ->
+            copy.applyPage(page(upto = 9, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                items = listOf(movie(1, title = "Quay"), movie(2, title = "Amber"), movie(3), seriesItem(4),
+                    episode(5, 4, 1, 1), video(6)),
+                list = listOf(ChangedListing(1, 100, 1), ChangedListing(4, 300, 2), ChangedListing(2, 200, 3),
+                    ChangedListing(6, 200, 4), ChangedListing(3, null, 5), ChangedListing(99, 400, 6))))
+            val list = GridQuery(listed = true, sort = LibrarySort.LISTED)
+            suspend fun ids(query: GridQuery) = copy.grid("instance-one", query, 0, null).cards.map { it.card.id }
+            assertEquals(listOf(4L, 2L, 6L, 1L), ids(list), "the newest first, and then by title")
+            assertEquals(listOf(2L, 1L), ids(list.copy(type = ItemType.MOVIE)))
+            assertEquals(listOf(4L), ids(list.copy(type = ItemType.SERIES)))
+            val titles = copy.grid("instance-one", list.copy(sort = LibrarySort.TITLE), 0, 6)
+            assertEquals(listOf(2L, 1L, 4L, 6L), titles.cards.map { it.card.id })
+            assertEquals(3, titles.index)
+            // A library that is taken away takes its entries with it.
+            copy.applyPage(page(since = 9, upto = 10, libraryIds = listOf(1)))
+            assertEquals(listOf(2L, 6L, 1L), ids(list))
+            assertEquals(GridPage(), copy.grid("other", list, 0, null).copy(genres = emptyMap()))
+        }
+    }
+
+    @Test
+    fun genresCountEveryLibraryAndCardsKeepTheirOrder() = runBlocking {
+        newStore().open(7).use { copy ->
+            copy.applyPage(page(upto = 9, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                items = listOf(movie(1, genres = listOf("Drama", "Comedy")), movie(2, genres = listOf("Mystery")),
+                    seriesItem(4).copy(genres = listOf("Drama")), episode(5, 4, 1, 1))))
+            assertEquals(listOf(Genre("Drama", 2, listOf(1, 2)), Genre("Comedy", 1, listOf(1)), Genre("Mystery", 1, listOf(1))),
+                copy.genres("instance-one"))
+            assertEquals(emptyList(), copy.genres("other"))
+            assertEquals(listOf(4L, 1L), copy.cards("instance-one", listOf(4, 77, 1)).map { it.card.id })
+        }
+    }
+
+    @Test
+    fun theTvsHomeScreenGetsWhatWasWatchedLastAndASeriesOnce() = runBlocking {
+        newStore().open(7).use { copy ->
+            val thumb = CardImage("a".repeat(32), listOf(640))
+            val backdrop = CardImage("b".repeat(32), listOf(640))
+            fun seen(id: Long, at: Long, position: Long = 0) = ChangedState(id, position, position == 0L, if (position == 0L) 1 else 0, at, null, id)
+            copy.applyPage(page(upto = 99, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                items = listOf(movie(1).copy(images = mapOf("backdrop" to backdrop)), movie(2), movie(3).copy(type = ItemType.VIDEO), movie(4).copy(available = false),
+                    seriesItem(10).copy(images = mapOf("backdrop" to backdrop)), episode(11, 10, 1, 1), episode(12, 10, 1, 2), episode(13, 10, 1, 3),
+                    seriesItem(20), episode(21, 20, 1, 1), episode(22, 20, 1, 2).copy(images = mapOf("thumb" to thumb))) +
+                    (30L..40L).map { movie(it) },
+                // One series has an episode begun and another seen since. Only the later of the two counts.
+                state = listOf(seen(1, 500, 60_000), seen(2, 900), seen(3, 990, 60_000), seen(4, 980, 60_000), seen(11, 300, 60_000), seen(12, 600),
+                    seen(21, 700)) + (30L..40L).map { seen(it, it, 60_000) }))
+            val entries = copy.watchNext()
+            assertEquals(listOf(22L to 700L, 13L to 600L, 1L to 500L), entries.take(3).map { it.card.card.id to it.at })
+            assertEquals(listOf(thumb, backdrop, backdrop, null), entries.take(4).map { it.image })
+            assertEquals(10, entries.size)
+            assertEquals(listOf(40L, 39L), entries.drop(3).take(2).map { it.card.card.id })
+        }
+    }
+
+    @Test
     fun homeLimitsRowsAndPrunesPicksAcrossDeletionAndReset() = runBlocking {
         val store = newStore()
         store.open(7).use { copy ->
@@ -125,6 +196,157 @@ class LocalCopyTest {
             assertNull(copy.itemPage("instance-one", 10))
             copy.reset("instance-one")
             assertNull(copy.itemPage("instance-one", 4))
+        }
+    }
+
+    private fun details(id: Long, seq: Long = id, files: String = """{"id":70,"available":true}""") =
+        """{"id":$id,"seq":$seq,"files":[$files],"match":{"state":"matched"},"later":"field"}"""
+            .let { json.decodeFromString<ItemDetail>(it) to it }
+
+    private suspend fun LocalCopy.keep(id: Long, seq: Long = id, files: String = """{"id":70,"available":true}""") =
+        details(id, seq, files).let { (detail, body) -> saveDetail("instance-one", detail, body) }
+
+    @Test
+    fun detailsAreAskedForAgainWhenTheirCardMovesAndLeaveWithIt() = runBlocking {
+        val store = newStore()
+        store.open(7).use { copy ->
+            copy.applyPage(page(upto = 15, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                items = listOf(movie(3), seriesItem(10), season(15, 10), episode(11, 10, 1, 1).copy(seasonId = 15))))
+            suspend fun film() = checkNotNull(copy.itemPage("instance-one", 3))
+            assertEquals(listOf(3L), film().stale)
+            assertNull(film().kept?.detail)
+            assertEquals(listOf(10L, 11L), copy.itemPage("instance-one", 10)?.stale)
+            assertTrue(copy.keep(3))
+            assertTrue(copy.keep(11))
+            assertEquals(70L, film().kept?.detail?.files?.single()?.id)
+            assertEquals(emptyList(), film().stale)
+            assertEquals(listOf(10L), copy.itemPage("instance-one", 10)?.stale)
+            assertEquals(11L, copy.itemPage("instance-one", 10)?.playing?.detail?.id)
+
+            copy.applyPage(page(since = 15, upto = 21, items = listOf(movie(3, seq = 21))))
+            assertEquals(listOf(3L), film().stale, "the card moved")
+            assertEquals(70L, film().kept?.detail?.files?.single()?.id, "what was kept is drawn meanwhile")
+            assertTrue(copy.keep(3, seq = 21))
+            assertFalse(copy.keep(3, seq = 20), "a slower, older answer")
+            assertEquals(emptyList(), film().stale)
+
+            val (gone, body) = details(99)
+            assertFalse(copy.saveDetail("instance-one", gone, body), "no such item here")
+            val (late, lateBody) = details(3, seq = 22)
+            assertFalse(copy.saveDetail("instance-two", late, lateBody), "an answer of another server")
+        }
+        store.open(7).use { copy ->
+            assertEquals(70L, copy.detail("instance-one", 3)?.detail?.files?.single()?.id, "kept for the next start")
+            copy.applyPage(page(since = 21, upto = 22, deleted = listOf(3)))
+            assertNull(copy.detail("instance-one", 3))
+            copy.applyPage(page(since = 22, upto = 23, items = listOf(movie(3, seq = 23))))
+            assertNull(copy.detail("instance-one", 3)?.detail, "a deleted item's details do not come back with its id")
+            copy.chooseVersion("instance-one", 11, 71)
+            copy.savePerson("instance-one", KeptPerson(5, "Maren Ostrova"))
+            copy.reset("instance-one")
+            copy.applyPage(page(upto = 11, items = listOf(seriesItem(10), episode(11, 10, 1, 1))))
+            assertEquals(KeptDetail(null, null, false), copy.detail("instance-one", 11), "an id may name something else now")
+            assertNull(copy.person("instance-one", 5))
+        }
+    }
+
+    @Test
+    fun aDiskThatIsOrWasAwayAsksForTheDetailsAgain() = runBlocking {
+        newStore().open(7).use { copy ->
+            fun films(seq: Long, there: Boolean) = library(1, roots = listOf(LibraryRoot(1), LibraryRoot(2, there)), seq = seq)
+            copy.applyPage(page(upto = 3, libraries = listOf(films(1, true)), items = listOf(movie(3))))
+            copy.keep(3)
+            suspend fun current() = copy.detail("instance-one", 3)?.current
+            assertEquals(true, current())
+            copy.applyPage(page(since = 3, upto = 4, libraries = listOf(films(4, false))))
+            assertEquals(false, current(), "a version may be on the disk that went")
+            copy.keep(3, files = """{"id":70,"available":false}""")
+            copy.applyPage(page(since = 4, upto = 5, libraries = listOf(films(5, true))))
+            assertEquals(false, current(), "it was away when this was kept")
+            copy.keep(3)
+            assertEquals(true, current())
+        }
+    }
+
+    @Test
+    fun theChosenVersionPlaysUntilItsDiskIsAway() = runBlocking {
+        newStore().open(7).use { copy ->
+            copy.applyPage(page(upto = 3, libraries = listOf(library(1)), items = listOf(movie(3))))
+            fun files(there: Boolean) = """{"id":70,"part":1,"duration_ms":4},{"id":71,"part":2,"duration_ms":5},
+                {"id":72,"label":"Festival cut","available":$there}"""
+            copy.keep(3, files = files(true))
+            suspend fun version() = copy.detail("instance-one", 3)!!.let { it.detail!!.version(it.chosen) }
+            assertEquals(listOf(70L, 71L), version()?.files?.map { it.id })
+            assertEquals(9L, version()?.runtimeMs)
+            copy.chooseVersion("instance-one", 3, 72)
+            assertEquals("Festival cut", version()?.label)
+            copy.applyPage(page(since = 3, upto = 4, items = listOf(movie(3, seq = 4))))
+            copy.keep(3, seq = 4, files = files(false))
+            assertEquals("", version()?.label, "another version is there to play")
+            copy.keep(3, seq = 4, files = """{"id":72,"label":"Festival cut","available":false}""")
+            assertEquals("Festival cut", version()?.label)
+        }
+    }
+
+    @Test
+    fun aCopyFromBeforeDetailsKeepsItsRowsAndGainsThem() = runBlocking {
+        val directory = Files.createTempDirectory("runnel-copies").toFile()
+        FileCopyStore(directory).open(7).use {
+            it.applyPage(page(upto = 3, libraries = listOf(library(1)), items = listOf(movie(3))))
+        }
+        androidx.sqlite.driver.bundled.BundledSQLiteDriver().open(File(directory, "user_7.db").path).use { db ->
+            for (table in listOf("item_details", "version_choice", "people")) db.prepare("DROP TABLE $table").use { it.step() }
+            db.prepare("DROP INDEX items_collection").use { it.step() }
+        }
+        FileCopyStore(directory).open(7).use { copy ->
+            assertEquals(3L, copy.state().seq)
+            assertTrue(copy.keep(3))
+            assertEquals(true, copy.detail("instance-one", 3)?.current)
+        }
+    }
+
+    @Test
+    fun aCollectionListsItsFilmsInReleaseOrderAndNeedsTwo() = runBlocking {
+        newStore().open(7).use { copy ->
+            fun film(id: Long, title: String, date: String? = null, year: Int? = null) =
+                movie(id, title = title).copy(collectionId = 9, date = date, year = year)
+            copy.applyPage(page(upto = 9, libraries = listOf(library(1)), items = listOf(
+                collection(9), film(1, "Undated"), film(2, "Second", year = 2021), film(3, "Third", date = "2021-02-01"),
+                film(4, "First", date = "2019-05-05"), movie(5),
+            ), state = listOf(ChangedState(4, played = true, seq = 6))))
+            suspend fun page(id: Long) = checkNotNull(copy.itemPage("instance-one", id))
+            assertEquals(listOf(4L, 2L, 3L, 1L), page(9).films.map { it.card.id })
+            assertEquals(2L, page(9).nextFilm?.card?.id)
+            assertFalse(page(9).played)
+            assertEquals(9L, page(2).collection?.card?.id)
+            assertEquals(4, page(2).films.size)
+            assertNull(page(5).collection)
+            copy.applyPage(page(since = 9, upto = 10, deleted = listOf(1, 2, 3)))
+            assertNull(page(4).collection, "one film is no collection, even before the server says it went")
+            assertEquals(emptyList(), page(4).films)
+            assertTrue(page(9).played)
+        }
+    }
+
+    @Test
+    fun aPersonsPageHasTodaysCardsAndNothingOfAHiddenLibrary() = runBlocking {
+        newStore().open(7).use { copy ->
+            copy.applyPage(page(upto = 15, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                items = listOf(movie(3), seriesItem(10, counts = CardCounts(episodes = 2)), season(15, 10),
+                    episode(11, 10, 1, 1), episode(12, 10, 1, 2), episode(13, 10, 0, 1)),
+                state = listOf(ChangedState(11, played = true, seq = 14))))
+            val image = CardImage("0123456789abcdef0123456789abcdef", listOf(240, 420))
+            copy.savePerson("instance-one", KeptPerson(5, "Maren Ostrova", "Acting", image,
+                listOf(KeptTitle(10, "Edda", 12), KeptTitle(404, "Gone"), KeptTitle(3, "Ida"))))
+            val person = checkNotNull(copy.person("instance-one", 5))
+            assertEquals(image, person.image)
+            assertEquals(listOf(10L to "Edda", 3L to "Ida"), person.titles.map { it.item.card.id to it.role })
+            assertEquals(1, person.titles.first().item.unplayed)
+            assertEquals(2, person.titles.first().item.left, "the special too")
+            assertFalse(person.titles.first().item.played)
+            assertNull(copy.person("instance-two", 5))
+            copy.applyPage(page(since = 15, upto = 16, libraryIds = listOf(1)))
+            assertNull(copy.person("instance-one", 5), "the name may be known only from the hidden library")
         }
     }
 

@@ -163,12 +163,16 @@ func (d *DB) SyncCollections(ctx context.Context, libraryID int64, refs []string
 	return made, nil
 }
 
+// unnamedCollection titles a collection until the provider's name for it is
+// known, and again once that is dropped.
+const unnamedCollection = "Collection"
+
 // newCollection makes a library's collection item for a provider's
 // collection: matched by its id, in no folder, added now, and in the
 // search table.
 func (t *Tx) newCollection(ctx context.Context, libraryID int64, ref, title string, sortTitle func(string) string, now int64) (int64, error) {
 	if title == "" {
-		title = "Collection"
+		title = unnamedCollection
 	}
 	id, err := t.newID(ctx, "last_item_id", "items")
 	if err != nil {

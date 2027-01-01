@@ -23,6 +23,8 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
 import org.junit.*
 import org.junit.Assert.*
@@ -44,7 +46,7 @@ class NavigationTest : TvTest() {
     @Volatile private var changesWithAuth: ((String?, String?) -> Pair<Int, String>)? = null
     @Volatile private var serverHandler: (String?) -> Pair<Int, String> = {
         200 to """{"product":"runnel","name":"Juniper","version":"dev","instance_id":"alpha",
-            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,"features":["token_scope","pairing","changes","epoch"]}}"""
+            "epoch":"epoch-one","setup_done":true,"api":{"version":1,"revision":38,"features":["credits","token_scope","pairing","changes","epoch"]}}"""
     }
     @Volatile private var meHandler: (String?) -> Pair<Int, String> = { auth ->
         val id = if (auth == "Bearer example1") 1 else 2
@@ -52,13 +54,43 @@ class NavigationTest : TvTest() {
     }
     @Volatile private var pairPollHandler: (() -> Pair<Int, String>)? = null
     @Volatile private var playedHandler: ((String, String, String?) -> Pair<Int, String>)? = null
+    @Volatile private var detailHandler: ((String, String?) -> Pair<Int, String>?)? = null
     @Volatile private var pickHandler: (() -> Pair<Int, String>)? = null
     @Volatile private var copyDriver: androidx.sqlite.SQLiteDriver = AndroidSQLiteDriver()
     @Volatile private var blockCopyDelete: ((Long) -> Boolean)? = null
     private lateinit var flow: SignInFlow
+    private var settings = TvSettings()
+    private val engine = object : PlayerEngine {
+        override val events = Channel<EngineEvent>(Channel.UNLIMITED)
+        val calls = CopyOnWriteArrayList<String>()
+        @Volatile var load = 0
+        override fun load(file: EngineFile, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?, subtitles: EngineTrack?): Int {
+            calls += "load ${file.source.url.substringAfter("/v1/")} at $atMs"
+            return ++load
+        }
+        override fun pause(paused: Boolean) { calls += if (paused) "pause" else "play" }
+        override fun seek(ms: Long, exact: Boolean) { calls += "seek $ms" }
+        override fun audio(track: EngineTrack?) = Unit
+        override fun subtitles(track: EngineTrack?) = Unit
+        override fun look(look: SubtitleLook) = Unit
+        override fun stats() = CompletableDeferred(EngineStats())
+        override fun stop() { calls += "stop" }
+        override fun release() { calls += "release" }
+    }
+    /** Whose entries the TV's own home screen may have. */
+    @Volatile private var theirs = ""
+    /** What it was told to show. */
+    private val told = CopyOnWriteArrayList<String>()
+    private val tvHome = object : TvHome {
+        override suspend fun show(home: Home, entries: List<WatchNext>, cleared: Int) {
+            told += home.person.name + entries.joinToString("") { " ${it.card.card.title} ${it.card.state?.positionMs}" }
+        }
+        override suspend fun only(server: String?, people: List<Long>) { theirs = "$server $people" }
+    }
     private var theme = Colorway.Paper
     private val logins = AtomicInteger()
     @Volatile private var logoutStatus = 401
+    @Volatile private var logoutHandler: () -> Unit = {}
     private val starts = AtomicInteger()
     private val polls = AtomicInteger()
     private val writes = AtomicInteger()
@@ -69,8 +101,12 @@ class NavigationTest : TvTest() {
     @Volatile private var approved = false
     @Volatile private var holdPoll = false
     private val finishPoll = CountDownLatch(1)
+    @Volatile private var failWrite = false
+    /** Answers what the calls of Settings ask, by method and path. Null is a server that has no such call. */
+    @Volatile private var settingsHandler: ((method: String, path: String, auth: String?, body: String) -> Pair<Int, String>?)? = null
     private val storage = object : SignInStorage by file {
         override suspend fun replace(bytes: ByteArray) {
+            if (failWrite) throw java.io.IOException("No space left on device")
             if (delayWrite) {
                 writes.incrementAndGet()
                 release.await()
@@ -113,6 +149,7 @@ class NavigationTest : TvTest() {
                     }
                     "auth/me" -> meHandler(auth)
                     "auth/logout" -> {
+                        logoutHandler()
                         if (logoutStatus != 204) it.responseHeaders.set("Content-Type", "malformed")
                         logoutStatus to "{}"
                     }
@@ -121,7 +158,8 @@ class NavigationTest : TvTest() {
                         playedHandler?.invoke(path, it.requestMethod, auth) ?: (404 to "{}")
                     "home/pick" -> pickHandler?.invoke() ?: (404 to "{}")
                     "changes" -> changesWithAuth?.invoke(it.requestURI.rawQuery, auth) ?: changesHandler(it.requestURI.rawQuery)
-                    else -> 404 to "{}"
+                    else -> settingsHandler?.invoke(it.requestMethod, path, auth, request)
+                        ?: detailHandler?.invoke(path, auth) ?: (404 to "{}")
                 }
                 if (status == 204) {
                     it.sendResponseHeaders(204, -1)
@@ -132,8 +170,11 @@ class NavigationTest : TvTest() {
                 }
             }
         }
+        // A request that a test holds back must not hold the others.
+        server.executor = requests
         server.start()
     }
+    private val requests = java.util.concurrent.Executors.newCachedThreadPool()
 
     @After
     fun close() {
@@ -141,6 +182,7 @@ class NavigationTest : TvTest() {
         finishPoll.countDown()
         release.complete(Unit)
         server.stop(0)
+        requests.shutdownNow()
         if (::flow.isInitialized && flow.hasSession) {
             // Allow the main looper to finish callbacks while the last copy handles close.
             val cleanup = CompletableFuture.runAsync { runBlocking { flow.sync.removeAll() } }
@@ -163,7 +205,7 @@ class NavigationTest : TvTest() {
         val accounts = SignIns.open(client, storage, "TV", store)
         val sync = LibrarySync(client, accounts, store)
         sync.reconcile()
-        return TvSession(accounts, sync)
+        return TvSession(accounts, sync, FileFontStore(directory.resolve("fonts")))
     }
 
     private fun start(people: Int = 0) {
@@ -178,7 +220,7 @@ class NavigationTest : TvTest() {
 
     private fun attach() {
         ui.activityRule.scenario.onActivity { activity ->
-            flow = activity.signInFlow { open() }
+            flow = activity.signInFlow(settings, makePlayer = { TvPlayer(engine) }, tvHome) { open() }
             activity.setContent { RunnelTheme(theme) { Routes(flow, true, {}) } }
         }
     }
@@ -586,6 +628,579 @@ class NavigationTest : TvTest() {
     private val unchangedTwoLibrariesPage =
         """{"instance_id":"alpha","epoch":"epoch-one","since":2,"upto":2,"latest":2,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
 
+    private fun movie(id: Int, title: String, seq: Int) =
+        """{"id":$id,"type":"movie","library_id":1,"title":"$title","sort_title":"${title.lowercase()}","available":true,"added_at":1,"seq":$seq}"""
+
+    @Test
+    fun openingALibraryOrHomeAsksForChangesOnceTheLastSyncIsAMinuteOld() {
+        val requests = AtomicInteger()
+        val added = AtomicBoolean(false)
+        val hold = AtomicBoolean(false)
+        val releasePage = CountDownLatch(1)
+        changesHandler = { query ->
+            requests.incrementAndGet()
+            if (hold.get()) releasePage.await(15, TimeUnit.SECONDS)
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> twoLibrariesPage
+                since == 2L && added.get() -> """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
+                    "libraries":[],"library_ids":[1,2],"items":[${movie(102, "Paper", 3)}],
+                    "state":[],"prefs":[],"list":[],"deleted":[]
+                }"""
+                else -> """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+            }
+        }
+        fun refreshedAt() = (flow.page as Page.Dashboard).refreshedAt
+        fun awaitRefresh(after: Long?) = ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            refreshedAt() != after
+        }
+        fun open(tab: String) {
+            ui.onNodeWithText(tab).performClick()
+            ui.waitForIdle()
+        }
+        // A request that should not be there would have arrived by now.
+        fun settle() = repeat(20) {
+            Thread.sleep(25)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+        try {
+            seedCompletedCopies("Iris")
+            requests.set(0)
+            attach()
+            awaitHome()
+            awaitRefresh(null)
+            assertEquals(1, requests.get())
+
+            added.set(true)
+            open("Films")
+            open("Shows")
+            open("Home")
+            settle()
+            assertEquals("opened within a minute of the first sync", 1, requests.get())
+
+            var last = refreshedAt()
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+            open("Films")
+            awaitRefresh(last)
+            assertEquals(2, requests.get())
+            ui.onNodeWithText("Paper").assertIsDisplayed()
+
+            // Opening something else while that sync runs neither cancels it nor adds another.
+            last = refreshedAt()
+            ShadowSystemClock.advanceBy(Duration.ofSeconds(61))
+            hold.set(true)
+            open("Home")
+            ui.waitUntil(15_000) {
+                org.robolectric.shadows.ShadowLooper.idleMainLooper()
+                requests.get() == 3
+            }
+            open("Shows")
+            open("Films")
+            releasePage.countDown()
+            awaitRefresh(last)
+            settle()
+            assertEquals(3, requests.get())
+        } finally {
+            releasePage.countDown()
+        }
+    }
+
+    private fun press(code: Int, times: Int = 1) = repeat(times) {
+        sendKey(android.view.KeyEvent.ACTION_DOWN, code)
+        sendKey(android.view.KeyEvent.ACTION_UP, code)
+        ui.waitForIdle()
+    }
+    private val ok = android.view.KeyEvent.KEYCODE_DPAD_CENTER
+    private val down = android.view.KeyEvent.KEYCODE_DPAD_DOWN
+    private val right = android.view.KeyEvent.KEYCODE_DPAD_RIGHT
+
+    private fun openSettings() {
+        awaitHome()
+        openPersonPanel()
+        ui.onNodeWithText("Settings").performClick()
+        ui.waitUntil(15_000) { flow.page is Page.Settings }
+        ui.waitForIdle()
+    }
+
+    private fun serveTwoLibraries() {
+        changesHandler = { query -> 200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage }
+    }
+
+    /** The server's own record of the languages. [put] can hold a write back, or refuse it with its status. */
+    private fun servePrefs(saved: MutableList<String>, put: () -> Int) {
+        var now = """"audio_lang":"eng","sub_lang":null,"sub_mode":"auto""""
+        settingsHandler = { method, path, auth, body ->
+            when {
+                path != "auth/me/prefs" -> null
+                auth != "Bearer example1" -> 401 to "{}"
+                method == "GET" -> 200 to """{"defaults":{$now},"series":[]}"""
+                else -> put().let { status ->
+                    if (status == 204) {
+                        saved.add(body)
+                        now = body.trim('{', '}')
+                    }
+                    status to "{}"
+                }
+            }
+        }
+    }
+
+    private val up = android.view.KeyEvent.KEYCODE_DPAD_UP
+
+    @Test
+    fun aLanguageIsSavedEvenWhenSettingsIsLeftAndReadAfterIt() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        servePrefs(saved) {
+            hold.await(15, TimeUnit.SECONDS)
+            204
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        openSettings()
+        press(down)
+        awaitText("English · when a file has it")
+        press(ok)
+        press(down)
+        press(ok)
+        press(up)
+        press(ok)
+        awaitText("Forced only: lines in another language")
+        // The server has not answered yet, and the person goes to Home and comes back.
+        ui.runOnIdle { flow.page = flow.page.back!! }
+        openSettings()
+        press(down)
+        assertTrue(saved.isEmpty())
+        hold.countDown()
+        awaitText("Forced only: lines in another language")
+        assertEquals("""{"audio_lang":"eng","sub_mode":"forced"}""", saved.single())
+        // A change of another setting keeps the one before.
+        press(ok)
+        press(ok)
+        press(up, 6)
+        press(ok)
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            saved.size == 2
+        }
+        assertEquals("""{"sub_mode":"forced"}""", saved.last())
+    }
+
+    @Test
+    fun aLanguageThatCannotBeSavedGoesBackAndNothingElseIsLost() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        var puts = 0
+        servePrefs(saved) {
+            hold.await(15, TimeUnit.SECONDS)
+            if (puts++ == 0) 503 else 204
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        openSettings()
+        press(down)
+        awaitText("English · when a file has it")
+        press(ok)
+        press(ok)
+        press(up, 6)
+        press(ok)
+        awaitText("The file’s default")
+        press(down)
+        press(ok)
+        press(down)
+        press(ok)
+        awaitText("Always")
+        // Both are still on their way when the library is asked for again.
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        press(down, 5)
+        press(ok)
+        press(ok)
+        press(down)
+        press(ok)
+        hold.countDown()
+        awaitHome()
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            saved.size == 1
+        }
+        assertEquals("""{"audio_lang":"eng","sub_mode":"on"}""", saved.single())
+    }
+
+    /** Opens Settings and changes two languages. The server holds the first one back. */
+    private fun changeTwoLanguages() {
+        seedCompletedCopies("Iris")
+        attach()
+        openSettings()
+        press(down)
+        awaitText("English · when a file has it")
+        press(ok)
+        press(ok)
+        press(up, 6)
+        press(ok)
+        press(down)
+        press(ok)
+        press(down)
+        press(ok)
+        awaitText("Always")
+    }
+
+    private fun idle(until: () -> Boolean) = ui.waitUntil(15_000) {
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        until()
+    }
+
+    @Test
+    fun aChoiceThatIsStillWaitingNeverBringsBackAServerThatWasLeft() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        val sent = CountDownLatch(1)
+        servePrefs(saved) {
+            sent.countDown()
+            hold.await(15, TimeUnit.SECONDS)
+            204
+        }
+        logoutStatus = 204
+        changeTwoLanguages()
+        // The first one is with the server by now, and not only about to be sent.
+        idle { sent.count == 0L }
+        ui.runOnIdle { flow.page = flow.leave() }
+        idle { flow.page == Page.Choose }
+        assertNull(runBlocking { flow.accounts.read() })
+        hold.countDown()
+        idle { saved.size == 1 }
+        repeat(20) {
+            Thread.sleep(25)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+        assertNull(runBlocking { flow.accounts.read() })
+        assertEquals(1, saved.size)
+        assertNull(flow.toast)
+    }
+
+    @Test
+    fun aChoiceThatTheServerTookIsNotCalledLostWhenHomeChecksTheServerMeanwhile() {
+        serveTwoLibraries()
+        val saved = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        val sent = CountDownLatch(1)
+        servePrefs(saved) {
+            sent.countDown()
+            hold.await(15, TimeUnit.SECONDS)
+            204
+        }
+        changeTwoLanguages()
+        // The first one is with the server by now, and not only about to be sent.
+        idle { sent.count == 0L }
+        // Home asks the server again, which takes its time, and the person goes on to another page.
+        val answering = CountDownLatch(1)
+        val answer = serverHandler
+        val checks = AtomicInteger()
+        serverHandler = {
+            checks.incrementAndGet()
+            answering.await(15, TimeUnit.SECONDS)
+            answer(it)
+        }
+        ui.runOnIdle { flow.page = flow.page.back!! }
+        idle { checks.get() > 0 }
+        ui.runOnIdle { flow.page = Page.Licences(flow.page) }
+        ui.waitForIdle()
+        hold.countDown()
+        idle { saved.size == 1 }
+        answering.countDown()
+        idle { saved.size == 2 }
+        assertNull(flow.toast)
+        assertEquals("""{"sub_mode":"on"}""", saved.last())
+    }
+
+    @Test
+    fun aTitleThatIsNewOnTheServerIsSyncedAndFound() {
+        val added = AtomicBoolean()
+        val syncs = AtomicInteger()
+        changesHandler = { query ->
+            syncs.incrementAndGet()
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> twoLibrariesPage
+                since == 2L && added.get() -> """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":2,"upto":3,"latest":3,"reset":false,
+                    "libraries":[],"library_ids":[1,2],"items":[${movie(102, "Paper Comets", 3)}],
+                    "state":[],"prefs":[],"list":[],"deleted":[]
+                }"""
+                else -> """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+            }
+        }
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        settingsHandler = { _, path, auth, _ ->
+            if (path != "search") null else {
+                asked.add(auth.orEmpty())
+                200 to """{"items":[{"id":102},{"id":101}],"total":2}"""
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as Page.Dashboard).refreshedAt != null }
+        added.set(true)
+        val before = syncs.get()
+        ui.onNodeWithText("Search").performClick()
+        ui.waitForIdle()
+        press(android.view.KeyEvent.KEYCODE_A)
+        awaitText("Paper Comets")
+        ui.onNodeWithText("Amber").assertIsDisplayed()
+        assertEquals(before + 1, syncs.get())
+        assertEquals(setOf("Bearer example1"), asked.toSet())
+    }
+
+    @Test
+    fun aDeviceIsLetInFromThePanelAndTheLastPageComesBack() {
+        serveTwoLibraries()
+        val asked = java.util.Collections.synchronizedList(mutableListOf<String>())
+        settingsHandler = { method, path, auth, body ->
+            if (!path.startsWith("auth/pair/")) null else {
+                asked.add("$method $path $auth $body".trim())
+                when (path) {
+                    "auth/pair/K7Q2M9" -> 200 to
+                        """{"code":"K7Q2M9","device":{"name":"Bedroom TV","client":"runnel-androidtv/1.0.0"},"expires_in_ms":412000}"""
+                    "auth/pair/approve" -> 204 to ""
+                    else -> 404 to """{"error":{"code":"not_found","message":"no device"}}"""
+                }
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        openPersonPanel()
+        ui.onNodeWithText("Let a device sign in").performClick()
+        ui.waitUntil(15_000) { flow.page is Page.Approve }
+        ui.waitForIdle()
+        fun type(text: String) { for (char in text) press(android.view.KeyEvent.keyCodeFromString("KEYCODE_$char")) }
+        type("K7Q2M8")
+        awaitText("No device is waiting with that code.")
+        press(android.view.KeyEvent.KEYCODE_DEL)
+        type("9")
+        awaitText("Bedroom TV")
+        awaitText("Runnel for Android TV 1.0.0 · will sign in as Iris")
+        press(ok)
+        awaitText("Bedroom TV is signed in")
+        assertTrue(flow.page is Page.Dashboard)
+        // The panel would hide what the TV says.
+        ui.onNodeWithText("Let a device sign in").assertDoesNotExist()
+        ui.onNodeWithContentDescription("Open Iris’s person panel").assertIsFocused()
+        assertEquals(listOf("GET auth/pair/K7Q2M8 Bearer example1", "GET auth/pair/K7Q2M9 Bearer example1",
+            """POST auth/pair/approve Bearer example1 {"code":"K7Q2M9"}"""), asked)
+    }
+
+    @Test
+    fun anAdminLetsADeviceInAsWhoWasShownWhenApproveWasPressed() {
+        serveTwoLibraries()
+        val admin = """{"id":1,"name":"Iris","is_admin":true}"""
+        meHandler = { 200 to """{"user":$admin,"device":{"scope":"full"}}""" }
+        val approvals = java.util.Collections.synchronizedList(mutableListOf<String>())
+        val hold = CountDownLatch(1)
+        settingsHandler = { _, path, _, body ->
+            when {
+                path == "admin/users" -> 200 to """{"users":[$admin,${user(2)}]}"""
+                path == "auth/pair/approve" -> {
+                    hold.await(15, TimeUnit.SECONDS)
+                    approvals.add(body)
+                    (if (approvals.size == 1) 204 else 410) to "{}"
+                }
+                path.startsWith("auth/pair/K7Q2") -> 200 to
+                    """{"code":"${path.takeLast(6)}","device":{"name":"Bedroom TV","client":"runnel-androidtv/1.0.0"},"expires_in_ms":1}"""
+                else -> null
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            (flow.page as Page.Dashboard).home.person.isAdmin
+        }
+        fun openApprove(code: String) {
+            openPersonPanel()
+            ui.onNodeWithText("Let a device sign in").performClick()
+            ui.waitForIdle()
+            for (char in code) press(android.view.KeyEvent.keyCodeFromString("KEYCODE_$char"))
+            awaitText("Sign in as: Iris")
+        }
+        openApprove("K7Q2M9")
+        press(down, 2)
+        press(ok)
+        press(down)
+        press(ok)
+        awaitText("will sign in as Sage")
+        press(up, 2)
+        press(ok)
+        awaitText("Signing in…")
+        // Only the answer is missing. The person goes back to Home.
+        ui.runOnIdle { flow.page = flow.page.back!! }
+        hold.countDown()
+        awaitText("Bedroom TV is signed in as Sage")
+        assertEquals("""{"code":"K7Q2M9","user_id":2}""", approvals.single())
+        ui.runOnIdle { (flow.page as Page.Dashboard).panel = null }
+
+        // One that fails after the page is left says so. The person chosen before is not kept.
+        openApprove("K7Q2M8")
+        ui.runOnIdle {
+            val page = flow.page as Page.Approve
+            flow.approve(page)
+            flow.page = page.back!!
+        }
+        awaitText("Bedroom TV was not let in. Try again with its code.")
+        assertEquals("""{"code":"K7Q2M8"}""", approvals.last())
+    }
+
+    @Test
+    fun theLibraryIsOnlyDroppedOnceTheServerHasAnswered() {
+        serveTwoLibraries()
+        seedCompletedCopies("Iris")
+        attach()
+        openSettings()
+        press(down, 6)
+        press(right)
+        ui.onNodeWithText("Get the library again").assertIsFocused()
+        server.stop(0)
+        // It asks first, on Cancel.
+        press(ok)
+        press(ok)
+        ui.onNodeWithText("Get the library again").assertIsFocused()
+        press(ok)
+        press(down)
+        press(ok)
+        awaitText("No answer from")
+        ui.runOnIdle { flow.page = flow.page.back!! }
+        ui.onNodeWithText("Get the library again").assertIsFocused()
+        assertTrue(runBlocking { flow.sync.state(1, "alpha")!!.completed })
+
+        startServer(port)
+        val fromZero = AtomicInteger()
+        changesHandler = { query ->
+            if (queryLong(query, "since") == 0L) fromZero.incrementAndGet()
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        press(ok)
+        press(down)
+        press(ok)
+        awaitHome()
+        awaitText("Films")
+        assertEquals(1, fromZero.get())
+    }
+
+    @Test
+    fun aSignInRevokedWhileInSettingsIsNoticedThere() {
+        serveTwoLibraries()
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.waitUntil(15_000) {
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            (flow.page as Page.Dashboard).refreshedAt != null
+        }
+        meHandler = { 401 to "{}" }
+        settingsHandler = { _, path, _, _ -> if (path == "auth/me/prefs") 401 to "{}" else null }
+        openSettings()
+        awaitText("Enter this code")
+        assertTrue(flow.page is Page.Pair)
+        assertTrue(savedNames().isEmpty())
+    }
+
+    private val fortyFilmsPage get() = """{
+        "instance_id":"alpha","epoch":"epoch-one","since":0,"upto":40,"latest":40,"reset":false,
+        "total":{"items":40},
+        "libraries":[{"id":1,"name":"Films","kind":"movies","new_on_home":true,"roots":[{"id":10,"available":true}],"seq":1}],
+        "library_ids":[1],
+        "items":[${(1..40).joinToString { movie(100 + it, "Film ${it.toString().padStart(2, '0')}", it) }}],
+        "state":[{"item_id":114,"position_ms":0,"played":true,"play_count":1,"seq":40}],"prefs":[],"list":[],"deleted":[]
+    }"""
+
+    private fun awaitFocus(title: String) = ui.waitUntil(15_000) {
+        org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        ui.onAllNodes(hasText(title) and isFocused()).fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun down(vararg titles: String) = titles.forEach {
+        press(Key.DirectionDown)
+        awaitFocus(it)
+    }
+
+    @Test
+    fun aPosterThatLeavesTheListGivesItsPlaceToTheNextOne() {
+        val played = AtomicBoolean(false)
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> fortyFilmsPage
+                since == 40L && played.get() -> """{
+                    "instance_id":"alpha","epoch":"epoch-one","since":40,"upto":41,"latest":41,"reset":false,
+                    "libraries":[],"library_ids":[1],"items":[],
+                    "state":[{"item_id":132,"position_ms":0,"played":true,"play_count":1,"seq":41}],
+                    "prefs":[],"list":[],"deleted":[]
+                }"""
+                else -> """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.onNodeWithText("Films").performClick()
+        awaitFocus("Film 01")
+        press(Key.DirectionRight)
+        down("Film 08", "Film 14")
+        // Another filter without the focused film starts at the top.
+        ui.onNodeWithText("Unwatched").performClick()
+        awaitText("39 items")
+        awaitFocus("Film 01")
+        down("Film 07", "Film 13", "Film 20", "Film 26", "Film 32")
+
+        played.set(true)
+        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+        awaitText("38 items")
+        ui.onNode(isFocused()).assertTextContains("Film 33").assertIsDisplayed()
+    }
+
+    @Test
+    fun aGridThatCannotBeReadKeepsItsPostersAndTheNextPressMoves() {
+        val fail = AtomicBoolean(false)
+        val baseDriver = AndroidSQLiteDriver()
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val connection = baseDriver.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by connection {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        if ("LIMIT 24" in sql && fail.compareAndSet(true, false)) {
+                            throw androidx.sqlite.SQLiteException("Error code: 10, message: disk I/O error")
+                        }
+                        return connection.prepare(sql)
+                    }
+                }
+            }
+        }
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            200 to if (since == 0L) fortyFilmsPage else
+                """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1]}"""
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.waitUntil(15_000) { ui.runOnIdle { (flow.page as Page.Dashboard).refreshedAt != null } }
+        ui.onNodeWithText("Films").performClick()
+        awaitFocus("Film 01")
+        down("Film 07", "Film 13")
+        fail.set(true)
+        press(Key.DirectionDown)
+        awaitText("Rebuild library copy")
+        ui.onNodeWithText("This library is empty").assertDoesNotExist()
+        ui.onNode(isFocused()).assertTextContains("Film 13")
+        down("Film 19")
+    }
+
     @Test
     fun secondPersonStoppingFirstSyncPreservesFirstPersonAndHandlesDelayedPage() {
         val sagePageStarted = CountDownLatch(1)
@@ -891,11 +1506,11 @@ class NavigationTest : TvTest() {
         awaitHome()
         val page = ui.runOnIdle { flow.page as Page.Dashboard }
         try {
-            ui.runOnIdle { flow.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
+            ui.runOnIdle { flow.home.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
             ui.waitUntil(15_000) { ui.runOnIdle { calls.isNotEmpty() } }
             ui.runOnIdle {
-                flow.refresh(page, PageChange(201, ItemChange.PLAYED, true))
-                flow.refreshOnResume(page)
+                flow.home.refresh(page, PageChange(201, ItemChange.PLAYED, true))
+                flow.home.refreshOnResume(page)
             }
             assertEquals(listOf("PUT items/101/played"), calls)
             releaseFirst.countDown()
@@ -908,6 +1523,169 @@ class NavigationTest : TvTest() {
         }
         ui.waitUntil(15_000) { ui.runOnIdle { !page.changing } }
         assertEquals(listOf("PUT items/101/played", "sync", "PUT items/201/played", "sync"), calls)
+    }
+
+    private fun detail(id: Int, seq: Int, height: Int) = """{"id":$id,"seq":$seq,"match":{"state":"matched"},
+        "files":[{"id":7$id,"available":true,"container":"matroska","size":900000000,
+        "video":{"idx":0,"codec":"hevc","width":${height * 16 / 9},"height":$height,"bit_depth":8,"fps":24,"hdr":null}}],
+        "credits":{"cast":[{"person_id":501,"name":"Maren Ostrova","role":"Ida","episodes":null}],"crew":[]}}"""
+
+    private fun chipRow(facts: String) = ui.waitUntil(15_000) {
+        ui.onAllNodesWithContentDescription("File details: $facts").fetchSemanticsNodes().isNotEmpty()
+    }
+
+    private fun openFirstFilm() {
+        ui.onNodeWithText("Films").performClick()
+        awaitFocus("Amber")
+        press(Key.DirectionCenter)
+        awaitFocus("Play")
+    }
+
+    @Test
+    fun theFactsAreKeptForWhenTheServerGoesAndAskedForAgainWhenTheFilmMoves() {
+        val asked = CopyOnWriteArrayList<String>()
+        val moved = AtomicBoolean(false)
+        detailHandler = { path, auth ->
+            asked.add("$path $auth")
+            when (path) {
+                "items/101" -> 200 to detail(101, if (moved.get()) 9 else 2, if (moved.get()) 2160 else 1080)
+                "people/501" -> 200 to """{"id":501,"name":"Maren Ostrova","department":"Acting","titles":1}"""
+                "items" -> 200 to """{"items":[{"id":101,"credit":{"kind":"cast","role":"Ida"}}],"next":null}"""
+                else -> null
+            }
+        }
+        fun page(since: Long, upto: Int, items: String) = """{"instance_id":"alpha","epoch":"epoch-one","since":$since,
+            "upto":$upto,"latest":$upto,"reset":false,"items":[$items],"state":[],"prefs":[],"list":[],"deleted":[],
+            "libraries":[${if (since == 0L) """{"id":1,"name":"Films","kind":"movies","new_on_home":true,
+            "roots":[{"id":10,"available":true}],"seq":1}""" else ""}],"library_ids":[1]}"""
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> page(0, 2, movie(101, "Amber", 2))
+                moved.get() && since < 9 -> page(since, 9, movie(101, "Amber", 9))
+                else -> page(since, since.toInt(), "")
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        openFirstFilm()
+        chipRow("1080p, HEVC, SDR")
+        assertEquals(listOf("items/101 Bearer example1"), asked.distinct())
+        press(Key.DirectionDown)
+        awaitFocus("Maren Ostrova")
+        press(Key.DirectionCenter)
+        awaitFocus("Amber")
+        ui.onNodeWithText("Acting · 1 title in this library").assertExists()
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        awaitFocus("Maren Ostrova")
+
+        moved.set(true)
+        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+        press(Key.DirectionUp)
+        chipRow("4K, HEVC, SDR")
+
+        // A new start with the server away has them from the copy.
+        server.stop(0)
+        asked.clear()
+        recreate(newProcess = true)
+        awaitHome()
+        awaitText("The server is away")
+        openFirstFilm()
+        chipRow("4K, HEVC, SDR")
+        press(Key.DirectionDown)
+        awaitFocus("Maren Ostrova")
+        press(Key.DirectionCenter)
+        awaitFocus("Ida")
+        assertEquals(emptyList<String>(), asked)
+    }
+
+    @Test
+    fun aRevokedSignInFoundByTheFactsLeavesThePageAndItsCopy() {
+        val revoked = AtomicBoolean(false)
+        detailHandler = { path, _ ->
+            if (path == "items/101") {
+                revoked.set(true)
+                401 to "{}"
+            } else null
+        }
+        changesHandler = { query ->
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        val usual = meHandler
+        meHandler = { auth -> if (revoked.get() && auth == "Bearer example1") 401 to "{}" else usual(auth) }
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        ui.onNodeWithText("Iris").performClick()
+        awaitHome()
+        ui.onNodeWithText("Films").performClick()
+        ui.waitUntil(15_000) { ui.onAllNodes(hasText("Amber") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(hasText("Amber") and hasClickAction()).performClick()
+        ui.waitUntil(15_000) { ui.runOnIdle { revoked.get() && flow.page !is Page.Dashboard } }
+        ui.waitUntil(15_000) { savedNames() == listOf("Sage") }
+        assertFalse(directory.resolve("copies/user_1.db").exists())
+        ui.onNodeWithText("Cast and crew").assertDoesNotExist()
+    }
+
+    @Test
+    fun aRevokedSignInThatCannotBeRemovedSaysSoInsteadOfClosingTheApp() {
+        detailHandler = { path, _ ->
+            if (path == "items/101") {
+                failWrite = true
+                401 to "{}"
+            } else null
+        }
+        changesHandler = { query ->
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        ui.onNodeWithText("Films").performClick()
+        ui.waitUntil(15_000) { ui.onAllNodes(hasText("Amber") and hasClickAction()).fetchSemanticsNodes().isNotEmpty() }
+        ui.onNode(hasText("Amber") and hasClickAction()).performClick()
+        ui.waitUntil(15_000) { ui.runOnIdle { flow.page == Page.Storage } }
+        awaitText("The TV couldn’t open your saved sign-ins.")
+    }
+
+    @Test
+    fun leavingThePageCancelsEveryQueuedChange() {
+        val calls = CopyOnWriteArrayList<String>()
+        val releaseFirst = CountDownLatch(1)
+        val answered = CountDownLatch(1)
+        playedHandler = { path, method, _ ->
+            calls.add("$method $path")
+            releaseFirst.await(15, TimeUnit.SECONDS)
+            answered.countDown()
+            204 to ""
+        }
+        changesHandler = { query ->
+            if (calls.isNotEmpty()) calls.add("sync")
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage else unchangedTwoLibrariesPage
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        val page = ui.runOnIdle { flow.page as Page.Dashboard }
+        try {
+            ui.runOnIdle { flow.home.refresh(page, PageChange(101, ItemChange.PLAYED, true)) }
+            ui.waitUntil(15_000) { ui.runOnIdle { calls.isNotEmpty() } }
+            ui.runOnIdle {
+                flow.home.refresh(page, PageChange(201, ItemChange.PLAYED, true))
+                flow.page = Page.Watching(page.home.people, page.home.person.id)
+            }
+        } finally {
+            releaseFirst.countDown()
+        }
+        assertTrue(answered.await(15, TimeUnit.SECONDS))
+        ui.waitUntil(15_000) { ui.runOnIdle { !page.changing } }
+        // A call that should not be there would have arrived by now.
+        repeat(20) {
+            Thread.sleep(25)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+        }
+        assertEquals(listOf("PUT items/101/played"), calls)
     }
 
     @Test
@@ -1763,5 +2541,365 @@ class NavigationTest : TvTest() {
         ui.waitForIdle()
         assertFalse("Back must not return to old Home", flow.page is Page.Dashboard)
         ui.onNodeWithText("Films").assertDoesNotExist()
+    }
+
+    /** Amber, seen for ten of its twenty minutes, in every row of Home that it can be in. What the server hears goes to [heard]. */
+    private fun serveAmber(heard: MutableList<String>, detail: () -> Int = { 200 }) {
+        changesHandler = { query ->
+            heard += "changes"
+            200 to if (queryLong(query, "since") == 0L) twoLibrariesPage.replace(""""state":[]""",
+                """"state":[{"item_id":101,"position_ms":600000,"played":false,"play_count":0,"last_played_at":5,"seq":2}]""")
+                .replace(""""title":"Amber",""", """"title":"Amber","runtime_ms":1200000,""") else unchangedTwoLibrariesPage
+        }
+        settingsHandler = { method, path, _, body ->
+            when {
+                path == "items/101" -> detail() to """{"id":101,"seq":2,"type":"movie","title":"Amber","files":[{"id":70,"available":true,
+                    "duration_ms":1200000,"audio":[{"idx":1,"lang":"eng"}],"subtitles":[]}],
+                    "state":{"position_ms":600000,"played":false,"file_id":70}}"""
+                method == "POST" && path == "progress" -> {
+                    val (state, at) = Regex(""""state":"(\w+)"""").find(body)!!.groupValues[1] to Regex(""""position_ms":(\d+)""").find(body)!!.groupValues[1]
+                    heard += "$state $at"
+                    204 to ""
+                }
+                else -> null
+            }
+        }
+    }
+
+    private fun say(event: (Int) -> EngineEvent) {
+        engine.events.trySend(event(engine.load))
+        ui.waitForIdle()
+    }
+
+    private fun startAmber() {
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null }
+        // Continue watching plays at once.
+        ui.onNode(isFocused()).assertTextContains("Amber")
+        press(ok)
+        idle { engine.load == 1 }
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+    }
+
+    /** A film in a format that the chip lacks, on a server that makes H.264. [room] is asked before each answer to a prepare. */
+    private fun serveConverted(asked: MutableList<String>, room: () -> Boolean) {
+        serveAmber(CopyOnWriteArrayList())
+        val rest = settingsHandler!!
+        settingsHandler = { method, path, auth, body ->
+            if (path == "items/101") 200 to rest(method, path, auth, body)!!.second.replace(""""duration_ms":1200000,""",
+                """"duration_ms":1200000,"fingerprint":"f1","video":{"codec":"av1","width":1920,"height":1080,"bit_depth":10},
+                    "attachments":[{"idx":4,"filename":"Lantern.ttf","mime":"font/ttf"}],""")
+            else if (path == "files/70/attachments/4") 200 to "a font".also { asked += "font" }
+            else if (path == "files/70/prepare") {
+                asked += Regex(""""start_ms":(\d+)""").find(body)!!.groupValues[1]
+                if (room()) 200 to """{"ticket":"p_1"}""" else 503 to """{"error":{"code":"busy"},"reason":"slots",
+                    "holders":[{"user":"Noor","device":"Bedroom TV","stalled_ms":0}]}"""
+            }
+            else if (path == "files/70") 200 to """{"id":70,"available":true}"""
+            else rest(method, path, auth, body)
+        }
+        val info = serverHandler
+        serverHandler = { info(it).let { (status, body) -> status to body.replaceFirst("{", """{"transcode":{"video":["h264"],"depth10":[]},""") } }
+        settings = TvSettings(null) { format, _, _ -> format == VideoFormat("h264", 8) }
+    }
+
+    @Test
+    fun aFilmThatRestsInFocusIsConvertedAheadOfPlay() {
+        val asked = CopyOnWriteArrayList<String>()
+        serveConverted(asked) { true }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { asked.size == 2 }
+        assertEquals(listOf("font", "600000"), asked)
+        press(ok)
+        idle { engine.load == 1 }
+        assertEquals("load files/70/transcode.mkv?v=h264&start_ms=600000&seek=key&fonts=false at 600000",
+            engine.calls.last().replace(Regex("&session=[^&]*&ticket=p_1"), ""))
+        assertTrue("ticket=p_1" in engine.calls.last())
+    }
+
+    @Test
+    fun withNoRoomToConvertItTheFilmCanBePlayedAsItIs() {
+        val asked = CopyOnWriteArrayList<String>()
+        serveConverted(asked) { false }
+        startAmber()
+        engine.events.trySend(EngineEvent.Ended(engine.load, true))
+        idle { engine.load == 2 }
+        say { EngineEvent.Ended(it, true) }
+        awaitText("Noor is watching on Bedroom TV.")
+        press(android.view.KeyEvent.KEYCODE_DPAD_DOWN)
+        press(ok)
+        idle { engine.load == 3 }
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
+    }
+
+    @Test
+    fun whatWasWatchedIsWithTheServerBeforeHomeAsksForChanges() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        startAmber()
+        assertEquals("load files/70/raw at 600000", engine.calls.single { it.startsWith("load") })
+        // A new activity finds the same playback, not a second one.
+        recreate()
+        ui.waitForIdle()
+        assertEquals(1, engine.load)
+        assertFalse("pause" in engine.calls)
+        say { EngineEvent.Position(it, 660_000) }
+        idle { (flow.page as Page.Player).playback!!.state.value.positionMs == 660_000L }
+        // Home on the remote leaves the app. The picture waits there.
+        idle { told.isNotEmpty() }
+        told.clear()
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        assertEquals("pause", engine.calls.last())
+        // The TV's own home screen is in front now, and hears where the person got to.
+        idle { heard.lastOrNull() == "changes" && heard.contains("paused 660000") && told.isNotEmpty() }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.waitForIdle()
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
+        assertEquals("play", engine.calls.last())
+        idle { heard.lastOrNull() == "playing 660000" }
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        idle { heard.lastOrNull() == "changes" }
+        assertEquals(listOf("playing 600000", "paused 660000", "changes", "playing 660000", "stopped 660000", "changes"), heard.dropWhile { it == "changes" })
+        assertEquals("stop", engine.calls.last())
+        // The player leaves the film's own page behind, on its main button.
+        awaitText("Resume")
+        ui.onNodeWithText("Resume", substring = true).assertIsFocused()
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        ui.onNode(isFocused()).assertTextContains("Amber")
+    }
+
+    @Test
+    fun theTvsHomeScreenShowsWhatThePersonInTheAppCanGoOnWith() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        assertEquals("nobody has said who they are", emptyList<String>(), told)
+        ui.onNodeWithText("Sage").performClick()
+        awaitHome()
+        idle { told.lastOrNull() == "Sage Amber 600000" }
+        // A film that is finished leaves it with the next sync.
+        val before = changesHandler
+        changesHandler = { query -> if (queryLong(query, "since") == 2L) 200 to unchangedTwoLibrariesPage.replace(""""upto":2,"latest":2""", """"upto":3,"latest":3""")
+            .replace(""""state":[]""", """"state":[{"item_id":101,"position_ms":0,"played":true,"play_count":1,"last_played_at":9,"seq":3}]""") else before(query) }
+        val hold = CountDownLatch(1)
+        val finished = changesHandler
+        changesHandler = { query -> hold.await(15, TimeUnit.SECONDS).let { finished(query) } }
+        ui.runOnUiThread { flow.home.refresh(flow.page as Page.Dashboard) }
+        // The person leaves before the answer, and the screen with them. The row hears of it all the same.
+        ui.activityRule.scenario.moveToState(Lifecycle.State.DESTROYED)
+        hold.countDown()
+        idle { told.lastOrNull() == "Sage" }
+    }
+
+    @Test
+    fun anEntryOfTheTvsHomeScreenPlaysForThePersonWhoseItIs() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        // The app was closed. Nobody is asked who is watching.
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        idle { engine.load == 1 }
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
+        assertEquals("Sage", (flow.page as Page.Player).dashboard.home.person.name)
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+        // Another is chosen while this one waits behind the TV's home screen.
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { engine.load == 2 }
+        assertEquals("Iris", (flow.page as Page.Player).dashboard.home.person.name)
+        // What this one played is not told over what the next person is shown.
+        idle { told.lastOrNull() == "Iris Amber 600000" }
+        told.clear()
+        val sage = (flow.page as Page.Player).dashboard.home.let { it.copy(person = it.people.first { person -> person.name == "Sage" }) }
+        val left = ui.runOnUiThread<Job> { flow.home.left(sage) }
+        idle { left.isCompleted }
+        assertEquals(emptyList<String>(), told)
+        // Somebody who is not signed in here, and another server, change nothing.
+        val playing = flow.page
+        ui.runOnUiThread { flow.play(Link("alpha", 3, 101)) }
+        ui.runOnUiThread { flow.play(Link("beta", 1, 101)) }
+        ui.waitForIdle()
+        assertSame(playing, flow.page)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        awaitHome()
+        idle { told.lastOrNull() == "Iris Amber 600000" }
+    }
+
+    @Test
+    fun theLastOfTwoEntriesIsTheOneThatPlays() {
+        serveAmber(CopyOnWriteArrayList())
+        startAmber()
+        // Leaving the app asks for changes, and the server takes its time.
+        val before = changesHandler
+        val hold = CountDownLatch(1)
+        val asked = CountDownLatch(1)
+        changesHandler = { query ->
+            asked.countDown()
+            hold.await(15, TimeUnit.SECONDS)
+            before(query)
+        }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        idle { asked.count == 0L }
+        ui.activityRule.scenario.moveToState(Lifecycle.State.RESUMED)
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 102)) }
+        idle { flow.page is Page.Loading }
+        assertEquals("the old one does not wait with it", "stop", engine.calls.last())
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        ui.waitForIdle()
+        hold.countDown()
+        idle { engine.load == 2 }
+        assertEquals(101L, (flow.page as Page.Player).item)
+    }
+
+    @Test
+    fun anEntryForSomeoneWhoSignedOutOnlyOpensTheApp() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris")
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        awaitHome()
+        ui.waitForIdle()
+        assertEquals(0, engine.load)
+        assertEquals("alpha [1]", theirs)
+    }
+
+    @Test
+    fun anEntryDoesNotStopASignOutThatIsUnderWay() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        attach()
+        awaitText("Who’s watching?")
+        idle { flow.connected }
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        logoutHandler = {
+            asked.countDown()
+            answer.await(15, TimeUnit.SECONDS)
+        }
+        ui.runOnUiThread { flow.page = flow.logout(flow.people.first { it.name == "Sage" }) }
+        idle { asked.count == 0L }
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { engine.load == 1 }
+        answer.countDown()
+        idle { savedNames() == listOf("Iris") }
+        assertEquals("Iris", (flow.page as Page.Player).dashboard.home.person.name)
+    }
+
+    @Test
+    fun anEntryWhoseCopyCannotBeReadOffersToRebuildIt() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris", "Sage")
+        val works = copyDriver
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String) =
+                if ("2" in java.io.File(fileName).name) throw android.database.sqlite.SQLiteException("Error code: 26, message: file is not a database")
+                else works.open(fileName)
+        }
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 2, 101)) }
+        idle { flow.page is Page.CopyProblem }
+        assertEquals("Sage", (flow.page as Page.CopyProblem).user.name)
+    }
+
+    @Test
+    fun aCopyThatWasEmptiedWhileAwayIsFetchedWhereThePersonSeesIt() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        startAmber()
+        val before = changesHandler
+        // The server was put back from an older copy.
+        changesHandler = { query -> if (queryLong(query, "since") == 2L) 200 to unchangedTwoLibrariesPage.replace(""""reset":false""", """"reset":true""") else before(query) }
+        told.clear()
+        val left = ui.runOnUiThread<Job> { flow.home.left((flow.page as Page.Player).dashboard.home) }
+        idle { left.isCompleted }
+        assertEquals("an empty copy says nothing of what was watched", emptyList<String>(), told)
+        val pages = mutableListOf<Page>()
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        press(android.view.KeyEvent.KEYCODE_BACK)
+        idle { flow.page.also { if (pages.lastOrNull() !== it) pages += it } is Page.Dashboard && pages.size > 1 && told.lastOrNull() == "Iris Amber 600000" }
+        assertTrue(pages.any { it is Page.FirstSync })
+    }
+
+    @Test
+    fun soundThatIsGivenBackOnlyStartsWhatItStopped() {
+        serveAmber(CopyOnWriteArrayList())
+        startAmber()
+        val asked = org.robolectric.Shadows.shadowOf(ui.activity.getSystemService(android.media.AudioManager::class.java))
+            .lastAudioFocusRequest.audioFocusRequest
+        val listener = asked.javaClass.getMethod("getOnAudioFocusChangeListener").invoke(asked) as android.media.AudioManager.OnAudioFocusChangeListener
+        fun change(to: Int) {
+            ui.runOnUiThread { listener.onAudioFocusChange(to) }
+            ui.waitForIdle()
+        }
+        val lost = android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+        val back = android.media.AudioManager.AUDIOFOCUS_GAIN
+        change(lost)
+        assertEquals("pause", engine.calls.last())
+        change(back)
+        assertEquals("play", engine.calls.last())
+        // What the person paused stays paused.
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PAUSE)
+        change(lost)
+        change(back)
+        assertEquals("pause", engine.calls.last())
+        // So does what is behind another app, whenever the sound was taken.
+        press(android.view.KeyEvent.KEYCODE_MEDIA_PLAY)
+        change(lost)
+        ui.activityRule.scenario.moveToState(Lifecycle.State.CREATED)
+        change(back)
+        change(lost)
+        change(back)
+        assertEquals("pause", engine.calls.last())
+    }
+
+    @Test
+    fun aFilmThatEndsClosesThePlayer() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        startAmber()
+        say { EngineEvent.Position(it, 1_199_500) }
+        say { EngineEvent.Ended(it, false) }
+        idle { flow.page is Page.Dashboard }
+        idle { "stopped 1200000" in heard }
+    }
+
+    @Test
+    fun aSignInRevokedAtPlayIsNoticedThere() {
+        var status = 200
+        serveAmber(CopyOnWriteArrayList()) { status }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null }
+        status = 401
+        meHandler = { 401 to "{}" }
+        press(ok)
+        idle { ui.onAllNodesWithText("Enter this code", substring = true).fetchSemanticsNodes().isNotEmpty() }
+        assertEquals(0, engine.load)
+        assertTrue(savedNames().isEmpty())
+    }
+
+    @Test
+    fun aServerThatGoesAwaySaysSoAndPlaysOnTryAgain() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null }
+        server.stop(0)
+        press(ok)
+        idle { ui.onAllNodesWithText("The server does not answer.").fetchSemanticsNodes().isNotEmpty() }
+        startServer(port)
+        press(ok)
+        idle { engine.load == 1 }
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
     }
 }

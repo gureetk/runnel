@@ -101,11 +101,11 @@
   }
 
   // Its episodes that TMDB does not list were left as they are, which
-  // takes it off the list unless it waits for its folder too.
+  // takes it off the list unless it waits for something else too.
   async function left(item: ReviewItem, label: string, ids: number[]) {
     const t = token
     const undo = () => api.leaveUnlisted(t, item.id, false, ids)
-    if (!item.why.stray) return off(item, label, undo, `${item.title} is waiting again`, [0])
+    if (!item.why.stray && !item.why.same_as) return off(item, label, undo, `${item.title} is waiting again`, [0])
     load()
     // The button that did it goes with the episodes.
     document.getElementById('item-h')?.focus()

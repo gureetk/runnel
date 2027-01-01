@@ -124,3 +124,59 @@ func TestTwoFilesOfOneNumberKeepTheirEpisodes(t *testing.T) {
 		}
 	}
 }
+
+// TestTheOneLeftOfTwoOfOneNumber: when the file of one of two episodes
+// that an offset gives one number is gone for good, the other keeps its
+// own episode, and takes neither the item nor what was watched of the one
+// that went. The file that comes back finds them again.
+func TestTheOneLeftOfTwoOfOneNumber(t *testing.T) {
+	for _, gone := range []string{"01", "02"} {
+		t.Run(gone, func(t *testing.T) {
+			ctx := context.Background()
+			e := newEnv(t, "shows")
+			file := func(n string) string { return "Ferry Signal (2016)/Season 01/Ferry Signal - S01E" + n + ".mkv" }
+			for _, n := range []string{"01", "02", "03"} {
+				e.put(file(n))
+			}
+			e.scan()
+			series := byTitle(e.items(), "series", "Ferry Signal")
+			user := e.user()
+			_, eps := children(e.items(), series.ID)
+			of := map[string]int64{"01": eps[0].ID, "02": eps[1].ID}
+			left := map[string]string{"01": "02", "02": "01"}[gone]
+			e.played(user, &db.ItemSummary{ID: of[gone]})
+			if _, err := e.db.SetOverride(ctx, series.ID, db.Override{Provider: "tmdb", Value: "7", EpisodeOffset: -1, Numbering: "seasons"}, 1); err != nil {
+				t.Fatal(err)
+			}
+			e.scan()
+			e.remove(file(gone))
+			e.scan()
+			e.purge()
+			e.scan()
+			check := func(when string) {
+				t.Helper()
+				for _, ep := range e.items() {
+					if ep.Type == "episode" && ep.ID == of[left] {
+						if e.isPlayed(user, ep.ID) {
+							t.Errorf("%s: the file of episode %s shows as played", when, left)
+						}
+						return
+					}
+				}
+				t.Errorf("%s: the file of episode %s has another item", when, left)
+			}
+			check("gone for good")
+			if _, now := children(e.items(), series.ID); len(now) != 2 {
+				t.Errorf("%d episodes, want 2", len(now))
+			}
+			e.scan()
+			check("built again")
+			e.put(file(gone))
+			e.scan()
+			check("back")
+			if !e.isPlayed(user, of[gone]) {
+				t.Errorf("the file of episode %s is back, and not played", gone)
+			}
+		})
+	}
+}

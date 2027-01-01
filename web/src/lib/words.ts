@@ -74,3 +74,11 @@ export function scanLine(l: Pick<AdminLibrary, 'name' | 'kind' | 'items' | 'scan
   }
   return `${l.name} is scanned: it holds ${libraryCount(l)}.`
 }
+
+// tooMany is what is said after too many tries, by the seconds the server
+// asks to wait: a minute for the tries of one address, and up to ten for
+// those at one name from everywhere (docs/04-api.md, section 3.2).
+export function tooMany(seconds: number | null): string {
+  const minutes = Math.ceil((seconds ?? 60) / 60)
+  return `Too many tries. Wait ${minutes > 1 ? `${minutes} minutes` : 'a minute'} and try again.`
+}

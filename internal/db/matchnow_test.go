@@ -6,8 +6,8 @@ import "testing"
 
 // TestSameMatch: which saves of a match change nothing. A title on the
 // review list is not the same once it is matched by hand, which takes it
-// off: one that search was not sure of, and one whose folder fits no rule
-// (D59).
+// off: one that search was not sure of, one whose folder fits no rule
+// (D59), and a series that is there twice (D121).
 func TestSameMatch(t *testing.T) {
 	has := Override{Provider: "tmdb", Value: "7", EpisodeOffset: 2, Numbering: "absolute"}
 	other := has
@@ -28,6 +28,7 @@ func TestSameMatch(t *testing.T) {
 		{"by search", MatchNow{State: "matched", Override: plain}, plain, true},
 		{"by Anime-Lists", MatchNow{State: "matched", Override: plain, Anime: Override{Numbering: "counted", EpisodeOffset: 12}}, plain, true},
 		{"on review for its folder", MatchNow{State: "matched", Override: plain, Stray: true}, plain, false},
+		{"on review as another's twin", MatchNow{State: "matched", Override: plain, Twice: true}, plain, false},
 		{"for its folder, by hand", MatchNow{State: "manual", Override: plain, Stray: true}, plain, true},
 		{"on review with an id", MatchNow{State: "review", Override: plain}, plain, false},
 		{"unmatched", MatchNow{State: "unmatched"}, plain, false},

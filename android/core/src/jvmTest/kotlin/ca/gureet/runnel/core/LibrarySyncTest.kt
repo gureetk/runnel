@@ -342,6 +342,129 @@ class LibrarySyncTest {
     }
 
     @Test
+    fun detailsAskedForBesideARefreshAreAskedForAgainOnItsConnection() = runTest {
+        val first = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        var asked = 0
+        var status = HttpStatusCode.OK
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> respond(json.encodeToString(
+                    page(upto = 3, libraries = listOf(library(1)), items = listOf(movie(3)))))
+                "/api/v1/items/3" -> {
+                    assertEquals("Bearer rn_secret_token_do_not_store", request.headers["Authorization"])
+                    if (asked++ == 0) {
+                        first.complete(Unit)
+                        release.await()
+                    }
+                    respond("""{"id":3,"seq":3,"files":[{"id":70}]}""", status)
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, Memory(), tempDir())
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            sync.sync(1)
+            val fetch = async { sync.fetchDetail(1, "alpha", 3) }
+            first.await()
+            // A refresh checks the server again while the answer is on its way.
+            accounts.connect(ADDRESS)
+            release.complete(Unit)
+            fetch.await()
+            assertEquals(2, asked)
+            assertEquals(70L, sync.detail(1, "alpha", 3)?.detail?.files?.single()?.id)
+            assertFailsWith<ApiError.InstanceChanged> { sync.fetchDetail(1, "beta", 3) }
+
+            status = HttpStatusCode.Unauthorized
+            assertFailsWith<ApiError.SignedOut> { sync.fetchDetail(1, "alpha", 3) }
+            assertNull(sync.state(1), "a revoked sign-in takes its copy, as any call's does")
+        }
+    }
+
+    @Test
+    fun aDeviceIsApprovedOnceAndOnlyAFullAdminSeesEveryone() = runTest {
+        val first = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val bodies = mutableListOf<String>()
+        var scope = "playback"
+        var listed = 0
+        var down = false
+        var afterApproval: suspend () -> Unit = {}
+        val admin = """{"id":1,"name":"Iris","is_admin":true}"""
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> if (down) throw java.io.IOException("gone") else respond(serverInfo)
+                "/api/v1/auth/login" -> respond("""{"user":$admin,"token":"t","scope":"$scope"}""")
+                "/api/v1/admin/users" -> {
+                    listed++
+                    respond("""{"users":[$admin,{"id":2,"name":"Sage","is_admin":false}]}""")
+                }
+                "/api/v1/auth/pair/approve" -> {
+                    bodies.add((request.body as io.ktor.http.content.TextContent).text)
+                    first.complete(Unit)
+                    release.await()
+                    afterApproval()
+                    respond("", HttpStatusCode.NoContent)
+                }
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, _) = installation(client, Memory(), tempDir())
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            assertEquals(listOf(1L), accounts.users(1, "alpha").map { it.id })
+            assertEquals(0, listed)
+            scope = "full"
+            accounts.login("Iris", "example")
+            assertEquals(listOf(1L, 2L), accounts.users(1, "alpha").map { it.id })
+
+            val approval = async { accounts.approve(1, "alpha", "K7Q2M9", 2) }
+            first.await()
+            // The connection is checked again meanwhile. The approval that was sent is not sent twice.
+            accounts.connect(ADDRESS)
+            release.complete(Unit)
+            approval.await()
+            // Nor does it fail when that check is cut short once the server has answered.
+            afterApproval = { down = true; assertFailsWith<ApiError.NoAnswer> { accounts.connect(ADDRESS) }; down = false }
+            accounts.approve(1, "alpha", "K7Q2M8", 1)
+            accounts.connect(ADDRESS)
+            assertEquals(listOf("""{"code":"K7Q2M9","user_id":2}""", """{"code":"K7Q2M8"}"""), bodies)
+            assertFailsWith<ApiError.InstanceChanged> { accounts.approve(1, "beta", "K7Q2M8") }
+        }
+    }
+
+    @Test
+    fun detailsNeedAConnectionAndNeverMakeOne() = runTest {
+        var down = false
+        val paths = mutableListOf<String>()
+        fake { request ->
+            paths += request.url.encodedPath
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> if (down) respond("", HttpStatusCode.BadGateway) else respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> respond(json.encodeToString(
+                    page(upto = 3, libraries = listOf(library(1)), items = listOf(movie(3)))))
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, Memory(), tempDir())
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            sync.sync(1)
+            down = true
+            assertFailsWith<ApiError> { accounts.connect(ADDRESS) }
+            paths.clear()
+            assertFailsWith<ApiError.NoAnswer> { sync.fetchDetail(1, "alpha", 3) }
+            assertFailsWith<ApiError.NoAnswer> { sync.fetchPerson(1, "alpha", 5) }
+            assertEquals(emptyList(), paths)
+            assertEquals(KeptDetail(null, null, false), sync.detail(1, "alpha", 3))
+        }
+    }
+
+    @Test
     fun aResetStartsTheCopyOverAndOneAtZeroIsRefused() = runTest {
         val directory = tempDir()
         val storage = Memory()
@@ -997,7 +1120,7 @@ class LibrarySyncTest {
             assertNull(sync.state(1, "beta"), "mismatched instance must never be stored")
             assertNull(sync.state(1, "alpha"), "affected copy must be invalidated")
             assertNull(accounts.connectedServer(), "stale connection must be invalidated")
-            assertFailsWith<IllegalStateException>("stale connection must be invalidated") {
+            assertFailsWith<ApiError.NoAnswer>("stale connection must be invalidated") {
                 accounts.libraries(1)
             }
         }
@@ -1065,7 +1188,7 @@ class LibrarySyncTest {
             // Affected copy is invalidated; stale connection cleared.
             assertNull(sync.state(1, "alpha"))
             assertTrue(sync.libraries(1, "alpha").isEmpty())
-            assertFailsWith<IllegalStateException> { accounts.libraries(1) }
+            assertFailsWith<ApiError.NoAnswer> { accounts.libraries(1) }
 
             // Recheck /server without credentials -> verifies beta, wipes old accounts/copies.
             currentServerInfo = serverInfo.replace("alpha", "beta")
