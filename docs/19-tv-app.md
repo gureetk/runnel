@@ -238,12 +238,12 @@ The fourteen exit criteria of stage 6 (`01-roadmap.md`, section 8) are met on a 
 | 4 | A position saved on the TV reaches a second device | By tests | `SyncIntegrationTest`, `PlayerIntegrationTest` |
 | 5 | With the server stopped Home draws, and says so | By tests | `NavigationTest` |
 | 6 | A format decoded in software only is re-encoded, and played as it is with its switch on | By tests, with a made-up list of decoders. What a real chip answers needs a TV | `ConversionTest`, `ChipTest`, `SettingsTest` |
-| 7 | The app finds the server, and takes a typed address | The app's side by tests. **The server does not announce itself yet** | `DiscoveryTest` in both modules |
+| 7 | The app finds the server, and takes a typed address | The app's side by tests. **The server does not announce itself yet** | `DiscoveryTest` in both modules; `RunnelClientTest` and `SignInTest` for a typed address. Refusing the permission has no test |
 | 8 | An early end is asked for again once, then told, and never goes on | By tests | `PlaybackTest`, `PlayerIntegrationTest` |
 | 9 | No slot: who watches, on which device, and the file as it is | By tests | `PlaybackTest`, `PlayerTest`, `NavigationTest` |
-| 10 | Fonts are fetched once, and criterion 3 holds with tens of megabytes of them | Fetched once: by tests. The times need a TV | `PlaybackTest`, `FileFontStoreTest` |
+| 10 | Fonts are fetched once, every request asks for none, and criterion 3 holds with tens of megabytes of them | By tests, but that a stream asked for before they are here brings them itself. The times need a TV | `PlaybackTest`, `FileFontStoreTest` |
 | 11 | A database put back, a stop that was not clean, unknown values, a second person | By tests | `SyncIntegrationTest`, `LibrarySyncTest`, `LocalCopyTest` |
-| 12 | A film stopped at once keeps its place; reports are numbered; dropped frames reach the log | By tests. That the count is right needs a TV | `PlaybackTest`, `PlayerIntegrationTest` |
+| 12 | A film stopped at once keeps its place; reports are numbered; dropped frames reach the log | By tests. That the count is right needs a TV | `PlaybackTest`, `PlayerIntegrationTest`; `internal/api/progress_test.go` for the log |
 | 13 | The next episode starts on the tracks chosen | By tests | `TrackChoiceTest`, `PlaybackTest` |
 | 14 | The server work is merged, each piece with its test | All but the responder of criterion 7 | The list in `01-roadmap.md`, section 8 |
 
@@ -258,13 +258,13 @@ The server first: run the checks that section 7a of `01-roadmap.md` still owes, 
 **1. It starts**
 
 1. Install `tv-debug.apk` (see [Build and test](#build-and-test)) and open it from the TV's home screen. Is Runnel's banner there, and is the text inside the screen's edges?
-2. Under **Settings**, **About**, a debug build shows mpv's version. If it does not, the player's library does not load on this TV and nothing from part 4 on will work.
 
 **2. Signing in**
 
-3. On a TV with Android 17 or later, refuse the access to the local network, read what the app says, and allow it in the TV's settings. Until the responder is merged, type the server's address. Afterwards: is the server found without it, and how soon?
-4. Pair with the code from a phone, by the QR code and once by typing it. Let one code expire.
-5. Add a second person with a password, on the TV's keyboard. Sign that person out, and in again.
+2. On a TV with Android 17 or later, refuse the access to the local network, read what the app says, and allow it in the TV's settings. Until the responder is merged, type the server's address. Afterwards: is the server found without it, and how soon?
+3. Pair with the code from a phone, by the QR code and once by typing it. Let one code expire.
+4. Add a second person with a password, on the TV's keyboard. Sign that person out, and in again.
+5. **Settings**, **About**: a debug build shows mpv's version. If it does not, the player's library does not load on this TV, and nothing from part 4 on will work.
 
 **3. Browsing, with the remote alone**
 
@@ -273,7 +273,7 @@ The server first: run the checks that section 7a of `01-roadmap.md` still owes, 
 8. Hold OK on a card, and press the menu key if the remote has one. Mark something as played and put something on My list. Does the second device show it?
 9. Search with the TV's own keyboard, then from a phone's remote app.
 10. Press the TV's home button, wait ten minutes, and come back. Turn the TV off and on.
-11. Stop the server. Home still draws and says that the server is away. Start it, and choose **Try again**.
+11. Stop the server. Home still draws and says that the server is away. Start it, and choose **Try again**. Then kill the server with `kill -9`, start it, and look whether the library is complete after the next sync.
 12. Turn on TalkBack, and do steps 7 and 9 once more without looking.
 
 **4. A file the TV decodes**
@@ -283,19 +283,19 @@ The server first: run the checks that section 7a of `01-roadmap.md` still owes, 
 15. Pause, jump by ten seconds, hold an arrow on the bar, change the audio track and the subtitles. Are sound and picture together after each?
 16. Subtitles: styled ones with their own fonts, plain ones, pictures (PGS), and a language that Figtree has no letters for, such as Japanese or Arabic.
 17. Leave in the middle and choose **Resume**. Leave within a second of choosing it. Is the place kept both times, and does the second device show it?
-18. Let an episode end: is the next one offered at the credits, and does it start on the same tracks? Play ten in a row. Does the app get slower, or close?
+18. Let an episode end: is the next one offered at the credits, and does it start on the same tracks? Does a file with a commentary start on the film's own sound? Play ten in a row. Does the app get slower, or close?
 19. During a film: the home button and back, another app that plays sound, headphones taken out, the TV switched off.
-20. Twenty starts of such files. Then, as an admin, open **Playback** in the web interface: the median time to the first frame is to be within 0.5 s. No log times an audio switch: film the screen with a phone, and count from the press to the new sound. It is to be within 0.1 s.
+20. Twenty starts of such files. Then, as an admin, open **Playback** in the web interface and take the middle of the times of those twenty rows: it is to be within 0.5 s. The median at the top is of everything that was played today. Open one of the rows: does **Frames dropped** say what the TV's own figure said? No log times an audio switch: film the screen with a phone, and count from the press to the new sound. It is to be within 0.1 s.
 
 **5. A file it does not**
 
 21. **Settings**, **Playback**: are the formats that the TV decodes itself the ones switched on?
 22. Play a file of a format that is switched off. The first picture is to come within 1.5 s, and within 0.5 s after a second on its button; **Playback** says which starts were cold and which warm. Jump, and change the audio: within 1.5 s.
 23. The same with a file that has tens of megabytes of fonts.
-24. Switch that format on and play the file again. Does the TV keep up? Look at the dropped frames.
+24. Switch that format on and play the file again. Does the TV keep up? Look at the dropped frames. Switch it off again: the next steps need the server to convert.
 25. Pause for ten minutes, and go on.
-26. Kill ffmpeg on the server while it plays. It is to go on from the same place once. Kill it again: the app is to say so, and is not to start the next episode.
-27. Set `RUNNEL_TRANSCODE_SLOTS` to 1 and play on a second device. The TV is to say who is watching and where, and to offer the file as it is.
+26. Kill ffmpeg on the server while it plays. It is to go on from the same place once. Kill it again within half a minute: the app is to say so, and is not to start the next episode. After half a minute of playing it may go on once more.
+27. Start the server with `RUNNEL_TRANSCODE_SLOTS=1`, and play something on a second device that the server converts for it. The TV is to say who is watching and where, and to offer the file as it is. Take the setting away again.
 28. A video in HDR10, one in HLG and one in Dolby Vision: are the colours right? A video that the server will not convert is to say so.
 
 **6. Around the app**
@@ -303,13 +303,13 @@ The server first: run the checks that section 7a of `01-roadmap.md` still owes, 
 29. The TV's own home screen: is there an entry for what was watched, with its picture? Does it start with the app closed? Take one out of the row. Switch person, and look again.
 30. Two TVs, or a TV and a phone, at once, as two people. Does each see only their own?
 31. Put back an older copy of the server's database, and open the app. Is its library what the server's is?
-32. Put Runnel behind a proxy with `https`, and do steps 4, 13 and 22 through it.
+32. Put Runnel behind a proxy with `https`, and do steps 3, 13 and 22 through it.
 
 **7. The release build**
 
-33. Sign `tv-release-unsigned.apk` with a key of your own, install it in place of the debug build, and go through steps 2, 4, 9, 13, 16, 22 and 29 once more. A fault that only shrinking makes shows here.
+33. Sign `tv-release-unsigned.apk` with a key of your own. Uninstall the debug build, which has another key, and with it everything it kept. Install this one and go through steps 3, 9, 13, 16, 22 and 29 once more. It does not show mpv's version; a picture in step 13 says as much. A fault that only shrinking makes shows here.
 
-Each criterion is met when its steps are: 1 by parts 2 to 4, 2 by step 20, 3 by 22, 4 by 17, 5 by 11, 6 by 21 to 24, 7 by 3, 8 by 26, 9 by 27, 10 by 23, 11 by 30 and 31, 12 by 17 and 20, and 13 by 18. Then stage 6 is done, and `01-roadmap.md` and `00-start-here.md` say so.
+Each criterion is met when its steps are: 1 by parts 2 to 4, 2 by step 20, 3 by 22, 4 by 17, 5 by 11, 6 by 21 to 24, 7 by 2 once the responder is merged, 8 by 26, 9 by 27, 10 by 23, 11 by 11, 30 and 31, 12 by 17 and 20, and 13 by 18. Criterion 14 is met when the responder is merged. Stage 6 is done when all fourteen are, and the checks of section 7a that the server still owes have run (D70, D104). Then `01-roadmap.md` and `00-start-here.md` say so.
 
 ## Debugging and comparing the screens
 
