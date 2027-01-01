@@ -835,6 +835,73 @@ class PlaybackTest {
     }
 
     @Test
+    fun aHopBackBeforeAnExactStreamTakesAnotherOne() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(5 * minute)
+        it.playback.audio(japanese)
+        runCurrent()
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        // Its sound reaches further back than its picture does.
+        it.say { load -> EngineEvent.Buffered(load, 5 * minute + 20_000, 5 * minute - 9_000..5 * minute + 20_000) }
+        it.playback.steer(-5_000)
+        it.playback.settle()
+        runCurrent()
+        assertEquals("load 10>hevc,start_ms=295000,seek=exact at 295000 audio 2 subtitles none", it.engine.calls.last())
+    }
+
+    @Test
+    fun whatTheEngineLostOfAStreamIsAskedForAgainFromTheSamePlace() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(5 * minute)
+        it.playback.pause(true)
+        it.say { load -> EngineEvent.Lost(load) }
+        assertEquals("load 10>hevc,start_ms=300000,seek=exact at 300000 audio 1 subtitles none paused", it.engine.calls.last())
+        // Also for a place that was thought to be at hand.
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.say { load -> EngineEvent.Buffered(load, 6 * minute, 5 * minute..6 * minute) }
+        it.playback.steer(30_000)
+        it.playback.settle()
+        assertEquals("seek 330000 exactly", it.engine.calls.last())
+        it.say { load -> EngineEvent.Lost(load) }
+        assertEquals("load 10>hevc,start_ms=330000,seek=exact at 330000 audio 1 subtitles none paused", it.engine.calls.last())
+        it.close()
+        assertEquals("1 4 stopped 330000", it.server.told.last())
+    }
+
+    @Test
+    fun roomIsWaitedForAlsoAfterABreak() = runTest {
+        val it = stage(converted(1))
+        it.start(1)
+        it.at(10 * minute)
+        it.end(failed = true)
+        it.server.answers += ApiError.Busy("starting", emptyList(), 7)
+        it.end(failed = true)
+        it.pass(7_100)
+        assertEquals(3, it.engine.load)
+        assertEquals(null, it.state.failure)
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        assertEquals(10 * minute, it.state.positionMs)
+    }
+
+    @Test
+    fun aStreamThatBreaksOffTwiceNearTheEndHasNotEnded() = runTest {
+        val it = stage(converted(1, next = 2), converted(2))
+        it.start(1)
+        it.at(23 * minute)
+        it.end()
+        it.say { load -> EngineEvent.Loaded(load) }
+        it.say { load -> EngineEvent.Arrived(load) }
+        it.end()
+        assertEquals(PlayProblem.STREAM, it.state.failure?.problem)
+        assertEquals("1 3 stopped 1380000", it.server.told.last())
+    }
+
+    @Test
     fun theNextEpisodeIsGotReadyOnceShortlyBeforeTheEnd() = runTest {
         val it = stage(converted(1, next = 2), converted(2, at = 3 * minute))
         it.start(1)
@@ -857,10 +924,14 @@ class PlaybackTest {
         assertEquals(null, warm.claim(key(5)))
         assertEquals("one", warm.claim(key(0)))
         assertEquals(null, warm.claim(key(0)))
+        // The server takes no second one right away.
+        val began = currentTime
         warm.start(key(0)) { "two" }
-        time = 29_000
+        assertEquals(3_200, currentTime - began)
+        time += 29_000
         assertEquals(null, warm.claim(key(0)))
         // One that is still on its way is waited for, and one that is refused is not.
+        time += 5_000
         val gate = CompletableDeferred<String>()
         backgroundScope.launch { warm.start(key(7)) { gate.await() } }
         runCurrent()
@@ -870,5 +941,39 @@ class PlaybackTest {
         assertEquals("three", claimed.await())
         assertFailsWith<ApiError.Busy> { warm.start(key(8)) { throw noRoom } }
         assertEquals(null, warm.claim(key(8)))
+    }
+
+    @Test
+    fun fontsAreFetchedOnceAndWhatFailsIsLeftForAWhile() = runTest {
+        val kept = mutableMapOf<String, List<String>>()
+        val store = object : FontStore {
+            override suspend fun folder(key: String) = key.takeIf { it in kept }
+            override suspend fun keep(key: String, names: List<String>, fetch: suspend (String, () -> (ByteArray, Int) -> Unit) -> Unit): Boolean {
+                for (name in names) fetch(name) { { _, _ -> } }
+                kept[key] = names
+                return true
+            }
+        }
+        var time = 0L
+        val fonts = Fonts(store, backgroundScope) { time }
+        val film = file(10).copy(fingerprint = "f1", attachments = listOf(Attachment(5, "Lantern.ttf"), Attachment(6, "cover.jpg", "image/jpeg")))
+        val asked = mutableListOf<Int>()
+        var failure: ApiError? = ApiError.NoAnswer()
+        suspend fun folder(wait: Boolean = true) = fonts.of("here", film, wait) { idx, _ -> asked += idx; failure?.let { throw it } }
+        assertEquals(null, folder())
+        failure = null
+        assertEquals(null, folder())
+        assertEquals(listOf(5), asked)
+        time = 300_000
+        assertEquals(null, folder(wait = false))
+        runCurrent()
+        assertEquals("here-10-f1", folder())
+        assertEquals(mapOf("here-10-f1" to listOf("5")) to listOf(5, 5), kept to asked)
+        // Room for it is waited for once.
+        failure = ApiError.Busy("", emptyList(), 2)
+        val other = film.copy(fingerprint = "f2")
+        val began = currentTime
+        assertEquals(null, fonts.of("here", other, true) { _, _ -> throw failure!! })
+        assertEquals(2_000, currentTime - began)
     }
 }

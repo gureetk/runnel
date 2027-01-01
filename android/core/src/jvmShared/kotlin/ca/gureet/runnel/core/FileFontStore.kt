@@ -42,7 +42,7 @@ class FileFontStore(
                     out?.close()
                 }
             }
-            makeRoom(part.walk().sumOf { it.length() })
+            makeRoom(part.bytes())
             part.renameTo(place(key))
         } catch (_: IOException) {
             false
@@ -51,9 +51,14 @@ class FileFontStore(
         }
     }
 
+    private fun File.bytes() = walk().filter { it.isFile }.sumOf { it.length() }
+
     private fun makeRoom(forBytes: Long) {
+        // An app that was killed leaves what it had begun.
+        val old = System.currentTimeMillis() - 3_600_000
+        directory.listFiles().orEmpty().filter { it.name.endsWith(".part") && it.lastModified() < old }.forEach { it.deleteRecursively() }
         val kept = directory.listFiles().orEmpty().filter { it.isDirectory && !it.name.endsWith(".part") }.sortedBy { it.lastModified() }
-        val sizes = kept.associateWith { folder -> folder.walk().sumOf { it.length() } }
+        val sizes = kept.associateWith { folder -> folder.bytes() }
         var all = sizes.values.sum() + forBytes
         for (folder in kept) {
             if (all <= capBytes) return

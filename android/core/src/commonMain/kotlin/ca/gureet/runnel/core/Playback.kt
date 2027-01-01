@@ -130,6 +130,7 @@ class Playback(
     private val refused = mutableSetOf<String>()
     private var maxHeight: Int? = null
     private var waitedForRoom = false
+    private var roomAgain = false
     /** What of a stream can be gone to without a new one, within the file. */
     private var atHand = LongRange.EMPTY
     /** A track was picked that is not in it, while a place was being chosen. */
@@ -146,6 +147,7 @@ class Playback(
         refused.clear()
         maxHeight = null
         waitedForRoom = false
+        roomAgain = false
         readied = false
         warmed = false
         pressedAt = clock()
@@ -223,13 +225,30 @@ class Playback(
                 // Before it has arrived the engine still says where it was, or the start of the file.
                 if (now.phase != PlayPhase.PLAYING || now.targetMs != null) return
                 shown.update { it.copy(positionMs = base + event.ms) }
-                if (retriedAt?.let { now.positionMs - it > STEADY_MS } == true) retriedAt = null
+                if (retriedAt?.let { now.positionMs - it > STEADY_MS } == true) {
+                    retriedAt = null
+                    roomAgain = false
+                    waitedForRoom = false
+                }
                 reporter?.tick(now.paused)
                 makeNextReady()
             }
             is EngineEvent.Buffered -> {
-                event.within?.let { atHand = it }
+                // An exact stream brings its sound from the keyframe before, and its picture from where it was asked to start.
+                event.within?.let { atHand = maxOf(it.first, stream?.takeIf { it.exact }?.startMs ?: 0)..it.last }
                 shown.update { it.copy(bufferedMs = base + event.ms) }
+            }
+            is EngineEvent.Lost -> {
+                val version = now.version ?: return
+                if (stream == null) return
+                if (steering?.isActive == true) {
+                    outdated = true
+                    return
+                }
+                opening?.cancel()
+                val at = reachable(now.placeMs)
+                shown.update { it.copy(targetMs = at, waiting = true) }
+                opening = scope.launch { guarded { play(version.locate(at), keepTracks = true, exact = true) } }
             }
             is EngineEvent.Waiting -> shown.update { it.copy(waiting = event.waiting) }
             is EngineEvent.Ended -> ended(event.failed)
@@ -278,10 +297,11 @@ class Playback(
         val at = now.positionMs - version.partStart(now.part)
         // The engine cannot be relied on to tell an end from a break, so the place it has reached decides.
         val whole = file.durationMs?.let { now.phase == PlayPhase.PLAYING && now.targetMs == null && at >= it - END_MS }
-            ?: (!failed && now.phase == PlayPhase.PLAYING)
+            ?: (!failed && stream == null && now.phase == PlayPhase.PLAYING)
         // A file can be longer than its picture and its sound. Near the end, a second end at the same place is one.
+        // A stream can break off at one place twice, so for it that holds only where nobody knows the length.
         val stuck = !failed && retriedAt?.let { abs(now.positionMs - it) < SAME_MS } == true &&
-            now.lengthMs?.let { now.positionMs >= it / 10 * 9 } == true
+            (now.lengthMs?.let { stream == null && now.positionMs >= it / 10 * 9 } ?: (stream != null))
         if (!whole && !stuck) return broke()
         if (now.part < version.files.lastIndex) {
             opening = scope.launch { guarded { play(PlayStart(version, now.part + 1, 0)) } }
@@ -305,19 +325,21 @@ class Playback(
             guarded {
                 val file = now.file ?: return@guarded
                 if (!server.available(file)) return@guarded fail(PlayFailure(PlayProblem.DISK, "unavailable · 503"))
-                stream?.takeIf { !fileOpen }?.let { refused(file, it) }
-                if (retriedAt != null) return@guarded fail(PlayFailure(PlayProblem.STREAM))
+                val asked = stream?.takeIf { !fileOpen }
+                if (if (asked != null) !canAskAgain(file, asked) else retriedAt != null) {
+                    return@guarded fail(PlayFailure(PlayProblem.STREAM))
+                }
                 // The person can have chosen another place while the server was asked.
                 val at = now.placeMs
-                retriedAt = at
-                play(version.locate(at), keepTracks = true)
+                if (asked == null) retriedAt = at
+                play(version.locate(at), keepTracks = true, exact = asked?.exact == true)
             }
         }
     }
 
     // The engine cannot say why it was refused a stream. Asked to get the same one ready, the server can,
-    // and where there is room after all, the next try finds it waiting.
-    private suspend fun refused(file: MediaFile, request: StreamRequest) {
+    // and where there is room after all, the next try finds it waiting. False when that has been tried.
+    private suspend fun canAskAgain(file: MediaFile, request: StreamRequest): Boolean {
         suspend fun ask() = server.prepare(file, request, request.startMs)
         try {
             try {
@@ -327,18 +349,24 @@ class Playback(
                 ask()
             }
         } catch (e: ApiError.Busy) {
+            // Another device's warm-up makes way for a stream, though not for this question.
+            if (e.reason == "warmup" && !roomAgain) return true.also { roomAgain = true }
             // Another playback has just started. That passes, and is waited for once.
             if (e.reason != "starting" || waitedForRoom) throw e
             waitedForRoom = true
             delay((e.retryAfterSeconds ?: 5) * 1_000)
+            return true
         } catch (e: ApiError.Unsupported) {
             val height = e.maxHeight
             if (height != null && request.conversion.maxHeight.let { it == null || it > height }) maxHeight = height
             else if (!refused.add(request.conversion.codec)) throw e
-            // This was no try of what comes now.
-            retriedAt = null
+            return true
         }
+        return !roomAgain.also { roomAgain = true }
     }
+
+    // The last second of an item is as far as one can go in it.
+    private fun reachable(ms: Long) = ms.coerceIn(0, now.lengthMs?.let { maxOf(0, it - 1_000) } ?: Long.MAX_VALUE)
 
     private suspend fun guarded(block: suspend () -> Unit) = try {
         block()
@@ -392,9 +420,8 @@ class Playback(
 
     /** Moves the place that a seek will go to. It goes once the person stops choosing, or at [settle]. */
     fun steer(byMs: Long) {
-        val length = now.lengthMs
         if (now.phase != PlayPhase.PLAYING) return
-        val to = (now.placeMs + byMs).coerceIn(0, length?.let { maxOf(0, it - 1_000) } ?: Long.MAX_VALUE)
+        val to = reachable(now.placeMs + byMs)
         shown.update { it.copy(targetMs = to) }
         steering?.cancel()
         steering = scope.launch {
@@ -444,7 +471,7 @@ class Playback(
             return
         }
         opening?.cancel()
-        val at = now.placeMs.coerceAtMost(now.lengthMs?.let { maxOf(0, it - 1_000) } ?: Long.MAX_VALUE)
+        val at = reachable(now.placeMs)
         shown.update { it.copy(targetMs = at, waiting = true) }
         opening = scope.launch { guarded { play(version.locate(at), keepTracks = true, exact = true) } }
     }

@@ -23,6 +23,7 @@ import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.asCoroutineDispatcher
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
@@ -169,7 +170,8 @@ class PlayerIntegrationTest : LiveServerTest() {
         val one = Executors.newSingleThreadExecutor().asCoroutineDispatcher()
         val scope = CoroutineScope(one + SupervisorJob())
         val mpv = DesktopMpv(folder)
-        val engine = MpvEngine(mpv, Dispatchers.IO.limitedParallelism(1), mapOf("hwdec" to "auto"))
+        val screen = MutableStateFlow(1)
+        val engine = MpvEngine(mpv, Dispatchers.IO.limitedParallelism(1), mapOf("hwdec" to "auto"), screen)
         lateinit var admin: SignIn
         lateinit var accounts: SignIns
         lateinit var sync: LibrarySync
@@ -356,6 +358,19 @@ class PlayerIntegrationTest : LiveServerTest() {
         play.on { subtitles(SubtitlePick.Track(state.value.file!!.subtitles[1])) }
         await("the subtitles") { mpv.get("current-tracks/sub/title") == "Signs" && mpv.get("current-tracks/audio/lang") == "jpn" }
         play.until("the picture again") { playing(it) && it.positionMs in before - 500..before + 12_000 }
+
+        // The app goes away and comes back, and mpv gets another screen. It goes on from the same place, in step.
+        play.on { pause(true) }
+        await("the pause") { mpv.get("pause") == "yes" }
+        val paused = play.state.value.positionMs
+        val load = mpv.get("force-media-title")
+        screen.value = 0
+        mpv.set("vo", "null,")
+        screen.value = 2
+        play.until("the same place again") { mpv.get("force-media-title") != load && playing(it) }
+        assertEquals(paused.toDouble(), play.state.value.positionMs.toDouble(), 300.0)
+        assertEquals(mpv.get("time-pos")!!.toDouble(), paused / 1000.0, 0.3)
+        play.on { pause(false) }
 
         // The server breaks it off. It is asked for once more, from where it was.
         val running = json.parseToJsonElement(call("GET", server.address, "admin/sessions", 200, token = admin.token))

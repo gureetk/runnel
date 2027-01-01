@@ -39,6 +39,8 @@ sealed interface EngineEvent {
     data class Position(override val load: Int, val ms: Long) : EngineEvent
     /** What is at hand reaches to [ms]. In a stream only [within] can be gone to. */
     data class Buffered(override val load: Int, val ms: Long, val within: LongRange? = null) : EngineEvent
+    /** What it holds of a stream is not what is wanted: the place is out of its reach, or its screen went and came back. */
+    data class Lost(override val load: Int) : EngineEvent
     data class Waiting(override val load: Int, val waiting: Boolean) : EngineEvent
 }
 

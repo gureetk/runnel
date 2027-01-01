@@ -62,8 +62,8 @@
     <string name="next_by_itself_detail">It starts by itself when one ends.</string>
     <string name="as_it_is">What this TV plays as it is</string>
     <string name="on_chip">This TV decodes it</string>
-    <string name="in_software">Decoded here, in software: may stutter</string>
-    <string name="as_it_is_note">A format that is off is re-encoded by the server. One this TV decodes only in software starts off: turn it on to try it. Audio and subtitles always play as they are.</string>
+    <string name="in_software">This TV decodes it only in software: may stutter</string>
+    <string name="as_it_is_note">A format that is off is re-encoded by the server. One this TV decodes only in software starts off: turn it on to try it.</string>
     <string name="as_it_is_only">This server can’t convert video, so every format plays as it is.</string>
     <string name="format_bits">%1$s %2$d-bit</string>
     <string name="format_both">%1$s, 8 and 10-bit</string>

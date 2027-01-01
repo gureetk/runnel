@@ -53,9 +53,9 @@ internal class CardActions(
     }
 }
 
-/** Gets ready what OK would play here, once it has had the focus for half a second. Null for nothing. */
+/** Gets ready what OK would play here, once it has had the focus for half a second. Null for nothing. [version] is the one chosen. */
 @Composable
-internal fun GetReady(details: Details, id: Long?) = LaunchedEffect(details, id) {
+internal fun GetReady(details: Details, id: Long?, version: Long? = null) = LaunchedEffect(details, id, version) {
     if (id == null) return@LaunchedEffect
     delay(500)
     details.ready(id)

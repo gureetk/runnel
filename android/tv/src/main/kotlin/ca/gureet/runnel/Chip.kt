@@ -7,6 +7,7 @@ import android.media.MediaCodecList
 import android.os.Build
 import ca.gureet.runnel.core.LibraryFormat
 import ca.gureet.runnel.core.VideoFormat
+import kotlin.concurrent.thread
 
 // The formats that libmpv hands to Android's decoders, and the profiles of ten bits that each has.
 private val TYPES = mapOf(
@@ -22,23 +23,44 @@ private val TYPES = mapOf(
 )
 
 /** What this TV's chip decodes, as Android tells it. Android's own software decoders do not count. */
-internal object Chip {
-    private val decoders by lazy { MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.filter { !it.isEncoder && it.onChip } }
+internal open class Decoders(private val list: () -> Array<MediaCodecInfo>) {
+    private class Decoder(val codec: String, val bits: Int, val sizes: MediaCodecInfo.VideoCapabilities)
+
+    private val decoders by lazy {
+        // What a maker's list says wrong is a decoder less, and not an app that closes.
+        fun <T> orNull(ask: () -> T): T? = try { ask() } catch (_: RuntimeException) { null }
+        orNull(list).orEmpty().filter { !it.isEncoder && it.onChip }.flatMap { decoder ->
+            TYPES.flatMap { (codec, known) ->
+                val (type, tenBits) = known
+                val able = orNull {
+                    decoder.supportedTypes.firstOrNull { it.equals(type, ignoreCase = true) }?.let(decoder::getCapabilitiesForType)
+                }
+                val sizes = able?.videoCapabilities ?: return@flatMap emptyList()
+                listOfNotNull(8, 10.takeIf { able.profileLevels.any { it.profile in tenBits } }).map { Decoder(codec, it, sizes) }
+            }
+        }
+    }
 
     private val MediaCodecInfo.onChip get() = if (Build.VERSION.SDK_INT >= 29) isHardwareAccelerated
         else listOf("omx.google.", "c2.android.", "c2.google.").none { name.lowercase().startsWith(it) }
 
-    fun decodes(format: VideoFormat, width: Int, height: Int): Boolean {
-        val (type, tenBits) = TYPES[format.codec] ?: return false
-        if (format.bits !in setOf(8, 10)) return false
-        return decoders.any { decoder ->
-            if (decoder.supportedTypes.none { it.equals(type, ignoreCase = true) }) return@any false
-            val able = decoder.getCapabilitiesForType(type)
-            (format.bits == 8 || able.profileLevels.any { it.profile in tenBits }) &&
-                able.videoCapabilities?.isSizeSupported(width, height) == true
-        }
+    /** Reads the list ahead of its use, since that takes a moment. */
+    fun look() {
+        thread(name = "chip") { decoders }
+    }
+
+    fun decodes(format: VideoFormat, width: Int, height: Int) = decoders.any {
+        it.codec == format.codec && it.bits == format.bits && it.sizes.take(width, height)
+    }
+
+    // A decoder works in blocks, and a picture that does not fill its last ones is no larger than they are.
+    private fun MediaCodecInfo.VideoCapabilities.take(width: Int, height: Int): Boolean {
+        fun whole(size: Int, block: Int, least: Int) = maxOf((size + block - 1) / block * block, least)
+        return isSizeSupported(width, height) || isSizeSupported(whole(width, widthAlignment, supportedWidths.lower), whole(height, heightAlignment, supportedHeights.lower))
     }
 }
+
+internal object Chip : Decoders({ MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos })
 
 /** A switch in Settings: one way of coding video, or two that the chip treats alike. */
 internal data class FormatSwitch(val codec: String, val bits: List<Int>) {

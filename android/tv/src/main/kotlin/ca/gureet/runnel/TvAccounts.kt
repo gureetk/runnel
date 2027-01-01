@@ -84,7 +84,7 @@ internal object TvAccounts {
             )
             val sync = LibrarySync(client, accounts, store)
             sync.reconcile()
-            TvSession(accounts, sync, FileFontStore(fontsDir(context), { playerFonts(context).listFiles().orEmpty().toList() }))
+            TvSession(accounts, sync, FileFontStore(fontsDir(context), { listOf(ownFont(context)) }))
         }.also { session = it }
     }
 }
