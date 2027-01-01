@@ -86,7 +86,7 @@ func TestTwoFilesOfOneNumberKeepTheirEpisodes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var watched int64 // the file of episode 2
+	var watched int64       // the file of episode 2
 	of := map[int64]int64{} // file id -> the episode that plays it
 	for _, ep := range eps {
 		of[ep.FileIDs[0]] = ep.ID
