@@ -1,97 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
-import android.os.SystemClock
-import androidx.compose.runtime.*
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import ca.gureet.runnel.core.*
-import java.time.LocalDate
-import java.time.ZoneId
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.*
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-
-// How old the last sync may be before opening a library, a page or Home asks the server again.
-private const val REFRESH_AFTER_MS = 60_000L
-
-// The API does not give the server's time zone. Until it does, use the TV's calendar.
-private fun recentSince(): Long = LocalDate.now().minusDays(30).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-
-internal fun Server.destination() = Destination(info.name, address, info.version, info.instanceId)
-
-internal sealed class Page(val back: Page? = null) {
-    data object Choose : Page()
-    data object Type : Page(Choose)
-    data object Storage : Page()
-    class CopyProblem(val user: User, val failure: CopyStorageFailure, val retry: Page, back: Page?) : Page(back)
-    class Update(val minimum: String?) : Page()
-    class Loading(val address: String, back: Page?, val copyUser: User? = null, val run: suspend () -> Page) : Page(back)
-    class Problem(val message: Int, val detail: String, val retry: Page, back: Page?) : Page(back)
-    class Pair(val server: Destination, val addingFrom: Page? = null) : Page(addingFrom ?: Choose) {
-        var ticket: Pairing? = null
-        var deadline = 0L
-        var display by mutableStateOf<CodeDisplay?>(null)
-    }
-    class Approved(val server: Destination, val adding: Boolean, val person: Person) : Page()
-    class Password(val pair: Pair, back: Page = pair) : Page(back) {
-        var busy by mutableStateOf(false)
-        var error by mutableStateOf<Int?>(null)
-        var attempt by mutableIntStateOf(0)
-    }
-    class Manage(val people: List<User>, back: Problem) : Page(back)
-    class Removed(val name: String, val next: Page) : Page(next)
-    class Watching(val people: List<User>, val last: Long?, val from: Page? = null) : Page(from) {
-        var focused = last
-    }
-    class FirstSync(val person: Person, val server: Destination, initial: SyncProgress? = null) : Page() {
-        var progress by mutableStateOf(initial)
-    }
-    class Dashboard(initialHome: Home) : Page() {
-        var home by mutableStateOf(initialHome)
-        var panel by mutableStateOf<PanelItem?>(null)
-        var copyRevision by mutableIntStateOf(0)
-        var pendingChanges by mutableIntStateOf(0)
-        val changing get() = pendingChanges > 0
-        var changeError by mutableStateOf<Int?>(null)
-        var syncAttempt by mutableIntStateOf(0)
-        /** Kept here so that opening Settings, or a new activity, does not lose the person's place. */
-        val place = HomePlace()
-        var refreshedAt: Long? = null
-    }
-    class Settings(val dashboard: Dashboard) : Page(dashboard) {
-        var entry by mutableStateOf(SettingsEntry.Person)
-        /** The list that an entry's page has opened in its own place. */
-        var open by mutableStateOf<SettingsList?>(null)
-        /** Whether the focus is in the entry's page, and on which of its items. */
-        var inside by mutableStateOf(false)
-        var row by mutableIntStateOf(0)
-        var prefs by mutableStateOf<TrackPrefs?>(null)
-        var savedPrefs: TrackPrefs? = null
-        var saves = 0
-        var away by mutableStateOf(false)
-        var loading by mutableStateOf(false)
-    }
-    class Licences(back: Page, val heading: String? = null) : Page(back)
-    /** Letting another device in with the code that it shows. */
-    class Approve(back: Page, val dashboard: Dashboard) : Page(back) {
-        var code by mutableStateOf("")
-        var error by mutableStateOf<Int?>(null)
-        /** Counts the answers that leave the code to be changed, so that each moves the focus. */
-        var refused by mutableIntStateOf(0)
-        var retry by mutableStateOf(false)
-        var device by mutableStateOf<WaitingDevice?>(null)
-        var busy by mutableStateOf(false)
-        var people by mutableStateOf<List<User>>(emptyList())
-        var person by mutableStateOf(dashboard.home.person)
-        val keyboard = KeyboardPlace()
-    }
-}
-
-/** Shown for a moment at the bottom of whatever page is open. */
-internal class Toast(val text: Int, vararg val names: String)
 
 /** Only a Loading page runs its operation. Leaving the page cancels the operation. */
 internal class SignInFlow(val settings: TvSettings = TvSettings(), private val open: suspend (Boolean) -> TvSession) :
@@ -103,62 +19,27 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
     val hasSession get() = ::accounts.isInitialized && ::sync.isInitialized
     lateinit var server: Destination
         private set
-    private var loading: Job? = null
-    private var firstSyncJob: Job? = null
-    private var firstSyncTarget: Page.FirstSync? = null
-    // Holds every refresh and change of the open page. Each change waits for the one before it,
-    // so cancelling only the newest would leave the others running after the page is left.
-    private var refreshes = pageScope()
-    private var refreshJob: Job? = null
-    private var refreshTarget: Page.Dashboard? = null
-    private var refreshAttemptSeen: Int = -1
-    private var pickerVerifyJob: Job? = null
-    private var pickerVerifyTarget: Page.Watching? = null
-    var prompt by mutableStateOf<Confirmation?>(null)
-    var toast by mutableStateOf<Toast?>(null)
-    private var current by mutableStateOf<Page>(start())
-    var page: Page
-        get() = current
-        set(value) {
-            if (value === current) return
-            loading?.cancel()
-            loading = null
-            firstSyncJob?.cancel()
-            firstSyncJob = null
-            firstSyncTarget = null
-            refreshes.cancel()
-            refreshes = pageScope()
-            refreshJob = null
-            refreshTarget = null
-            refreshAttemptSeen = -1
-            pickerVerifyJob?.cancel()
-            pickerVerifyJob = null
-            pickerVerifyTarget = null
-            prompt = null
-            current = value
-        }
+    val navigation = Navigation(viewModelScope, start())
+    var page by navigation::page
+    var prompt by navigation::prompt
+    var toast by navigation::toast
+    val home = HomeFlow(this)
 
-    // A replacement Activity attaches to the same operation, including an accepted approval.
-    fun load(origin: Page.Loading) {
-        if (page !== origin || loading != null) return
-        loading = viewModelScope.launch(start = CoroutineStart.LAZY) {
-            perform(origin, origin, origin.address, copyUser = origin.copyUser, operation = origin.run)
-        }
-        loading?.start()
+    fun load(origin: Page.Loading) = navigation.attend(origin) {
+        perform(origin, origin, origin.address, copyUser = origin.copyUser, operation = origin.run)
     }
 
     var address = ""
     var people = emptyList<User>()
-        private set
     val hasAccounts get() = people.isNotEmpty()
-    private var connected = false
+    var connected = false
     private val checking = Mutex()
 
     /**
      * Checks the server again. Settings can still be saving something while Home or another page
      * checks it too. One waits for the other, so that neither takes the connection from under it.
      */
-    private suspend fun check(address: String, id: String? = null): Server = checking.withLock { checkLocked(address, id) }
+    suspend fun check(address: String, id: String? = null): Server = checking.withLock { checkLocked(address, id) }
 
     private suspend fun checkLocked(address: String, id: String? = null): Server {
         connected = false
@@ -196,39 +77,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         if (saved == null) return@Loading Page.Choose
 
         // Promptly restore a usable completed copy without waiting on /server.
-        val cached = saved.cachedDestination()
-        if (people.size == 1) {
-            val user = people.single()
-            val state = try {
-                sync.state(user.id, saved.instanceId)
-            } catch (e: CopyStorageException) {
-                server = cached
-                return@Loading Page.CopyProblem(user, e.kind, start(), null)
-            }
-            if (state != null && state.completed) {
-                val (libraries, rows) = try {
-                    localHome(user.id, saved.instanceId)
-                } catch (e: CopyStorageException) {
-                    server = cached
-                    return@Loading Page.CopyProblem(user, e.kind, start(), null)
-                }
-                server = cached
-                return@Loading Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = false, rows = rows))
-            }
-        } else if (people.size > 1) {
-            val anyReady = people.any { person ->
-                try {
-                    sync.state(person.id, saved.instanceId)?.completed == true
-                } catch (_: CopyStorageException) {
-                    false
-                }
-            }
-            if (anyReady) {
-                server = cached
-                return@Loading Page.Watching(people, accounts.lastUserId() ?: people.first().id)
-            }
-        }
-        connect(saved.address, back = null, offlineCapable = true)
+        cachedPage(serverAway = false) ?: connect(saved.address, back = null, offlineCapable = true)
     }
 
     fun connect(
@@ -241,7 +90,7 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
             check(input, id)
         } catch (e: ApiError) {
             if (!offlineCapable || !e.isTemporaryOutage()) throw e
-            return@Loading cachedPageAfterOutage() ?: throw e
+            return@Loading cachedPage(serverAway = true) ?: throw e
         }
         if (!checked.info.setupDone) {
             Page.Problem(R.string.setup_needed, server.address, connect(input, id, back, offlineCapable), back)
@@ -250,55 +99,56 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         }
     }
 
-    private suspend fun cachedPageAfterOutage(): Page? {
+    /**
+     * What the copies of the saved people can show without the server, or null when none of them is
+     * complete. Where the only person's copy can't be read, that is the page.
+     */
+    private suspend fun cachedPage(serverAway: Boolean): Page? {
         val saved = accounts.read() ?: return null
         val savedPeople = saved.people.map { it.user }
-        if (savedPeople.isEmpty()) return null
-        val cached = saved.cachedDestination()
-        if (savedPeople.size == 1) {
-            val user = savedPeople.single()
-            val state = try {
-                sync.state(user.id, saved.instanceId)
-            } catch (e: CopyStorageException) {
-                server = cached
-                people = savedPeople
-                return Page.CopyProblem(user, e.kind, start(), null)
+        val one = savedPeople.singleOrNull()
+        var failure: CopyStorageFailure? = null
+        var copy: Pair<List<LocalLibrary>, HomeRows>? = null
+        if (one == null) {
+            val ready = savedPeople.any { person ->
+                try {
+                    sync.state(person.id, saved.instanceId)?.completed == true
+                } catch (_: CopyStorageException) {
+                    false
+                }
             }
-            if (state == null || !state.completed) return null
-            val (libraries, rows) = try {
-                localHome(user.id, saved.instanceId)
-            } catch (e: CopyStorageException) {
-                server = cached
-                people = savedPeople
-                return Page.CopyProblem(user, e.kind, start(), null)
-            }
-            server = cached
-            people = savedPeople
-            return Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = true, rows = rows))
+            if (!ready) return null
+        } else try {
+            if (sync.state(one.id, saved.instanceId)?.completed != true) return null
+            copy = localHome(one.id, saved.instanceId)
+        } catch (e: CopyStorageException) {
+            failure = e.kind
         }
-        val anyReady = savedPeople.any { person ->
-            try {
-                sync.state(person.id, saved.instanceId)?.completed == true
-            } catch (_: CopyStorageException) {
-                false
-            }
-        }
-        if (!anyReady) return null
-        server = cached
+        server = saved.cachedDestination()
         people = savedPeople
-        return Page.Watching(people, accounts.lastUserId() ?: people.first().id)
+        return when {
+            one == null -> picker()
+            copy == null -> Page.CopyProblem(one, checkNotNull(failure), start(), null)
+            else -> dashboard(one, copy, serverAway = serverAway)
+        }
     }
 
-    private suspend fun resume(): Page {
+    private suspend fun picker() = Page.Watching(people, accounts.lastUserId() ?: people.first().id)
+
+    private fun dashboard(user: User, copy: Pair<List<LocalLibrary>, HomeRows>, on: Destination = server,
+        serverAway: Boolean = false) =
+        Page.Dashboard(Home(user, people, accounts.deviceName, on, copy.first, serverAway = serverAway, rows = copy.second))
+
+    suspend fun resume(): Page {
         people = accounts.read()?.people.orEmpty().map { it.user }
         return when (people.size) {
             0 -> Page.Pair(server)
             1 -> select(people.single())
-            else -> Page.Watching(people, accounts.lastUserId() ?: people.first().id)
+            else -> picker()
         }
     }
 
-    private fun checkVerifiedServer(
+    fun checkVerifiedServer(
         checked: Server,
         expectedInstanceId: String,
         targetAddress: String,
@@ -341,23 +191,21 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         val state = sync.state(user.id, server.id)
         if (state != null && state.completed) {
             people = accounts.read()?.people.orEmpty().map { it.user }
-            val (libraries, rows) = localHome(user.id, server.id)
-            return@Loading Page.Dashboard(Home(user, people, accounts.deviceName, server, libraries, serverAway = false, rows = rows))
+            return@Loading dashboard(user, localHome(user.id, server.id))
         }
         ensureConnected(server, select(user, back), back)?.let { return@Loading it }
         openHomeOrSync(accounts.select(user.id))
     }
 
-    fun home(person: Person) = Page.Loading(server.address, null, copyUser = person.user) {
+    fun enter(person: Person) = Page.Loading(server.address, null, copyUser = person.user) {
         openHomeOrSync(person)
     }
 
-    private suspend fun openHomeOrSync(person: Person): Page {
+    suspend fun openHomeOrSync(person: Person): Page {
         people = accounts.read()?.people.orEmpty().map { it.user }
         val state = sync.state(person.user.id, server.id)
         return if (state != null && state.completed) {
-            val (libraries, rows) = localHome(person.user.id, server.id)
-            Page.Dashboard(Home(person.user, people, accounts.deviceName, server, libraries, serverAway = false, rows = rows))
+            dashboard(person.user, localHome(person.user.id, server.id))
         } else {
             val initial = state?.takeIf { it.itemCount > 0 }?.let {
                 SyncProgress(it.itemCount, it.totalItems, reset = false)
@@ -367,15 +215,10 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
     }
 
     fun ensureFirstSync(page: Page.FirstSync) {
-        if (this.page !== page || !hasSession) return
-        if (firstSyncTarget === page && firstSyncJob?.isActive == true) return
-        firstSyncTarget = page
-        firstSyncJob = viewModelScope.launch {
-            syncFirst(page)
-        }
+        if (hasSession) navigation.attend(page) { syncFirst(page) }
     }
 
-    suspend fun syncFirst(page: Page.FirstSync) {
+    private suspend fun syncFirst(page: Page.FirstSync) {
         if (!hasSession) return
         perform(
             origin = page,
@@ -389,67 +232,49 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
             val progressSeq = AtomicLong(0L)
             sync.sync(page.person.user.id) { progress ->
                 val seq = progressSeq.incrementAndGet()
-                viewModelScope.launch(Dispatchers.Main.immediate) {
-                    if (this@SignInFlow.page === page && progressSeq.get() == seq) {
+                onMain {
+                    if (this.page === page && progressSeq.get() == seq) {
                         page.progress = progress
                     }
                 }
             }
-            val (libraries, rows) = localHome(page.person.user.id, page.server.id)
+            val copy = localHome(page.person.user.id, page.server.id)
             people = accounts.read()?.people.orEmpty().map { it.user }
-            Page.Dashboard(
-                Home(page.person.user, people, accounts.deviceName, page.server, libraries, serverAway = false, rows = rows)
-            )
+            dashboard(page.person.user, copy, page.server)
         }
     }
 
     fun ensurePickerVerify(page: Page.Watching) {
-        if (this.page !== page || !hasSession || connected) return
-        if (pickerVerifyTarget === page && pickerVerifyJob?.isActive == true) return
-        pickerVerifyTarget = page
+        if (!hasSession || connected) return
         val expectedInstance = server.id
         val targetAddress = server.address
-        pickerVerifyJob = viewModelScope.launch {
-            try {
+        navigation.attend(page) {
+            val next = try {
                 val checked = check(targetAddress)
-                if (this@SignInFlow.page !== page) return@launch
-                val redirected = checkVerifiedServer(
-                    checked,
-                    expectedInstance,
-                    targetAddress,
-                    connect(targetAddress, back = null, offlineCapable = true),
-                    null,
-                )
-                if (redirected != null) {
-                    this@SignInFlow.page = redirected
-                } else {
-                    people = accounts.read()?.people.orEmpty().map { it.user }
-                }
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: ApiError.AppTooOld) {
-                if (this@SignInFlow.page === page) this@SignInFlow.page = Page.Update(e.minimum)
-            } catch (e: ApiError.ServerTooOld) {
-                if (this@SignInFlow.page === page) {
-                    this@SignInFlow.page = Page.Problem(R.string.update_server, e.name, connect(targetAddress, back = null), null)
-                }
-            } catch (_: ApiError.MissingCall) {
-                if (this@SignInFlow.page === page) {
-                    this@SignInFlow.page = Page.Problem(R.string.update_server, targetAddress, connect(targetAddress, back = null), null)
-                }
-            } catch (_: ApiError.NotRunnel) {
-                if (this@SignInFlow.page === page) {
-                    this@SignInFlow.page = Page.Problem(R.string.wrong_server, "", connect(targetAddress, back = null), null)
-                }
+                if (this.page !== page) return@attend
+                checkVerifiedServer(checked, expectedInstance, targetAddress,
+                    connect(targetAddress, back = null, offlineCapable = true), null)
+                    .also { if (it == null) people = accounts.read()?.people.orEmpty().map { saved -> saved.user } }
             } catch (_: SignInStorageUnavailable) {
-                if (this@SignInFlow.page === page) this@SignInFlow.page = Page.Storage
-            } catch (_: ApiError) {
+                Page.Storage
+            } catch (e: ApiError) {
                 // Keep the cached picker browsable on temporary network/server outages.
+                unusable(e, targetAddress)
             }
+            if (next != null && this.page === page) this.page = next
         }
     }
 
-    internal suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?, again: Boolean = false,
+    /** The page for a server that this app can't use, or null when the error is another. */
+    fun unusable(e: ApiError, address: String, retry: Page = connect(address, back = null), back: Page? = null): Page? = when (e) {
+        is ApiError.AppTooOld -> Page.Update(e.minimum)
+        is ApiError.ServerTooOld -> Page.Problem(R.string.update_server, e.name, retry, back)
+        is ApiError.MissingCall -> Page.Problem(R.string.update_server, address, retry, back)
+        is ApiError.NotRunnel -> Page.Problem(R.string.wrong_server, "", retry, back)
+        else -> null
+    }
+
+    suspend fun ensureConnected(expected: Destination, retry: Page, back: Page?, again: Boolean = false,
         person: Long? = null): Page? {
         val checked = checking.withLock {
             // Work that outlived its page must not bring back a server or a sign-in that was left since.
@@ -462,400 +287,19 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         return checkVerifiedServer(checked, expected.id, expected.address, retry, back)
     }
 
-    fun ensureDashboardRefresh(page: Page.Dashboard, attempt: Int) {
-        if (this.page !== page || !hasSession || page.changing) return
-        if (refreshTarget === page && refreshAttemptSeen == attempt) return
-        refreshAttemptSeen = attempt
-        refresh(page)
-    }
-
     /** Work that ends with the open page. */
-    fun onPage(work: suspend () -> Unit) = refreshes.launch { work() }
+    fun onPage(work: suspend () -> Unit) = navigation.jobs.launch { work() }
 
     /** Work that is finished even when the page is left. */
     fun kept(work: suspend () -> Unit) = viewModelScope.launch { work() }
 
-    /**
-     * A call as [dashboard]'s person from a page above it. Null means that the page is being left:
-     * what ended the sign-in or changed the server is found again, and handled, by Home's own refresh.
-     */
-    suspend fun <T : Any> askFrom(origin: Page, dashboard: Page.Dashboard, call: suspend (User, String) -> T): T? {
-        val home = dashboard.home
-        val next = try {
-            ensureConnected(home.server, connect(home.server.address, back = null), null, person = home.person.id)
-                ?: return call(home.person, home.server.id)
-        } catch (_: ApiError.SignedOut) {
-            dashboard
-        } catch (_: ApiError.InstanceChanged) {
-            dashboard
-        } catch (_: SignInStorageUnavailable) {
-            Page.Storage
-        } catch (e: ApiError.AppTooOld) {
-            Page.Update(e.minimum)
-        }
-        if (page === origin) {
-            page = next
-            if (next === dashboard) dashboard.syncAttempt++
-        }
-        return null
-    }
+    /** Shows something at once when it is called on the main thread already. */
+    fun onMain(show: () -> Unit) = viewModelScope.launch(Dispatchers.Main.immediate) { show() }
 
-    private fun pageScope() = with(viewModelScope.coroutineContext) { CoroutineScope(this + SupervisorJob(this[Job])) }
-
-    fun refreshOnResume(page: Page.Dashboard) = refresh(page)
-
-    fun refresh(page: Page.Dashboard, change: PageChange? = null) {
-        if (this.page !== page || !hasSession) return
-        // Each change syncs before the next one starts. Only a plain refresh can be interrupted.
-        if (page.changing && change == null) return
-        val previous = refreshJob
-        if (!page.changing) previous?.cancel()
-        refreshTarget = page
-        if (change != null) page.pendingChanges++
-        refreshJob = refreshes.launch {
-            try {
-                previous?.join()
-                if (this@SignInFlow.page === page) refreshDashboard(page, change)
-            } finally {
-                if (change != null) page.pendingChanges--
-            }
-        }
-    }
-
-    /** Opening a library, a page or Home asks for changes again once the last sync is a minute old (04-api.md, section 5). */
-    fun refreshOnOpen(page: Page.Dashboard) {
-        if (refreshJob?.isActive == true) return
-        val last = page.refreshedAt
-        if (last == null || SystemClock.elapsedRealtime() - last > REFRESH_AFTER_MS) refreshOnResume(page)
-    }
-
-    /** Null when the copy could not be read. An empty page means an empty library. */
-    suspend fun grid(page: Page.Dashboard, query: GridQuery, index: Int, anchor: Long?): GridPage? =
-        readCopy(page) { sync.grid(it.person.id, it.server.id, query, index, anchor) }
-
-    suspend fun itemPage(page: Page.Dashboard, id: Long): ItemPage? =
-        readCopy(page) { sync.itemPage(it.person.id, it.server.id, id) }
-
-    fun browse(page: Page.Dashboard) = object : Browse {
-        override fun catchUp(): Boolean {
-            if (page.home.serverAway) return false
-            // A sync under way may have asked for the changes before the title was there.
-            refresh(page)
-            return true
-        }
-        override suspend fun search(text: String) = ask(page) { sync.search(it.person.id, it.server.id, text) }
-        override suspend fun genres() = readCopy(page) { sync.genres(it.person.id, it.server.id) }.orEmpty()
-    }
-
-    fun details(page: Page.Dashboard) = object : Details {
-        override suspend fun of(id: Long) = readCopy(page) { sync.detail(it.person.id, it.server.id, id) }
-        override suspend fun person(id: Long) = readCopy(page) { sync.person(it.person.id, it.server.id, id) }
-        override suspend fun fetch(id: Long) = ask(page) { sync.fetchDetail(it.person.id, it.server.id, id) } != null
-        override suspend fun fetchPerson(id: Long) = ask(page) { sync.fetchPerson(it.person.id, it.server.id, id) } != null
-        override suspend fun choose(id: Long, fileId: Long) {
-            // A sync can hold the copy for a moment. Closing the panel meanwhile keeps the choice.
-            viewModelScope.launch {
-                readCopy(page) { sync.chooseVersion(it.person.id, it.server.id, id, fileId) }
-                page.copyRevision++
-            }.join()
-        }
-    }
-
-    // What the server does not answer is asked for again after the next sync. The page stays as it is.
-    private suspend fun <T : Any> ask(page: Page.Dashboard, call: suspend (Home) -> T): T? {
-        if (!hasSession || page.home.serverAway) return null
-        return try {
-            readCopy(page, call)
-        } catch (e: ApiError) {
-            when {
-                // The refresh finds the same and leaves the page, as it does for every other call.
-                e is ApiError.SignedOut || e is ApiError.InstanceChanged -> refresh(page)
-                e is ApiError.Http && e.status == 404 -> refreshOnOpen(page)
-            }
-            null
-        } catch (_: SignInStorageUnavailable) {
-            // The token was refused, and its removal could not be written.
-            if (this.page === page) this.page = Page.Storage
-            null
-        }
-    }
-
-    private suspend fun <T> readCopy(page: Page.Dashboard, read: suspend (Home) -> T): T? {
-        val home = page.home
-        return try {
-            read(home)
-        } catch (e: CopyStorageException) {
-            if (this.page === page) {
-                handleDashboardCopyFailure(page, home.person.id, home.server.id, e.kind) { this.page === page }
-            }
-            null
-        }
-    }
-
-    suspend fun refreshDashboard(page: Page.Dashboard, change: PageChange? = null) {
-        if (!hasSession) return
-        val userId = page.home.person.id
-        val expectedServerId = page.home.server.id
-        val targetAddress = page.home.server.address
-        fun isStillActive(): Boolean =
-            this.page === page &&
-                page.home.person.id == userId &&
-                page.home.server.id == expectedServerId
-
-        try {
-            // Verify server identity before sending saved credentials during foreground refresh.
-            val checked = check(targetAddress)
-            if (checked.info.instanceId != expectedServerId) {
-                // Server at this address was replaced; old accounts and copies are gone.
-                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-            }
-            checkVerifiedServer(
-                checked,
-                expectedServerId,
-                targetAddress,
-                connect(targetAddress, back = null, offlineCapable = true),
-                null,
-            )?.let { redirected ->
-                if (isStillActive()) this.page = redirected
-                return
-            }
-            val savedPeople = accounts.read()?.people.orEmpty().map { it.user }
-            people = savedPeople
-            if (savedPeople.none { it.id == userId }) {
-                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-                if (isStillActive()) {
-                    perform(page, connect(targetAddress, back = null), targetAddress) { resume() }
-                }
-                return
-            }
-
-            // Verify this person's token and refresh their profile metadata.
-            val refreshedPerson = accounts.select(userId)
-            val activePeople = accounts.read()?.people.orEmpty().map { it.user }
-            currentCoroutineContext().ensureActive()
-            people = activePeople
-            if (isStillActive()) {
-                page.home = page.home.copy(person = refreshedPerson.user, people = activePeople, server = server)
-            }
-
-            // Verify the destination before sending a write from an offline or long-open page.
-            // Never replay it on retry. A missing item also needs a feed refresh (D99).
-            if (change != null && isStillActive()) {
-                try {
-                    accounts.change(userId, expectedServerId, change.id, change.kind, change.value)
-                } catch (e: ApiError.Http) {
-                    if (e.status != 404) throw e
-                    page.changeError = R.string.item_gone
-                }
-            }
-
-            // Apply incremental updates on IO without blocking personMutex on Dispatchers.Main;
-            // surface committed library removals immediately and hand off resets to FirstSync.
-            val progressSeq = AtomicLong(0L)
-            val resetTriggered = AtomicBoolean(false)
-            try {
-                sync.sync(userId) { progress ->
-                    if (progress.reset) {
-                        resetTriggered.set(true)
-                        throw CancellationException("Copy reset handed off to FirstSync")
-                    }
-                    val (updatedLibraries, updatedRows) = localHome(userId, expectedServerId)
-                    val seq = progressSeq.incrementAndGet()
-                    viewModelScope.launch(Dispatchers.Main.immediate) {
-                        if (isStillActive() && progressSeq.get() == seq) {
-                            page.copyRevision++
-                            page.home = page.home.copy(libraries = updatedLibraries, rows = updatedRows, copyFailure = null)
-                        }
-                    }
-                }
-            } catch (e: CancellationException) {
-                if (resetTriggered.get() && currentCoroutineContext().isActive) {
-                    progressSeq.incrementAndGet()
-                    page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-                    if (isStillActive()) {
-                        this@SignInFlow.page = Page.FirstSync(refreshedPerson, server, initial = null)
-                    }
-                    return
-                }
-                throw e
-            }
-            val (libraries, rows) = localHome(userId, expectedServerId)
-            val updatedPeople = accounts.read()?.people.orEmpty().map { it.user }
-            currentCoroutineContext().ensureActive()
-            progressSeq.incrementAndGet()
-            people = updatedPeople
-            if (isStillActive()) {
-                page.copyRevision++
-                page.home = page.home.copy(
-                    person = refreshedPerson.user,
-                    people = updatedPeople,
-                    server = server,
-                    libraries = libraries,
-                    rows = rows,
-                    serverAway = false,
-                    copyFailure = null,
-                )
-            }
-            if (change != null) {
-                page.refreshedAt = SystemClock.elapsedRealtime()
-                return
-            }
-            // The copy is already on screen. Picking is optional artwork discovery, not a
-            // prerequisite for Home; a failed request leaves the last remembered picks intact.
-            try {
-                sync.refreshPicks(userId, expectedServerId)
-                val picksAndRows = sync.homeRows(userId, expectedServerId, recentSince())
-                if (isStillActive()) page.home = page.home.copy(rows = picksAndRows)
-            } catch (_: ApiError.MissingCall) {
-                // Older servers can still draw all four local rows.
-            } catch (_: ApiError.InvalidResponse) {
-                // The day's candidate set may have changed mid-request. Keep the previous row.
-            }
-            page.refreshedAt = SystemClock.elapsedRealtime()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: SignInStorageUnavailable) {
-            if (isStillActive()) this.page = Page.Storage
-        } catch (e: CopyStorageException) {
-            handleDashboardCopyFailure(page, userId, expectedServerId, e.kind, ::isStillActive)
-        } catch (e: ApiError.AppTooOld) {
-            if (isStillActive()) this.page = Page.Update(e.minimum)
-        } catch (e: ApiError.ServerTooOld) {
-            if (isStillActive()) {
-                this.page = Page.Problem(R.string.update_server, e.name, connect(targetAddress, back = null), null)
-            }
-        } catch (_: ApiError.MissingCall) {
-            if (isStillActive()) {
-                this.page = Page.Problem(R.string.update_server, targetAddress, connect(targetAddress, back = null), null)
-            }
-        } catch (_: ApiError.NotRunnel) {
-            if (isStillActive()) {
-                this.page = Page.Problem(R.string.wrong_server, "", connect(targetAddress, back = null), null)
-            }
-        } catch (_: ApiError.SignedOut) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-            if (isStillActive()) {
-                perform(page, connect(targetAddress, back = null), targetAddress) { resume() }
-            }
-        } catch (_: ApiError.InstanceChanged) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-            if (isStillActive()) {
-                perform(
-                    origin = page,
-                    retry = connect(targetAddress, back = null),
-                    target = targetAddress,
-                    previousInstanceId = expectedServerId,
-                ) {
-                    handleInstanceChanged(targetAddress, expectedServerId, connect(targetAddress, back = null), null)
-                }
-            }
-        } catch (e: ApiError) {
-            if (change != null && isStillActive()) {
-                page.changeError = when {
-                    e.isTemporaryOutage() -> R.string.server_away
-                    e is ApiError.PlaybackOnly -> R.string.password_required
-                    else -> R.string.server_error
-                }
-                if (!e.isTemporaryOutage()) return
-            }
-            if (e is ApiError.NoAnswer) connected = false
-            keepUsableCopyOrLeave(page, userId, expectedServerId, targetAddress, e, ::isStillActive)
-        }
-    }
-
-    private suspend fun localHome(userId: Long, instanceId: String): Pair<List<LocalLibrary>, HomeRows> =
+    suspend fun localHome(userId: Long, instanceId: String): Pair<List<LocalLibrary>, HomeRows> =
         sync.libraries(userId, instanceId) to sync.homeRows(userId, instanceId, recentSince())
 
-    private suspend fun handleDashboardCopyFailure(
-        page: Page.Dashboard,
-        userId: Long,
-        expectedServerId: String,
-        failure: CopyStorageFailure,
-        isStillActive: () -> Boolean,
-    ) {
-        val back = if (people.size > 1) Page.Watching(people, userId) else null
-        if (failure == CopyStorageFailure.CORRUPT) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-            if (isStillActive()) {
-                this.page = Page.CopyProblem(page.home.person, failure, select(page.home.person, back), back)
-            }
-            return
-        }
-        val readable = try {
-            val state = sync.state(userId, expectedServerId)
-            if (state != null && state.completed) localHome(userId, expectedServerId) else null
-        } catch (_: SignInStorageUnavailable) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-            if (isStillActive()) this.page = Page.Storage
-            return
-        } catch (_: CopyStorageException) {
-            null
-        }
-        if (readable != null) {
-            if (isStillActive()) {
-                // Re-read a displayed window once after reopening the copy. Do not loop on a
-                // persistent error. A successful subsequent sync also advances the revision.
-                if (page.home.copyFailure == null) page.copyRevision++
-                page.home = page.home.copy(libraries = readable.first, rows = readable.second, copyFailure = failure)
-            }
-        } else {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-            if (isStillActive()) {
-                this.page = Page.CopyProblem(page.home.person, failure, select(page.home.person, back), back)
-            }
-        }
-    }
-
-    private suspend fun keepUsableCopyOrLeave(
-        page: Page.Dashboard,
-        userId: Long,
-        expectedServerId: String,
-        targetAddress: String,
-        error: ApiError,
-        isStillActive: () -> Boolean,
-    ) {
-        val back = if (people.size > 1) Page.Watching(people, userId) else null
-        val state = try {
-            sync.state(userId, expectedServerId)
-        } catch (_: SignInStorageUnavailable) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-            if (isStillActive()) this.page = Page.Storage
-            return
-        } catch (e: CopyStorageException) {
-            handleDashboardCopyFailure(page, userId, expectedServerId, e.kind, isStillActive)
-            return
-        }
-        if (state != null && state.completed) {
-            val committed = try {
-                localHome(userId, expectedServerId)
-            } catch (_: SignInStorageUnavailable) {
-                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-                if (isStillActive()) this.page = Page.Storage
-                return
-            } catch (e: CopyStorageException) {
-                handleDashboardCopyFailure(page, userId, expectedServerId, e.kind, isStillActive)
-                return
-            }
-            if (isStillActive()) {
-                page.copyRevision++
-                page.home = page.home.copy(libraries = committed.first, rows = committed.second, serverAway = true, copyFailure = null)
-            }
-        } else {
-            // The copy was invalidated (e.g. reset) before failing: never keep obsolete libraries on Home.
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
-            if (isStillActive()) {
-                val retry = select(page.home.person, back)
-                this.page = when (error) {
-                    is ApiError.NoAnswer -> Page.Problem(R.string.no_answer, targetAddress, retry, back)
-                    is ApiError.TooMany -> Page.Problem(R.string.too_many, "", retry, back)
-                    is ApiError.InvalidResponse -> Page.Problem(R.string.invalid_response, "", retry, back)
-                    else -> Page.Problem(R.string.server_error, "", retry, back)
-                }
-            }
-        }
-    }
-
-    private suspend fun handleInstanceChanged(
+    suspend fun handleInstanceChanged(
         targetAddress: String,
         previousInstanceId: String,
         retry: Page,
@@ -943,20 +387,6 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
         }
     }
 
-    /** Nothing is dropped until the server has answered, so that a server that is away costs nobody their library. */
-    fun getAgain(settings: Page.Settings): Page.Loading {
-        val home = settings.dashboard.home
-        return Page.Loading(home.server.address, settings, copyUser = home.person) {
-            ensureConnected(home.server, getAgain(settings), settings, again = true)?.let { return@Loading it }
-            val person = accounts.select(home.person.id)
-            // From here the copy is going, and there is nothing to go back to.
-            Page.Loading(home.server.address, null, copyUser = home.person) {
-                sync.rebuild(person.user.id)
-                openHomeOrSync(person)
-            }
-        }
-    }
-
     /** What the server at [address] calls itself, where that is known. */
     fun nameOf(address: String) =
         if (::server.isInitialized && server.address == address) server.name else address.removePrefix("http://")
@@ -1024,18 +454,14 @@ internal class SignInFlow(val settings: TvSettings = TvSettings(), private val o
     }
 
     private suspend fun apiErrorToPage(e: ApiError, target: String, retry: Page, back: Page?): Page = when (e) {
-        is ApiError.AppTooOld -> Page.Update(e.minimum)
-        is ApiError.ServerTooOld -> Page.Problem(R.string.update_server, e.name, retry, back)
-        is ApiError.MissingCall -> Page.Problem(R.string.update_server, target, retry, back)
-        is ApiError.NotRunnel -> Page.Problem(R.string.wrong_server, "", retry, back)
         is ApiError.TooMany -> Page.Problem(R.string.too_many, "", retry, back)
         is ApiError.SignedOut -> resume()
         is ApiError.NoAnswer -> Page.Problem(R.string.no_answer, target, retry, back)
         is ApiError.WrongPassword -> Page.Problem(R.string.wrong_password, "", retry, back)
         is ApiError.InvalidResponse -> Page.Problem(R.string.invalid_response, "", retry, back)
-        else -> Page.Problem(R.string.server_error, "", retry, back)
+        else -> unusable(e, target, retry, back) ?: Page.Problem(R.string.server_error, "", retry, back)
     }
-
-    private fun ApiError.isTemporaryOutage(): Boolean =
-        this is ApiError.NoAnswer || (this is ApiError.Http && status in 500..599)
 }
+
+internal fun ApiError.isTemporaryOutage(): Boolean =
+    this is ApiError.NoAnswer || (this is ApiError.Http && status in 500..599)

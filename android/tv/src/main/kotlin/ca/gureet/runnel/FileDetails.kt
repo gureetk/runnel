@@ -176,7 +176,8 @@ internal fun FileDetails(id: Long, details: Details, dismiss: () -> Unit) {
         asked = true
     }
     LaunchedEffect(choice) { choice?.let { details.choose(id, it) } }
-    SidePanel(stringResource(R.string.file_details), dismiss) { first ->
+    SidePanel(stringResource(R.string.file_details), dismiss, toEdge = true,
+        header = { PanelTitle(stringResource(R.string.file_details)) }) { first ->
         val detail = kept?.detail
         val version = detail?.version(choice ?: kept?.chosen)
         if (detail == null || version == null) {

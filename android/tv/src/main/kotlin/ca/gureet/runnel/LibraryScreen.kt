@@ -18,8 +18,6 @@ import androidx.compose.ui.semantics.*
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import ca.gureet.runnel.core.*
@@ -272,99 +270,90 @@ private fun GridPanel(grid: GridState, dismiss: () -> Unit) {
     val back = {
         if (panel == GENRE && grid.opener == SORT) grid.panel = SORT else dismiss()
     }
-    Dialog(back, DialogProperties(usePlatformDefaultWidth = false)) {
-        val title = stringResource(when (panel) {
-            LETTERS -> R.string.jump_letter
-            GENRE -> R.string.genre
-            else -> if (query.listed) R.string.sort else R.string.sort_filter
-        })
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(back).semantics { paneTitle = title }, contentAlignment = Alignment.CenterEnd) {
-            Column(Modifier.width(if (letters) 372.dp else 400.dp).fillMaxHeight().background(c.surface2)
-                .padding(if (letters) PaddingValues(start = 24.dp, end = 48.dp, top = 32.dp, bottom = 32.dp) else SafeArea)
-                .verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                val first = remember(panel) { FocusRequester() }
-                val initialSort = remember { query.sort }
-                val initialGenre = remember(panel) { query.genre }
-                var returning by remember { mutableStateOf(false) }
-                @Composable
-                fun option(text: String, selected: Boolean, initial: Boolean, count: Int? = null,
-                    switch: Boolean = false, menu: Boolean = false, choose: () -> Unit) {
-                    Choice(Modifier.fillMaxWidth().height(44.dp)
-                        .then(if (initial) Modifier.focusRequester(first) else Modifier), selected, click = choose) { ink ->
-                        Text(text, Modifier.weight(1f), color = ink, style = TvType.titleSmall,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (count != null) Text(count.toString(), color = ink, style = TvType.bodyMedium)
-                        when {
-                            menu -> Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(20.dp), tint = ink)
-                            switch -> Box(Modifier.size(34.dp, 20.dp).border(2.dp, ink, CircleShape).padding(4.dp),
-                                contentAlignment = if (selected) Alignment.CenterEnd else Alignment.CenterStart) {
-                                Box(Modifier.size(12.dp).background(ink, CircleShape))
-                            }
-                            else -> Box(Modifier.size(18.dp).border(2.dp, ink, CircleShape).padding(4.dp)) {
-                                if (selected) Box(Modifier.fillMaxSize().background(ink, CircleShape))
-                            }
-                        }
+    val title = stringResource(when (panel) {
+        LETTERS -> R.string.jump_letter
+        GENRE -> R.string.genre
+        else -> if (query.listed) R.string.sort else R.string.sort_filter
+    })
+    SidePanel(title, back, width = if (letters) 372.dp else 400.dp,
+        padding = if (letters) PaddingValues(start = 24.dp, end = 48.dp, top = 32.dp, bottom = 32.dp) else SafeArea,
+        focus = panel) { first ->
+        val initialSort = remember { query.sort }
+        val initialGenre = remember(panel) { query.genre }
+        var returning by remember { mutableStateOf(false) }
+        @Composable
+        fun option(text: String, selected: Boolean, initial: Boolean, count: Int? = null,
+            switch: Boolean = false, menu: Boolean = false, choose: () -> Unit) {
+            Choice(Modifier.fillMaxWidth().height(44.dp)
+                .then(if (initial) Modifier.focusRequester(first) else Modifier), selected, click = choose) { ink ->
+                Text(text, Modifier.weight(1f), color = ink, style = TvType.titleSmall,
+                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                if (count != null) Text(count.toString(), color = ink, style = TvType.bodyMedium)
+                when {
+                    menu -> Icon(painterResource(R.drawable.ic_chev_right), null, Modifier.size(20.dp), tint = ink)
+                    switch -> Box(Modifier.size(34.dp, 20.dp).border(2.dp, ink, CircleShape).padding(4.dp),
+                        contentAlignment = if (selected) Alignment.CenterEnd else Alignment.CenterStart) {
+                        Box(Modifier.size(12.dp).background(ink, CircleShape))
+                    }
+                    else -> Box(Modifier.size(18.dp).border(2.dp, ink, CircleShape).padding(4.dp)) {
+                        if (selected) Box(Modifier.fillMaxSize().background(ink, CircleShape))
                     }
                 }
-                when (panel) {
-                    LETTERS -> {
-                        Headline(stringResource(R.string.jump_letter))
-                        Note(stringResource(R.string.letters_help))
-                        val start = page.letters.entries.lastOrNull { it.value <= grid.index }?.key
-                        val keys = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ" + if ("~" in page.letters) "~" else ""
-                        keys.chunked(6).forEach { row ->
-                            Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                                row.forEach { char ->
-                                    val letter = char.toString()
-                                    val offset = page.letters[letter]
-                                    val modifier = Modifier.size(44.dp)
-                                    if (offset == null) {
-                                        Box(modifier.semantics { disabled() }, contentAlignment = Alignment.Center) {
-                                            Text(letter, color = c.muted.copy(alpha = 0.45f), style = TvType.titleMedium)
-                                        }
-                                    } else Choice(if (letter == start) modifier.focusRequester(first) else modifier,
-                                        false, click = { dismiss(); grid.go(offset) }) { ink ->
-                                        Text(letter, color = ink, style = TvType.titleMedium)
-                                    }
+            }
+        }
+        when (panel) {
+            LETTERS -> {
+                Note(stringResource(R.string.letters_help))
+                val start = page.letters.entries.lastOrNull { it.value <= grid.index }?.key
+                val keys = "#ABCDEFGHIJKLMNOPQRSTUVWXYZ" + if ("~" in page.letters) "~" else ""
+                keys.chunked(6).forEach { row ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                        row.forEach { char ->
+                            val letter = char.toString()
+                            val offset = page.letters[letter]
+                            val modifier = Modifier.size(44.dp)
+                            if (offset == null) {
+                                Box(modifier.semantics { disabled() }, contentAlignment = Alignment.Center) {
+                                    Text(letter, color = c.muted.copy(alpha = 0.45f), style = TvType.titleMedium)
                                 }
-                            }
-                        }
-                    }
-                    GENRE -> {
-                        Headline(stringResource(R.string.genre))
-                        option(stringResource(R.string.all_genres), query.genre == null, initialGenre !in page.genres) {
-                            grid.query = query.copy(genre = null)
-                        }
-                        page.genres.forEach { (name, count) ->
-                            option(name, query.genre == name, initialGenre == name, count) {
-                                grid.query = query.copy(genre = name)
-                            }
-                        }
-                    }
-                    else -> {
-                        Headline(title)
-                        Note(stringResource(R.string.sort_by))
-                        val sorts = if (query.listed) listOf(LibrarySort.LISTED, LibrarySort.TITLE)
-                            else LibrarySort.entries - LibrarySort.LISTED
-                        sorts.forEach { sort ->
-                            option(stringResource(sort.label), query.sort == sort, !returning && initialSort == sort) {
-                                grid.query = query.copy(sort = sort)
-                            }
-                        }
-                        if (!query.listed) {
-                            Note(stringResource(R.string.show_filter))
-                            option(stringResource(R.string.unwatched_only), query.unwatched, false, switch = true) {
-                                grid.query = query.copy(unwatched = !query.unwatched)
-                            }
-                            option(stringResource(R.string.genre_choice, query.genre ?: stringResource(R.string.all_genres)),
-                                false, returning, menu = true) {
-                                returning = true
-                                grid.panel = GENRE
+                            } else Choice(if (letter == start) modifier.focusRequester(first) else modifier,
+                                false, click = { dismiss(); grid.go(offset) }) { ink ->
+                                Text(letter, color = ink, style = TvType.titleMedium)
                             }
                         }
                     }
                 }
-                LaunchedEffect(panel) { first.requestFocus() }
+            }
+            GENRE -> {
+                option(stringResource(R.string.all_genres), query.genre == null, initialGenre !in page.genres) {
+                    grid.query = query.copy(genre = null)
+                }
+                page.genres.forEach { (name, count) ->
+                    option(name, query.genre == name, initialGenre == name, count) {
+                        grid.query = query.copy(genre = name)
+                    }
+                }
+            }
+            else -> {
+                Note(stringResource(R.string.sort_by))
+                val sorts = if (query.listed) listOf(LibrarySort.LISTED, LibrarySort.TITLE)
+                    else LibrarySort.entries - LibrarySort.LISTED
+                sorts.forEach { sort ->
+                    option(stringResource(sort.label), query.sort == sort, !returning && initialSort == sort) {
+                        grid.query = query.copy(sort = sort)
+                    }
+                }
+                if (!query.listed) {
+                    Note(stringResource(R.string.show_filter))
+                    option(stringResource(R.string.unwatched_only), query.unwatched, false, switch = true) {
+                        grid.query = query.copy(unwatched = !query.unwatched)
+                    }
+                    option(stringResource(R.string.genre_choice, query.genre ?: stringResource(R.string.all_genres)),
+                        false, returning, menu = true) {
+                        returning = true
+                        grid.panel = GENRE
+                    }
+                }
             }
         }
     }

@@ -3,7 +3,6 @@ package ca.gureet.runnel
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +75,8 @@ internal fun ApproveScreen(page: Page.Approve, look: () -> Unit, approve: () -> 
         }
         LaunchedEffect(Unit) { first.requestFocus() }
     }
-    if (choosing) SidePanel(stringResource(R.string.sign_in_as_title), { choosing = false }) { first ->
+    if (choosing) SidePanel(stringResource(R.string.sign_in_as_title), { choosing = false }, toEdge = true,
+        header = { PanelTitle(stringResource(R.string.sign_in_as_title)) }) { first ->
         for (person in page.people) {
             val chosen = person.id == page.person.id
             TvListItem(person.name, null, Modifier.then(if (chosen) Modifier.focusRequester(first) else Modifier)

@@ -13,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.*
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
@@ -24,11 +23,8 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.*
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import ca.gureet.runnel.core.*
@@ -474,22 +470,12 @@ private fun HomeTab(label: String, selected: Boolean, modifier: Modifier, click:
 
 @Composable
 private fun LibraryPanel(libraries: List<LocalLibrary>, selected: Long?, dismiss: () -> Unit, select: (Long) -> Unit) {
-    val c = LocalColors.current
-    Dialog(dismiss, DialogProperties(usePlatformDefaultWidth = false)) {
-        val first = remember { FocusRequester() }
-        val initial = libraries.firstOrNull { it.id == selected } ?: libraries.firstOrNull()
-        val title = stringResource(R.string.libraries)
-        Box(Modifier.fillMaxSize().background(c.scrim).dismissOnBack(dismiss).semantics { paneTitle = title }, contentAlignment = Alignment.CenterEnd) {
-            Column(Modifier.width(400.dp).fillMaxHeight().background(c.surface2)
-                .padding(SafeArea).verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Headline(stringResource(R.string.libraries))
-                libraries.forEach { library ->
-                    TvListItem(library.name, R.drawable.ic_collection,
-                        if (library == initial) Modifier.focusRequester(first) else Modifier,
-                        pluralStringResource(R.plurals.library_items, library.items, library.items)) { select(library.id) }
-                }
-            }
+    val initial = libraries.firstOrNull { it.id == selected } ?: libraries.firstOrNull()
+    SidePanel(stringResource(R.string.libraries), dismiss, focus = Unit.takeIf { initial != null }) { first ->
+        libraries.forEach { library ->
+            TvListItem(library.name, R.drawable.ic_collection,
+                if (library == initial) Modifier.focusRequester(first) else Modifier,
+                pluralStringResource(R.plurals.library_items, library.items, library.items)) { select(library.id) }
         }
-        LaunchedEffect(Unit) { if (initial != null) first.requestFocus() }
     }
 }

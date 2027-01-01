@@ -255,7 +255,7 @@ private fun FirstSyncRoute(flow: SignInFlow, page: Page.FirstSync, stop: () -> U
 private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Confirmation) -> Unit) {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     LaunchedEffect(page, page.syncAttempt) {
-        flow.ensureDashboardRefresh(page, page.syncAttempt)
+        flow.home.ensureRefresh(page, page.syncAttempt)
     }
     DisposableEffect(page, lifecycle) {
         var stopped = false
@@ -264,7 +264,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
                 Lifecycle.Event.ON_STOP -> stopped = true
                 Lifecycle.Event.ON_RESUME -> if (stopped) {
                     stopped = false
-                    flow.refreshOnResume(page)
+                    flow.home.refreshOnResume(page)
                 }
                 else -> {}
             }
@@ -279,13 +279,13 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         rebuildCopy = { prompt(Confirmation.RebuildCopy(page.home.person)) },
         restoreAvatar = page.panel != null,
         revision = page.copyRevision,
-        loadPage = { flow.itemPage(page, it.card.seriesId ?: it.card.id) },
-        refresh = { flow.refreshOnOpen(page) },
-        details = remember(page) { flow.details(page) },
-        browse = remember(page) { flow.browse(page) },
+        loadPage = { flow.home.itemPage(page, it.card.seriesId ?: it.card.id) },
+        refresh = { flow.home.refreshOnOpen(page) },
+        details = remember(page) { flow.home.details(page) },
+        browse = remember(page) { flow.home.browse(page) },
         place = page.place,
-        change = { flow.refresh(page, it) },
-        loadGrid = { query, index, anchor -> flow.grid(page, query, index, anchor) },
+        change = { flow.home.refresh(page, it) },
+        loadGrid = { query, index, anchor -> flow.home.grid(page, query, index, anchor) },
     )
     page.changeError?.let { Notice(stringResource(it)) { page.changeError = null } }
     page.panel?.let { initial ->
@@ -362,7 +362,7 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
                     PairScreen(page.server, page.adding, CodeDisplay("", null, page.person.user.name), {}, {}, {})
                     LaunchedEffect(page) {
                         delay(1_000)
-                        flow.page = flow.home(page.person)
+                        flow.page = flow.enter(page.person)
                     }
                 }
                 is Page.Pair -> PairingRoute(flow, page, prompt != null, change)
