@@ -6,20 +6,108 @@ name: Release
 # binary, the unit and the install script to a GitHub release. A tag
 # with a suffix, such as v0.1.0-rc.1, is published as a pre-release. The
 # image (deploy/Dockerfile; docs/02-architecture.md, section 11.2) is built
-# from the same binary and pushed to ghcr.io/gureetk/runnel. A pull request
-# that changes this file, the Dockerfile or the compose file runs everything
-# except the publishing.
+# from the same binary and pushed to ghcr.io/gureetk/runnel. The TV app is
+# built and signed first, and attached too (docs/19-tv-app.md, "Releases"). A
+# pull request that changes this file, the Dockerfile, the compose file or the
+# signing script runs everything except the publishing.
 on:
   push:
     tags: ["v*"]
   pull_request:
-    paths: [".github/workflows/release.yml", "deploy/Dockerfile", "deploy/compose.yaml"]
+    paths: [".github/workflows/release.yml", "deploy/Dockerfile", "deploy/compose.yaml", "android/sign-release.sh"]
 
 permissions:
   contents: read
 
 jobs:
+  # Gradle and its plugins are other projects' code, so the app is built in a
+  # job that never has the key.
+  tv-build:
+    runs-on: ubuntu-latest
+    env:
+      # A pull request has no tag. This one is the lowest there can be.
+      TV_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'v0.0.0-rc.1' }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '21'
+      # Without a cache, as for Node below: a release is built from what its
+      # files name, and from nothing that another run left.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          cache-disabled: true
+      - name: Build the TV app, unsigned
+        working-directory: android
+        run: ./gradlew :tv:checkReleaseApk "-Prunnel.version=$TV_VERSION"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runnel-tv-unsigned
+          path: android/tv/build/outputs/apk/release/tv-release-unsigned.apk
+          if-no-files-found: error
+          retention-days: 1
+
+  # The key is in the environment "release", which gives it to tags v… alone
+  # (docs/19-tv-app.md, "The key"). So no pull request can read it, whatever it
+  # makes of this file, and a pull request signs with a key of its own.
+  tv-sign:
+    needs: tv-build
+    runs-on: ubuntu-latest
+    environment: ${{ github.ref_type == 'tag' && 'release' || '' }}
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runnel-tv-unsigned
+      - name: Sign with a key made for this run
+        if: github.ref_type != 'tag'
+        run: |
+          export ANDROID_RELEASE_KEYSTORE_PASSWORD="$(openssl rand -hex 16)"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/key.p12" -storetype PKCS12 -storepass:env ANDROID_RELEASE_KEYSTORE_PASSWORD \
+            -alias runnel -keyalg RSA -keysize 4096 -validity 2 -dname "CN=Not a release"
+          export ANDROID_RELEASE_KEYSTORE_BASE64="$(base64 "$RUNNER_TEMP/key.p12")"
+          sign() { android/sign-release.sh tv-release-unsigned.apk runnel-tv.apk "$1"; }
+          refused() {
+            if "$@"; then echo "this was to fail" >&2; exit 1; fi
+            test ! -e runnel-tv.apk
+          }
+          refused sign v0.0.1
+          ANDROID_RELEASE_KEYSTORE_PASSWORD=another refused sign v0.0.0-rc.1
+          ANDROID_RELEASE_KEYSTORE_PASSWORD="" refused sign v0.0.0-rc.1
+          sign v0.0.0-rc.1
+      # Without a key the release goes out as it did before there was an app.
+      # Half a key, or a wrong password, fails it before anything is published.
+      - name: Sign
+        id: sign
+        if: github.ref_type == 'tag'
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -z "$ANDROID_RELEASE_KEYSTORE_BASE64$ANDROID_RELEASE_KEYSTORE_PASSWORD" ]; then
+            echo "::warning title=No TV app in this release::The environment \"release\" holds no signing key (docs/19-tv-app.md, \"The key\")."
+            exit 0
+          fi
+          android/sign-release.sh tv-release-unsigned.apk runnel-tv.apk "$GITHUB_REF_NAME"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.sign.outputs.signed == 'true'
+        with:
+          name: runnel-tv
+          path: runnel-tv.apk
+          if-no-files-found: error
+          retention-days: 1
+
   linux-amd64:
+    # It publishes, so it waits for the app.
+    needs: tv-sign
     runs-on: ubuntu-latest
     permissions:
       contents: write # to create the release
@@ -118,10 +206,16 @@ jobs:
           token=$(docker exec runnel cat /var/lib/runnel/admin.token)
           curl -fsS -H "Authorization: Bearer $token" http://127.0.0.1:8611/api/v1/admin/update | grep -F '"install":"container"'
           docker rm -f runnel
+      - uses: actions/download-artifact@v8
+        if: needs.tv-sign.outputs.signed == 'true'
+        with:
+          name: runnel-tv
       - name: Checksums
+        env:
+          TV_APP: ${{ needs.tv-sign.outputs.signed == 'true' && 'runnel-tv.apk' || '' }}
         run: |
           cp deploy/runnel.service deploy/install.sh .
-          sha256sum runnel-linux-amd64 runnel.service install.sh > SHA256SUMS
+          sha256sum runnel-linux-amd64 runnel.service install.sh $TV_APP > SHA256SUMS
           cat SHA256SUMS
       # Before the release, so that a release is seen only with its image. With
       # the workflow's own token, as GitHub's documentation for the Container
@@ -150,8 +244,9 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
+          TV_APP: ${{ needs.tv-sign.outputs.signed == 'true' && 'runnel-tv.apk' || '' }}
         run: |
           pre=""
           case "$VERSION" in *-*) pre=--prerelease ;; esac
           gh release create "$VERSION" $pre --verify-tag --title "$VERSION" --generate-notes \
-            runnel-linux-amd64 runnel.service install.sh SHA256SUMS
+            runnel-linux-amd64 runnel.service install.sh $TV_APP SHA256SUMS

@@ -13,7 +13,7 @@ Stages 1 to 4 of the roadmap are built: a server that indexes a library, probes 
 
 After them came a pass of fixes to the server, before the first app (section 7a of the [roadmap](docs/01-roadmap.md)), and then stage 7, the web player: films, episodes and home videos play in a browser, with styled subtitles. It has played in Chrome, Firefox and WebKitGTK in a sandbox, and not yet in Safari or on a phone. Next are the checks on real hardware. The Android TV app starts once those of the first five stages have run.
 
-Builds for Linux on amd64 are attached to the [releases](https://github.com/gureetk/runnel/releases). Every release so far is a pre-release, which is a build for testing, and none is of stage 5's code yet. The install script and the container image are published with the next one, which waits for the first five of those fixes.
+Builds for Linux on amd64 are attached to the [releases](https://github.com/gureetk/runnel/releases). Every release so far is a pre-release, which is a build for testing. The install script and the container image come with each since `v0.4.0-rc.1`. So does the Android TV app, as `runnel-tv.apk`, from the first release made with its signing key ([the TV app's document](docs/19-tv-app.md#releases)).
 
 The design is in [`docs/`](docs/00-start-here.md). The roadmap lists the stages in which it gets built, and what each stage must prove before it is done.
 
