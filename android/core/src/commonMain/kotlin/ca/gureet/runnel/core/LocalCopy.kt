@@ -244,6 +244,11 @@ class LocalCopy(
      */
     suspend fun libraries(): List<LocalLibrary> = onIo { readLibraries() }
 
+    internal suspend fun grid(instance: String, query: GridQuery, index: Int, anchor: Long?): GridPage = onIo {
+        if (closed || meta("instance_id") != instance) GridPage()
+        else connection.grid(query, index, anchor) { homeCard(it) }
+    }
+
     /** Bounded Home rows. [recentSince] is the start of the day 30 days ago, in milliseconds. */
     suspend fun homeRows(recentSince: Long): HomeRows = onIo {
         HomeRows(
@@ -1113,13 +1118,7 @@ class LocalCopy(
         // that is not played (4.1, D51).
         val UNPLAYED_SQL = """
             SELECT i.library_id, COUNT(*) FROM items i
-            WHERE (i.type IN ('movie', 'video') AND NOT EXISTS (
-                      SELECT 1 FROM item_state s WHERE s.item_id = i.id AND s.played = 1))
-               OR (i.type = 'series' AND EXISTS (
-                      SELECT 1 FROM items e
-                      WHERE e.series_id = i.id AND e.type = 'episode' AND e.season > 0
-                        AND e.episode IS NOT NULL
-                        AND NOT EXISTS (SELECT 1 FROM item_state s WHERE s.item_id = e.id AND s.played = 1)))
+            WHERE $UNPLAYED
             GROUP BY i.library_id
         """.trimIndent()
     }

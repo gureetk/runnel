@@ -14,6 +14,26 @@ import kotlinx.coroutines.runBlocking
 class LocalCopyTest {
 
     @Test
+    fun gridBoundsTheWindowAndLocatesArticlesAndTiedTitles() = runBlocking {
+        newStore().open(7).use { copy ->
+            val films = (2L..60L).map { movie(it, title = "Amber") } +
+                movie(61, title = "The Long Quay").copy(sortTitle = "long quay") +
+                movie(62, title = "7 Clouds") + movie(63, title = "Ω")
+            copy.applyPage(page(upto = 63, items = films, libraries = listOf(library(1))))
+            val query = GridQuery(1)
+            val first = copy.grid("instance-one", query, 0, null)
+            assertEquals(62, first.total)
+            assertEquals(24, first.cards.size)
+            assertEquals(mapOf("#" to 0, "A" to 1, "L" to 60, "~" to 61), first.letters)
+            val last = copy.grid("instance-one", query, 60, null)
+            assertEquals(54, last.offset)
+            assertEquals((55L..61L).toList() + 63L, last.cards.map { it.card.id })
+            assertEquals(60, copy.grid("instance-one", query.copy(sort = LibrarySort.RATING), 0, 61).index)
+            assertEquals(GridPage(), copy.grid("other", query, 0, null))
+        }
+    }
+
+    @Test
     fun homeLimitsRowsAndPrunesPicksAcrossDeletionAndReset() = runBlocking {
         val store = newStore()
         store.open(7).use { copy ->

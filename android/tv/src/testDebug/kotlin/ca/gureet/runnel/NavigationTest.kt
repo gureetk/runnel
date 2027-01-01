@@ -17,6 +17,7 @@ import java.nio.file.Files
 import java.time.Duration
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
@@ -137,7 +138,10 @@ class NavigationTest : TvTest() {
         release.complete(Unit)
         server.stop(0)
         if (::flow.isInitialized && flow.hasSession) {
-            runBlocking { flow.sync.removeAll() }
+            // Allow the main looper to finish callbacks while the last copy handles close.
+            val cleanup = CompletableFuture.runAsync { runBlocking { flow.sync.removeAll() } }
+            ui.waitUntil(15_000) { cleanup.isDone }
+            cleanup.join()
         }
         client.close()
         directory.deleteRecursively()
@@ -487,6 +491,11 @@ class NavigationTest : TvTest() {
             awaitText("The server is away. You can browse; playing needs the server.")
             ui.onNodeWithText("Try again").assertExists()
 
+            ui.onNodeWithText("Films").performClick()
+            awaitText("Amber Clockwork")
+            ui.onNode(isFocused()).assertTextContains("Amber Clockwork")
+            press(Key.DirectionRight)
+            ui.onNode(isFocused()).assertTextContains("Paper Comets")
             serverRestarted.set(true)
             startServer(port)
             ui.onNodeWithText("Try again").performClick()
@@ -494,6 +503,8 @@ class NavigationTest : TvTest() {
                 ui.onAllNodesWithText("The server is away", substring = true).fetchSemanticsNodes().isEmpty() &&
                     hasCounts(3, 2)
             }
+            awaitText("Silver Lantern")
+            ui.onNode(isFocused()).assertTextContains("Paper Comets")
         } finally {
             releasePage2.countDown()
         }

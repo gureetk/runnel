@@ -11,6 +11,9 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.test.*
 import ca.gureet.runnel.core.CardImage
 import ca.gureet.runnel.core.ChangedState
+import ca.gureet.runnel.core.GridPage
+import ca.gureet.runnel.core.GridQuery
+import ca.gureet.runnel.core.LibrarySort
 import ca.gureet.runnel.core.HomeCard
 import ca.gureet.runnel.core.HomeRows
 import ca.gureet.runnel.core.ItemCard
@@ -256,7 +259,7 @@ class SignInTest : TvTest() {
     @Test
     fun shelvesRememberTheLastCardAndBackRestoresTheOpener() {
         var opened = false
-        ui.setContent { RunnelTheme { Frame(compact = true) { HomeScreen(home, open = { opened = true }) } } }
+        ui.setContent { RunnelTheme { Frame(compact = true) { HomeScreen(home, open = { opened = true }, loadGrid = ::grid) } } }
         ui.onNode(isFocused()).assertTextContains("Estuary Road")
         press(Key.DirectionRight)
         ui.onNode(isFocused()).assertTextContains("Marble Garden")
@@ -275,6 +278,8 @@ class SignInTest : TvTest() {
         ui.onNodeWithText("Films").assertIsFocused()
         press(Key.DirectionCenter)
         ui.onNodeWithText("12 items").assertIsDisplayed()
+        back()
+        ui.onNode(isFocused()).assertTextContains("Films")
         back()
         ui.onNodeWithText("Home").assertIsFocused()
         repeat(4) { press(Key.DirectionRight) }
@@ -345,7 +350,7 @@ class SignInTest : TvTest() {
     fun librariesPanelScrollsAndReturnsFocus() {
         val many = (1..20).map { i -> LocalLibrary(i.toLong(), "Library $i", LibraryKind.MOVIES, true, i, 1, emptyList()) }
         ui.setContent { RunnelTheme { Frame(compact = true) {
-            HomeScreen(home.copy(libraries = many), open = {})
+            HomeScreen(home.copy(libraries = many), open = {}, loadGrid = ::grid)
         } } }
         back()
         press(Key.DirectionRight)
@@ -362,6 +367,8 @@ class SignInTest : TvTest() {
         press(Key.DirectionCenter)
         ui.onNodeWithText("Library 1").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
         ui.onNodeWithText("Library 1").assertExists()
+        ui.onNode(isFocused()).assertTextContains("Amber Hills")
+        back()
         ui.onNodeWithText("Libraries").assertIsFocused()
         back()
         ui.onNodeWithText("Home").assertIsFocused()
@@ -370,6 +377,106 @@ class SignInTest : TvTest() {
     private fun back() {
         ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         ui.waitForIdle()
+    }
+
+    private val posters = listOf("Amber Hills", "Autumn Sky", "Brass River", "Cedar Lines",
+        "Evening Tide", "Glass Bay", "The Long Quay", "Marble Garden", "Orchard Light",
+        "Paper Moonrise", "Silver Lake", "Winter Notes").mapIndexed { index, title ->
+        tile(100L + index, title, listOf("#4a6778", "#906344", "#4c7369", "#74596f",
+            "#405476", "#877b56")[index % 6])
+    }
+
+    private fun grid(query: GridQuery, index: Int, anchor: Long?): GridPage {
+        if (query.libraryId == 3L) return GridPage()
+        val cards = posters.filterIndexed { i, _ ->
+            (query.genre == null || i < 3) && (!query.unwatched || i >= 8)
+        }.let { if (query.sort == LibrarySort.TITLE) it else it.reversed() }
+        val letters = mutableMapOf<String, Int>()
+        cards.forEachIndexed { i, entry -> letters.putIfAbsent(entry.card.title.removePrefix("The ").take(1), i) }
+        return GridPage(cards.size, 0, if (anchor == null) index else cards.indexOfFirst {
+            it.card.id == anchor
+        }.coerceAtLeast(0), cards, mapOf("Drama" to 3), letters)
+    }
+
+    @Test fun paperLibrary() = library(Colorway.Paper)
+    @Test fun lagoonLibrary() = library(Colorway.Lagoon)
+
+    private fun library(theme: Colorway) {
+        ui.setContent { RunnelTheme(theme) { Frame(compact = true) {
+            HomeScreen(home, open = {}, loadGrid = ::grid)
+        } } }
+        fun capture(name: String) = screenshot("${theme.name.lowercase()}-library-$name").recycle()
+        fun right() = press(Key.DirectionRight)
+        fun up() = press(Key.DirectionUp)
+        fun down() = press(Key.DirectionDown)
+        fun ok() = press(Key.DirectionCenter)
+        fun checkFocus(label: String) = ui.onNode(isFocused()).assertTextContains(label).assertIsDisplayed()
+        back()
+        right()
+        ok()
+        checkFocus("Amber Hills")
+        capture("grid")
+        right()
+        down()
+        checkFocus("Marble Garden")
+        capture("scrolled")
+        ok()
+        ui.onNodeWithText("Home").assertDoesNotExist()
+        back()
+        checkFocus("Marble Garden")
+        up()
+        checkFocus("Autumn Sky")
+        up()
+        checkFocus("Sort: Title")
+        repeat(3) { right() }
+        ok()
+        ui.onNodeWithText("A").assertIsFocused()
+        capture("letters")
+        ui.onNodeWithText("A").performKeyInput { pressKey(Key.DirectionRight) }
+        ui.onNodeWithText("B").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+        ui.onNodeWithText("C").assertIsFocused().performKeyInput { pressKey(Key.DirectionRight) }
+        ui.onNodeWithText("E").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        checkFocus("Evening Tide")
+        up()
+        ok()
+        ui.onNodeWithText("Title").assertIsFocused()
+        capture("sort")
+        ui.onNodeWithText("Title").performKeyInput { pressKey(Key.DirectionDown) }
+        ui.onNodeWithText("Date added").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        ui.onNodeWithText("Date added").performKeyInput { pressKey(Key.Back) }
+        checkFocus("Sort: Date added")
+        ui.onNodeWithContentDescription("Jump to a letter").assertDoesNotExist()
+        down()
+        checkFocus("Evening Tide")
+        up()
+        up()
+        right()
+        ok()
+        ui.onNodeWithText("All genres").assertIsFocused()
+        capture("genre")
+        ui.onNodeWithText("All genres").performKeyInput { pressKey(Key.DirectionDown) }
+        ui.onNodeWithText("Drama").assertIsFocused().performKeyInput { pressKey(Key.DirectionCenter) }
+        ui.onNodeWithText("Drama").performKeyInput { pressKey(Key.Back) }
+        checkFocus("Genre: Drama")
+        capture("filtered")
+        right()
+        ok()
+        down()
+        checkFocus("Show everything")
+        ui.onNodeWithText("Nothing unwatched in Films").assertIsDisplayed()
+        capture("no-matches")
+        ok()
+        checkFocus("Winter Notes")
+        back()
+        checkFocus("Films")
+        right()
+        right()
+        ok()
+        ui.onNodeWithText("This library is empty").assertIsDisplayed()
+        checkFocus("Shorts")
+        capture("empty")
+        back()
+        checkFocus("Home")
     }
 
     @Test
@@ -391,7 +498,7 @@ class SignInTest : TvTest() {
                             "empty" -> home.copy(libraries = emptyList(), rows = HomeRows())
                             "away" -> home.copy(serverAway = true)
                             else -> home
-                        }, open = {})
+                        }, open = {}, loadGrid = ::grid)
                     }
                 }
             }
@@ -422,6 +529,8 @@ class SignInTest : TvTest() {
         screenshot(prefix + "libraries").recycle()
         ui.onNodeWithText("Library 1").performKeyInput { pressKey(Key.DirectionCenter) }
         ui.onNodeWithText("Library 1").assertExists()
+        ui.onNode(isFocused()).assertTextContains("Amber Hills")
+        back()
         screenshot(prefix + "library").recycle()
         ui.runOnIdle { mode = "empty" }
         ui.onNodeWithText("Nothing here yet").assertExists()
