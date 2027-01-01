@@ -450,8 +450,8 @@ class SyncIntegrationTest {
                 plant(seed, shows, showFiles + listOf(
                     "Harbor Lantern (2021)/Season 01/Harbor Lantern - S01E03-E04.mkv",
                     "Harbor Lantern (2021)/Season 01/Harbor Lantern - 02.5.mkv",
-                    "Long Crossing (2018)/Long Crossing - 113.mkv",
-                    "Long Crossing (2018)/Long Crossing - 114.mkv",
+                    "Long Crossing (2018)/Long Crossing - 001.mkv",
+                    "Long Crossing (2018)/Long Crossing - 113-114.mkv",
                     "Copper Meadow (2022)/Season 01/Copper Meadow - S01E01.mkv",
                     "Copper Meadow (2022)/Season 01/Copper Meadow - S01E02.mkv",
                     "Copper Meadow (2022)/Season 00/Copper Meadow - S00E01.mkv",
@@ -471,6 +471,9 @@ class SyncIntegrationTest {
                     db.prepare("INSERT INTO item_genres SELECT id, 'Drama' FROM items WHERE title IN ('Amber Clockwork','Paper Comets')").use { it.step() }
                     db.prepare("UPDATE items SET rating=8.5, release_date='2020-01-02' WHERE title='Amber Clockwork'").use { it.step() }
                     db.prepare("UPDATE items SET rating=9.0 WHERE title='Paper Comets'").use { it.step() }
+                    // Let the server map the running count to a matched series' seasons on rescan.
+                    db.prepare("""UPDATE items SET match_state='matched', season_counts='[[1,100],[2,24]]'
+                        WHERE type='series' AND title='Long Crossing'""").use { it.step() }
                 }
                 server.start()
                 awaitReady(client, server)
@@ -480,7 +483,11 @@ class SyncIntegrationTest {
                 val instance = accounts.connect(server.address).info.instanceId
                 val iris = accounts.login("Iris", "violet petals")
                 val userId = iris.user.id
-                sync.sync(userId, limit = 2)
+                // A previous scan can already look idle. Wait for the startup walk to remap the file.
+                await("the matched running count") {
+                    sync.sync(userId, limit = 2)
+                    snapshotOf(copies, userId).items.any { it.card.absolute == 113 && it.card.season == 2 }
+                }
                 val all = snapshotOf(copies, userId)
                 fun film(title: String) = all.items.single { it.card.title == title }.card
                 fun episode(series: String, season: Int, number: Int) = all.items.single {
@@ -493,6 +500,11 @@ class SyncIntegrationTest {
                 val copperFirst = episode("Copper Meadow", 1, 1)
                 val copperNext = episode("Copper Meadow", 1, 2)
                 val special = episode("Copper Meadow", 0, 1)
+                // With no history, a numbered special would sort before the first regular episode.
+                val copperSeries = film("Copper Meadow")
+                val fresh = comparePage(sync, instance, server.address, userId, admin.token, copperSeries.id)
+                assertFalse(fresh.episodes.single { it.id == special.id }.played)
+                assertEquals(copperFirst.id, fresh.resume?.id)
                 suspend fun started(card: ItemCard, token: String) {
                     call("POST", server.address, "progress", 204, token = token, body =
                         """{"session":"home-${card.id}","item_id":${card.id},"file_id":${assertNotNull(card.play).fileId},"position_ms":40000,"seq":1,"state":"paused","mode":"direct"}""")
@@ -503,7 +515,6 @@ class SyncIntegrationTest {
                 started(paper, admin.token)
                 started(harborNext, admin.token)
                 call("PUT", server.address, "items/${amber.id}/list", 204, token = admin.token)
-                val copperSeries = film("Copper Meadow")
                 call("PUT", server.address, "items/${copperSeries.id}/list", 204, token = admin.token)
                 sync.sync(userId, limit = 2)
                 val cutoff = LocalDate.now().minusDays(30).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -610,7 +621,12 @@ class SyncIntegrationTest {
                 assertTrue(page(paper.id).played)
                 write(paper.id, ItemChange.PLAYED, false)
                 assertFalse(page(paper.id).played)
-                assertTrue(page(film("Long Crossing").id).absolute)
+                val running = page(film("Long Crossing").id)
+                assertTrue(running.absolute)
+                val pairOfEpisodes = running.episodes.single { it.absolute == 113 }
+                assertEquals(2, pairOfEpisodes.season)
+                assertEquals(13, pairOfEpisodes.number)
+                assertEquals(14, pairOfEpisodes.end)
                 assertEquals(0, page(copperSeries.id).seasons.last().number)
                 assertEquals(harborNext.id, page(harbor.id).resume?.id)
                 write(harborNext.id, ItemChange.PLAYED, true)
