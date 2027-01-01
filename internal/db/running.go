@@ -297,8 +297,15 @@ func NumberSeries(s *DesiredSeries, o Override, counts SeasonCounts) int {
 			beside := runs[at{ep.Season, n}] || runs[at{ep.Season, n + 1}]
 			if !beside && (otherwise[ep.Season] || (ep.Token && o.Numbering != "absolute")) {
 				ep.Placed = "seasons"
-			} else if season, episode, ok := MapRunning(counts, n, o.SeasonOffset, o.EpisodeOffset); ok {
-				ep.Season, ep.Order, ep.Placed = season, thousandths(float64(episode-n)+ep.Order), "absolute"
+				continue
+			}
+			// Before the count's first, it goes with the one after it.
+			after := n
+			if n+o.EpisodeOffset == 0 {
+				after = n + 1
+			}
+			if season, episode, ok := MapRunning(counts, after, o.SeasonOffset, o.EpisodeOffset); ok {
+				ep.Season, ep.Order, ep.Placed = season, thousandths(float64(episode-after)+ep.Order), "absolute"
 			}
 			continue
 		}

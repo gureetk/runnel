@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/gureetk/runnel/internal/db"
@@ -294,6 +295,70 @@ func TestDecimalWhileTheSpecialsFail(t *testing.T) {
 	}
 }
 
+// TestDecimalsApart: what keeps one decimal from its special keeps no
+// other from its own: a season that the provider fails on, or one that the
+// count does not map and whose place is its name's.
+func TestDecimalsApart(t *testing.T) {
+	titled := func(e *fetchEnv, title string) bool {
+		items, err := e.db.LibraryItems(context.Background(), e.lib.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return slices.ContainsFunc(items, func(it db.ItemSummary) bool { return it.Type == "episode" && it.Title == title })
+	}
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	for _, f := range []string{"S01E01", "S01E01.5", "S01E02", "S02E01", "S02E01.5", "S02E02"} {
+		e.put(saltRoad + "Season " + f[1:3] + "/Salt Road - " + f + ".mkv")
+	}
+	e.dated(false, []string{"2010-01-03", "2010-04-05"}, []string{"2010-01-01", "2010-01-08"}, []string{"2010-04-02", "2010-04-09"})
+	e.page(tmdb.SeasonPath("700", 2), tmdb.SeasonQuery(), `not what it should be`)
+	e.scan()
+	if !titled(e, "Invented S0E1") || !titled(e, "Salt Road - S02E01.5") {
+		t.Error("with season 2 failing, season 1's decimal has no details, or season 2's has")
+	}
+
+	e = newFetchEnv(t, "shows")
+	e.withRemap()
+	for _, f := range []string{"01", "02.3", "05", "05.5", "06"} {
+		e.put(saltRoad + "[Grp] Salt Road - " + f + ".mkv")
+	}
+	e.dated(false, []string{"2010-01-09"}, []string{"2010-01-01", "2010-01-08", "2010-01-15", "2010-01-22"})
+	e.scan()
+	id := e.itemIn("Salt Road (2010) [tmdbid-700]").ID
+	if _, err := e.db.SetOverride(context.Background(), id, db.Override{Provider: "tmdb", Value: "700", EpisodeOffset: -3, Numbering: "absolute"}, 1); err != nil {
+		t.Fatal(err)
+	}
+	e.scan()
+	if !titled(e, "Invented S0E1") || !titled(e, "Salt Road - 02.3") {
+		t.Error("beside one that the count does not map: no details")
+	}
+}
+
+// TestDecimalPlacedAnewMeanwhile: a special chosen while a build read the
+// decimal's place another way is not written, and is looked for again.
+func TestDecimalPlacedAnewMeanwhile(t *testing.T) {
+	ctx := context.Background()
+	e := newFetchEnv(t, "shows")
+	e.withRemap()
+	for _, n := range []string{"01", "01.5", "02"} {
+		e.put(saltRoad + "Season 01/Salt Road - " + n + ".mkv")
+	}
+	e.dated(false, nil, []string{"2010-01-01", "2010-01-08"})
+	e.scan()
+	all, err := e.db.Decimals(ctx, e.itemIn("Salt Road (2010) [tmdbid-700]").ID)
+	if err != nil || len(all) != 1 {
+		t.Fatalf("%v, %v", all, err)
+	}
+	e.exec(`UPDATE items SET numbering = 'absolute', listed = NULL WHERE id = ?`, all[0].ID)
+	if _, err := e.db.ApplyDecimal(ctx, all[0], &db.EpisodeMetadata{Title: "Another's"}, func(s string) string { return s }, 1); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := e.f.Queue(ctx, 0, false); err != nil || n != 1 || e.decimal().Title != "Salt Road - 01.5" {
+		t.Errorf("%q, queued %d (%v)", e.decimal().Title, n, err)
+	}
+}
+
 // TestDecimalBesideOtherNumbers: in a series that its names make one
 // running count, a decimal among files that a token numbers is one of that
 // season's, by the provider's numbers, which here run on from the season
@@ -310,6 +375,7 @@ func TestDecimalBesideOtherNumbers(t *testing.T) {
 	}{
 		{"with tokens", []string{"S02E05", "05.5", "S02E06"}, 5.5, "Invented S0E5"},
 		{"a token of its own", []string{"S02E06.5"}, 6.5, "Invented S0E6"},
+		{"a token beside the count's", []string{"05", "S02E05.5", "06"}, 1.5, "Invented S0E5"},
 		{"alone", []string{"06.5"}, 2.5, "Invented S0E6"},
 		{"with the count's", []string{"05", "06", "06.5"}, 2.5, "Invented S0E6"},
 	} {
@@ -350,6 +416,7 @@ func TestDecimalNotOfTheCount(t *testing.T) {
 		{"past the last, with a place before the count", []string{"01", "02", "02.5"}, db.Override{SeasonOffset: 1, EpisodeOffset: 3}, 1, 2.5, "Salt Road - 02.5"},
 		{"below the first", []string{"01", "01.5", "02", "05"}, db.Override{EpisodeOffset: -2}, 1, 1.5, "Salt Road - 01.5"},
 		{"mapped by a negative offset", []string{"01", "03", "03.5", "04"}, db.Override{EpisodeOffset: -2}, 1, 1.5, "Invented S0E1"},
+		{"before the first", []string{"01", "01.5", "02", "05"}, db.Override{EpisodeOffset: -1}, 1, 0.5, "Salt Road - 01.5"},
 		{"without a neighbour", []string{"01", "02.5", "04"}, db.Override{SeasonOffset: 1}, 2, 2.5, "Invented S0E6"},
 		{"after two in one file", []string{"01", "02", "03", "04", "05-06", "06.5"}, db.Override{}, 2, 2.5, "Invented S0E6"},
 	} {

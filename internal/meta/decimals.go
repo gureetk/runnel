@@ -5,10 +5,12 @@ package meta
 import (
 	"cmp"
 	"context"
+	"errors"
 	"math"
 	"slices"
 
 	"github.com/gureetk/runnel/internal/db"
+	"github.com/gureetk/runnel/internal/meta/tmdb"
 	"github.com/gureetk/runnel/internal/parse"
 )
 
@@ -16,8 +18,9 @@ import (
 // details of the provider's special that was shown where they are, where
 // one alone was (D122; docs/06-library-and-metadata.md, section 6.9).
 // season reads one of the series' seasons as the provider lists it, or an
-// empty one. It reports whether a build
-// has to title one from its name again.
+// empty one. It reports whether a build has to title one from its name
+// again. A season that the provider fails on leaves the decimals that need
+// it as they are, and no others.
 func (f *Fetcher) decimals(ctx context.Context, libraryID int64, all []db.Decimal, season func(int) (db.SeasonMetadata, error), now int64, of db.Title) (rebuild bool, err error) {
 	specials, err := season(0)
 	if err != nil {
@@ -26,21 +29,31 @@ func (f *Fetcher) decimals(ctx context.Context, libraryID int64, all []db.Decima
 	// The special of each, and how many of them are at other places
 	// between the same two episodes: one special is not two episodes.
 	chosen := make([]*db.EpisodeMetadata, len(all))
+	skip := make([]bool, len(all))
+	var failed error
 	if len(specials.Episodes) > 0 {
 		for i, d := range all {
 			if d.Unplaced || slices.ContainsFunc(all, func(o db.Decimal) bool {
-				return o.Season == d.Season && o.Order != d.Order && math.Floor(o.Order) == math.Floor(d.Order)
+				return !o.Unplaced && o.Season == d.Season && o.Order != d.Order && math.Floor(o.Order) == math.Floor(d.Order)
 			}) {
 				continue
 			}
 			from, to, err := around(d, season)
-			if err != nil {
+			if down := (*tmdb.UpstreamError)(nil); errors.As(err, &down) && !down.Away {
+				if skip[i] = true; !errors.Is(failed, err) {
+					failed = errors.Join(failed, err)
+				}
+				continue
+			} else if err != nil {
 				return false, err
 			}
 			chosen[i] = onlyBetween(specials.Episodes, from, to)
 		}
 	}
 	for i, d := range all {
+		if skip[i] {
+			continue
+		}
 		untitled, err := f.db.ApplyDecimal(ctx, d, chosen[i], parse.SortTitle, now, of)
 		if err != nil {
 			return false, err
@@ -52,7 +65,7 @@ func (f *Fetcher) decimals(ctx context.Context, libraryID int64, all []db.Decima
 			}
 		}
 	}
-	return rebuild, nil
+	return rebuild, failed
 }
 
 // around gives the dates of the episodes that a decimal stands between,

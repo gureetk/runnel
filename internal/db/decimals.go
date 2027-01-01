@@ -27,6 +27,7 @@ type Decimal struct {
 	// the provider's. Asked is whether a special was looked for since the
 	// build that read it.
 	Unplaced, Asked bool
+	placed          string // as its item has it
 }
 
 // Decimals lists a series' episodes that a decimal places, outside the
@@ -42,11 +43,10 @@ func (d *DB) Decimals(ctx context.Context, seriesID int64) ([]Decimal, error) {
 	var out []Decimal
 	for rows.Next() {
 		var e Decimal
-		var placed string
-		if err := rows.Scan(&e.ID, &e.Season, &e.Order, &placed, &e.Asked); err != nil {
+		if err := rows.Scan(&e.ID, &e.Season, &e.Order, &e.placed, &e.Asked); err != nil {
 			return nil, err
 		}
-		e.Running, e.Unplaced = placed == "absolute", placed == ""
+		e.Running, e.Unplaced = e.placed == "absolute", e.placed == ""
 		out = append(out, e)
 	}
 	return out, rows.Err()
@@ -56,7 +56,8 @@ func (d *DB) Decimals(ctx context.Context, seriesID int64) ([]Decimal, error) {
 // provider's special onto an episode that a decimal places. Nil says that
 // none is its: what an earlier one gave goes then, and the answer is true,
 // for the next build to title it from its name again. An episode that is
-// not where it was when the special was chosen is left for the next fetch.
+// not where it was when the special was chosen, or whose place is read
+// another way since, is left for the next fetch.
 func (d *DB) ApplyDecimal(ctx context.Context, e Decimal, special *EpisodeMetadata, sortTitle func(string) string, now int64, of ...Title) (untitled bool, err error) {
 	err = d.Write(ctx, func(ctx context.Context, tx *Tx) error {
 		untitled = false
@@ -65,7 +66,7 @@ func (d *DB) ApplyDecimal(ctx context.Context, e Decimal, special *EpisodeMetada
 		}
 		var had bool
 		err := tx.tx.QueryRowContext(ctx, `SELECT refreshed_at IS NOT NULL FROM items WHERE id = ? AND season_number = ? AND episode_order = ?
-			AND episode_number IS NULL AND gone_since IS NULL`, e.ID, e.Season, e.Order).Scan(&had)
+			AND COALESCE(numbering, '') = ? AND episode_number IS NULL AND gone_since IS NULL`, e.ID, e.Season, e.Order, e.placed).Scan(&had)
 		if err == sql.ErrNoRows {
 			return nil
 		}

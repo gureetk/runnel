@@ -482,16 +482,16 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 			seasonAge = Airing
 		}
 		se, _, err := f.season(ctx, tmdbID, n, seasonAge)
-		if err == nil {
-			read[n] = seasonMetadata(n, se)
+		if err != nil {
+			missed[n] = err
+			return m, err
 		}
-		return read[n], err
+		read[n] = seasonMetadata(n, se)
+		return read[n], nil
 	}, now, of)
-	if err == nil && rebuild && f.Remap != nil {
-		err = f.Remap(ctx, target.LibraryID, id)
-	}
-	if err != nil && !errors.Is(failed, err) {
-		failed = errors.Join(failed, err)
+	failed = errors.Join(failed, err)
+	if rebuild && f.Remap != nil {
+		failed = errors.Join(failed, f.Remap(ctx, target.LibraryID, id))
 	}
 	return failed
 }
