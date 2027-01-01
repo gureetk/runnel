@@ -316,6 +316,14 @@ class SignInTest : TvTest() {
     }
 
     @Test
+    fun aCardSaysItsEpisodeAndTimeInWords() {
+        ui.setContent { RunnelTheme { HomeScreen(home, open = {}) } }
+        ui.onNode(hasText("Estuary Road")).assertContentDescriptionContains("season 1 episode 4 · 16 minutes left")
+        ui.onNode(hasText("Blue Meridian")).assertContentDescriptionContains("season 1 episode 2", substring = true)
+        ui.onNode(hasText("Marble Garden")).assertContentDescriptionContains("Film · 47 minutes left")
+    }
+
+    @Test
     fun syncMovingTheFocusedCardToTheFrontKeepsItInView() {
         val cards = (1L..10L).map { tile(it, "Film $it", "#35566d", progress = 40_000) }
         var rows by mutableStateOf(HomeRows(continuing = cards))

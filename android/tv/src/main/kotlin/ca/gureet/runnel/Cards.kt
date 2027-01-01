@@ -112,21 +112,22 @@ internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modi
         if (!hero) {
             Text(title, Modifier.padding(top = 8.dp), color = c.ink, style = TvType.titleSmall,
                 maxLines = if (wide) 1 else 2, overflow = TextOverflow.Ellipsis)
-            if (second.isNotEmpty()) Text(second, color = c.muted, style = TvType.bodyMedium,
+            val spoken = if (wide && entry.available && subtitle == null) wideSubtitle(entry, kind, spoken = true) else second
+            if (second.isNotEmpty()) Text(second, Modifier.semantics { if (spoken != second) contentDescription = spoken }, color = c.muted, style = TvType.bodyMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
     }
 }
 
 @Composable
-private fun wideSubtitle(entry: HomeCard, kind: HomeRow): String {
+private fun wideSubtitle(entry: HomeCard, kind: HomeRow, spoken: Boolean = false): String {
     val item = entry.card
     val prefix = if (item.type == ItemType.EPISODE) {
-        episodeNumber(item.season, item.episode, item.episodeEnd, item.absolute) ?: item.title
+        episodeNumber(item.season, item.episode, item.episodeEnd, item.absolute, spoken) ?: item.title
     } else stringResource(if (item.type == ItemType.VIDEO) R.string.video_kind else R.string.film_kind)
     if (kind == HomeRow.Next) return if (prefix == item.title) prefix else "$prefix · ${item.title}"
     val runtime = item.runtimeMs ?: return prefix
-    return "$prefix · ${remaining(runtime, entry.state?.positionMs ?: 0L)}"
+    return "$prefix · ${remaining(runtime, entry.state?.positionMs ?: 0L, spoken)}"
 }
 
 /** The title in place of artwork. The card says it again below, so a screen reader skips it here. */
