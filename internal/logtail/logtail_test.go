@@ -3,6 +3,8 @@
 package logtail
 
 import (
+	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"strings"
@@ -40,6 +42,27 @@ func TestTheRingIsBounded(t *testing.T) {
 	got[0] = "changed"
 	if r.Lines()[0] == "changed" {
 		t.Error("the caller holds the ring's own lines")
+	}
+}
+
+// TestTheRingLeavesOutWhatIsRoutine: a line marked as routine goes to the
+// writer alone, also from a logger with attributes or a group of its own.
+func TestTheRingLeavesOutWhatIsRoutine(t *testing.T) {
+	r, out := &Ring{}, &bytes.Buffer{}
+	log := slog.New(r.Handler(out, nil))
+	ctx := Routine(context.Background())
+	for _, l := range []*slog.Logger{log, log.With("a", 1), log.WithGroup("g")} {
+		l.Warn("kept", "b", 2)
+		l.InfoContext(ctx, "routine", "b", 2)
+		l.DebugContext(ctx, "below the level")
+	}
+	kept := strings.Join(r.Lines(), "\n")
+	if len(r.Lines()) != 3 || strings.Contains(kept, "routine") || !strings.Contains(kept, "a=1 b=2") || !strings.Contains(kept, "g.b=2") {
+		t.Errorf("the ring has\n%s", kept)
+	}
+	if all := out.String(); strings.Count(all, "msg=kept") != 3 || strings.Count(all, "msg=routine") != 3 || strings.Contains(all, "below") ||
+		!strings.Contains(all, "msg=routine a=1 b=2") || !strings.Contains(all, "msg=routine g.b=2") {
+		t.Errorf("the writer has\n%s", all)
 	}
 }
 

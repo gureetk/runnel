@@ -294,7 +294,7 @@
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -- it scrolls, and the keyboard has to reach it -->
     <pre class="log" tabindex="0" role="region" aria-labelledby="log-h" use:toEnd={log}>{log.join('\n')}</pre>
   {/if}
-  <p class="t-body-m none">The last lines the server wrote since it started, the newest at the end: 500 at most.</p>
+  <p class="t-body-m none">The last lines the server wrote since it started, the newest at the end: 500 at most, without the requests it answered without an error.</p>
 </section>
 
 <Dialog open={stopping !== null} title="Stop {stopping?.user.name ?? ''}'s playback?" onclose={() => (stopping = null)}>

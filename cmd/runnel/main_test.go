@@ -106,7 +106,7 @@ func startServerIn(t *testing.T, data string, change ...func(*config.Config)) *r
 	}
 	logs := &logBuffer{}
 	last := &logtail.Ring{}
-	log := slog.New(slog.NewTextHandler(io.MultiWriter(last, logs), &slog.HandlerOptions{Level: cfg.LogLevel}))
+	log := slog.New(last.Handler(logs, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)

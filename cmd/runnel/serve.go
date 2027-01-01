@@ -52,10 +52,9 @@ func serve(args []string, stderr io.Writer) int {
 		return 1
 	}
 	// What goes to standard error is also kept, its last lines, for an
-	// admin to read in the web interface. They are kept first: a standard
-	// error that cannot be written to does not lose them.
+	// admin to read in the web interface.
 	last := &logtail.Ring{}
-	log := slog.New(slog.NewTextHandler(io.MultiWriter(last, stderr), &slog.HandlerOptions{Level: cfg.LogLevel}))
+	log := slog.New(last.Handler(stderr, &slog.HandlerOptions{Level: cfg.LogLevel}))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGTERM, os.Interrupt)
 	defer stop()

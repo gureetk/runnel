@@ -5,6 +5,9 @@
 package logtail
 
 import (
+	"context"
+	"io"
+	"log/slog"
 	"regexp"
 	"strings"
 	"sync"
@@ -24,6 +27,46 @@ type Ring struct {
 	mu    sync.Mutex
 	lines []string
 	bytes int
+}
+
+// Handler writes every line to w, and keeps it in the ring too unless its
+// context is Routine's. The ring has it first: a w that cannot be written to
+// does not lose it. w takes writes from several goroutines at once, as an
+// os.File does.
+func (r *Ring) Handler(w io.Writer, opts *slog.HandlerOptions) slog.Handler {
+	return handler{Handler: slog.NewTextHandler(io.MultiWriter(r, w), opts), passing: slog.NewTextHandler(w, opts)}
+}
+
+type routineKey struct{}
+
+// Routine is the context for a line that the ring leaves out: one of many
+// that say that all is well, such as a request's that was answered. They
+// would push out what an admin comes to read, and the Overview page alone
+// asks three things every five seconds.
+func Routine(ctx context.Context) context.Context {
+	return context.WithValue(ctx, routineKey{}, true)
+}
+
+// handler gives a record to the handler it embeds, which writes to the ring
+// as well, or to passing, which does not.
+type handler struct {
+	slog.Handler
+	passing slog.Handler
+}
+
+func (h handler) Handle(ctx context.Context, rec slog.Record) error {
+	if ctx.Value(routineKey{}) != nil {
+		return h.passing.Handle(ctx, rec)
+	}
+	return h.Handler.Handle(ctx, rec)
+}
+
+func (h handler) WithAttrs(as []slog.Attr) slog.Handler {
+	return handler{h.Handler.WithAttrs(as), h.passing.WithAttrs(as)}
+}
+
+func (h handler) WithGroup(name string) slog.Handler {
+	return handler{h.Handler.WithGroup(name), h.passing.WithGroup(name)}
 }
 
 // Write keeps p as one line. It never fails, and never keeps p itself.

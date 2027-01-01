@@ -1295,7 +1295,7 @@ The import itself is in `06-library-and-metadata.md`, section 7.
 | `GET /admin/encoders` | What the server found it can encode, and when it checked, and the rungs of the ladder that failed lately. |
 | `POST /admin/encoders/check` | Runs the check again (`05-playback.md`, section 8), clears the rungs that failed, and returns the result. It takes a few seconds, and four minutes at most. `503` with code `busy` while a transcode is running. |
 | `GET /admin/stats` | Memory, the database, counts and limits. |
-| `GET /admin/log` | The server's last log lines. |
+| `GET /admin/log` | The server's last log lines, without the requests that were answered without an error. |
 | `GET /admin/playlog` | The playback log, which is also called the start-time log: how long each playback took to start, and what went wrong, newest first. Parameters: `limit` (1 to 1000, default 100), `cursor`. The server keeps its last 1,000 starts (P7), and beside them the last 200 failures (D116). |
 
 `GET /admin/sessions`:
@@ -1400,10 +1400,10 @@ A row is a snapshot: it keeps the person's and the device's names and the title 
 
 ```json
 {"lines": ["time=2026-12-28T10:42:07.120Z level=INFO msg=listening addr=[::]:8610 version=v0.4.0 data=/var/lib/runnel schema=17",
-  "time=2026-12-28T10:42:31.004Z level=INFO msg=request id=5f0c2a9b1d3e method=GET path=/api/v1/home status=200 ms=12"]}
+  "time=2026-12-28T10:42:31.004Z level=INFO msg=request id=5f0c2a9b1d3e method=GET path=/api/v1/home status=401 ms=1"]}
 ```
 
-What the server wrote to its log, as it wrote it, at the level in force (`RUNNEL_LOG`), the newest last: the last 500 lines since it started, 128 KiB at most, a line longer than 2 KiB cut. They are in memory only. The server logs no token, no key and no request's query. What can stand in its log and is no admin's business is taken out of these lines: the first run's setup code, and a pairing code in the path of its lookup (3.3). So is anything that looks like a token or a key, should one reach a line. Paths of files are in them: that is why they are for admins.
+What the server wrote to its log, as it wrote it, at the level in force (`RUNNEL_LOG`), the newest last: the last 500 lines since it started, 128 KiB at most, a line longer than 2 KiB cut. One kind of line is left out: that of a request which was answered without an error, with a status below 400. The web interface's Overview alone makes three requests every 5 seconds, which would fill the 500 lines in 14 minutes and push out the warning someone came to read. Those lines are in the server's own output, as before. The lines kept are in memory only. The server logs no token, no key and no request's query. What can stand in its log and is no admin's business is taken out of these lines: the first run's setup code, and a pairing code in the path of its lookup (3.3). So is anything that looks like a token or a key, should one reach a line. Paths of files are in them: that is why they are for admins.
 
 `GET /healthz`, outside `/api/v1`, answers `200` with no authentication, with `ok` as plain text. It reads nothing: it says that the server is up and answering, for a supervisor or a container's health check. A check that passes is logged at debug level only (`02-architecture.md`, section 9).
 
