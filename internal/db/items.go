@@ -13,6 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gureetk/runnel/internal/fold"
 )
 
 // LibraryFile is a video file of a library, as item building reads it.
@@ -1735,11 +1737,9 @@ func (b *builder) index(typ string, id int64, title string, replace bool) error 
 		return nil
 	}
 	if replace {
-		if _, err := b.tx.tx.ExecContext(b.ctx, `DELETE FROM items_fts WHERE rowid = ?`, id); err != nil {
-			return err
-		}
+		return reindex(b.ctx, b.tx, id, title, "", nil)
 	}
-	_, err := b.tx.tx.ExecContext(b.ctx, `INSERT INTO items_fts (rowid, title) VALUES (?, ?)`, id, title)
+	_, err := b.tx.tx.ExecContext(b.ctx, `INSERT INTO items_fts (rowid, title) VALUES (?, ?)`, id, fold.Text(title))
 	return err
 }
 
@@ -1966,7 +1966,7 @@ func (d *DB) TombstonesSince(ctx context.Context, since int64, limit int) ([]Tom
 func (d *DB) SearchTitles(ctx context.Context, q string) ([]int64, error) {
 	rows, err := d.r.QueryContext(ctx, `SELECT f.rowid FROM items_fts f JOIN items i ON i.id = f.rowid
 		WHERE items_fts MATCH ? AND i.gone_since IS NULL ORDER BY f.rowid`,
-		`"`+strings.ReplaceAll(q, `"`, `""`)+`"`)
+		`"`+strings.ReplaceAll(fold.Text(q), `"`, `""`)+`"`)
 	if err != nil {
 		return nil, fmt.Errorf("db: search: %w", err)
 	}

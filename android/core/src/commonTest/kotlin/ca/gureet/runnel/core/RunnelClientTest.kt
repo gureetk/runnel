@@ -3,6 +3,7 @@ package ca.gureet.runnel.core
 
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.*
+import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.statement.HttpResponsePipeline
 import io.ktor.http.*
 import io.ktor.http.content.TextContent
@@ -21,6 +22,40 @@ internal fun fake(handler: MockRequestHandler) = RunnelClient(
 )
 
 class RunnelClientTest {
+    @Test
+    fun aRefusedStreamSaysWhyAndFontsComeInPieces() = runTest {
+        val font = ByteArray(200_000) { it.toByte() }
+        var answer: Triple<HttpStatusCode, String, Headers> = Triple(HttpStatusCode.ServiceUnavailable, """{"error":{"code":"busy"},"reason":"starting",
+            "holders":[{"user":"Noor","device":null,"stalled_ms":7},{}]}""", headersOf(HttpHeaders.RetryAfter, "7"))
+        val asked = mutableListOf<String>()
+        val client = RunnelClient(ClientIdentity("runnel-androidtv", "1.0.0", "android-tv"), HttpClient(MockEngine { request ->
+            when {
+                request.url.encodedPath.endsWith("/server") -> respond(INFO.replaceFirst("{", """{"transcode":{"hw":"none","video":["hevc","vvc"],"slots":1},"""))
+                "attachments" in request.url.encodedPath && answer.first.isSuccess() -> respond(font).also { asked += request.url.encodedPathAndQuery }
+                else -> respond(answer.second, answer.first, answer.third)
+            }
+        }) { install(HttpTimeout) })
+        val server = client.check("192.0.2.10")
+        assertEquals(listOf("hevc", "vvc"), server.info.transcode.video)
+        val body = StreamRequest(Conversion("hevc", 10), 5_000).body()
+        val busy = assertFailsWith<ApiError.Busy> { client.prepare(server, "token", 7, body) }
+        assertEquals(listOf("starting", listOf(SlotHolder("Noor", null, 7), SlotHolder()), 7L), listOf(busy.reason, busy.holders, busy.retryAfterSeconds))
+        val file = MediaFile(7, fingerprint = "a b")
+        assertFailsWith<ApiError.Busy> { client.attachment(server, "token", file, 4) { _, _ -> } }
+        answer = Triple(HttpStatusCode.Conflict, """{"error":{"code":"unsupported"},"supported":{"video":[]},"max_h":1080}""", headersOf())
+        assertEquals(1080, assertFailsWith<ApiError.Unsupported> { client.prepare(server, "token", 7, body) }.maxHeight)
+        answer = Triple(HttpStatusCode.Conflict, """{"error":{"code":"unsupported"},"supported":{"video":["h264"]},"reason":"dolby_vision"}""", headersOf())
+        assertEquals("dolby_vision", assertFailsWith<ApiError.Unsupported> { client.prepare(server, "token", 7, body) }.reason)
+        answer = Triple(HttpStatusCode.OK, """{"ticket":"p_1","expires_in_ms":30000,"sidecar":{"ready":false}}""", headersOf())
+        assertEquals("p_1", client.prepare(server, "token", 7, body))
+        answer = Triple(HttpStatusCode.NoContent, "", headersOf())
+        assertEquals(null, client.prepare(server, "token", 7, body))
+        var came = ByteArray(0)
+        client.attachment(server, "token", file, 4) { bytes, count -> came += bytes.copyOf(count) }
+        assertTrue(font.contentEquals(came))
+        assertEquals(listOf("/api/v1/files/7/attachments/4?fp=a+b"), asked)
+    }
+
     @Test
     fun picksStopAtCountAndNeverRequestMoreThanEight() = runTest {
         for (count in listOf(0, 3, 12)) {

@@ -3,18 +3,11 @@ package ca.gureet.runnel.core
 
 import androidx.sqlite.driver.bundled.BundledSQLiteDriver
 import java.io.File
-import java.io.IOException
 import java.net.InetAddress
 import java.net.ServerSocket
-import java.net.URI
-import java.net.http.HttpClient
-import java.net.http.HttpRequest
-import java.net.http.HttpResponse
 import java.nio.file.Files
-import java.time.Duration
 import java.time.LocalDate
 import java.time.ZoneId
-import java.util.concurrent.TimeUnit
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
@@ -22,12 +15,8 @@ import kotlin.test.assertFalse
 import kotlin.test.assertNotEquals
 import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
-import kotlin.test.fail
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -39,81 +28,6 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assume.assumeNotNull
 
-/** Answers of the calls a test makes itself: making a library, a person, a backup. */
-@Serializable
-private class MadeRoot(val id: Long, val path: String)
-
-@Serializable
-private class MadeLibrary(val id: Long, val name: String, val roots: List<MadeRoot> = emptyList())
-
-@Serializable
-private class MadeUser(val id: Long, val name: String)
-
-@Serializable
-private class MadeBackup(val path: String, val size: Long)
-
-/** Sign-ins kept in memory: this test's device has no keystore. */
-private class MemoryStorage : SignInStorage {
-    var bytes: ByteArray? = null
-    override suspend fun read() = bytes
-    override suspend fun replace(bytes: ByteArray) { this.bytes = bytes }
-}
-
-/** A runnel binary serving one temporary data folder on one loopback port, across restarts. */
-private class RunnelServer(private val binary: String, private val port: Int, private val data: File) {
-    val address = "http://127.0.0.1:$port"
-    var process: Process? = null
-        private set
-
-    private fun command(action: String): ProcessBuilder = ProcessBuilder(binary, action).apply {
-        environment().apply {
-            put("RUNNEL_LISTEN", "127.0.0.1:$port")
-            put("RUNNEL_DATA", data.path)
-            put("RUNNEL_NAME", "Orchid")
-            put("RUNNEL_UPDATE_CHECK", "off")
-            put("RUNNEL_NIGHTLY_BACKUP", "off")
-        }
-        redirectError(ProcessBuilder.Redirect.DISCARD)
-    }
-
-    fun start() {
-        process = command("serve").redirectOutput(ProcessBuilder.Redirect.DISCARD).start()
-    }
-
-    /** The code the first run asks for, printed by the binary itself. */
-    fun setupCode(): String {
-        val made = command("setup-code").start()
-        try {
-            assertTrue(made.waitFor(10, TimeUnit.SECONDS) && made.exitValue() == 0, "runnel setup-code failed")
-            return made.inputStream.bufferedReader().use { it.readText().trim() }
-        } finally {
-            made.destroy()
-        }
-    }
-
-    /** SIGTERM, and a wait: a clean stop leaves the server at exit 0. */
-    fun stopCleanly() {
-        val running = assertNotNull(process)
-        running.destroy()
-        assertTrue(running.waitFor(15, TimeUnit.SECONDS), "the server did not stop in 15 seconds")
-        assertEquals(0, running.exitValue(), "a clean stop should exit 0")
-    }
-
-    /** SIGKILL: the server has no say in how it goes. */
-    fun kill() {
-        val running = assertNotNull(process)
-        running.destroyForcibly()
-        assertTrue(running.waitFor(15, TimeUnit.SECONDS), "the server did not die in 15 seconds")
-    }
-
-    /** Whatever the state of the test, no runnel is left behind. */
-    fun stop() {
-        val running = process ?: return
-        running.destroy()
-        if (!running.waitFor(10, TimeUnit.SECONDS)) running.destroyForcibly().waitFor()
-    }
-}
-
 /**
  * The engine against a live server (04-api.md, section 5): a first sync in small pages, a
  * change, a deletion, a clean restart, a killed server, an older database put back, and two
@@ -123,7 +37,7 @@ private class RunnelServer(private val binary: String, private val port: Int, pr
  * Needs `RUNNEL_TEST_BINARY`, a runnel binary, and `ffmpeg` on PATH, which makes the tiny
  * videos the libraries serve. Without the binary the test skips.
  */
-class SyncIntegrationTest {
+class SyncIntegrationTest : LiveServerTest() {
 
     // Titles as the server reads them: the year in a folder's name is not part of the title.
     private val movieFiles = listOf(
@@ -585,7 +499,7 @@ class SyncIntegrationTest {
                 sync.sync(userId)
                 suspend fun compareGrid(id: Long, token: String, library: Long) {
                     val genres = if (library == films.id) listOf(null, "Drama", "Mystery") else listOf(null)
-                    for (sort in LibrarySort.entries) for (genre in genres) for (unwatched in listOf(false, true)) {
+                    for (sort in LibrarySort.entries - LibrarySort.LISTED) for (genre in genres) for (unwatched in listOf(false, true)) {
                         val path = "items?library=$library&sort=${sort.name.lowercase()}" +
                             (genre?.let { "&genre=$it" } ?: "") + if (unwatched) "&played=false" else ""
                         val response = json.decodeFromString<JsonObject>(call("GET", server.address, path, 200, token = token))
@@ -599,6 +513,19 @@ class SyncIntegrationTest {
                 compareGrid(userId, admin.token, films.id)
                 compareGrid(userId, admin.token, showLibrary.id)
                 compareGrid(sage.id, other.token, films.id)
+                // My list and the genres are of every library that the person may see.
+                for ((id, token) in listOf(userId to admin.token, sage.id to other.token)) {
+                    for (type in listOf(null, ItemType.MOVIE, ItemType.SERIES)) for (sort in listOf(LibrarySort.LISTED, LibrarySort.TITLE)) {
+                        val path = "items?list=true&sort=${sort.name.lowercase()}" + (type?.let { "&type=${it.name.lowercase()}" } ?: "")
+                        val response = json.decodeFromString<JsonObject>(call("GET", server.address, path, 200, token = token))
+                        assertEquals(response.getValue("items").jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.long },
+                            sync.grid(id, instance, GridQuery(sort = sort, listed = true, type = type)).cards.map { it.card.id }, path)
+                    }
+                    val response = json.decodeFromString<JsonObject>(call("GET", server.address, "genres", 200, token = token))
+                    assertEquals(response.getValue("genres").jsonArray.associate {
+                        it.jsonObject.getValue("name").jsonPrimitive.content to it.jsonObject.getValue("items").jsonPrimitive.int
+                    }, sync.genres(id, instance).associate { it.name to it.items })
+                }
                 call("GET", server.address, "items?library=${showLibrary.id}", 404, token = other.token)
                 assertEquals(GridPage(), sync.grid(sage.id, instance, GridQuery(showLibrary.id)))
 
@@ -779,6 +706,33 @@ class SyncIntegrationTest {
                 assertEquals(404, assertFailsWith<ApiError.Http> { sync.fetchPerson(iris, instance, 777) }.status)
                 assertEquals(404, assertFailsWith<ApiError.Http> { sync.fetchDetail(iris, instance, 777) }.status)
 
+                // A search goes to the server and is drawn from the copy. Two letters match a title's start.
+                suspend fun found(text: String) = sync.search(iris, instance, text).also { assertFalse(it.more || it.missing) }
+                    .cards.map { it.card.title }
+                assertEquals(listOf("Harbor Lantern", "Silver Lantern"), found("LANT").sorted())
+                assertEquals(listOf("Silver Lantern"), found("si"))
+                assertEquals(emptyList(), found("la"))
+                assertEquals(emptyList(), found("xqz"))
+                assertEquals(listOf("Amber Clockwork"), found("amber clock"))
+                assertEquals(emptyList(), found("100% & _"))
+
+                // My list in every library, as the server lists it.
+                for (id in listOf(idOf(all, "Silver Lantern"), harbor, paper)) {
+                    accounts.change(iris, instance, id, ItemChange.LIST, true)
+                    delay(5)
+                }
+                sync.sync(iris)
+                suspend fun listed(sort: LibrarySort = LibrarySort.LISTED, type: ItemType? = null) =
+                    sync.grid(iris, instance, GridQuery(listed = true, sort = sort, type = type)).cards.map { it.card.id }
+                suspend fun served(query: String) = json.decodeFromString<JsonObject>(
+                    call("GET", server.address, "items?list=true$query", 200, token = admin.token)).getValue("items")
+                    .jsonArray.map { it.jsonObject.getValue("id").jsonPrimitive.long }
+                assertEquals(served(""), listed())
+                assertEquals(3, listed().size)
+                assertEquals(served("&sort=title"), listed(LibrarySort.TITLE))
+                assertEquals(served("&type=movie"), listed(type = ItemType.MOVIE))
+                assertEquals(listOf(harbor), listed(type = ItemType.SERIES))
+
                 // A file that comes moves the film, and its details with it.
                 plant(seed, movies, listOf("Silver Lantern (2022)/Silver Lantern (2022) - Long cut.mkv"))
                 val silver = idOf(all, "Silver Lantern")
@@ -856,120 +810,6 @@ class SyncIntegrationTest {
     }
 
     // ---- the tiny videos the libraries serve ---------------------------------
-
-    private var plantedCount = 0
-
-    /** One tiny valid video, made once and remuxed with unique metadata under every invented name. */
-    private fun makeSeedVideo(seed: File, seconds: Int = 1) {
-        val output = seed.resolve("seed.mkv")
-        runFfmpeg(
-            listOf(
-                "ffmpeg", "-y", "-loglevel", "error",
-                "-f", "lavfi", "-i", "color=c=black:s=64x64:d=$seconds",
-                "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono",
-                "-t", seconds.toString(),
-                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                "-c:a", "aac", "-shortest", output.path,
-            ),
-            "ffmpeg could not make a tiny video",
-        )
-        assertTrue(output.isFile && output.length() > 0, "ffmpeg made no video")
-    }
-
-    private fun plant(seed: File, root: File, files: List<String>) {
-        val from = seed.resolve("seed.mkv")
-        val older = System.currentTimeMillis() - 60_000L
-        for (path in files) {
-            val to = root.resolve(path)
-            to.parentFile.mkdirs()
-            // Remux with unique metadata of varying length so each file has a distinct size and
-            // fingerprint (avoiding move-detection matches on delete), and backdate mtime past
-            // the scanner's being_written window.
-            val tag = "$path ${"x".repeat(++plantedCount)}"
-            runFfmpeg(
-                listOf(
-                    "ffmpeg", "-y", "-loglevel", "error",
-                    "-i", from.path,
-                    "-c", "copy",
-                    "-metadata", "comment=$tag",
-                    to.path,
-                ),
-                "ffmpeg could not remux $path",
-            )
-            assertTrue(to.isFile && to.length() > 0, "ffmpeg made no video for $path")
-            assertTrue(to.setLastModified(older), "could not backdate $path")
-        }
-    }
-
-    private fun runFfmpeg(command: List<String>, failure: String) {
-        val made = try {
-            ProcessBuilder(command).redirectErrorStream(true).start()
-        } catch (e: IOException) {
-            fail("ffmpeg is needed to make the tiny videos the sync tests serve: $e")
-        }
-        try {
-            val printed = made.inputStream.bufferedReader().use { it.readText() }
-            assertTrue(made.waitFor(60, TimeUnit.SECONDS), "ffmpeg did not finish in 60 seconds")
-            assertEquals(0, made.exitValue(), "$failure:\n$printed")
-        } finally {
-            made.destroy()
-        }
-    }
-
-    // ---- waiting on a live server ---------------------------------------------
-
-    private suspend fun awaitReady(client: RunnelClient, server: RunnelServer): Server {
-        var ready: Server? = null
-        withTimeout(30_000) {
-            while (ready == null) {
-                val running = server.process
-                assertTrue(running != null && running.isAlive, "the server died before it answered")
-                try {
-                    ready = client.check(server.address)
-                } catch (_: ApiError.NoAnswer) {
-                    delay(100)
-                }
-            }
-        }
-        return assertNotNull(ready)
-    }
-
-    private suspend fun await(what: String, timeoutMs: Long = 30_000, probe: suspend () -> Boolean) {
-        val deadline = System.currentTimeMillis() + timeoutMs
-        while (!probe()) {
-            assertTrue(System.currentTimeMillis() < deadline, "timed out waiting for $what")
-            delay(100)
-        }
-    }
-
-    /**
-     * Waits until every library's scan is idle with a last scan on each root, and every
-     * count is what the files on disk now make: a count is only there once the build's
-     * transaction has committed, so there is no race with the scan (8.2).
-     */
-    private suspend fun awaitSettled(
-        client: RunnelClient, address: String, adminToken: String, want: Map<String, Int>,
-    ) {
-        val wanted = want.entries.joinToString { "${it.key} ${it.value}" }
-        await("the scans of $wanted") {
-            val reply = request("GET", address, "admin/libraries", token = adminToken)
-            if (reply.status != 200) return@await false
-            val libraries = json.decodeFromString<JsonObject>(reply.body)["libraries"]?.jsonArray
-                ?: return@await false
-            val idle = libraries.all { library ->
-                val obj = library.jsonObject
-                obj["scan"]!!.jsonObject["state"]!!.jsonPrimitive.content == "idle" &&
-                    obj["roots"]!!.jsonArray.isNotEmpty() &&
-                    obj["roots"]!!.jsonArray.all { root ->
-                        val scan = root.jsonObject["last_scan"]
-                        scan != null && scan !is JsonNull
-                    }
-            }
-            if (!idle) return@await false
-            val counted = client.libraries(client.check(address), adminToken)
-            want.all { (name, items) -> counted.firstOrNull { it.name == name }?.items == items }
-        }
-    }
 
     // ---- what a copy holds, against a copy built from nothing ------------------
 
@@ -1141,36 +981,4 @@ class SyncIntegrationTest {
     }
 
     // ---- the calls the client does not make itself -----------------------------
-
-    private class Reply(val status: Int, val body: String)
-
-    private val http: HttpClient = HttpClient.newBuilder()
-        .connectTimeout(Duration.ofSeconds(5))
-        .followRedirects(HttpClient.Redirect.NEVER)
-        .build()
-
-    private fun request(
-        method: String, address: String, path: String, body: String? = null, token: String? = null,
-    ): Reply {
-        val publisher = if (body != null) {
-            HttpRequest.BodyPublishers.ofString(body)
-        } else {
-            HttpRequest.BodyPublishers.noBody()
-        }
-        val builder = HttpRequest.newBuilder(URI("$address/api/v1/$path"))
-            .timeout(Duration.ofSeconds(30))
-            .method(method, publisher)
-        if (body != null) builder.header("Content-Type", "application/json")
-        if (token != null) builder.header("Authorization", "Bearer $token")
-        val response = http.send(builder.build(), HttpResponse.BodyHandlers.ofString())
-        return Reply(response.statusCode(), response.body())
-    }
-
-    private fun call(
-        method: String, address: String, path: String, want: Int, body: String? = null, token: String? = null,
-    ): String {
-        val reply = request(method, address, path, body, token)
-        assertEquals(want, reply.status, "$method /api/v1/$path answered ${reply.status}: ${reply.body.take(200)}")
-        return reply.body
-    }
 }

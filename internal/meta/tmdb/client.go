@@ -72,7 +72,12 @@ func (b *Busy) Error() string {
 
 // UpstreamError is TMDB that cannot be reached, or that answered with
 // something the client does not read. Its message never holds the key.
-type UpstreamError struct{ Msg string }
+type UpstreamError struct {
+	Msg string
+	// Away is set when no answer came at all: what is asked next gets none
+	// either.
+	Away bool
+}
 
 func (e *UpstreamError) Error() string { return "tmdb: " + e.Msg }
 
@@ -229,7 +234,7 @@ func (c *Client) Check(ctx context.Context, key string) error {
 		return err
 	}
 	if status != http.StatusOK {
-		return &UpstreamError{"GET /configuration answered " + strconv.Itoa(status)}
+		return &UpstreamError{Msg: "GET /configuration answered " + strconv.Itoa(status)}
 	}
 	return c.db.CachePut(ctx, Provider, "/configuration", status, body, c.now().UnixMilli())
 }
@@ -262,7 +267,7 @@ func (c *Client) do(ctx context.Context, key, path string, q url.Values) (int, [
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u, nil)
 	if err != nil {
-		return 0, nil, &UpstreamError{"GET " + path + ": the request cannot be made"}
+		return 0, nil, &UpstreamError{Msg: "GET " + path + ": the request cannot be made"}
 	}
 	if bearer {
 		req.Header.Set("Authorization", "Bearer "+key)
@@ -274,18 +279,18 @@ func (c *Client) do(ctx context.Context, key, path string, q url.Values) (int, [
 		if ctx.Err() != nil {
 			return 0, nil, ctx.Err()
 		}
-		return 0, nil, &UpstreamError{"GET " + path + ": " + redact(cause(err), key)}
+		return 0, nil, &UpstreamError{Msg: "GET " + path + ": " + redact(cause(err), key), Away: true}
 	}
 	defer resp.Body.Close()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
-		return 0, nil, &UpstreamError{"GET " + path + ": " + redact(err.Error(), key)}
+		return 0, nil, &UpstreamError{Msg: "GET " + path + ": " + redact(err.Error(), key), Away: true}
 	}
 	if len(body) > maxBody {
-		return 0, nil, &UpstreamError{fmt.Sprintf("GET %s: the answer is larger than %d MiB", path, maxBody>>20)}
+		return 0, nil, &UpstreamError{Msg: fmt.Sprintf("GET %s: the answer is larger than %d MiB", path, maxBody>>20)}
 	}
 	if resp.StatusCode == http.StatusOK && !isAnswer(path, body) {
-		return 0, nil, &UpstreamError{"GET " + path + " answered 200 with no answer in it"}
+		return 0, nil, &UpstreamError{Msg: "GET " + path + " answered 200 with no answer in it"}
 	}
 	switch resp.StatusCode {
 	case http.StatusOK, http.StatusNotFound:
@@ -300,7 +305,7 @@ func (c *Client) do(ctx context.Context, key, path string, q url.Values) (int, [
 		c.log.Info("TMDB asked the server to wait", "until", until.UTC().Format(time.RFC3339))
 		return 0, nil, &Busy{Until: until}
 	default:
-		return 0, nil, &UpstreamError{"GET " + path + " answered " + strconv.Itoa(resp.StatusCode)}
+		return 0, nil, &UpstreamError{Msg: "GET " + path + " answered " + strconv.Itoa(resp.StatusCode)}
 	}
 }
 

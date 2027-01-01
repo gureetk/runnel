@@ -1202,7 +1202,70 @@ func pair(ctx context.Context, orphans []db.Orphan, copies []db.FileCopy, bound 
 			}
 		}
 	}
-	return pairs, nil
+	return byName(pairs, orphans, copies, bound), nil
+}
+
+// byName gives each of several identical missing files that took copies in
+// one folder of a library, of those copies, the one at its own path there,
+// or else one of its own name, so that two identical files that were moved
+// together do not change places. Which copies are taken, and by which
+// files, stays as it is.
+func byName(pairs []db.Reunion, orphans []db.Orphan, copies []db.FileCopy, bound func(missing, copied int64) bool) []db.Reunion {
+	missing, copied := map[int64]*db.Orphan{}, map[int64]*db.FileCopy{}
+	for i := range orphans {
+		missing[orphans[i].ID] = &orphans[i]
+	}
+	for i := range copies {
+		copied[copies[i].ID] = &copies[i]
+	}
+	type same struct {
+		print string
+		size  int64
+		root  int64
+	}
+	groups := map[same][]int{} // the pairs of each, by their place
+	for i, p := range pairs {
+		o := missing[p.Missing]
+		k := same{o.Fingerprint, o.Size, copied[p.Copy].RootID}
+		groups[k] = append(groups[k], i)
+	}
+	for _, group := range groups {
+		if len(group) < 2 {
+			continue
+		}
+		free := make([]db.Reunion, len(group))
+		for i, at := range group {
+			free[i] = pairs[at]
+		}
+		got := map[int]db.Reunion{}
+		for _, like := range []func(o *db.Orphan, c *db.FileCopy) bool{
+			func(o *db.Orphan, c *db.FileCopy) bool { return c.RelPath == o.RelPath },
+			func(o *db.Orphan, c *db.FileCopy) bool { return path.Base(c.RelPath) == path.Base(o.RelPath) },
+			func(*db.Orphan, *db.FileCopy) bool { return true },
+		} {
+			for _, at := range group {
+				if _, ok := got[at]; ok {
+					continue
+				}
+				o := missing[pairs[at].Missing]
+				i := slices.IndexFunc(free, func(r db.Reunion) bool { return like(o, copied[r.Copy]) && !bound(o.ID, r.Copy) })
+				if i < 0 {
+					continue
+				}
+				r := free[i]
+				free = slices.Delete(free, i, i+1)
+				r.Missing = o.ID
+				got[at] = r
+			}
+		}
+		if len(got) < len(group) {
+			continue // one would be left with a copy that is bound
+		}
+		for at, r := range got {
+			pairs[at] = r
+		}
+	}
+	return pairs
 }
 
 // FindCopies finds the same files elsewhere for files whose folders, the
@@ -1258,7 +1321,7 @@ func FindCopies(ctx context.Context, d *db.DB, files []db.Orphan, leaving []int6
 	for i := range copies {
 		bySize[copies[i].Size] = append(bySize[copies[i].Size], &copies[i])
 	}
-	for _, is := range []func(o db.Orphan, c *db.FileCopy) bool{
+	for i, is := range []func(o db.Orphan, c *db.FileCopy) bool{
 		func(o db.Orphan, c *db.FileCopy) bool {
 			return !taken[c.ID] && c.Fingerprint == o.Fingerprint && !c.Missing
 		},
@@ -1268,6 +1331,7 @@ func FindCopies(ctx context.Context, d *db.DB, files []db.Orphan, leaving []int6
 		},
 		func(o db.Orphan, c *db.FileCopy) bool { return taken[c.ID] && c.Fingerprint == o.Fingerprint },
 	} {
+		var more []db.Reunion
 		for near := db.SameRoot; near <= db.Elsewhere; near++ {
 			for _, o := range files {
 				if found[o.ID] {
@@ -1281,10 +1345,14 @@ func FindCopies(ctx context.Context, d *db.DB, files []db.Orphan, leaving []int6
 				}
 				if best != nil {
 					found[o.ID], taken[best.ID] = true, true
-					pairs = append(pairs, db.Reunion{Missing: o.ID, Copy: best.ID, Size: best.Size, MtimeNS: best.MtimeNS})
+					more = append(more, db.Reunion{Missing: o.ID, Copy: best.ID, Size: best.Size, MtimeNS: best.MtimeNS})
 				}
 			}
 		}
+		if i < 2 {
+			more = byName(more, files, copies, func(int64, int64) bool { return false })
+		}
+		pairs = append(pairs, more...)
 	}
 	return pairs, nil
 }

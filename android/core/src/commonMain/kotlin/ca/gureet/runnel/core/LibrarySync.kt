@@ -251,12 +251,18 @@ class LibrarySync(
 
     /**
      * Asks the server for an item's details and keeps them with the copy, for the next visit
-     * and for when the server is away. It runs beside a sync, so it takes no person lock.
+     * and for when the server is away. It runs beside a sync, so it takes no person lock. With
+     * [toPlay], a copy that cannot be written is no reason to have no answer.
      */
-    suspend fun fetchDetail(userId: Long, instance: String, id: Long) {
+    suspend fun fetchDetail(userId: Long, instance: String, id: Long, toPlay: Boolean = false): ItemDetail {
         val (detail, body) = signIns.read(userId, instance) { server, token -> client.detail(server, token, id) }
-        val copy = openCopy(userId)
-        withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
+        try {
+            val copy = openCopy(userId)
+            withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
+        } catch (e: CopyStorageException) {
+            if (!toPlay) throw e
+        }
+        return detail
     }
 
     suspend fun chooseVersion(userId: Long, instance: String, id: Long, fileId: Long) {
@@ -288,14 +294,34 @@ class LibrarySync(
         return withContext(ioDispatcher) { copy.grid(instance, query, index, anchor) }
     }
 
+    suspend fun genres(userId: Long, instance: String): List<Genre> {
+        val copy = openCopy(userId)
+        return withContext(ioDispatcher) { copy.genres(instance) }
+    }
+
+    /** Asks the server, which also knows other titles than the copy, and draws from the copy. */
+    suspend fun search(userId: Long, instance: String, text: String): SearchResults {
+        val ids = signIns.read(userId, instance) { server, token -> client.search(server, token, text) }
+        val copy = openCopy(userId)
+        val cards = withContext(ioDispatcher) { copy.cards(instance, ids) }
+        return SearchResults(cards, more = ids.size >= SEARCH_LIMIT, missing = cards.size < ids.size)
+    }
+
     /** Read Home only from this person's matching copy. */
     suspend fun homeRows(userId: Long, expectedInstanceId: String, recentSince: Long): HomeRows =
+        fromCopy(userId, expectedInstanceId) { it.homeRows(recentSince) } ?: HomeRows()
+
+    /** What the TV's own home screen is to show for the person. Null while the copy is not whole and cannot say. */
+    suspend fun watchNext(userId: Long, expectedInstanceId: String): List<WatchNext>? =
+        fromCopy(userId, expectedInstanceId) { copy -> copy.takeIf { it.state().completed }?.watchNext() }
+
+    private suspend fun <T : Any> fromCopy(userId: Long, expectedInstanceId: String, read: suspend (LocalCopy) -> T?): T? =
         withPersonLock(userId) {
             ensureNotPendingDelete(userId)
-            if (!store.exists(userId)) return@withPersonLock HomeRows()
+            if (!store.exists(userId)) return@withPersonLock null
             try {
                 val copy = openUnderLock(userId)
-                if (copy.state().instanceId != expectedInstanceId) HomeRows() else copy.homeRows(recentSince)
+                if (copy.state().instanceId != expectedInstanceId) null else read(copy)
             } catch (e: CopyStorageException) {
                 evictHandleUnderLock(userId)
                 throw e

@@ -6,16 +6,19 @@ package api
 
 import (
 	"cmp"
+	"context"
 	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"net/url"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/gureetk/runnel/internal/auth"
+	"github.com/gureetk/runnel/internal/away"
 	"github.com/gureetk/runnel/internal/db"
 	"github.com/gureetk/runnel/internal/meta/tmdb"
 	"github.com/gureetk/runnel/internal/web"
@@ -28,16 +31,36 @@ const Prefix = "/api/v1"
 // (docs/02-architecture.md, section 9).
 const jsonDeadline = 15 * time.Second
 
-// changeDeadline is how long a change to a library has, and changeAnswer
-// how long it has after that to say that there was no time. Taking a
-// folder out looks for its files elsewhere, builds what they make there
-// and moves its titles, all at once or not at all: 50,000 files took 10 s
-// in a development sandbox, and 110 s on an eighth of one of its
-// processors (docs/06-library-and-metadata.md, section 2.1). Browsers give
-// a call up after 5 minutes.
+// How long the calls of administration that can take longer than
+// jsonDeadline have for their work (docs/02-architecture.md, section 9).
+// The subcommands wait as long (cmd/runnel/client.go).
 const (
-	changeDeadline = 4 * time.Minute
-	changeAnswer   = 15 * time.Second
+	// BackupLimit is for a copy of the whole database, read back to check
+	// it, which also waits for a copy that is being made.
+	BackupLimit = 10 * time.Minute
+	// EncodersLimit is for the check of the encoders: a listing and twelve
+	// encodes of at most 3 s each, each again when memory ran out, and as
+	// much for a check before it.
+	EncodersLimit = 4 * time.Minute
+	// LibraryLimit is for what may delete every item of a folder or a
+	// library, with what hangs on them, or open folders on disks that are
+	// asleep (folderLimit) and follow the links of others (db.LinksLimit).
+	LibraryLimit = 2 * time.Minute
+	// ChangeLimit is for a change to a library. A folder that is taken out
+	// is looked for file by file elsewhere first, and its titles follow
+	// their files: 50,000 files took 10 s in a development sandbox, and
+	// 110 s on an eighth of one of its processors
+	// (docs/06-library-and-metadata.md, section 2.1). Browsers give a call
+	// up after 5 minutes.
+	ChangeLimit = 4 * time.Minute
+	// ReportLimit is for the parse report, which reads and plans a library
+	// as a build does.
+	ReportLimit = 2 * time.Minute
+	// JellyfinLimit is for a call that asks a Jellyfin server twice.
+	JellyfinLimit = time.Minute
+	// foldersLimit is for the folder browser, which opens each folder
+	// inside one.
+	foldersLimit = time.Minute
 )
 
 // Info holds the facts about this server that do not change while it runs.
@@ -103,6 +126,9 @@ type Config struct {
 	// TMDBKey is the environment's metadata key (RUNNEL_TMDB_KEY), which
 	// locks the setting.
 	TMDBKey string
+	// Language is the language and the country that metadata is fetched in
+	// (RUNNEL_LANGUAGE); en-US when empty.
+	Language string
 	// Fetches queues the fetching of metadata. Nil fetches nothing, and
 	// a refresh answers 409.
 	Fetches Fetches
@@ -112,6 +138,9 @@ type Config struct {
 	// Anime downloads the anime profile's files once an admin agrees.
 	// Nil downloads none.
 	Anime AnimeFiles
+	// LogLines gives the server's last log lines, the newest last
+	// (logtail.Ring). Nil gives none.
+	LogLines func() []string
 	// StartedAt is when the server started; the API's own start when zero.
 	StartedAt time.Time
 	// Web serves the web interface at every address outside /api/, /img/
@@ -120,9 +149,14 @@ type Config struct {
 	// Updates is the check for a newer release (D47). Nil is a check the
 	// environment turned off.
 	Updates Updates
+	// Proxies are the reverse proxies whose word on a client's address is
+	// taken (RUNNEL_TRUSTED_PROXIES). None takes nobody's.
+	Proxies []netip.Prefix
 	// Install is how the server was installed, as RUNNEL_INSTALL says:
 	// "service" when empty, or "container".
 	Install string
+	// Named is told the server's name when an admin changes it, if it is set.
+	Named func(name string)
 	// ProviderImages is where the posters of candidates in a match by hand
 	// are, before a size and the poster's path: TMDB's image address when
 	// empty, a stand-in's in a development build (section 12 there).
@@ -147,6 +181,7 @@ type Server struct {
 	updates    Updates
 	backups    Backups
 	install    string
+	named      func(string)
 	slots      int
 	autoSlots  bool
 	transcodes Transcodes
@@ -156,13 +191,14 @@ type Server struct {
 	matches    Matches
 	anime      AnimeFiles
 	envKey     string
+	language   string
+	logLines   func() []string
 	startedAt  time.Time
 	web        http.Handler
 	posters    string // the provider's image address, for candidates' posters
 	mux        *http.ServeMux
 	patterns   []string      // the routes, as added
 	deadline   time.Duration // for JSON routes: jsonDeadline, shorter in tests
-	changing   time.Duration // for a library's change: changeDeadline, shorter in tests
 
 	minClient     map[string]clientMin // the oldest version of each official client that is served
 	minClientText map[string]string    // the same, as GET /server gives it
@@ -174,13 +210,27 @@ type Server struct {
 	prepareHold   time.Duration    // prepareHold, shorter in tests
 	warmLife      time.Duration    // warmLife, shorter in tests
 
-	logins      *auth.Limiter // wrong sign-ins by address
+	logins *auth.Limiter // wrong passwords, by address
+	names  *auth.Limiter // wrong passwords, by the name or the person they were for (D112)
+
+	away        *away.Folders      // the folders being opened and listed, and those whose links the database follows
+	openFolder  func(string) error // openFolder, another in tests
+	folderLimit time.Duration      // folderLimit, shorter in tests
+	// listFolder is listFolder, another in tests.
+	listFolder func(context.Context, string) (fsFolders, error)
+
 	pairStarts  *auth.Limiter // pairings started, by address
 	pairLookups *auth.Limiter // pairing codes looked up or approved, by token
+	pairWaits   pairWaits     // the pairings that wait, by address
 	setupCodes  *auth.Limiter // wrong setup codes, by address
+
+	proxies []netip.Prefix // the proxies whose X-Forwarded-For is read (clientAddr)
 
 	touchMu sync.Mutex
 	touched map[int64]int64 // token id -> when its use was last written
+
+	failures loggedFailures // what the playback log was told of lately
+	failing  chan struct{}  // holds one for each failure that is being logged
 
 	idem idempotency // the answers of calls that took an Idempotency-Key
 
@@ -219,6 +269,7 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		updates:       c.Updates,
 		backups:       d,
 		install:       cmp.Or(c.Install, "service"),
+		named:         c.Named,
 		slots:         max(c.Slots, 1),
 		autoSlots:     c.AutoSlots,
 		transcodes:    c.Transcodes,
@@ -228,19 +279,28 @@ func New(d *db.DB, log *slog.Logger, c Config) *Server {
 		matches:       c.Matches,
 		anime:         c.Anime,
 		envKey:        c.TMDBKey,
+		language:      cmp.Or(c.Language, tmdb.Language),
 		streams:       transcodeStreams{running: map[*transcodeStream]bool{}, last: map[sessionKey]*transcodeStream{}},
+		failing:       make(chan struct{}, failuresWaiting),
+		logLines:      c.LogLines,
 		startedAt:     c.StartedAt,
 		web:           c.Web,
 		posters:       cmp.Or(c.ProviderImages, tmdb.ImageBase),
 		mux:           http.NewServeMux(),
 		deadline:      jsonDeadline,
-		changing:      changeDeadline,
 		warm:          warmups{by: map[int64]*warmup{}, last: map[int64]int64{}},
 		sessions:      sessions{by: map[sessionKey]*session{}},
 		firstByteHold: firstByteHold,
 		prepareHold:   prepareHold,
 		warmLife:      warmLife,
+		away:          d.Away,
+		openFolder:    openFolder,
+		listFolder:    listFolder,
+		folderLimit:   folderLimit,
 		logins:        auth.NewLimiter(loginTries, time.Minute, now),
+		names:         auth.NewLimiter(nameTries, nameWindow, now),
+		proxies:       c.Proxies,
+		pairWaits:     pairWaits{by: map[string]pairWait{}},
 		pairStarts:    auth.NewLimiter(pairStartsMinute, time.Minute, now),
 		pairLookups:   auth.NewLimiter(pairLookupMinute, time.Minute, now),
 		setupCodes:    auth.NewLimiter(setupTries, time.Minute, now),
@@ -317,32 +377,33 @@ func (s *Server) routes() {
 	s.handle("GET "+Prefix+"/admin/settings", s.json(s.admin(s.handleSettings)))
 	s.handle("PATCH "+Prefix+"/admin/settings", s.json(s.admin(s.handlePatchSettings)))
 	s.handle("GET "+Prefix+"/admin/libraries", s.json(s.admin(s.handleAdminLibraries)))
-	s.handle("POST "+Prefix+"/admin/libraries", s.json(s.admin(s.handleCreateLibrary)))
-	s.handle("PATCH "+Prefix+"/admin/libraries/{id}", s.jsonWithin(func() time.Duration { return s.changing }, changeAnswer, s.admin(s.handleChangeLibrary)))
-	s.handle("DELETE "+Prefix+"/admin/libraries/{id}", s.json(s.admin(s.handleDeleteLibrary)))
-	s.handle("GET "+Prefix+"/admin/fs", s.json(s.admin(s.handleFS)))
+	s.handle("POST "+Prefix+"/admin/libraries", s.slow(LibraryLimit, s.admin(s.handleCreateLibrary)))
+	s.handle("PATCH "+Prefix+"/admin/libraries/{id}", s.slow(ChangeLimit, s.admin(s.handleChangeLibrary)))
+	s.handle("DELETE "+Prefix+"/admin/libraries/{id}", s.slow(LibraryLimit, s.admin(s.handleDeleteLibrary)))
+	s.handle("GET "+Prefix+"/admin/fs", s.slow(foldersLimit, s.admin(s.handleFS)))
 	s.handle("GET "+Prefix+"/admin/tasks", s.json(s.admin(s.handleTasks)))
 	s.handle("POST "+Prefix+"/admin/tasks/cancel", s.json(s.admin(s.handleWork(false))))
 	s.handle("POST "+Prefix+"/admin/tasks/retry", s.json(s.admin(s.handleWork(true))))
 	s.handle("POST "+Prefix+"/admin/scan", s.json(s.admin(s.handleScan)))
 	s.handle("POST "+Prefix+"/admin/libraries/{id}/refresh", s.json(s.admin(s.handleRefreshLibrary)))
-	s.handle("GET "+Prefix+"/admin/parse-report", s.json(s.admin(s.handleParseReport)))
+	s.handle("GET "+Prefix+"/admin/parse-report", s.slow(ReportLimit, s.admin(s.handleParseReport)))
 	s.handle("POST "+Prefix+"/admin/items/{id}/refresh", s.json(s.admin(s.handleRefreshItem)))
 	s.handle("GET "+Prefix+"/admin/review", s.json(s.admin(s.handleReview)))
 	s.handle("GET "+Prefix+"/admin/items/{id}/candidates", s.json(s.admin(s.handleCandidates)))
 	s.handle("PUT "+Prefix+"/admin/items/{id}/match", s.json(s.admin(s.handleMatch)))
 	s.handle("DELETE "+Prefix+"/admin/items/{id}/match", s.json(s.admin(s.handleForgetMatch)))
-	s.handle("POST "+Prefix+"/admin/import/jellyfin/users", s.json(s.admin(s.handleJellyfinUsers)))
-	s.handle("POST "+Prefix+"/admin/import/jellyfin", s.json(s.admin(s.handleStartImport)))
+	s.handle("POST "+Prefix+"/admin/import/jellyfin/users", s.slow(JellyfinLimit, s.admin(s.handleJellyfinUsers)))
+	s.handle("POST "+Prefix+"/admin/import/jellyfin", s.slow(JellyfinLimit, s.admin(s.handleStartImport)))
 	s.handle("GET "+Prefix+"/admin/import/jellyfin", s.json(s.admin(s.handleImportReport)))
 	s.handle("GET "+Prefix+"/admin/playlog", s.json(s.admin(s.handlePlaylog)))
+	s.handle("GET "+Prefix+"/admin/log", s.json(s.admin(s.handleLog)))
 	s.handle("GET "+Prefix+"/admin/stats", s.json(s.admin(s.handleStats)))
 	s.handle("GET "+Prefix+"/admin/sessions", s.json(s.admin(s.handleSessions)))
 	s.handle("DELETE "+Prefix+"/admin/sessions/{session}", s.json(s.admin(s.handleStopSession)))
 	s.handle("GET "+Prefix+"/admin/encoders", s.json(s.admin(s.handleEncoders)))
 	s.handle("GET "+Prefix+"/admin/update", s.json(s.admin(s.handleUpdate)))
-	s.handle("POST "+Prefix+"/admin/encoders/check", s.json(s.admin(s.handleCheckEncoders)))
-	s.handle("POST "+Prefix+"/admin/backup", s.json(s.admin(s.handleBackup)))
+	s.handle("POST "+Prefix+"/admin/encoders/check", s.slow(EncodersLimit, s.admin(s.handleCheckEncoders)))
+	s.handle("POST "+Prefix+"/admin/backup", s.slow(BackupLimit, s.admin(s.handleBackup)))
 
 	s.handle("GET "+healthPath, http.HandlerFunc(s.handleHealth))
 

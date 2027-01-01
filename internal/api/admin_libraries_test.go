@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -732,9 +733,7 @@ func TestRemoveAFolderWhoseFilesWereMoved(t *testing.T) {
 // TestAFolderThatCannotBeTakenOutInTime: a change that runs out of time is
 // answered, over a real connection: 503 busy, with when to try again, and
 // nothing is changed. Before, the connection's writes ended at the same
-// moment as the change did, so it was closed without an answer. And a
-// change has longer than another call, since a large folder takes longer
-// (docs/04-api.md, section 8.2).
+// moment as the change did, so it was closed without an answer.
 func TestAFolderThatCannotBeTakenOutInTime(t *testing.T) {
 	ts := newTestServer(t)
 	ctx := context.Background()
@@ -742,8 +741,10 @@ func TestAFolderThatCannotBeTakenOutInTime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ts.deadline, ts.changing = 100*time.Millisecond, time.Second
-	srv := httptest.NewServer(ts.Handler())
+	// The route, with less time than it has.
+	mux := http.NewServeMux()
+	mux.Handle("PATCH /api/v1/admin/libraries/{id}", ts.slow(time.Second, ts.admin(ts.handleChangeLibrary)))
+	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	takeOut := func(root int64) (*http.Response, apiError, error) {
 		body, _ := json.Marshal(map[string]any{"remove_roots": []int64{root}})
@@ -781,11 +782,37 @@ func TestAFolderThatCannotBeTakenOutInTime(t *testing.T) {
 	if lib, err := ts.db.Library(ctx, films.ID, db.AllAccess()); err != nil || len(lib.Roots) != 2 {
 		t.Fatalf("%+v (%v), want the library as it was", lib, err)
 	}
+}
 
-	release = writing()
-	time.AfterFunc(5*ts.deadline, release)
-	resp, e, err = takeOut(films.Roots[0].ID)
-	if err != nil || resp.StatusCode != 200 {
-		t.Fatalf("with more time than another call: %v, %+v, %v", resp, e, err)
+// deadlined is an answer that keeps the deadline its writes are given.
+type deadlined struct {
+	*httptest.ResponseRecorder
+	at time.Time
+}
+
+func (d *deadlined) SetWriteDeadline(t time.Time) error { d.at = t; return nil }
+
+// TestAChangeHasTimeForALargeFolder: a change to a library has longer than
+// another call that deletes items, since the titles of a folder that is
+// taken out follow their files first (docs/06-library-and-metadata.md,
+// section 2.1, has what that took).
+func TestAChangeHasTimeForALargeFolder(t *testing.T) {
+	ts := newTestServer(t)
+	lib, err := ts.db.CreateLibrary(context.Background(), "Films", "movies", "default", []string{t.TempDir()}, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for method, limit := range map[string]time.Duration{"PATCH": ChangeLimit, "DELETE": LibraryLimit} {
+		req := httptest.NewRequest(method, "/api/v1/admin/libraries/"+idStr(lib.ID), strings.NewReader(`{"name": "Cinema"}`))
+		req.RemoteAddr = local
+		req.Header.Set("Authorization", "Bearer "+ts.adminToken)
+		rec, start := &deadlined{ResponseRecorder: httptest.NewRecorder()}, time.Now()
+		ts.Handler().ServeHTTP(rec, req)
+		if got := rec.at.Sub(start).Round(time.Second); got != limit+jsonDeadline || rec.Code >= 300 {
+			t.Errorf("%s: %d, answered within %v, want %v and then %v", method, rec.Code, got, limit, jsonDeadline)
+		}
+	}
+	if ChangeLimit < 2*time.Minute+time.Minute {
+		t.Errorf("a change has %v, and 50,000 files took 110 s on a slow machine", ChangeLimit)
 	}
 }

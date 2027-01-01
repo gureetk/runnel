@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -110,6 +111,8 @@ func TestServerName(t *testing.T) {
 	ts := newTestServer(t)
 	ada := ts.signIn(t, "ada", true, "phone")
 	bo := ts.signIn(t, "bo", false, "laptop")
+	var named []string
+	ts.named = func(name string) { named = append(named, name) }
 	name := func() string {
 		var info struct{ Name string }
 		ts.call(t, "GET", "/api/v1/server", "", "", nil, &info)
@@ -127,6 +130,10 @@ func TestServerName(t *testing.T) {
 	}
 	if rec := ts.call(t, "PATCH", "/api/v1/admin/settings", ada, "", map[string]any{"server_name": nil}, nil); rec.Code != 200 || name() != "Test" {
 		t.Fatalf("back to the host name: %d %q", rec.Code, name())
+	}
+	// What announces the server is told each name.
+	if !slices.Equal(named, []string{"Upstairs", "Test"}) {
+		t.Fatalf("told %q", named)
 	}
 	for _, c := range []struct {
 		token string

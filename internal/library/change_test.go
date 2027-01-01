@@ -536,8 +536,9 @@ func TestAFolderTakenOutWithIdenticalFiles(t *testing.T) {
 			t.Fatalf("%+v: want one film, played and on My list", it)
 		}
 	})
-	for _, kind := range []string{"movies", "videos"} {
+	for _, kind := range []string{"movies", "videos", "movies, to a disk that is away now"} {
 		t.Run("both were moved, "+kind, func(t *testing.T) {
+			kind, _, away := strings.Cut(kind, ",")
 			e, user, _ := two(t, kind, "Alpha (2001)/Alpha (2001).mkv", "Beta (2002)/Beta (2002).mkv")
 			first := e.lib.Roots[0].ID
 			_, more := e.folder()
@@ -555,7 +556,17 @@ func TestAFolderTakenOutWithIdenticalFiles(t *testing.T) {
 			}
 			e.drained()
 			e.scan()
-			e.takeOut(first)
+			if away {
+				e.probed()
+				rename(t, more, more+" away")
+				lib, f, err := Change(context.Background(), e.db, e.lib.ID, db.LibraryChange{RemoveRoots: []int64{first}}, scan.FindCopies, 5)
+				if err != nil || f.Files != 2 {
+					t.Fatalf("what followed: %+v (%v), want both", f, err)
+				}
+				e.lib = lib
+			} else {
+				e.takeOut(first)
+			}
 			if got := itemOf(e.items(), alpha.ID); got.Title != alpha.Title || len(e.items()) != 2 || !e.marks(user)[alpha.ID] {
 				t.Errorf("the watched one is %+v, was %q", got, alpha.Title)
 			}

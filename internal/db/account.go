@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 
 	"github.com/gureetk/runnel/internal/model"
 )
@@ -232,8 +233,8 @@ func effectiveAccess(isAdmin, allLibs bool, libs []int64) Access {
 // ChangeUser renames a user, gives them a new password or takes it away,
 // makes them an admin or not, and updates their library access, all in one
 // transaction. Their tokens stay valid. When effective library visibility
-// changes, access_gen rises and a sequence value is taken so cached ETags
-// expire. ErrNotFound: no such user. ErrNameTaken: another user has the
+// changes, access_gen rises and a sequence value is taken so that their
+// cached ETags expire. ErrNotFound: no such user. ErrNameTaken: another user has the
 // name, compared without case. ErrLastAdmin: the change would leave the
 // server without an admin. ErrNoLibrary: a library id does not exist.
 func (d *DB) ChangeUser(ctx context.Context, id int64, c UserChange) error {
@@ -320,7 +321,7 @@ func (d *DB) ChangeUser(ctx context.Context, id int64, c UserChange) error {
 			if _, err := tx.tx.ExecContext(ctx, `UPDATE users SET access_gen = access_gen + 1 WHERE id = ?`, id); err != nil {
 				return err
 			}
-			if _, err := tx.Seq(ctx); err != nil {
+			if _, err := tx.SeqOf(ctx, id); err != nil {
 				return err
 			}
 		}
@@ -373,6 +374,9 @@ func (d *DB) DeleteUser(ctx context.Context, id int64) error {
 			}
 		}
 		if _, err := tx.tx.ExecContext(ctx, `UPDATE play_log SET user_id = NULL WHERE user_id = ?`, id); err != nil {
+			return err
+		}
+		if _, err := tx.tx.ExecContext(ctx, `DELETE FROM meta WHERE key = ?`, personSeqKey+strconv.FormatInt(id, 10)); err != nil {
 			return err
 		}
 		_, err = tx.tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import java.io.OutputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.HexFormat
@@ -21,6 +23,14 @@ android {
         versionCode = 1
         versionName = "0.1.0"
         ndk.abiFilters += setOf("arm64-v8a", "armeabi-v7a")
+    }
+    buildTypes {
+        // It stays unsigned: no release key is configured, and a stand-in must not look like one.
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
     }
     buildFeatures {
         compose = true
@@ -83,18 +93,45 @@ tasks.withType<Test>().configureEach {
     inputs.property("recordGallery", providers.environmentVariable("RECORD_GALLERY").orElse("0"))
 }
 
-tasks.register("checkDebugApk") {
-    dependsOn("assembleDebug")
-    val apk = layout.buildDirectory.file("outputs/apk/debug/tv-debug.apk")
+// What the native libraries call by name. Shrinking must leave all of it in, under these names.
+val calledByName = listOf("event", "eventEndFile", "eventProperty", "logMessage", "nativeCreate").map { "dev/jdtech/mpv/MPVLib.$it" } +
+    listOf("DriverKt.nativeOpen", "ConnectionKt.nativePrepare", "StatementKt.nativeStep").map { "androidx/sqlite/driver/bundled/BundledSQLite$it" }
+
+/** The methods that a dex file has or calls, as "package/Class.method". */
+fun methodsIn(dex: ByteArray): Set<String> {
+    val file = ByteBuffer.wrap(dex).order(ByteOrder.LITTLE_ENDIAN)
+    fun string(index: Int): String {
+        var at = file.getInt(file.getInt(0x3c) + index * 4)
+        while (file.get(at++) < 0) Unit // The length comes first.
+        val end = generateSequence(at) { it + 1 }.first { file.get(it) == 0.toByte() }
+        return String(dex, at, end - at)
+    }
+    val methods = file.getInt(0x5c)
+    return List(file.getInt(0x58)) { index ->
+        val type = file.getShort(methods + index * 8).toInt() and 0xffff
+        string(file.getInt(file.getInt(0x44) + type * 4)).removeSurrounding("L", ";") + "." + string(file.getInt(methods + index * 8 + 4))
+    }.toSet()
+}
+
+for ((build, name) in listOf("Debug" to "debug/tv-debug.apk", "Release" to "release/tv-release-unsigned.apk")) tasks.register("check${build}Apk") {
+    dependsOn("assemble$build")
+    val apk = layout.buildDirectory.file("outputs/apk/$name")
     inputs.file(apk)
+    inputs.files(mpvArchive)
     doLast {
+        val engine = ZipFile(mpvArchive.singleFile).use { zip -> zip.entries().asSequence().map { it.name }.filter { it.endsWith(".so") }.toList() }
         ZipFile(apk.get().asFile).use { zip ->
             for (abi in listOf("arm64-v8a", "armeabi-v7a")) {
-                for (lib in listOf("libmpv.so", "libplayer.so", "libsqliteJni.so")) {
+                val libs = engine.filter { it.startsWith("jni/$abi/") }.map { it.substringAfterLast('/') }
+                check("libmpv.so" in libs && "libplayer.so" in libs) { "No engine for $abi in the archive" }
+                for (lib in libs + "libsqliteJni.so") {
                     val path = "lib/$abi/$lib"
                     check((zip.getEntry(path)?.size ?: 0) > 0) { "Missing or empty $path" }
                 }
             }
+            val methods = zip.entries().asSequence().filter { Regex("classes\\d*\\.dex").matches(it.name) }
+                .flatMap { methodsIn(zip.getInputStream(it).readBytes()) }.toSet()
+            for (method in calledByName) check(method in methods) { "Missing $method" }
         }
     }
 }

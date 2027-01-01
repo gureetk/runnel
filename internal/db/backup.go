@@ -62,7 +62,7 @@ var freeSpace = func(dir string) (uint64, error) {
 // RequestedBackup copies the whole database into backup/ now, for an admin
 // who asked for it, and returns the copy.
 func (d *DB) RequestedBackup(ctx context.Context) (c Copy, err error) {
-	err = d.exclusively(ctx, func() (err error) {
+	err = d.oneCopy(ctx, func() (err error) {
 		c, err = d.backupNow(ctx, requested, time.Now())
 		return err
 	})
@@ -108,7 +108,7 @@ func (d *DB) FailedCopy(now time.Time) (CopyFailure, bool) {
 // a nightly copy under nightlyDue old is there already, and says whether it
 // made one. now is the time of the copy.
 func (d *DB) NightlyBackup(ctx context.Context, now time.Time) (c Copy, made bool, err error) {
-	err = d.exclusively(ctx, func() (err error) {
+	err = d.oneCopy(ctx, func() (err error) {
 		if at, ok := newestCopy(filepath.Join(filepath.Dir(d.path), "backup"), nightly, now); ok && now.Sub(at) < nightlyDue {
 			return nil
 		}
@@ -126,8 +126,23 @@ func (d *DB) NightlyBackup(ctx context.Context, now time.Time) (c Copy, made boo
 	return c, made, err
 }
 
-// exclusively runs fn while it holds the write lock, as a write does, so
-// that no write is half done in what fn copies. Readers go on.
+// oneCopy runs fn, which makes a copy, when no other is being made. Writes
+// and reads go on meanwhile.
+func (d *DB) oneCopy(ctx context.Context, fn func() error) error {
+	select {
+	case d.copies <- struct{}{}:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	defer func() { <-d.copies }()
+	if d.closed {
+		return ErrClosed
+	}
+	return fn()
+}
+
+// exclusively runs fn while it holds the write lock, as a write does.
+// Readers go on.
 func (d *DB) exclusively(ctx context.Context, fn func() error) error {
 	select {
 	case d.lock <- struct{}{}:
@@ -141,13 +156,9 @@ func (d *DB) exclusively(ctx context.Context, fn func() error) error {
 	return fn()
 }
 
-// backupNow makes a copy of the open database at the schema it is at.
+// backupNow makes a copy of the open database, which is at the newest schema.
 func (d *DB) backupNow(ctx context.Context, k kind, at time.Time) (Copy, error) {
-	schema, err := d.schemaVersion(ctx)
-	if err != nil {
-		return Copy{}, err
-	}
-	return d.backup(ctx, k, schema, at)
+	return d.backup(ctx, k, SchemaVersion(), at)
 }
 
 // backup copies the database, at schema version from, into backup/ beside
@@ -155,11 +166,11 @@ func (d *DB) backupNow(ctx context.Context, k kind, at time.Time) (Copy, error) 
 //
 // The copy is VACUUM INTO, which writes a consistent snapshot of the whole
 // database, every table and index and what is still in the write-ahead log,
-// into a new file. It is written under a name ending in ".partial" and
-// renamed once it is complete and on disk, so that a copy cut short by a
-// crash is never taken for a backup. Without room for the copy and as much
-// again, it refuses, and nothing is changed. Of each kind only a few are
-// kept (pruneBackups).
+// into a new file (vacuumInto). It is written under a name ending in
+// ".partial" and renamed once it is complete and on disk, so that a copy cut
+// short by a crash is never taken for a backup. Without room for the copy and
+// as much again, it refuses, and nothing is changed. Of each kind only a few
+// are kept (pruneBackups).
 func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, error) {
 	dir := filepath.Join(filepath.Dir(d.path), "backup")
 	if err := os.MkdirAll(dir, 0o700); err != nil {
@@ -197,7 +208,7 @@ func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, 
 		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
 	empty.Close()
-	if _, err := d.w.ExecContext(ctx, `VACUUM INTO ?`, partial); err != nil {
+	if err := d.vacuumInto(ctx, partial); err != nil {
 		os.Remove(partial)
 		return Copy{}, fmt.Errorf("db: copy the database into %s: %w", dir, err)
 	}
@@ -226,6 +237,23 @@ func (d *DB) backup(ctx context.Context, k kind, from int, at time.Time) (Copy, 
 	}
 	pruneBackups(dir, name+".db")
 	return Copy{Path: final, Size: fi.Size(), Schema: from}, nil
+}
+
+// vacuumInto writes the database as it is now into the file at path, which is
+// empty. It runs on a connection of its own, and without the write lock:
+// VACUUM INTO only reads the database, in one read transaction, and with a
+// write-ahead log readers and the writer do not wait for each other (SQLite's
+// pages "VACUUM" and "Write-Ahead Logging"). So what is written meanwhile is
+// not in the copy, and the log grows until the copy is done. The readers'
+// connections cannot make it: query_only keeps them from writing the copy.
+func (d *DB) vacuumInto(ctx context.Context, path string) error {
+	c, err := sql.Open("sqlite3", d.path+"?"+pragmas)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	_, err = c.ExecContext(ctx, `VACUUM INTO ?`, path)
+	return err
 }
 
 // checkCopy reads a copy back and has SQLite look it over, so that a copy

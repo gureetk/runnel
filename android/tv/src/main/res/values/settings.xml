@@ -1,0 +1,75 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="settings">Settings</string>
+    <string name="languages">Languages</string>
+    <string name="theme">Theme</string>
+    <string name="let_in">Let a device sign in</string>
+    <string name="about">About</string>
+    <string name="one_here">%1$s is signed in here too</string>
+    <string name="more_here">%1$s and %2$s are signed in here too</string>
+
+    <string name="everything_watched">FOR EVERYTHING YOU WATCH</string>
+    <string name="audio_language">Audio language</string>
+    <string name="show_subtitles">Show subtitles</string>
+    <string name="subtitle_language">Subtitle language</string>
+    <string name="file_default">The file’s default</string>
+    <string name="when_it_has">%1$s · when a file has it</string>
+    <string name="subs_off">Off</string>
+    <string name="subs_forced">Forced only</string>
+    <string name="subs_auto">Automatic</string>
+    <string name="subs_on">Always</string>
+    <string name="subs_other">As chosen on another device</string>
+    <string name="subs_forced_detail">Forced only: lines in another language</string>
+    <string name="subs_auto_detail">Automatic: when the audio isn’t %1$s</string>
+    <string name="subs_auto_default">Automatic: when the audio isn’t the file’s default</string>
+    <string name="languages_note">A choice made while watching a series is kept for that series and wins over these. Films use these unless you pick a track while watching.</string>
+    <string name="languages_away">Your languages could not be loaded.</string>
+    <string name="languages_unsaved">Your languages could not be saved. Try again.</string>
+
+    <string name="paper">Paper</string>
+    <string name="paper_detail">Dark</string>
+    <string name="lagoon">Lagoon</string>
+    <string name="lagoon_detail">Light</string>
+
+    <string name="let_in_help">A TV or a phone that shows a pairing code can sign in as you, without a password. It can browse and play.</string>
+    <string name="enter_code">Enter a code</string>
+    <string name="code_help">Enter the code the other device shows.</string>
+    <string name="code_wait">The device appears here once all six characters are in.</string>
+    <string name="code_letters">Codes never use 0, 1, I, L or O, so those keys are off.</string>
+    <string name="code_looking">Looking for the device…</string>
+    <string name="code_entered">Code: %1$s</string>
+    <string name="code_empty">No characters yet</string>
+    <string name="code_unknown">No device is waiting with that code.</string>
+    <string name="code_used">That device has been let in already.</string>
+    <string name="code_away">The server didn’t answer.</string>
+    <string name="code_own">This sign-in can’t let a device in as someone else.</string>
+    <string name="will_sign_in">%1$s · will sign in as %2$s</string>
+    <string name="will_sign_in_as">Will sign in as %1$s</string>
+    <string name="sign_in_as">Sign in as: %1$s</string>
+    <string name="sign_in_as_title">Sign in as</string>
+    <string name="approve">Approve</string>
+    <string name="let_in_done">%1$s is signed in</string>
+    <string name="let_in_done_as">%1$s is signed in as %2$s</string>
+    <string name="let_in_failed">%1$s was not let in. Try again with its code.</string>
+
+    <string name="answers_in">Answers in %1$.2f ms</string>
+    <string name="get_again">Get the library again</string>
+    <string name="get_again_detail">Refreshes this TV’s copy of the library</string>
+    <string name="get_again_title">Get the library again?</string>
+    <string name="get_again_body">This clears %1$s’s copy of the library on this TV and gets it from the server again, which can take a while. Versions chosen on this TV go with it. Nobody else is affected.</string>
+    <string name="get_again_confirm">Get it again</string>
+    <string name="other_server_detail">Signs everyone on this TV out</string>
+    <string name="web_interface">Libraries, people and the server itself are managed in the web interface: %1$s. Scan the code to open it on a phone.</string>
+
+    <string name="app_version">Runnel for Android TV %1$s</string>
+    <string name="connected_to">Connected to %1$s · Runnel %2$s · %3$s</string>
+    <string name="source">Licence and source code</string>
+    <string name="source_detail">GNU General Public License, version 3 or later</string>
+    <string name="source_body">Runnel is free software. You can use it, change it and share it under the GNU General Public License, version 3 or later. It comes with no warranty.</string>
+    <string name="source_address">The source code is at %1$s. Scan the code to open it on a phone.</string>
+    <string name="read_licence">Read the licence</string>
+    <string name="open_source">Open-source licences</string>
+    <string name="open_source_detail">Libraries Runnel is built with</string>
+    <string name="tmdb" translatable="false">This product uses the TMDB API but is not endorsed or certified by TMDB.</string>
+    <string name="tmdb_source">Details and artwork of films and series come from TMDB.</string>
+</resources>

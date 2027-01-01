@@ -41,7 +41,7 @@ func (d *DB) SetListed(ctx context.Context, userID, itemID int64, listed bool, a
 		if cur.Valid == listed {
 			return nil
 		}
-		seq, err := tx.Seq(ctx)
+		seq, err := tx.SeqOf(ctx, userID)
 		if err != nil {
 			return err
 		}

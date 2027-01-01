@@ -59,6 +59,15 @@ export function range(hdr: string | null | undefined): string {
   return ({ hdr10: 'HDR10', hdr10plus: 'HDR10+', dv: 'Dolby Vision', hlg: 'HLG' } as Record<string, string>)[hdr] ?? hdr.toUpperCase()
 }
 
+// rangeFacts is the range with what stands behind it, for File details:
+// "Dolby Vision, profile 8.1 · PQ", "HDR10+ · PQ", "HLG".
+export function rangeFacts(v: NonNullable<MediaFile['video']>): string {
+  const name = v.hdr10plus && v.hdr === 'hdr10' ? 'HDR10+' : range(v.hdr)
+  const dv = v.dv_profile ? `${name}, profile ${v.dv_profile}${v.dv_compat ? `.${v.dv_compat}` : ''}` : name
+  const transfer = v.transfer === 'pq' ? 'PQ' : v.transfer === 'hlg' && v.hdr !== 'hlg' ? 'HLG' : null
+  return [dv, v.hdr10plus && v.hdr !== 'hdr10' ? 'HDR10+' : null, transfer].filter(Boolean).join(' · ')
+}
+
 // chips are the info chips of an item's main version, in the order the
 // pages draw them: picture, codec, range, the default audio track's
 // channels, "Subtitles" when there are any, and the number of versions when
@@ -69,7 +78,7 @@ export function chips(files: MediaFile[], version = 0): string[] {
   if (!main) return []
   const out: string[] = []
   const v = main.video
-  if (v) out.push(resolution(v.width, v.height), codec(v.codec), range(v.hdr))
+  if (v) out.push(resolution(v.width, v.height), codec(v.codec), v.hdr10plus && v.hdr === 'hdr10' ? 'HDR10+' : range(v.hdr))
   const a = main.audio.find((t) => t.default) ?? main.audio[0]
   const ch = channels(a?.channels, a?.layout)
   if (ch) out.push(ch)
@@ -130,7 +139,7 @@ export function details(f: MediaFile): Section[] {
     const rows: [string, string][] = [
       ['Resolution', `${v.width} × ${v.height}`],
       ['Codec', [[codec(v.codec), v.profile].filter(Boolean).join(' '), v.bit_depth ? `${v.bit_depth}-bit` : null].filter(Boolean).join(', ')],
-      ['Range', range(v.hdr)],
+      ['Range', rangeFacts(v)],
     ]
     if (v.fps) rows.push(['Frame rate', `${Number(v.fps.toFixed(3))} fps`])
     out.push({ heading: 'Video', rows })

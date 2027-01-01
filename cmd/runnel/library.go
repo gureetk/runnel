@@ -17,6 +17,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gureetk/runnel/internal/api"
 	"github.com/gureetk/runnel/internal/config"
 )
 
@@ -182,7 +183,7 @@ func libraryAdd(ctx context.Context, c *adminClient, name, kind, profile string,
 		} `json:"roots"`
 	}
 	body := map[string]any{"name": name, "kind": kind, "profile": profile, "roots": roots}
-	if err := c.do(ctx, "POST", "/admin/libraries", body, &lib); err != nil {
+	if err := c.doFor(ctx, api.LibraryLimit, "POST", "/admin/libraries", body, &lib); err != nil {
 		return err
 	}
 	var folders []string
@@ -283,7 +284,7 @@ func libraryMoveRoot(ctx context.Context, c *adminClient, root int64, path strin
 				continue
 			}
 			body := map[string]any{"move_roots": []map[string]any{{"id": root, "path": path}}}
-			if err := c.do(ctx, "PATCH", "/admin/libraries/"+strconv.FormatInt(l.ID, 10), body, nil); err != nil {
+			if err := c.doFor(ctx, api.ChangeLimit, "PATCH", "/admin/libraries/"+strconv.FormatInt(l.ID, 10), body, nil); err != nil {
 				return err
 			}
 			fmt.Fprintf(stdout, "Folder %d of library %d, %s, is at %s now; it was at %s.\nNothing was removed. "+
@@ -325,7 +326,7 @@ func libraryRemove(ctx context.Context, c *adminClient, id int64, yes bool, stdi
 			return nil
 		}
 	}
-	if err := c.do(ctx, "DELETE", "/admin/libraries/"+strconv.FormatInt(id, 10), nil, nil); err != nil {
+	if err := c.doFor(ctx, api.LibraryLimit, "DELETE", "/admin/libraries/"+strconv.FormatInt(id, 10), nil, nil); err != nil {
 		return err
 	}
 	fmt.Fprintf(stdout, "Removed library %d, %s.\n", lib.ID, lib.Name)
@@ -386,7 +387,7 @@ func libraryChange(ctx context.Context, c *adminClient, id int64, ch libraryChan
 		Kind    string `json:"kind"`
 		Profile string `json:"profile"`
 	}
-	if err := c.do(ctx, "PATCH", "/admin/libraries/"+strconv.FormatInt(id, 10), body, &changed); err != nil {
+	if err := c.doFor(ctx, api.ChangeLimit, "PATCH", "/admin/libraries/"+strconv.FormatInt(id, 10), body, &changed); err != nil {
 		return err
 	}
 	kind := changed.Kind

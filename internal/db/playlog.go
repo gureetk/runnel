@@ -12,12 +12,36 @@ import (
 	"strconv"
 )
 
-// PlayLogKeep is how many rows the start-time log keeps (P7).
-const PlayLogKeep = 1000
+// PlayLogKeep is how many starts the playback log keeps (P7), and
+// PlayFailuresKeep how many failures: each kind pushes out only its own, so
+// that failures never take the place of the starts that the speed goals are
+// read from (D116).
+const (
+	PlayLogKeep      = 1000
+	PlayFailuresKeep = 200
+)
+
+// What a row of the playback log that is not a start tells
+// (docs/04-api.md, section 8.7). A start's outcome is "".
+const (
+	PlayFailed = "start_failed" // ffmpeg gave no output
+	PlayBusy   = "busy"         // no transcode could be let in
+	PlayFell   = "fell_back"    // streamed from a lower rung, and no report came
+	PlayDied   = "died"         // ffmpeg failed while the stream ran
+)
+
+// TriedRung is a rung of the encoder ladder that gave no output, and the
+// last of what its ffmpeg said.
+type TriedRung struct {
+	Decode  string `json:"decode,omitempty"`
+	Encoder string `json:"encoder"`
+	Error   string `json:"error"`
+}
 
 // PlayStart is what the first progress report of a playback tells about
 // its start (docs/04-api.md, section 7.6). Its client's stats can be
-// replaced by those of the report that ends it (PlayStats).
+// replaced by those of the report that ends it (PlayStats). With an Outcome
+// it is a failure, which the server tells itself.
 type PlayStart struct {
 	At                  int64
 	UserID, TokenID     int64
@@ -31,6 +55,15 @@ type PlayStart struct {
 	// A transcode's request to its first byte sent, and its encoder.
 	ServerFirstByteMS *int64
 	Encoder           string
+	// Tried are the rungs that failed before this stream's, or all of them
+	// for a start that failed.
+	Tried []TriedRung
+	// Outcome is a failure's kind, Reason why, and Error ffmpeg's last
+	// lines. ItemID is then 0, and is found by the file.
+	Outcome, Reason, Error string
+	// InPlaceOf is the PlayFell row that told of this start before its
+	// report came, which goes: a playback has one row. 0 is none.
+	InPlaceOf int64
 }
 
 // playDetail is the snapshot a row of the start-time log keeps, so that it
@@ -45,14 +78,26 @@ type playDetail struct {
 	Hardware      *bool  `json:"hardware,omitempty"`
 	DroppedFrames *int64 `json:"dropped_frames,omitempty"`
 	Encoder       string `json:"encoder,omitempty"`
+
+	Tried   []TriedRung `json:"tried,omitempty"`
+	Outcome string      `json:"outcome,omitempty"`
+	Reason  string      `json:"reason,omitempty"`
+	Error   string      `json:"error,omitempty"`
 }
 
-// LogPlay writes a row of the start-time log, keeps the newest
-// PlayLogKeep rows, and returns the row's id.
+// LogPlay writes a row of the playback log, keeps the newest of its kind
+// (PlayLogKeep starts, PlayFailuresKeep failures), and returns the row's id.
 func (d *DB) LogPlay(ctx context.Context, p PlayStart) (int64, error) {
 	var id int64
 	err := d.Write(ctx, func(ctx context.Context, tx *Tx) error {
-		detail := playDetail{Decoder: p.Decoder, Hardware: p.Hardware, DroppedFrames: p.DroppedFrames, Encoder: p.Encoder}
+		detail := playDetail{Decoder: p.Decoder, Hardware: p.Hardware, DroppedFrames: p.DroppedFrames, Encoder: p.Encoder,
+			Tried: p.Tried, Outcome: p.Outcome, Reason: p.Reason, Error: p.Error}
+		if p.ItemID == 0 {
+			err := tx.tx.QueryRowContext(ctx, `SELECT item_id FROM item_files WHERE file_id = ? ORDER BY item_id LIMIT 1`, p.FileID).Scan(&p.ItemID)
+			if err != nil && !errors.Is(err, sql.ErrNoRows) {
+				return err
+			}
+		}
 		var user, device, client sql.NullString
 		if err := tx.tx.QueryRowContext(ctx, `SELECT (SELECT name FROM users WHERE id = ?),
 			  (SELECT device_name FROM tokens WHERE id = ?), (SELECT client FROM tokens WHERE id = ?)`,
@@ -82,14 +127,20 @@ func (d *DB) LogPlay(ctx context.Context, p PlayStart) (int64, error) {
 		res, err := tx.tx.ExecContext(ctx, `INSERT INTO play_log
 			  (at, user_id, item_id, file_id, mode, warmed, server_first_byte_ms, client_loaded_ms, client_playing_ms, detail)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			p.At, p.UserID, p.ItemID, p.FileID, p.Mode, p.Warmed, p.ServerFirstByteMS, p.LoadedMS, p.PlayingMS, string(js))
+			p.At, p.UserID, nullInt(p.ItemID), p.FileID, p.Mode, p.Warmed, p.ServerFirstByteMS, p.LoadedMS, p.PlayingMS, string(js))
 		if err != nil {
 			return err
 		}
 		if id, err = res.LastInsertId(); err != nil {
 			return err
 		}
-		_, err = tx.tx.ExecContext(ctx, `DELETE FROM play_log WHERE id <= (SELECT MAX(id) FROM play_log) - ?`, PlayLogKeep)
+		keep := PlayLogKeep
+		if p.Outcome != "" {
+			keep = PlayFailuresKeep
+		}
+		_, err = tx.tx.ExecContext(ctx, `DELETE FROM play_log WHERE id = ? OR id IN (SELECT id FROM play_log
+			  WHERE (json_extract(detail, '$.outcome') IS NOT NULL) = ? ORDER BY id DESC LIMIT -1 OFFSET ?)`,
+			p.InPlaceOf, p.Outcome != "", keep)
 		return err
 	})
 	if err != nil {
@@ -169,6 +220,9 @@ type PlayRow struct {
 	Hardware          *bool
 	DroppedFrames     *int64
 	Encoder           string
+	Tried             []TriedRung
+	Outcome           string // "" for a start
+	Reason, Error     string
 }
 
 // PlayLog reads the start-time log, newest first: at most limit rows with
@@ -203,6 +257,7 @@ func (d *DB) PlayLog(ctx context.Context, before int64, limit int) ([]PlayRow, e
 		}
 		p.User, p.Device, p.Client, p.Title = snap.User, snap.Device, snap.Client, snap.Title
 		p.Decoder, p.Hardware, p.DroppedFrames, p.Encoder = snap.Decoder, snap.Hardware, snap.DroppedFrames, snap.Encoder
+		p.Tried, p.Outcome, p.Reason, p.Error = snap.Tried, snap.Outcome, snap.Reason, snap.Error
 		out = append(out, p)
 	}
 	return out, rows.Err()
