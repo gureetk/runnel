@@ -73,6 +73,7 @@ var features = []string{
 	"dolby_vision",    // reason "dolby_vision" in 409 unsupported: a Dolby Vision video that cannot be mapped is not re-encoded (D117)
 	"folded_titles",   // sort_title and a search leave out the accents of Latin letters, and a search of one or two letters reads original and alternative titles (D120)
 	"meta_language",   // metadata_language in GET /admin/settings: the language of titles and details, and the country of age ratings (D121)
+	"same_series",     // why.reason "same_series", and why.same_as, on the review list: a series that shares a provider's id with another of its library (D122)
 }
 
 // revision is api.revision: it rises by one with each name in features, so

@@ -133,7 +133,16 @@ export interface ReviewItem {
   state: 'unmatched' | 'review'
   confidence: number | null
   // stray: its folder, in a grouping folder, fits none of its rules.
-  why: { reason: string; candidates?: number; best?: number; second?: number; files?: number; stray?: boolean }
+  // same_as: another series of its library, which shares a provider's id.
+  why: {
+    reason: string
+    candidates?: number
+    best?: number
+    second?: number
+    files?: number
+    stray?: boolean
+    same_as?: { id: number; title: string; path: string }
+  }
   series_id?: number
   series_title?: string
   season?: number | null
