@@ -36,6 +36,9 @@ type SeasonMetadata struct {
 	Title, Overview string
 	Date            string
 	Episodes        []EpisodeMetadata
+	// Old says that the provider may list more by now, and could not be
+	// asked: an episode that is not there is not said to be unlisted.
+	Old bool
 }
 
 // EpisodeMetadata is what a provider says of one episode.
@@ -291,9 +294,7 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 				byNumber[e.Number] = e
 			}
 		}
-		ordered := slices.Clone(m.Episodes)
-		slices.SortStableFunc(ordered, func(a, b EpisodeMetadata) int { return cmp.Compare(a.Number, b.Number) })
-		ordered = slices.CompactFunc(ordered, func(a, b EpisodeMetadata) bool { return a.Number == b.Number })
+		ordered := inOrder(m.Episodes)
 		type ep struct {
 			id         int64
 			first, end int
@@ -388,6 +389,9 @@ func (d *DB) ApplySeason(ctx context.Context, seriesID int64, m SeasonMetadata, 
 				stamp = append(stamp, e.id)
 			}
 		}
+		if m.Old {
+			unlisted = nil
+		}
 		if err := markListed(ctx, tx, listed, unlisted); err != nil {
 			return err
 		}
@@ -447,16 +451,33 @@ func (d *DB) SeriesLacks(ctx context.Context, seriesID int64, counts SeasonCount
 }
 
 // SeasonLacks reports whether a season's details lack an episode of which
-// it is not known whether the provider lists it.
+// it is not known whether the provider lists it: its number, or in a
+// running count the place that its count maps to, as ApplySeason finds it.
 func (d *DB) SeasonLacks(ctx context.Context, seriesID int64, season int, has []EpisodeMetadata) (bool, error) {
 	eps, err := d.unknown(ctx, seriesID)
+	if err != nil || len(eps) == 0 {
+		return false, err
+	}
+	counts, seasonOffset, episodeOffset, err := runningOf(ctx, d.r, seriesID)
 	if err != nil {
 		return false, err
 	}
 	return slices.ContainsFunc(eps, func(e unknownEpisode) bool {
-		return e.absolute == 0 && e.season == season &&
+		if e.absolute > 0 {
+			in, place, ok := MapRunning(counts, e.absolute, seasonOffset, episodeOffset)
+			return ok && in == season && place > len(inOrder(has))
+		}
+		return e.season == season &&
 			!slices.ContainsFunc(has, func(h EpisodeMetadata) bool { return h.Number >= e.first && h.Number <= max(e.first, e.end) })
 	}), nil
+}
+
+// inOrder is a season's episodes by number, the first of each: the places
+// that a running count maps to.
+func inOrder(eps []EpisodeMetadata) []EpisodeMetadata {
+	eps = slices.Clone(eps)
+	slices.SortStableFunc(eps, func(a, b EpisodeMetadata) int { return cmp.Compare(a.Number, b.Number) })
+	return slices.CompactFunc(eps, func(a, b EpisodeMetadata) bool { return a.Number == b.Number })
 }
 
 type unknownEpisode struct{ season, first, end, absolute int }

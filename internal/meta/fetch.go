@@ -294,24 +294,38 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	if err := json.Unmarshal(ans.Body, &s); err != nil {
 		return fmt.Errorf("fetch: TMDB's details of series %s: %w", tmdbID, err)
 	}
-	// old is whether an answer may be older than an episode that it lacks.
-	old := func(fetched int64) bool { return f.now().UnixMilli()-fetched > Recheck.Milliseconds() }
-	if old(ans.FetchedAt) {
-		lacks, err := f.db.SeriesLacks(ctx, id, s.Counts())
-		if err != nil {
+	// A file often comes because its episode did, so an answer that lacks an
+	// episode not asked about yet, and that may be older than it, is asked
+	// for again (section 6.8 there). Where that fails, the one at hand is
+	// written all the same, and what it lacks is left to be asked about
+	// later: the run is tried again, as for a season that fails.
+	var failed error
+	recheck := func(fetched int64, lacks func() (bool, error), again func() error) (stale bool, err error) {
+		if f.now().UnixMilli()-fetched <= Recheck.Milliseconds() {
+			return false, nil
+		}
+		if lacking, err := lacks(); err != nil || !lacking {
+			return false, err
+		}
+		if failed == nil {
+			failed = again()
+		}
+		return failed != nil, ctx.Err()
+	}
+	oldDetails, err := recheck(ans.FetchedAt, func() (bool, error) { return f.db.SeriesLacks(ctx, id, s.Counts()) }, func() error {
+		ans, err := f.provider.Get(ctx, path, f.Locale.Of(query), Recheck)
+		if err != nil || ans.Status != http.StatusOK {
 			return err
 		}
-		if lacks {
-			if ans, err = f.provider.Get(ctx, path, f.Locale.Of(query), Recheck); err != nil {
-				return err
-			}
-			if ans.Status == http.StatusOK {
-				s = tmdb.Series{}
-				if err := json.Unmarshal(ans.Body, &s); err != nil {
-					return fmt.Errorf("fetch: TMDB's details of series %s: %w", tmdbID, err)
-				}
-			}
+		var fresh tmdb.Series
+		if err := json.Unmarshal(ans.Body, &fresh); err != nil {
+			return &tmdb.UpstreamError{Msg: fmt.Sprintf("details of series %s: %v", tmdbID, err)}
 		}
+		s = fresh
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 	if err := f.fillSeries(ctx, tmdbID, &s, age); err != nil {
 		return err
@@ -373,12 +387,11 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 	}
 	// A season that TMDB fails on holds none of the others up. When TMDB
 	// cannot be reached, the rest is not tried.
-	var failed error
 	for _, n := range target.Seasons {
 		if !s.HasSeason(n) {
 			// The provider lists no such season: the season and its
 			// episodes keep their titles until the series' next refresh.
-			if _, err := f.db.ApplySeason(ctx, id, db.SeasonMetadata{Number: n}, parse.SortTitle, now, of); err != nil {
+			if _, err := f.db.ApplySeason(ctx, id, db.SeasonMetadata{Number: n, Old: oldDetails}, parse.SortTitle, now, of); err != nil {
 				return err
 			}
 			continue
@@ -397,18 +410,19 @@ func (f *Fetcher) fetch(ctx context.Context, id int64, force bool) error {
 		} else if err != nil {
 			return errors.Join(err, failed)
 		}
-		if old(fetched) {
-			lacks, err := f.db.SeasonLacks(ctx, id, n, seasonMetadata(n, se).Episodes)
-			if err != nil {
-				return errors.Join(err, failed)
+		m := seasonMetadata(n, se)
+		oldSeason, err := recheck(fetched, func() (bool, error) { return f.db.SeasonLacks(ctx, id, n, m.Episodes) }, func() error {
+			fresh, _, err := f.season(ctx, tmdbID, n, Recheck)
+			if err == nil {
+				se, m = fresh, seasonMetadata(n, fresh)
 			}
-			if lacks {
-				if se, _, err = f.season(ctx, tmdbID, n, Recheck); err != nil {
-					return errors.Join(err, failed)
-				}
-			}
+			return err
+		})
+		if err != nil {
+			return err
 		}
-		written, err := f.db.ApplySeason(ctx, id, seasonMetadata(n, se), parse.SortTitle, now, of)
+		m.Old = oldDetails || oldSeason
+		written, err := f.db.ApplySeason(ctx, id, m, parse.SortTitle, now, of)
 		if err != nil {
 			return err
 		}

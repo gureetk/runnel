@@ -176,7 +176,7 @@ func TestLanguageOfSeries(t *testing.T) {
 			t.Errorf("%s: %q, want %q", title, c.Overview, overview)
 		}
 	}
-	titles, err := m.EpisodeTitles(context.Background(), "500", 1)
+	titles, err := m.EpisodeTitles(context.Background(), "500", 1, Every)
 	if err != nil || titles[1] != "Der stille Morgen" || titles[2] != "Low Tide" {
 		t.Errorf("the preview's titles: %v (%v)", titles, err)
 	}
