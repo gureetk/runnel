@@ -18,6 +18,15 @@ The debug APK is `tv/build/outputs/apk/debug/tv-debug.apk`. Android's build tool
 
 The release APK is `tv/build/outputs/apk/release/tv-release-unsigned.apk`, with the code and the resources that nothing uses left out. The rules for that come with the libraries, libmpv's among them, and the app adds none. It is not signed, so no TV installs it as it is. It has never been started: a fault that only shrinking makes shows on a TV alone.
 
+The release APK carries a compile profile, which names the code that Android is to compile ahead of use. Compose and the other libraries bring theirs, and `tv/src/main/baseline-prof.txt` adds all of the app's own code and that of `:core`. `checkReleaseApk` fails when the APK has no profile or the profile has no rule for the app. For an app that comes from neither a store nor Android Studio, Android only compiles the profile at its next background optimisation, while the TV is idle [checked: [Debug Baseline Profiles](https://developer.android.com/topic/performance/baselineprofiles/debug-baseline-profiles)]. To have it done at once, open the app, leave it, and run:
+
+```
+adb shell cmd package compile -r bg-dexopt ca.gureet.runnel
+adb shell dumpsys package dexopt | grep -A 2 ca.gureet.runnel
+```
+
+The second command then says `status=speed-profile`. `verify` means that nothing is compiled. A debug APK has no such profile, and is no measure of how fast the app is. What the profile changes on a TV is not measured.
+
 To include the live-server sign-in and sync tests against this checkout, start at the repository root with the Go toolchain, a C compiler and `ffmpeg` on `PATH` (required by `SyncIntegrationTest` to generate tiny test videos):
 
 ```
@@ -313,6 +322,8 @@ The server first: run the checks that section 7a of `01-roadmap.md` still owes, 
 **7. The release build**
 
 33. Sign `tv-release-unsigned.apk` with a key of your own. Uninstall the debug build, which has another key, and with it everything it kept. Install this one and go through steps 3, 9, 13, 16, 22 and 29 once more. It does not show mpv's version; a picture in step 13 says as much. A fault that only shrinking makes shows here.
+
+34. Before judging how smooth the release build is, have its profile compiled ([Build and test](#build-and-test)).
 
 Each criterion is met when its steps are: 1 by parts 2 to 4, 2 by step 20, 3 by 22, 4 by 17, 5 by 11, 6 by 21 to 24, 7 by 2, 8 by 26, 9 by 27, 10 by 23, 11 by 11, 30 and 31, 12 by 17 and 20, and 13 by 18. Criterion 14 is met. Stage 6 is done when all fourteen are, and the checks of section 7a that the server still owes have run (D70, D104). Then `01-roadmap.md` and `00-start-here.md` say so.
 
