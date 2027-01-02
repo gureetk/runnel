@@ -1335,9 +1335,9 @@ class NavigationTest : TvTest() {
         ui.waitUntil(15_000) { ui.runOnIdle { (flow.page as Page.Dashboard).refreshedAt != null } }
         ui.onNodeWithText("Films").performClick()
         awaitFocus("Film 01")
-        down("Film 07", "Film 13")
+        // The read ahead on the way down is the one that fails.
         fail.set(true)
-        press(Key.DirectionDown)
+        down("Film 07", "Film 13")
         awaitText("Rebuild library copy")
         ui.onNodeWithText("This library is empty").assertDoesNotExist()
         ui.onNode(isFocused()).assertTextContains("Film 13")

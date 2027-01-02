@@ -61,7 +61,10 @@ open class HomeTest : TvTest() {
             })
         }.build())
         ui.setContent { RunnelTheme { Frame(compact = true) {
-            if (shown) HomeScreen(home, open = {}, revision = revision, place = place)
+            if (shown) HomeScreen(home, open = {}, revision = revision, place = place, loadGrid = { _, index, _ ->
+                val offset = (index / 6 - 1).coerceAtLeast(0) * 6
+                GridPage(library.size, offset, index, library.drop(offset).take(24))
+            })
         } } }
     }
 
@@ -175,6 +178,28 @@ open class HomeTest : TvTest() {
         sendKey(KeyEvent.ACTION_DOWN, code)
         sendKey(KeyEvent.ACTION_UP, code)
     }
+
+    @Test
+    fun aRowDownInALibraryAsksOnlyForThePicturesOfTheRowThatComes() {
+        start()
+        back()
+        press(Key.DirectionRight)
+        ui.onNodeWithText("Films").assertIsFocused()
+        press(Key.DirectionCenter)
+        focused("Recent 301")
+        for (row in 1..12) {
+            val count = cardsComposed { press(Key.DirectionDown) }
+            focused("Recent ${301 + row * 6}")
+            assertTrue("$count cards and ${asked.size} pictures at row $row", asked.size <= 6 && count <= 20)
+        }
+        for (row in 11 downTo 1) {
+            val count = cardsComposed { press(Key.DirectionUp) }
+            focused("Recent ${301 + row * 6}")
+            assertTrue("$count cards and ${asked.size} pictures back at row $row", asked.size <= 6 && count <= 20)
+        }
+    }
+
+    private val library = cards("Recent", 1_000, 500).mapIndexed { at, it -> it.copy(card = it.card.copy(title = "Recent ${301 + at}")) }
 
     /** The most that fits with a row more: seven posters in each of two rows, and four wide cards in another. */
     private val fits = 7 + 7 + 4

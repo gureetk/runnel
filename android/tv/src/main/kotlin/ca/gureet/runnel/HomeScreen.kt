@@ -194,6 +194,8 @@ internal fun HomeScreen(
         val request = grid.request
         val jump = grid.jump
         val anchor = grid.anchor
+        // A read ahead may be about to bring the row.
+        if (jump != null && grid.cached(jump, revision) == null) snapshotFlow { grid.readingAhead }.first { !it }
         val result = jump?.let { grid.cached(it, revision) }
             ?: loadGrid(query, jump ?: grid.place, if (jump == null) anchor else null)
         // A filter or a move chosen during the read has its own read coming. This one is out of date.
@@ -210,6 +212,20 @@ internal fun HomeScreen(
         grid.update(result, revision)
         if ((entering && !restoreAvatar || focused?.startsWith("poster:") == true || jump != null) && !more) {
             returnTo = grid.target ?: selected
+        }
+    }
+    // On its own, so that no key press restarts it. What is read while the focus goes on is added when it comes.
+    LaunchedEffect(gridded, grid, revision, grid.query) {
+        if (!gridded) return@LaunchedEffect
+        val query = grid.query
+        snapshotFlow { grid.ahead }.collect { at ->
+            if (at == null) return@collect
+            grid.readingAhead = true
+            try {
+                loadGrid(query, at, null)?.let { grid.extend(it, query, revision) }
+            } finally {
+                grid.readingAhead = false
+            }
         }
     }
     val activeKeys = tabKeys + bannerKeys + gridKeys + (if (searching) listOf(BODY) else emptyList()) +

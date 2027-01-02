@@ -455,7 +455,7 @@ class SignInTest : TvTest() {
         }.coerceAtLeast(0), cards, mapOf("Drama" to 3), letters)
     }
 
-    private val longLibrary = (1L..200L).map { tile(it, "Poster $it", "#426574") }
+    private val longLibrary = (1L..400L).map { tile(it, "Poster $it", "#426574") }
 
     private fun window(index: Int): GridPage {
         val offset = (index / 6 - 1).coerceAtLeast(0) * 6
@@ -487,8 +487,8 @@ class SignInTest : TvTest() {
             window(index)
         }
         ui.mainClock.autoAdvance = false
-        fun hold(key: Int) {
-            for (repeat in 0 until 42) {
+        fun hold(key: Int, times: Int) {
+            for (repeat in 0 until times) {
                 sendKey(KeyEvent.ACTION_DOWN, key, repeat)
                 // Let Compose see each press before the next, as a running main looper does.
                 org.robolectric.shadows.ShadowLooper.idleMainLooper()
@@ -498,11 +498,56 @@ class SignInTest : TvTest() {
             sendKey(KeyEvent.ACTION_UP, key)
             ui.mainClock.advanceTimeBy(500)
         }
-        hold(KeyEvent.KEYCODE_DPAD_DOWN)
+        hold(KeyEvent.KEYCODE_DPAD_DOWN, 42)
         val lowest = focusedPoster()
         assertTrue("only reached poster $lowest", lowest >= 1 + 8 * 6)
-        hold(KeyEvent.KEYCODE_DPAD_UP)
+        hold(KeyEvent.KEYCODE_DPAD_UP, 30)
         assertTrue("only returned to poster ${focusedPoster()}", focusedPoster() <= lowest - 8 * 6)
+    }
+
+    @Test
+    fun aSlowReadIsNeverStartedAgainAndOnlyOneMoveWaitsForIt() {
+        val reads = mutableListOf<Int>()
+        var under = 0
+        openLongLibrary { _, index, _ ->
+            assertEquals("a read beside another", 0, under++)
+            reads += index
+            try { if (index > 0) delay(1_000) } finally { under-- }
+            window(index)
+        }
+        ui.mainClock.autoAdvance = false
+        fun press(times: Int) = repeat(times) {
+            sendKey(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DPAD_DOWN, it)
+            org.robolectric.shadows.ShadowLooper.idleMainLooper()
+            ui.mainClock.advanceTimeBy(48)
+            focusedPoster()
+        }
+        // Two rows more are at hand. Then the focus waits at the last one for the read, which goes on.
+        press(15)
+        assertEquals(13, focusedPoster())
+        assertEquals(listOf(0, 24), reads)
+        sendKey(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DPAD_DOWN)
+        // The one move that waited is made, and no more come.
+        ui.mainClock.advanceTimeBy(5_000)
+        assertEquals(19, focusedPoster())
+        assertEquals(reads.distinct(), reads)
+    }
+
+    @Test
+    fun aReadAheadOfACopyThatHasChangedSinceIsNotJoinedToTheRowsBefore() {
+        val grid = GridState(GridQuery(1))
+        grid.update(window(0), 1)
+        grid.go(6)
+        grid.update(window(6), 1)
+        val before = grid.page!!
+        val ahead = checkNotNull(grid.ahead)
+        // One title has gone and another has come, so each stands a place further on.
+        val moved = longLibrary.drop(1) + tile(900, "Poster 900", "#426574")
+        val offset = (ahead / 6 - 1) * 6
+        grid.extend(GridPage(moved.size, offset, ahead, moved.drop(offset).take(24)), grid.query, 1)
+        assertSame(before, grid.page)
+        grid.extend(window(ahead), grid.query, 1)
+        assertEquals((1L..42L).toList(), grid.page!!.cards.map { it.card.id })
     }
 
     @Test
@@ -568,8 +613,10 @@ class SignInTest : TvTest() {
     @Test
     fun aFailedReadKeepsThePosterAndTheNextPressMoves() {
         var failures = 0
+        var away = true
         openLongLibrary { _, index, _ ->
-            if (index == 18 && failures++ == 0) null else window(index)
+            // The reads ahead fail as well, or the row would be there already.
+            if (away && index >= 18) null.also { if (index == 18) failures++ } else window(index)
         }
         repeat(2) { press(Key.DirectionDown) }
         assertEquals(13, focusedPoster())
@@ -577,6 +624,7 @@ class SignInTest : TvTest() {
         assertEquals(1, failures)
         assertEquals(13, focusedPoster())
         ui.onNodeWithText("This library is empty").assertDoesNotExist()
+        away = false
         press(Key.DirectionDown)
         assertEquals(19, focusedPoster())
     }
@@ -592,7 +640,8 @@ class SignInTest : TvTest() {
                 val position = anchor?.let { it.toInt() - 1 } ?: index
                 val offset = (position / 6 - 1).coerceAtLeast(0) * 6
                 offsets.add(offset)
-                if (position == 35 && !failed) {
+                // Every read of the last rows fails until the sync, those ahead too.
+                if (position >= 24 && revision == 0) {
                     failed = true
                     null
                 } else GridPage(cards.size, offset, position, cards.drop(offset).take(24))

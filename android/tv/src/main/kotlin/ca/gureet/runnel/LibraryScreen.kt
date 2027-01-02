@@ -36,7 +36,12 @@ internal class GridState(start: GridQuery) {
     var query by mutableStateOf(start)
     var page by mutableStateOf<GridPage?>(null)
     var index by mutableIntStateOf(0)
+    /** The one move that waits for its row, until a read has brought it. */
     var jump: Int? = null
+    /** Which way the last move went. The library is read on ahead of it. */
+    private var way by mutableIntStateOf(1)
+    /** Whether the read ahead is under way. */
+    var readingAhead by mutableStateOf(false)
     private var loadedQuery by mutableStateOf<GridQuery?>(null)
     private var loadedRevision = -1
     var request by mutableIntStateOf(0)
@@ -69,6 +74,32 @@ internal class GridState(start: GridQuery) {
         return data.copy(index = to)
     }
 
+    /** Where to read next, or null while two rows beyond those drawn are at hand in the way that the focus goes. */
+    val ahead: Int? get() {
+        val data = page ?: return null
+        val first = data.offset / 6
+        val last = (data.offset + data.cards.size - 1) / 6
+        return when {
+            way > 0 -> ((last + 1) * 6).takeIf { last - row < 3 && it < data.total }
+            else -> ((first - 1) * 6).takeIf { row - first < 2 && first > 0 }
+        }
+    }
+
+    /** Adds the rows of a read ahead to those at hand, and lets go of what is far behind. The place stays. */
+    fun extend(more: GridPage, asked: GridQuery, revision: Int) {
+        val data = page ?: return
+        val end = data.offset + data.cards.size
+        if (asked != loadedQuery || query != loadedQuery || revision != loadedRevision || more.total != data.total ||
+            more.offset > end || more.offset + more.cards.size < data.offset) return
+        // They share a row at least. Where it is not the same, the copy has changed since, and a new revision is on its way.
+        val shared = maxOf(data.offset, more.offset) until minOf(end, more.offset + more.cards.size)
+        if (shared.any { data.cards[it - data.offset].card.id != more.cards[it - more.offset].card.id }) return
+        val offset = minOf(data.offset, more.offset)
+        val cards = more.cards.take((data.offset - more.offset).coerceAtLeast(0)) + data.cards + more.cards.drop((end - more.offset).coerceAtLeast(0))
+        val from = ((row - KEPT_ROWS) * 6).coerceIn(offset, offset + cards.size)
+        page = data.copy(offset = from, cards = cards.drop(from - offset).take((2 * KEPT_ROWS + 1) * 6))
+    }
+
     fun update(result: GridPage, revision: Int) {
         loadedQuery = query
         loadedRevision = revision
@@ -79,10 +110,22 @@ internal class GridState(start: GridQuery) {
     }
 
     fun go(to: Int) {
+        way = if (to < index) -1 else 1
         jump = to
         request++
     }
+
+    /** Moves a row up or down. False where there is none. One move waits for a read, so a repeat never restarts it. */
+    fun step(by: Int): Boolean {
+        if (jump != null) return true
+        if (by < 0 && row == 0 || by > 0 && (row + 1) * 6 >= (page?.total ?: 0)) return false
+        go(if (by < 0) index - 6 else minOf(index + 6, page!!.total - 1))
+        return true
+    }
 }
+
+// How many rows stay at hand on each side of the focused one.
+private const val KEPT_ROWS = 5
 
 private val LibrarySort.label get() = when (this) {
     LibrarySort.TITLE -> R.string.sort_title
@@ -199,6 +242,8 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
             .wrapContentHeight(Alignment.Top, unbounded = true),
             verticalArrangement = Arrangement.spacedBy(28.dp)) {
             page.cards.drop(top - before).take(before + 12).chunked(6).forEachIndexed { line, cards ->
+                // A row that moves up or down a line stays composed. Without this each would take the posters of another.
+                androidx.compose.runtime.key(row - before / 6 + line) {
                 Row(Modifier.height(276.dp), horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     cards.forEachIndexed { col, entry ->
                         val key = poster(entry)
@@ -215,16 +260,11 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
                                     focused(key)
                                 }
                             }.onPreviewKeyEvent {
-                                if (it.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
-                                when {
-                                    // A repeat must not restart the row read that is still under way.
-                                    grid.jump != null && (it.key == Key.DirectionUp || it.key == Key.DirectionDown) -> Unit
-                                    it.key == Key.DirectionUp && row > 0 -> grid.go(grid.index - 6)
-                                    it.key == Key.DirectionDown && (row + 1) * 6 < page.total ->
-                                        grid.go(minOf(grid.index + 6, page.total - 1))
-                                    else -> return@onPreviewKeyEvent false
+                                it.type == KeyEventType.KeyDown && when (it.key) {
+                                    Key.DirectionUp -> grid.step(-1)
+                                    Key.DirectionDown -> grid.step(1)
+                                    else -> false
                                 }
-                                true
                             }
                         // A recycled slot can still hold focus when the next row replaces it.
                         // Give the new poster its own focus event and restoration key.
@@ -232,6 +272,7 @@ private fun PosterRows(home: Home, grid: GridState, requester: (String) -> Focus
                             HomeTile(home, entry, HomeRow.Recent, modifier, { options(entry) }) { open(entry) }
                         }
                     }
+                }
                 }
             }
         }
