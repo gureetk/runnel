@@ -11,9 +11,12 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -69,6 +72,8 @@ internal val json = Json {
 class RunnelClient internal constructor(
     private val identity: ClientIdentity,
     private val http: HttpClient,
+    /** Where answers are decoded. A screen asks on the thread that draws it. */
+    private val decoding: CoroutineDispatcher = Dispatchers.Default,
 ) : AutoCloseable {
     constructor(identity: ClientIdentity) : this(identity, HttpClient {
         followRedirects = false
@@ -300,8 +305,10 @@ class RunnelClient internal constructor(
         if (feature !in info.api.features) throw ApiError.MissingCall()
     }
 
-    private class Reply(val status: Int, val text: String) {
-        inline fun <reified T> decode(): T = try {
+    private class Reply(val status: Int, val text: String)
+
+    private suspend inline fun <reified T> Reply.decode(): T = withContext(decoding) {
+        try {
             json.decodeFromString<T>(text)
         } catch (_: SerializationException) {
             throw ApiError.InvalidResponse()
