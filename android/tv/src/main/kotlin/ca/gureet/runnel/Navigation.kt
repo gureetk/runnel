@@ -5,6 +5,9 @@ import androidx.compose.runtime.*
 import ca.gureet.runnel.core.*
 import kotlinx.coroutines.*
 
+/** Home as it was read from the copy, when the copy had seen [changes], and with what was added [since]. */
+internal class LocalHome(val libraries: List<LocalLibrary>, val rows: HomeRows, val changes: Long, val since: Long)
+
 internal fun Server.destination() = Destination(info.name, address, info.version, info.instanceId)
 
 internal sealed class Page(val back: Page? = null) {
@@ -34,10 +37,13 @@ internal sealed class Page(val back: Page? = null) {
     class FirstSync(val person: Person, val server: Destination, initial: SyncProgress? = null) : Page() {
         var progress by mutableStateOf(initial)
     }
-    class Dashboard(initialHome: Home) : Page() {
+    class Dashboard(initialHome: Home, /** What Home shows was read then. */ var read: LocalHome? = null) : Page() {
         var home by mutableStateOf(initialHome)
         var panel by mutableStateOf<PanelItem?>(null)
+        /** Counts what changed in the copy. What is drawn from it is read again. */
         var copyRevision by mutableIntStateOf(0)
+        /** Counts the syncs that went through, with news or without. What the server did not answer is asked for again. */
+        var synced by mutableIntStateOf(0)
         var pendingChanges by mutableIntStateOf(0)
         val changing get() = pendingChanges > 0
         var changeError by mutableStateOf<Int?>(null)
@@ -45,6 +51,12 @@ internal sealed class Page(val back: Page? = null) {
         /** Kept here so that opening Settings, or a new activity, does not lose the person's place. */
         val place = HomePlace()
         var refreshedAt: Long? = null
+
+        /** Shows nothing of a copy that may be gone. Where it is not, the next refresh reads it again. */
+        fun empty() {
+            read = null
+            home = home.copy(libraries = emptyList(), rows = HomeRows())
+        }
     }
     class Settings(val dashboard: Dashboard) : Page(dashboard) {
         var entry by mutableStateOf(SettingsEntry.Person)

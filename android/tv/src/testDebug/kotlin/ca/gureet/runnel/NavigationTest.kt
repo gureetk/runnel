@@ -685,6 +685,8 @@ class NavigationTest : TvTest() {
             open("Films")
             awaitRefresh(last)
             assertEquals(2, requests.get())
+            // The grid reads the copy again after the refresh has said that it is over.
+            awaitText("Paper")
             ui.onNodeWithText("Paper").assertIsDisplayed()
 
             // Opening something else while that sync runs neither cancels it nor adds another.
@@ -705,6 +707,147 @@ class NavigationTest : TvTest() {
         } finally {
             releasePage.countDown()
         }
+    }
+
+    private fun noNews(since: Long) =
+        """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+
+    private fun refresh() {
+        val before = (flow.page as Page.Dashboard).refreshedAt
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+        idle { (flow.page as Page.Dashboard).refreshedAt != before }
+        ui.waitForIdle()
+    }
+
+    @Test
+    @OptIn(androidx.compose.runtime.InternalComposeTracingApi::class)
+    fun aRefreshWithNoNewsNeitherReadsHomeNorDrawsItAgain() {
+        val reads = AtomicInteger()
+        val driver = AndroidSQLiteDriver()
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val db = driver.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by db {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        // What only Home asks: which titles are new.
+                        if ("top(id, t, n)" in sql) reads.incrementAndGet()
+                        return db.prepare(sql)
+                    }
+                }
+            }
+        }
+        serverHandler = serverHandler.let { old -> { auth -> old(auth).let { (status, body) -> status to body.replace("\"epoch\"]", "\"epoch\",\"home_pick\"]") } } }
+        val picks = CopyOnWriteArrayList(listOf(101))
+        pickHandler = { 200 to """{"day":"2026-12-31","count":1,"pick":{"item":${movie(picks.single(), "Picked", 1)}}}""" }
+        val film = AtomicInteger(101)
+        val added = System.currentTimeMillis()
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> twoLibrariesPage.replace(""""added_at":1,""", """"added_at":$added,""").replace(""""added_at":2,""", """"added_at":$added,""")
+                since < film.get() - 99L -> noNews(since).replace(""""upto":$since,"latest":$since""", """"upto":${since + 1},"latest":${since + 1}""")
+                    .replace(""""items":[]""", """"items":[${movie(film.get(), "Paper", since.toInt() + 1).replace(""""added_at":1""", """"added_at":$added""")}]""")
+                else -> noNews(since)
+            }
+        }
+        seedCompletedCopies("Iris")
+        reads.set(0)
+        attach()
+        awaitHome()
+        idle { (flow.page as Page.Dashboard).refreshedAt != null }
+        // At the start, and once more for the pick that the copy did not have.
+        assertEquals(2, reads.get())
+        ui.onNodeWithText("Recently added").assertExists()
+
+        var drawn = 0
+        androidx.compose.runtime.Composer.setTracer(object : androidx.compose.runtime.CompositionTracer {
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
+                if (info.startsWith("ca.gureet.runnel.HomeTile ")) drawn++
+            }
+            override fun traceEventEnd() = Unit
+            override fun isTraceInProgress() = true
+        })
+        try {
+            refresh()
+            assertEquals("reads of Home without news", 2, reads.get())
+            assertEquals("cards drawn without news", 0, drawn)
+        } finally {
+            androidx.compose.runtime.Composer.setTracer(null)
+        }
+
+        // A title that is new has it read once.
+        film.set(102)
+        refresh()
+        assertEquals(3, reads.get())
+        ui.onNodeWithText("Paper").assertExists()
+
+        // What another sync brought meanwhile, as the one after the app was left, is read too.
+        film.set(103)
+        val other = CompletableFuture.supplyAsync { runBlocking { flow.sync.sync(1) } }
+        ui.waitUntil(15_000) { other.isDone }
+        assertTrue(other.join().news)
+        refresh()
+        assertEquals(4, reads.get())
+        ui.runOnIdle { assertTrue((flow.page as Page.Dashboard).home.rows.recent.any { it.card.id == 103L }) }
+    }
+
+    @Test
+    fun aHomeThatWasEmptiedFillsAgainAlsoWithoutNews() {
+        changesHandler = { query -> 200 to queryLong(query, "since").let { if (it == 0L) twoLibrariesPage else noNews(it) } }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as Page.Dashboard).refreshedAt != null }
+        // As when a playback ends because the sign-in could not be read, and it can be after all.
+        ui.runOnUiThread { (flow.page as Page.Dashboard).empty() }
+        ui.onNodeWithText("Films").assertDoesNotExist()
+        refresh()
+        awaitText("Films")
+        assertTrue(hasCounts(1, 1))
+    }
+
+    @Test
+    fun whatTheServerDidNotAnswerIsAskedForAgainAfterASyncWithoutNews() {
+        val answers = AtomicBoolean(false)
+        val asked = CopyOnWriteArrayList<String>()
+        detailHandler = { path, _ ->
+            asked.add(path)
+            when {
+                !answers.get() -> 503 to "{}"
+                path == "items/101" -> 200 to detail(101, 2, 1080)
+                path == "search" -> 200 to """{"items":[{"id":101}],"total":1}"""
+                else -> null
+            }
+        }
+        changesHandler = { query -> queryLong(query, "since").let { 200 to if (it == 0L) twoLibrariesPage else noNews(it) } }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as Page.Dashboard).refreshedAt != null }
+        openFirstFilm()
+        idle { "items/101" in asked }
+        refresh()
+        ui.onNodeWithContentDescription("File details: 1080p, HEVC, SDR").assertDoesNotExist()
+        answers.set(true)
+        refresh()
+        chipRow("1080p, HEVC, SDR")
+        // It has its answer, and gets the film ready. The next sync asks for nothing.
+        idle { "files/7101/prepare" in asked }
+        asked.clear()
+        refresh()
+        assertEquals(emptyList<String>(), asked)
+
+        answers.set(false)
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("Search").performClick()
+        ui.waitForIdle()
+        press(android.view.KeyEvent.KEYCODE_A)
+        idle { (flow.page as Page.Dashboard).place.search.failed }
+        ui.onNodeWithText("Amber").assertDoesNotExist()
+        answers.set(true)
+        refresh()
+        awaitText("Amber")
     }
 
     private fun press(code: Int, times: Int = 1) = repeat(times) {

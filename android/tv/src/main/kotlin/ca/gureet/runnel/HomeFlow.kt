@@ -169,14 +169,14 @@ internal class HomeFlow(private val flow: SignInFlow) {
             // Verify server identity before sending saved credentials during foreground refresh.
             if (flow.accounts.read()?.instanceId != expectedServerId) {
                 // The server was left meanwhile. Asking it again would bring it back.
-                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+                page.empty()
                 if (isStillActive()) navigation.page = flow.start()
                 return
             }
             val checked = flow.check(targetAddress)
             if (checked.info.instanceId != expectedServerId) {
                 // Server at this address was replaced; old accounts and copies are gone.
-                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+                page.empty()
             }
             flow.checkVerifiedServer(
                 checked,
@@ -191,7 +191,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
             val savedPeople = flow.accounts.read()?.people.orEmpty().map { it.user }
             flow.people = savedPeople
             if (savedPeople.none { it.id == userId }) {
-                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+                page.empty()
                 if (isStillActive()) {
                     flow.perform(page, flow.connect(targetAddress, back = null), targetAddress) { flow.resume() }
                 }
@@ -231,19 +231,22 @@ internal class HomeFlow(private val flow: SignInFlow) {
                 if (flow.sync.state(userId, expectedServerId)?.completed == false) handOff()
                 flow.sync.sync(userId) { progress ->
                     if (progress.reset) handOff()
-                    val (updatedLibraries, updatedRows) = flow.localHome(userId, expectedServerId)
+                    // After the last page Home is read below, once.
+                    if (!progress.more) return@sync
+                    val updated = flow.localHomeAfter(page.read, userId, expectedServerId) ?: return@sync
                     val seq = progressSeq.incrementAndGet()
                     flow.onMain {
                         if (isStillActive() && progressSeq.get() == seq) {
+                            page.read = updated
                             page.copyRevision++
-                            page.home = page.home.copy(libraries = updatedLibraries, rows = updatedRows, copyFailure = null)
+                            page.home = page.home.copy(libraries = updated.libraries, rows = updated.rows, copyFailure = null)
                         }
                     }
                 }
             } catch (e: CancellationException) {
                 if (resetTriggered.get() && currentCoroutineContext().isActive) {
                     progressSeq.incrementAndGet()
-                    page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+                    page.empty()
                     if (isStillActive()) {
                         navigation.page = Page.FirstSync(refreshedPerson, flow.server, initial = null)
                     }
@@ -251,19 +254,24 @@ internal class HomeFlow(private val flow: SignInFlow) {
                 }
                 throw e
             }
-            val (libraries, rows) = flow.localHome(userId, expectedServerId)
+            // A copy that could not be read is read again, whether or not there is news. What is open then is too.
+            val updated = flow.localHomeAfter(page.read.takeIf { page.home.copyFailure == null }, userId, expectedServerId)
             val updatedPeople = flow.accounts.read()?.people.orEmpty().map { it.user }
             currentCoroutineContext().ensureActive()
             progressSeq.incrementAndGet()
             flow.people = updatedPeople
             if (isStillActive()) {
-                page.copyRevision++
+                if (updated != null) {
+                    page.read = updated
+                    page.copyRevision++
+                }
+                page.synced++
                 page.home = page.home.copy(
                     person = refreshedPerson.user,
                     people = updatedPeople,
                     server = flow.server,
-                    libraries = libraries,
-                    rows = rows,
+                    libraries = updated?.libraries ?: page.home.libraries,
+                    rows = updated?.rows ?: page.home.rows,
                     serverAway = false,
                     copyFailure = null,
                 )
@@ -277,8 +285,11 @@ internal class HomeFlow(private val flow: SignInFlow) {
             // prerequisite for Home; a failed request leaves the last remembered picks intact.
             try {
                 flow.sync.refreshPicks(userId, expectedServerId)
-                val picksAndRows = flow.sync.homeRows(userId, expectedServerId, recentSince())
-                if (isStillActive()) page.home = page.home.copy(rows = picksAndRows)
+                val withPicks = flow.localHomeAfter(page.read, userId, expectedServerId)
+                if (withPicks != null && isStillActive()) {
+                    page.read = withPicks
+                    page.home = page.home.copy(libraries = withPicks.libraries, rows = withPicks.rows)
+                }
             } catch (_: ApiError.MissingCall) {
                 // Older servers can still draw all four local rows.
             } catch (_: ApiError.InvalidResponse) {
@@ -292,12 +303,12 @@ internal class HomeFlow(private val flow: SignInFlow) {
         } catch (e: CopyStorageException) {
             handleCopyFailure(page, userId, expectedServerId, e.kind, ::isStillActive)
         } catch (_: ApiError.SignedOut) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+            page.empty()
             if (isStillActive()) {
                 flow.perform(page, flow.connect(targetAddress, back = null), targetAddress) { flow.resume() }
             }
         } catch (_: ApiError.InstanceChanged) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+            page.empty()
             if (isStillActive()) {
                 flow.perform(
                     origin = page,
@@ -335,7 +346,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
     ) {
         val back = if (flow.people.size > 1) Page.Watching(flow.people, userId) else null
         if (failure == CopyStorageFailure.CORRUPT) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+            page.empty()
             if (isStillActive()) {
                 navigation.page = Page.CopyProblem(page.home.person, failure, flow.select(page.home.person, back), back)
             }
@@ -345,7 +356,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
             val state = flow.sync.state(userId, expectedServerId)
             if (state != null && state.completed) flow.localHome(userId, expectedServerId) else null
         } catch (_: SignInStorageUnavailable) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+            page.empty()
             if (isStillActive()) navigation.page = Page.Storage
             return
         } catch (_: CopyStorageException) {
@@ -356,10 +367,11 @@ internal class HomeFlow(private val flow: SignInFlow) {
                 // Re-read a displayed window once after reopening the copy. Do not loop on a
                 // persistent error. A successful subsequent sync also advances the revision.
                 if (page.home.copyFailure == null) page.copyRevision++
-                page.home = page.home.copy(libraries = readable.first, rows = readable.second, copyFailure = failure)
+                page.read = readable
+                page.home = page.home.copy(libraries = readable.libraries, rows = readable.rows, copyFailure = failure)
             }
         } else {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+            page.empty()
             if (isStillActive()) {
                 navigation.page = Page.CopyProblem(page.home.person, failure, flow.select(page.home.person, back), back)
             }
@@ -378,7 +390,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
         val state = try {
             flow.sync.state(userId, expectedServerId)
         } catch (_: SignInStorageUnavailable) {
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+            page.empty()
             if (isStillActive()) navigation.page = Page.Storage
             return
         } catch (e: CopyStorageException) {
@@ -389,7 +401,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
             val committed = try {
                 flow.localHome(userId, expectedServerId)
             } catch (_: SignInStorageUnavailable) {
-                page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+                page.empty()
                 if (isStillActive()) navigation.page = Page.Storage
                 return
             } catch (e: CopyStorageException) {
@@ -398,11 +410,12 @@ internal class HomeFlow(private val flow: SignInFlow) {
             }
             if (isStillActive()) {
                 page.copyRevision++
-                page.home = page.home.copy(libraries = committed.first, rows = committed.second, serverAway = true, copyFailure = null)
+                page.read = committed
+                page.home = page.home.copy(libraries = committed.libraries, rows = committed.rows, serverAway = true, copyFailure = null)
             }
         } else {
             // The copy was invalidated (e.g. reset) before failing: never keep obsolete libraries on Home.
-            page.home = page.home.copy(libraries = emptyList(), rows = HomeRows())
+            page.empty()
             if (isStillActive()) {
                 val retry = flow.select(page.home.person, back)
                 navigation.page = when (error) {

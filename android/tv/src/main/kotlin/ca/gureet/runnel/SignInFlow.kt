@@ -182,7 +182,7 @@ internal class SignInFlow(
         val savedPeople = saved.people.map { it.user }
         val one = savedPeople.singleOrNull()
         var failure: CopyStorageFailure? = null
-        var copy: Pair<List<LocalLibrary>, HomeRows>? = null
+        var copy: LocalHome? = null
         if (one == null) {
             val ready = savedPeople.any { person ->
                 try {
@@ -209,9 +209,8 @@ internal class SignInFlow(
 
     private suspend fun picker() = Page.Watching(people, accounts.lastUserId() ?: people.first().id)
 
-    private fun dashboard(user: User, copy: Pair<List<LocalLibrary>, HomeRows>, on: Destination = server,
-        serverAway: Boolean = false) =
-        Page.Dashboard(Home(user, people, accounts.deviceName, on, copy.first, serverAway = serverAway, rows = copy.second))
+    private fun dashboard(user: User, copy: LocalHome, on: Destination = server, serverAway: Boolean = false) =
+        Page.Dashboard(Home(user, people, accounts.deviceName, on, copy.libraries, serverAway = serverAway, rows = copy.rows), copy)
 
     suspend fun resume(): Page {
         people = accounts.read()?.people.orEmpty().map { it.user }
@@ -370,8 +369,17 @@ internal class SignInFlow(
     /** Shows something at once when it is called on the main thread already. */
     fun onMain(show: () -> Unit) = viewModelScope.launch(Dispatchers.Main.immediate) { show() }
 
-    suspend fun localHome(userId: Long, instanceId: String): Pair<List<LocalLibrary>, HomeRows> =
-        sync.libraries(userId, instanceId) to sync.homeRows(userId, instanceId, recentSince())
+    suspend fun localHome(userId: Long, instanceId: String): LocalHome {
+        // First, so that what changes during the read has it read again.
+        val changes = sync.changes(userId)
+        val since = recentSince()
+        return LocalHome(sync.libraries(userId, instanceId), sync.homeRows(userId, instanceId, since), changes, since)
+    }
+
+    /** Home as the copy has it, or null when it has nothing else than what [shown] was read from. */
+    suspend fun localHomeAfter(shown: LocalHome?, userId: Long, instanceId: String): LocalHome? =
+        if (shown != null && shown.changes == sync.changes(userId) && shown.since == recentSince()) null
+        else localHome(userId, instanceId)
 
     suspend fun handleInstanceChanged(
         targetAddress: String,

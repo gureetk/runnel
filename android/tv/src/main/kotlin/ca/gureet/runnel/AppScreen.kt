@@ -287,6 +287,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         rebuildCopy = { prompt(Confirmation.RebuildCopy(page.home.person)) },
         restoreAvatar = page.panel != null,
         revision = page.copyRevision,
+        synced = page.synced,
         loadPage = { flow.home.itemPage(page, it.card.seriesId ?: it.card.id) },
         refresh = { flow.home.refreshOnOpen(page) },
         details = remember(page) { flow.home.details(page) },

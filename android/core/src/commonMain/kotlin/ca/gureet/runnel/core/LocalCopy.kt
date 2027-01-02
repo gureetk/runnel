@@ -194,7 +194,12 @@ class LocalCopy(
      * Applies one page of `/changes` in one transaction. If anything in the page fails, the
      * transaction is rolled back, so `seq` and `epoch` are never ahead of the rows (5).
      */
-    suspend fun applyPage(page: ChangesPage): CopyState {
+    suspend fun applyPage(page: ChangesPage): CopyState = apply(page).state
+
+    /** [news] says whether the page changed anything that is kept, and not only how far the copy is. */
+    internal class Applied(val state: CopyState, val news: Boolean)
+
+    internal suspend fun apply(page: ChangesPage): Applied {
         if (page.reset) throw ApiError.InvalidResponse()
         validateChangesPage(page)
         return onIo {
@@ -213,8 +218,12 @@ class LocalCopy(
                 applyPrefs(page.prefs)
                 applyList(page.list)
                 applyDeleted(page.deleted)
+                val access = meta("library_ids")
                 val librariesRemoved = dropMissingLibraries(page)
-                prunePicks()
+                val picksGone = prunePicks()
+                val news = librariesRemoved || picksGone || access != meta("library_ids") || page.libraries.isNotEmpty() ||
+                    page.items.isNotEmpty() || page.state.isNotEmpty() || page.prefs.isNotEmpty() ||
+                    page.list.isNotEmpty() || page.deleted.isNotEmpty()
                 val caughtUp = page.upto == page.latest
                 val hadPersonalOrRemoval =
                     page.state.isNotEmpty() || page.list.isNotEmpty() || page.prefs.isNotEmpty() || librariesRemoved
@@ -236,7 +245,7 @@ class LocalCopy(
                 if (page.since == 0L && page.total != null) {
                     setMeta("sync_total", page.total.items.toString())
                 }
-                readState()
+                Applied(readState(), news)
             }
         }
     }
@@ -417,16 +426,19 @@ class LocalCopy(
 
     private val ItemCard.wide get() = if (type == ItemType.EPISODE) images["thumb"] else images["backdrop"]
 
-    /** Store only ids, never the network cards. An empty successful answer clears the row. */
-    suspend fun savePicks(ids: List<Long>) = onIo {
+    /** Store only ids, never the network cards. An empty successful answer clears the row. Returns whether Home has other picks now. */
+    suspend fun savePicks(ids: List<Long>): Boolean = onIo {
+        val before = pickIds()
         setMeta("home_picks", ids.distinct().take(HOME_PICKS).joinToString(","))
         prunePicks()
+        pickIds() != before
     }
 
     private fun pickIds(): List<Long> =
         meta("home_picks").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.take(HOME_PICKS)
 
-    private fun prunePicks() {
+    /** Returns whether a pick went. */
+    private fun prunePicks(): Boolean {
         val ids = pickIds()
         val kept = ids.filter { id ->
             connection.prepare("SELECT 1 FROM items WHERE id = ? AND type IN ('movie', 'series')").use {
@@ -435,6 +447,7 @@ class LocalCopy(
             }
         }
         if (ids != kept) setMeta("home_picks", kept.joinToString(","))
+        return ids != kept
     }
 
     private fun homeQuery(sql: String, since: Long? = null): List<HomeCard> =

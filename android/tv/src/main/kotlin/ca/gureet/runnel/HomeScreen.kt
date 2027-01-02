@@ -35,6 +35,7 @@ import androidx.compose.ui.unit.dp
 import androidx.tv.material3.Icon
 import androidx.tv.material3.Text
 import ca.gureet.runnel.core.*
+import kotlinx.coroutines.flow.first
 
 internal enum class HomeRow(val label: Int?) {
     Picks(null), Continuing(R.string.continue_watching), Next(R.string.next_up),
@@ -106,6 +107,7 @@ internal fun HomeScreen(
     rebuildCopy: () -> Unit = {},
     restoreAvatar: Boolean = false,
     revision: Int = 0,
+    synced: Int = 0,
     loadGrid: suspend (GridQuery, Int, Long?) -> GridPage? = { _, _, _ -> GridPage() },
     loadPage: suspend (HomeCard) -> ItemPage? = { ItemPage(it) },
     refresh: () -> Unit = {},
@@ -115,6 +117,7 @@ internal fun HomeScreen(
     place: HomePlace = remember { HomePlace() },
 ) {
     val colors = LocalColors.current
+    val syncs by rememberUpdatedState(synced)
     // A reference to a property is a new object each time. Kept, it is the same one to the cards that
     // capture it, and a card that is given nothing new is not composed again.
     var section by remember(place) { place::section }
@@ -317,7 +320,7 @@ internal fun HomeScreen(
 
     pages.lastOrNull()?.let { top ->
         key(top) {
-            OpenedPage(home, top, revision, loadPage, details, ::show, { pages.remove(top) }, change, loadGrid) { id, name ->
+            OpenedPage(home, top, revision, { syncs }, loadPage, details, ::show, { pages.remove(top) }, change, loadGrid) { id, name ->
                 pages.clear()
                 genre = name
                 section = LIBRARY + id
@@ -404,7 +407,7 @@ internal fun HomeScreen(
         }
     }) {
         if (searching) {
-            SearchContent(home, search, browse, revision, focused == BODY, requester(BODY), requester(bannerKeys.firstOrNull() ?: selected),
+            SearchContent(home, search, browse, revision, { syncs }, focused == BODY, requester(BODY), requester(bannerKeys.firstOrNull() ?: selected),
                 { focused = BODY }, { actions.menu = it }, { found ->
                     returnTo = BODY
                     found.libraries.singleOrNull()?.let { id ->
@@ -589,9 +592,18 @@ private fun tallestCard(shelf: Shelf): Dp {
     }
 }
 
+/** Asks the server now, and after each sync until it has answered. A sync that goes through says that it is there again. */
+internal suspend fun untilAnswered(synced: () -> Int, ask: suspend () -> Boolean) {
+    while (true) {
+        val before = synced()
+        if (ask()) return
+        snapshotFlow(synced).first { it != before }
+    }
+}
+
 /** Draws what the copy has at once, then asks the server for what is missing or out of date. */
 @Composable
-private fun OpenedPage(home: Home, top: OpenPage, revision: Int, loadPage: suspend (HomeCard) -> ItemPage?,
+private fun OpenedPage(home: Home, top: OpenPage, revision: Int, synced: () -> Int, loadPage: suspend (HomeCard) -> ItemPage?,
     details: Details, show: (OpenPage) -> Unit, close: () -> Unit, change: (PageChange) -> Unit,
     loadGrid: suspend (GridQuery, Int, Long?) -> GridPage?, openLibrary: (Long, String) -> Unit) {
     val open = { card: HomeCard -> show(OpenPage(card)) }
@@ -604,8 +616,12 @@ private fun OpenedPage(home: Home, top: OpenPage, revision: Int, loadPage: suspe
         var asked by remember { mutableStateOf(false) }
         LaunchedEffect(revision) {
             page = details.person(credit.personId)
-            if (details.fetchPerson(credit.personId)) page = details.person(credit.personId)
-            asked = true
+            untilAnswered(synced) {
+                details.fetchPerson(credit.personId).also {
+                    if (it) page = details.person(credit.personId)
+                    asked = true
+                }
+            }
         }
         PersonScreen(home, credit, page, asked, top.place, details, open, change)
         return
@@ -617,8 +633,11 @@ private fun OpenedPage(home: Home, top: OpenPage, revision: Int, loadPage: suspe
     val visible = home.libraries.any { it.id == opener.card.libraryId }
     LaunchedEffect(visible, revision) {
         page = if (visible) loadPage(opener) else null
-        val stale = page?.stale ?: return@LaunchedEffect close()
-        for (id in stale) if (details.fetch(id)) page = loadPage(opener) ?: page
+        var stale: Collection<Long> = page?.stale ?: return@LaunchedEffect close()
+        untilAnswered(synced) {
+            stale = stale.filterNot { id -> details.fetch(id).also { if (it) page = loadPage(opener) ?: page } }
+            stale.isEmpty()
+        }
     }
     if (visible) page?.let {
         DetailScreen(home, it, null, top.place, details, open, { credit -> show(OpenPage(credit = credit)) }, change)
