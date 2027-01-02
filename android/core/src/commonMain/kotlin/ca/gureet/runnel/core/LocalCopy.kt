@@ -419,12 +419,12 @@ class LocalCopy(
 
     /** Store only ids, never the network cards. An empty successful answer clears the row. */
     suspend fun savePicks(ids: List<Long>) = onIo {
-        setMeta("home_picks", ids.distinct().take(8).joinToString(","))
+        setMeta("home_picks", ids.distinct().take(HOME_PICKS).joinToString(","))
         prunePicks()
     }
 
     private fun pickIds(): List<Long> =
-        meta("home_picks").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.take(8)
+        meta("home_picks").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.take(HOME_PICKS)
 
     private fun prunePicks() {
         val ids = pickIds()

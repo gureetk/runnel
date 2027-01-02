@@ -367,7 +367,9 @@ internal fun HomeScreen(
                     rowTops[shelf.kind] = it.positionInRoot().y.roundToInt() + columnScroll.value - homeTop
                 }, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     shelf.kind.label?.let { Text(stringResource(it), color = colors.ink, style = TvType.titleMedium) }
-                    Row(Modifier.fillMaxWidth().horizontalScroll(rowScrolls.getValue(shelf.kind)),
+                    // The picks share the width, and nothing of them is out of view.
+                    val picks = shelf.kind == HomeRow.Picks
+                    Row(Modifier.fillMaxWidth().then(if (picks) Modifier else Modifier.horizontalScroll(rowScrolls.getValue(shelf.kind))),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                         for ((cardIndex, entry) in shelf.cards.withIndex()) {
                             val key = shelf.key(entry)
@@ -380,7 +382,7 @@ internal fun HomeScreen(
                                     if (focused == key) visibility.bringIntoView()
                                 }
                                 HomeTile(home, entry, shelf.kind,
-                                    Modifier.bringIntoViewRequester(visibility).focusRequester(requester(key)).focusProperties {
+                                    (if (picks) Modifier.weight(1f) else Modifier).bringIntoViewRequester(visibility).focusRequester(requester(key)).focusProperties {
                                         canFocus = true
                                         this.up = requester(up)
                                         this.down = down?.let { requester(it) } ?: FocusRequester.Cancel
@@ -405,6 +407,7 @@ internal fun HomeScreen(
                                     })
                             }
                         }
+                        if (picks && shelf.cards.size == 1) Spacer(Modifier.weight(1f))
                         if (overflows(shelf)) SeeAll(Modifier.focusRequester(requester(ALL_LISTED)).focusProperties {
                             canFocus = true
                             up = requester(shelves.getOrNull(index - 1)?.let { target(it) } ?: bannerKeys.firstOrNull() ?: selected)

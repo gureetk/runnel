@@ -364,7 +364,7 @@ The player is libmpv from `github.com/gureetk/plasma-libmpv`, a published releas
 
 With sections 7a and 7b merged, the foundation, sign-in and the server's discovery responder may go ahead, and so do the local copy and sync, before the hardware checks and before the response time is measured on a real TV; the risks are recorded in D106. The player is built before the hardware checks of section 7a too, by the owner's choice, and is untested on hardware (D111). Stage 6 is not done until those checks, stages 1 to 5 among them, and its own have run (D70, D104, D106).
 
-The apps live here (D105). The TV Home has a row of up to eight server picks (D108), then Continue watching, Next up, Recently added and My list from the local copy; the library grids follow it. `19-tv-app.md` describes the TV app as built. `CONTRIBUTING.md` gives the grant needed before accepting outside work on the shared core (D69).
+The apps live here (D105). The TV Home has up to two large server picks (D108, D126), then Continue watching, Next up, Recently added and My list from the local copy; the library grids follow it. `19-tv-app.md` describes the TV app as built. `CONTRIBUTING.md` gives the grant needed before accepting outside work on the shared core (D69).
 
 Do first:
 

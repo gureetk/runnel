@@ -115,8 +115,10 @@ class LocalCopyTest {
             val rows = copy.homeRows(0)
             assertEquals((27L downTo 8L).toList(), rows.recent.map { it.card.id })
             assertTrue(copy.homeRows(10).recent.isEmpty(), "the cutoff is exclusive")
-            copy.savePicks(listOf(28, 3, 27, 404, 3))
-            assertEquals(listOf(28L, 3L, 27L), copy.homeRows(0).picks.map { it.card.id })
+            copy.savePicks(listOf(404, 3))
+            assertEquals(listOf(3L), copy.homeRows(0).picks.map { it.card.id })
+            copy.savePicks(listOf(3, 3, 27, 28))
+            assertEquals(listOf(3L, 27L), copy.homeRows(0).picks.map { it.card.id })
             copy.applyPage(page(since = 28, upto = 29, deleted = listOf(3), libraryIds = listOf(1)))
             assertEquals(listOf(27L), copy.homeRows(0).picks.map { it.card.id })
             // A once-deleted id returning does not bring back an old pick.

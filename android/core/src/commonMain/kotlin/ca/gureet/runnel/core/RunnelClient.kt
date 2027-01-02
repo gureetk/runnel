@@ -166,7 +166,7 @@ class RunnelClient internal constructor(
         val ids = mutableListOf<Long>()
         var day: String? = null
         var count: Int? = null
-        for (skip in 0..7) {
+        for (skip in 0 until HOME_PICKS) {
             val answer = call<PickAnswer>(server.address, "/home/pick", token, query = {
                 parameters.append("skip", skip.toString())
             })

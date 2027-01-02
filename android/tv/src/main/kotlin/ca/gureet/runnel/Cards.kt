@@ -68,7 +68,7 @@ internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modi
     val item = entry.card
     val hero = kind == HomeRow.Picks
     val wide = kind == HomeRow.Continuing || kind == HomeRow.Next
-    val width = when { hero -> 520.dp; wide -> 220.dp; else -> posterWidth }
+    val width = when { hero -> 425.dp; wide -> 220.dp; else -> posterWidth }
     val height = when { hero -> 180.dp; wide -> 124.dp; else -> posterWidth * 1.5f }
     val image = when {
         hero -> item.images["backdrop"]
