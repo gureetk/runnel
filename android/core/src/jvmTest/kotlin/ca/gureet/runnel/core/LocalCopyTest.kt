@@ -133,6 +133,57 @@ class LocalCopyTest {
     }
 
     @Test
+    fun aReadOfHomeTakesAFewStatementsHoweverManyCardsItHas() = runBlocking {
+        val asked = mutableListOf<String>()
+        val bundled = androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+        val counting = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val connection = bundled.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by connection {
+                    override fun prepare(sql: String) = connection.prepare(sql.also { asked += it })
+                }
+            }
+        }
+        val path = File(Files.createTempDirectory("runnel-copies").toFile(), "home.db").path
+        LocalCopy(path, 7, counting).use { copy ->
+            val image = CardImage("a".repeat(32), listOf(320, 640), 1.5, "#123456")
+            // 2,000 films, and 200 series of 14 episodes each, every one with a picture and two genres.
+            val films = (1L..2_000L).map { movie(it, genres = listOf("Drama", "Comedy"), images = mapOf("poster" to image, "backdrop" to image)).copy(addedAt = it) }
+            val shows = (1L..200L).flatMap { show ->
+                val id = 2_000 + show
+                listOf(seriesItem(id).copy(genres = listOf("Mystery"), images = mapOf("poster" to image), addedAt = show)) +
+                    (1..14).map { episode(10_000 + show * 20 + it, id, 1 + it / 8, 1 + it % 8).copy(images = mapOf("thumb" to image), addedAt = show * 9 + it) }
+            }
+            val items = films + shows
+            assertEquals(5_000, items.size)
+            fun seen(id: Long, at: Long, position: Long = 0) = ChangedState(id, position, position == 0L, 1, at, null, id)
+            copy.applyPage(page(upto = 100_000, items = items, libraries = listOf(library(1), library(2, LibraryKind.SHOWS)),
+                state = (1L..40L).map { seen(it, it, 60_000) } + (1L..40L).map { seen(10_000 + it * 20 + 1, it) },
+                list = (100L..140L).map { ChangedListing(it, it, it) }))
+            copy.savePicks(listOf(1_500, 2_100))
+            asked.clear()
+            val rows = copy.homeRows(100)
+            val count = asked.size
+            assertEquals(listOf(2, 20, 20, 20, 20), listOf(rows.picks, rows.continuing, rows.nextUp, rows.recent, rows.listed).map { it.size })
+            assertEquals(12, count)
+            // The same cards as when each is asked for alone.
+            for (row in listOf(rows.picks, rows.continuing, rows.nextUp, rows.listed)) {
+                assertEquals(row.map { copy.cards("instance-one", listOf(it.card.id)).single() }, row)
+            }
+            assertEquals(rows.recent.map { copy.cards("instance-one", listOf(it.card.id)).single() }, rows.recent.map { it.copy(newEpisodes = null) })
+            // What was added lately is found by its index.
+            val recent = asked.single { "MAX(added_at)" in it }.replace("?1", "100")
+            bundled.open(path).use { db ->
+                val plan = db.prepare("EXPLAIN QUERY PLAN $recent").use { buildList { while (it.step()) add(it.getText(3)) } }
+                assertEquals(2, plan.count { "items_added" in it }, plan.joinToString("\n"))
+            }
+            asked.clear()
+            assertEquals(24, copy.grid("instance-one", GridQuery(1), 600, null).cards.size)
+            assertTrue(asked.size <= 11, "${asked.size} statements for a window of the grid")
+        }
+    }
+
+    @Test
     fun homeEpisodesFollowTheirSeriesFolderWithoutLosingTheirOwnAvailability() = runBlocking {
         newStore().open(7).use { copy ->
             fun shows(seq: Long, available: Boolean) = library(2, LibraryKind.SHOWS,
@@ -298,12 +349,16 @@ class LocalCopyTest {
         }
         androidx.sqlite.driver.bundled.BundledSQLiteDriver().open(File(directory, "user_7.db").path).use { db ->
             for (table in listOf("item_details", "version_choice", "people")) db.prepare("DROP TABLE $table").use { it.step() }
-            db.prepare("DROP INDEX items_collection").use { it.step() }
+            for (index in listOf("items_collection", "items_added")) db.prepare("DROP INDEX $index").use { it.step() }
         }
         FileCopyStore(directory).open(7).use { copy ->
             assertEquals(3L, copy.state().seq)
             assertTrue(copy.keep(3))
             assertEquals(true, copy.detail("instance-one", 3)?.current)
+        }
+        androidx.sqlite.driver.bundled.BundledSQLiteDriver().open(File(directory, "user_7.db").path).use { db ->
+            val indexes = db.prepare("SELECT name FROM sqlite_master WHERE type = 'index'").use { buildList { while (it.step()) add(it.getText(0)) } }
+            assertTrue(indexes.containsAll(listOf("items_collection", "items_added")), "$indexes")
         }
     }
 
