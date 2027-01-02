@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
+import android.content.ComponentCallbacks2
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -19,9 +20,13 @@ class MainActivity : ComponentActivity() {
         // An activity that is made again has been asked already.
         if (savedInstanceState == null) WatchNextRow.linkIn(app, intent)?.let(flow::play)
         addOnNewIntentListener { intent -> WatchNextRow.linkIn(app, intent)?.let(flow::play) }
+        addOnTrimMemoryListener { level -> if (asksForMemory(level)) flow.player.saveMemory() }
         setContent { AppScreen(flow) }
     }
 }
+
+/** Android says this also each time the app is left, which alone is no reason to load the player again. */
+internal fun asksForMemory(level: Int) = level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW && level != ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
 
 // Configuration changes retain the route in memory. A new process starts from the encrypted file.
 internal fun ComponentActivity.signInFlow(

@@ -11,8 +11,10 @@ private val Home.reporter get() = "${server.id}/${person.id}"
 /** Opens the player and sees to it that nothing of a visit is lost when it ends, however it ends. */
 internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: () -> TvPlayer, private val marks: Marks) {
     private var made: TvPlayer? = null
-    /** Made once and kept: loading it takes longer than opening a file. */
+    /** Made once and kept: loading it takes longer than opening a file. It loads on a thread of its own. */
     val player get() = made ?: makePlayer().also { made = it }
+    /** Android has asked for memory. From then on the engine is loaded when something plays, and not before. */
+    private var scarce = false
 
     /** Waits until the server knows where the last visit ended, or for three seconds. */
     suspend fun settled(home: Home) {
@@ -29,6 +31,8 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         if (flow.page !== page || page.home.serverAway) return
         readying?.cancel()
         warmUp.forget()
+        // By the time of Play it is there.
+        if (!scarce) player
         // It goes on while the player opens, which takes it over.
         readying = flow.viewModelScope.launch { person(page.home).makeReady(id, flow.settings.decoding) }
     }
@@ -76,6 +80,12 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         } finally {
             playback.close()
         }
+    }
+
+    /** Gives back what the engine takes while nothing plays. */
+    fun saveMemory() {
+        scarce = true
+        if (flow.page !is Page.Player) release()
     }
 
     fun release() {

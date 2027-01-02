@@ -2818,6 +2818,12 @@ class NavigationTest : TvTest() {
         settings = TvSettings(null) { format, _, _ -> format == VideoFormat("h264", 8) }
     }
 
+    /** Back takes the controls away first, while they are there. */
+    private fun leavePlayer() {
+        repeat(2) { if (flow.page is Page.Player) press(android.view.KeyEvent.KEYCODE_BACK) }
+        assertTrue(flow.page is Page.Dashboard)
+    }
+
     private fun between(begin: String, end: String) = steps.toList().let { it.subList(it.lastIndexOf(begin), it.lastIndexOf(end) + 1) }
 
     @Test
@@ -2827,6 +2833,45 @@ class NavigationTest : TvTest() {
         startAmber()
         assertEquals(listOf("REPORT", "REPORT ends", "SERVER", "SERVER ends", "DETAILS", "DETAILS ends"), between("REPORT", "DETAILS ends"))
         assertTrue(steps.lastIndexOf("VERSION ends") > steps.lastIndexOf("DETAILS ends"))
+    }
+
+    @Test
+    fun theEngineIsLoadedAheadOfPlayAndLetGoWhenAndroidNeedsTheMemory() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { "made" in steps }
+        assertEquals("nothing plays yet", 0, engine.load)
+        // It is the one that plays.
+        press(ok)
+        idle { engine.load == 1 }
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+        assertEquals(1, steps.count { it == "made" })
+        // While it plays it stays, whatever Android asks.
+        ui.runOnUiThread { flow.player.saveMemory() }
+        assertFalse("release" in engine.calls)
+        leavePlayer()
+        awaitText("Resume")
+        ui.runOnUiThread { flow.player.saveMemory() }
+        assertEquals("release", engine.calls.last())
+        // The button has had the focus for long enough. Play alone loads it again.
+        ui.mainClock.advanceTimeBy(2_000)
+        press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        ui.mainClock.advanceTimeBy(2_000)
+        ui.waitForIdle()
+        assertEquals(1, steps.count { it == "made" })
+        press(ok)
+        idle { engine.load == 2 }
+        assertEquals(2, steps.count { it == "made" })
+    }
+
+    @Test
+    fun leavingTheAppIsNoReasonToLetTheEngineGo() {
+        // In Android's order: the app is in front and memory is moderate, low, critical; it was left; it is behind, and next to go.
+        assertEquals(listOf(10, 15, 40, 60, 80), listOf(5, 10, 15, 20, 40, 60, 80).filter(::asksForMemory))
     }
 
     @Test
