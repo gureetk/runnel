@@ -10,10 +10,10 @@ import java.util.concurrent.Executors
 import kotlin.coroutines.CoroutineContext
 import kotlin.test.*
 
-class DecodingThreadTest {
+class ClientThreadsTest {
     /** Holds what is to run until it is let go, and notes the thread that each piece came to run on. */
     private class Held : CoroutineDispatcher() {
-        private val worker = Executors.newSingleThreadExecutor { Thread(it, "decodes").apply { isDaemon = true } }
+        private val worker = Executors.newSingleThreadExecutor { Thread(it, "behind").apply { isDaemon = true } }
         val waiting = ConcurrentLinkedQueue<Runnable>()
         val ran = ConcurrentLinkedQueue<String>()
         override fun dispatch(context: CoroutineContext, block: Runnable) { waiting += block }
@@ -57,7 +57,41 @@ class DecodingThreadTest {
             assertFalse(answer.isCompleted)
             held.let()
             assertNotNull(withTimeout(5_000) { answer.await() })
-            assertEquals(List(count + 1) { "decodes" }, held.ran.toList())
+            assertEquals(List(count + 1) { "behind" }, held.ran.toList())
+        }
+    }
+
+    @Test
+    fun theFirstCallWaitsForTheHttpClientWhichIsMadeOnceAndElsewhere() {
+        val server = com.sun.net.httpserver.HttpServer.create(java.net.InetSocketAddress("127.0.0.1", 0), 0)
+        val asked = java.util.concurrent.atomic.AtomicInteger()
+        server.createContext("/api/v1/server") {
+            asked.incrementAndGet()
+            val bytes = INFO.encodeToByteArray()
+            it.sendResponseHeaders(200, bytes.size.toLong())
+            it.responseBody.use { body -> body.write(bytes) }
+        }
+        server.start()
+        val held = Held()
+        try {
+            RunnelClient(id, held).use { client ->
+                runBlocking {
+                    val address = "127.0.0.1:${server.address.port}"
+                    val given = async { client.check(address) }
+                    val first = async { client.check(address) }
+                    val second = async { client.check(address) }
+                    delay(50)
+                    given.cancelAndJoin()
+                    assertEquals(0, asked.get())
+                    assertFalse(first.isCompleted || second.isCompleted)
+                    held.let()
+                    withTimeout(15_000) { awaitAll(first, second) }
+                    assertEquals(listOf("behind"), held.ran.toList())
+                    assertEquals(2, asked.get())
+                }
+            }
+        } finally {
+            server.stop(0)
         }
     }
 

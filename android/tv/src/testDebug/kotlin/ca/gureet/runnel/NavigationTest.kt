@@ -22,7 +22,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
@@ -36,7 +40,7 @@ class NavigationTest : TvTest() {
     private val directory = Files.createTempDirectory("tv").toFile()
     private val key = KeyGenerator.getInstance("AES").generateKey()
     private val file = EncryptedFile(directory.resolve("accounts")) { key }
-    private val client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"))
+    private var client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"))
     private lateinit var server: HttpServer
     private var port = 0
     private lateinit var address: String
@@ -2553,6 +2557,65 @@ class NavigationTest : TvTest() {
         val savedAfterPair = runBlocking { open().accounts.read() }
         assertEquals("beta", savedAfterPair?.instanceId)
         assertEquals("beta", runBlocking { open().sync.state(1, "beta")?.instanceId })
+    }
+
+    /** A client that is not ready before [ready], as on a slow stick. */
+    private fun slowClient(ready: CompletableDeferred<Unit>) {
+        client.close()
+        client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"), object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                ready.invokeOnCompletion { Dispatchers.Default.dispatch(context, block) }
+            }
+        })
+    }
+
+    /** Whether Android was told that the start is over. No frame is drawn by itself in a test, and it is told after one. */
+    private fun drawn(): Boolean {
+        var told = false
+        ui.activityRule.scenario.onActivity {
+            it.window.decorView.viewTreeObserver.dispatchOnDraw()
+            told = it.fullyDrawnReporter.isFullyDrawnReported
+        }
+        return told
+    }
+
+    @Test
+    fun aSavedPersonsHomeComesBeforeTheClientIsReadyAndTheServerIsAskedAfter() {
+        val asked = AtomicInteger()
+        changesHandler = { query ->
+            asked.incrementAndGet()
+            val since = queryLong(query, "since")
+            200 to if (since == 0L) twoLibrariesPage else
+                """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+        }
+        seedCompletedCopies("Iris")
+        asked.set(0)
+        val ready = CompletableDeferred<Unit>()
+        slowClient(ready)
+        attach()
+        awaitHome()
+        ui.onNodeWithText("Films").assertExists()
+        ui.waitUntil(15_000) { drawn() }
+        assertEquals(0, asked.get())
+        assertTrue(ui.onAllNodesWithText("The server is away", substring = true).fetchSemanticsNodes().isEmpty())
+        ready.complete(Unit)
+        ui.waitUntil(15_000) { ui.runOnIdle { (flow.page as Page.Dashboard).refreshedAt != null } }
+        assertTrue(asked.get() > 0)
+    }
+
+    @Test
+    fun theStartIsReportedOnceAPersonCanUseThePage() {
+        val ready = CompletableDeferred<Unit>()
+        runBlocking { open().accounts.connect(address) }
+        slowClient(ready)
+        attach()
+        ui.waitForIdle()
+        // Nobody is signed in. The server's own page needs an answer first, and that needs the client.
+        assertTrue(flow.page is Page.Loading)
+        assertFalse(drawn())
+        ready.complete(Unit)
+        awaitText("Waiting for approval")
+        ui.waitUntil(15_000) { drawn() }
     }
 
     @Test
