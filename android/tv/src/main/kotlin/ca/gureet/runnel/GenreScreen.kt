@@ -62,7 +62,8 @@ internal fun GenreScreen(home: Home, genre: Genre, revision: Int, place: DetailP
                     place.rows[library.id], { place.rows[library.id] = it },
                     Modifier.onGloballyPositioned { tops[library.id] = it.positionInParent().y.roundToInt() }) { _, entry, modifier ->
                     if (entry == null) SeeAll(modifier) { openLibrary(library.id, genre.name) }
-                    else HomeTile(home, entry, HomeRow.Recent, modifier, { actions.menu = entry }) { open(entry) }
+                    // The screen shows less than two rows. Those further away wait with their pictures.
+                    else HomeTile(home, entry, HomeRow.Recent, modifier, { actions.menu = entry }, load = index in row - 1..row + 1) { open(entry) }
                 }
             }
         }

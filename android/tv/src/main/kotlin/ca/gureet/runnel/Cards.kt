@@ -65,7 +65,7 @@ internal val POSTER = 132.dp
 
 @Composable
 internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modifier,
-    options: (() -> Unit)? = null, subtitle: String? = null, posterWidth: Dp = POSTER, open: () -> Unit) {
+    options: (() -> Unit)? = null, subtitle: String? = null, posterWidth: Dp = POSTER, load: Boolean = true, open: () -> Unit) {
     val c = LocalColors.current
     val item = entry.card
     val hero = kind == HomeRow.Picks
@@ -89,7 +89,7 @@ internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modi
         .semantics(mergeDescendants = true) {}) {
         Box(Modifier.fillMaxWidth().height(height)) {
             if (image == null && !hero) NoArtwork(title, Modifier.fillMaxSize())
-            else Artwork(home, image, width, Modifier.fillMaxSize().alpha(if (entry.available) 1f else 0.4f))
+            else Artwork(home, image, width, Modifier.fillMaxSize().alpha(if (entry.available) 1f else 0.4f), load)
             if (hero) {
                 Box(Modifier.fillMaxSize().clip(ControlShape).background(
                     Brush.horizontalGradient(listOf(Color(0xe608151a), Color(0x4408151a), Color.Transparent))))

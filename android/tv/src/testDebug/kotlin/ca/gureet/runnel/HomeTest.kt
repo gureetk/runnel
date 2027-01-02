@@ -51,15 +51,21 @@ open class HomeTest : TvTest() {
 
     // What is asked of Coil, which answers at once. Every card asks for its picture as it is first composed.
     private val asked = mutableListOf<String>()
+    private val sizes = mutableListOf<coil3.size.Size>()
 
-    private fun start() {
+    private fun answerPictures() {
         shadowOf(ui.activity.packageManager).setSystemFeature(PackageManager.FEATURE_LEANBACK, television)
         SingletonImageLoader.setUnsafe(ImageLoader.Builder(ui.activity).components {
             add(Interceptor { chain ->
                 asked += chain.request.data.toString()
+                sizes += chain.size
                 SuccessResult(ColorImage(0xff336699.toInt(), 10, 10), chain.request, DataSource.MEMORY)
             })
         }.build())
+    }
+
+    private fun start() {
+        answerPictures()
         ui.setContent { RunnelTheme { Frame(compact = true) {
             if (shown) HomeScreen(home, open = {}, revision = revision, place = place, loadGrid = { _, index, _ ->
                 val offset = (index / 6 - 1).coerceAtLeast(0) * 6
@@ -73,6 +79,48 @@ open class HomeTest : TvTest() {
     private fun back() {
         ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         ui.waitForIdle()
+    }
+
+    /** What a picture takes in memory: as large as it has to be to fill its place, with four bytes for each dot. */
+    private fun bytes(of: String, place: coil3.size.Size): Long {
+        val (width, height) = (place.width as coil3.size.Dimension.Pixels).px to (place.height as coil3.size.Dimension.Pixels).px
+        val shape = if (of.substringAfterLast('/').toInt() in listOf(342, 500)) 2.0 / 3 else 16.0 / 9
+        val filled = maxOf(width.toDouble(), height * shape)
+        return Math.round(filled) * Math.round(filled / shape) * 4
+    }
+
+    @Test
+    fun picturesAreAskedForAndDecodedAtTheSizeTheyAreShown() {
+        start()
+        val first = asked.zip(sizes) { url, size -> bytes(url, size) }
+        // Two dots to a dp on a TV's screen, and the server has the widths 440, 780 and 1280, and 342 and 500.
+        fun places() = asked.zip(sizes) { url, size -> url.substringAfterLast('/').toInt() to size.toString() }.toSet()
+        for (row in 1..4) press(Key.DirectionDown)
+        for (card in 1..25) press(Key.DirectionRight)
+        assertEquals(setOf(1280 to coil3.size.Size(850, 360).toString(), 440 to coil3.size.Size(440, 248).toString(),
+            342 to coil3.size.Size(264, 396).toString()), places())
+        val total = first.sum() / 1_000
+        assertTrue("$total KB for ${first.size} pictures", first.size <= 12 && total <= 6_800)
+    }
+
+    @Test
+    fun aGenrePageLoadsThePicturesOfTheRowsAroundTheFocus() {
+        answerPictures()
+        val libraries = (1L..4L).map { LocalLibrary(it, "Library $it", LibraryKind.MOVIES, true, 20, 0, emptyList()) }
+        ui.setContent { RunnelTheme { Frame(compact = true) {
+            GenreScreen(home.copy(libraries = libraries), Genre("Drama", 80, libraries.map { it.id }), 0, remember { DetailPlace() },
+                remember { object : Details {} }, { query, _, _ -> cards("Film ${query.libraryId}", query.libraryId * 100, 20).let { GridPage(20, 0, 0, it) } },
+                {}, { _, _ -> }, {}, {})
+        } } }
+        fun rows() = asked.map { it.substringBeforeLast('/').takeLast(8).toLong(16) / 1_000 }.toSet()
+        focused("Film 1 1")
+        assertEquals("the first row and the one below it", setOf(1L, 2L), rows())
+        press(Key.DirectionDown)
+        focused("Film 2 1")
+        assertEquals(setOf(1L, 2L, 3L), rows())
+        repeat(2) { press(Key.DirectionDown) }
+        focused("Film 4 1")
+        assertEquals(setOf(1L, 2L, 3L, 4L), rows())
     }
 
     @Test
