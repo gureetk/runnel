@@ -48,7 +48,9 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         it.detail.id == id && it.whose == home.reporter && it.after == after && !flow.reports.waits(it.whose) && SystemClock.elapsedRealtime() - it.at <= FRESH_MS
     }?.detail
 
-    private fun person(home: Home) = PersonPlayServer(flow.accounts, flow.sync, home.person.id, home.server.id, warmUp, flow.fonts, marks)
+    private fun person(home: Home) = PersonPlayServer(flow.accounts, flow.sync, home.person.id, home.server.id, warmUp, flow.fonts, marks) {
+        flow.session.finish(it)
+    }
 
     /** Has the server get ready what Play would start. It makes way for what comes after it. */
     fun ready(page: Page.Dashboard, id: Long) {

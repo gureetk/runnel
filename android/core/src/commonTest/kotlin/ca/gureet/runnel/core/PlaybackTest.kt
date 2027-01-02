@@ -14,13 +14,14 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 
 /** Plays nothing, and says what the test tells it to. */
-private class FakeEngine : PlayerEngine {
+private class FakeEngine(val order: MutableList<String> = mutableListOf()) : PlayerEngine {
     override val events = Channel<EngineEvent>(Channel.UNLIMITED)
     val calls = mutableListOf<String>()
     var load = 0
     var stats = EngineStats("mediacodec", true, 3)
     override fun load(file: EngineFile, atMs: Long, paused: Boolean, hardware: Boolean, audio: EngineTrack?,
         subtitles: EngineTrack?): Int {
+        order += "load"
         calls += "load ${file.source.url}${file.fonts?.let { " with $it" }.orEmpty()} at $atMs audio ${name(audio)} subtitles ${name(subtitles)}" +
             (if (paused) " paused" else "") + if (hardware) "" else " in software"
         return ++load
@@ -49,7 +50,10 @@ private class FakeServer(vararg details: ItemDetail) : PlayServer {
     val remembered = mutableListOf<Pair<Long, TrackPrefs>>()
     val reports = mutableListOf<ProgressReport>()
     var reportFailure: ApiError? = null
-    override suspend fun detail(id: Long) = failure?.let { throw it } ?: details[id] ?: throw ApiError.Http(404, null)
+    /** What a start asked for, in turn. */
+    val order = mutableListOf<String>()
+    override suspend fun detail(id: Long) = failure?.let { throw it } ?: details[id].also { order += "detail" } ?: throw ApiError.Http(404, null)
+    override fun keep() { order += "keep" }
     override suspend fun source(file: MediaFile, external: Long?) = MediaSource("${file.id}" + (external?.let { "+$it" } ?: ""))
     var encoders = Encoders(listOf("h264", "hevc"), listOf("hevc"))
     var fonts: String? = null
@@ -69,7 +73,7 @@ private class FakeServer(vararg details: ItemDetail) : PlayServer {
         gate?.await()
         return failure?.let { throw it } ?: diskHere
     }
-    override suspend fun chosen(id: Long) = chosen[id]
+    override suspend fun chosen(id: Long) = chosen[id].also { order += "chosen" }
     override suspend fun remember(id: Long, prefs: TrackPrefs) { remembered += id to prefs }
     fun report(report: ProgressReport) { reportFailure?.let { throw it }; reports += report }
     val told get() = reports.map { "${it.itemId} ${it.seq} ${it.state} ${it.positionMs}" }
@@ -93,8 +97,8 @@ class PlaybackTest {
 
     private class Stage(val test: TestScope, vararg details: ItemDetail, byItself: Boolean = true,
         decoding: Decoding = Decoding({ _, _, _ -> true })) {
-        val engine = FakeEngine()
         val server = FakeServer(*details)
+        val engine = FakeEngine(server.order)
         val reports = Reports(test.backgroundScope)
         val playback = Playback(test.backgroundScope, engine, server, PersonReports(reports, "Iris") { server.report(it) }, { test.currentTime }, { byItself }, decoding)
         val state get() = playback.state.value
@@ -121,6 +125,23 @@ class PlaybackTest {
             playback.close()
             test.runCurrent()
         }
+    }
+
+    @Test
+    fun aStartWritesNothingDownBeforeTheFileIsLoading() = runTest {
+        val it = Stage(this, episode(1, at = 8 * minute), converted(2))
+        it.open(1)
+        assertEquals(listOf("detail", "chosen", "load", "keep"), it.server.order)
+        // What plays nothing is kept as well.
+        it.server.order.clear()
+        it.server.details[3] = ItemDetail(3, 1)
+        it.open(3)
+        assertEquals(PlayProblem.GONE, it.state.failure?.problem)
+        assertEquals(listOf("detail", "chosen", "keep"), it.server.order)
+        // So is what is only got ready.
+        it.server.order.clear()
+        it.server.makeReady(1, Decoding({ _, _, _ -> true }))
+        assertEquals(listOf("detail", "chosen", "keep"), it.server.order)
     }
 
     @Test

@@ -2859,6 +2859,62 @@ class NavigationTest : TvTest() {
     }
 
     @Test
+    fun aPlaybackStartsBeforeItsDetailsAreWrittenAndAlsoWhenTheDiskIsFull() {
+        serveAmber(CopyOnWriteArrayList())
+        val write = CountDownLatch(1)
+        val writes = AtomicInteger()
+        val works = copyDriver
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val connection = works.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by connection {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        if (!sql.startsWith("INSERT INTO item_details")) return connection.prepare(sql)
+                        write.await(15, TimeUnit.SECONDS)
+                        writes.incrementAndGet()
+                        throw androidx.sqlite.SQLiteException("Error code: 13, message: database or disk is full")
+                    }
+                }
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { engine.load == 1 }
+        assertEquals(0, writes.get())
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+        write.countDown()
+        idle { writes.get() == 1 && "KEEP ends" in steps }
+        assertEquals(PlayPhase.PLAYING, (flow.page as Page.Player).playback!!.state.value.phase)
+    }
+
+    /** The player is made, and on its way, while the server still looks for the details. */
+    @Test
+    fun theEngineStartsBesideTheRequestForTheDetails() {
+        serveAmber(CopyOnWriteArrayList())
+        val rest = settingsHandler!!
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        settingsHandler = { method, path, auth, body ->
+            if (path == "items/101") {
+                asked.countDown()
+                answer.await(15, TimeUnit.SECONDS)
+            }
+            rest(method, path, auth, body)
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { asked.count == 0L }
+        assertEquals(1, steps.count { it == "made" })
+        assertEquals(0, engine.load)
+        answer.countDown()
+        idle { engine.load == 1 }
+        assertEquals(1, steps.count { it == "made" })
+    }
+
+    @Test
     fun playTakesTheDetailsThatTheWarmUpHasJustFetched() {
         serveAmber(CopyOnWriteArrayList())
         serveWhereItIs(emptyList())

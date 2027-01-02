@@ -118,5 +118,7 @@ suspend fun PlayServer.makeReady(id: Long, decoding: Decoding) {
         prepare(file, conversion?.let { StreamRequest(it, start.atMs) }, start.atMs)
     } catch (_: ApiError) {
         // Play works without it.
+    } finally {
+        keep()
     }
 }
