@@ -37,7 +37,7 @@ internal fun SQLiteConnection.grid(
     query: GridQuery,
     index: Int,
     anchor: Long?,
-    card: (Long) -> HomeCard?,
+    cards: (List<Long>) -> List<HomeCard>,
 ): GridPage {
     // Keep the server's secondary keys even for equal dates, ratings and timestamps.
     val primary = when (query.sort) {
@@ -108,10 +108,10 @@ internal fun SQLiteConnection.grid(
         }
     }
     val offset = (position / 6 - 1).coerceAtLeast(0) * 6
-    val cards = read("SELECT i.id $from ORDER BY $order LIMIT 24 OFFSET $offset") {
-        buildList { while (it.step()) card(it.getLong(0))?.let(::add) }
+    val ids = read("SELECT i.id $from ORDER BY $order LIMIT 24 OFFSET $offset") {
+        buildList { while (it.step()) add(it.getLong(0)) }
     }
-    return GridPage(total, offset, position, cards, genres, letters)
+    return GridPage(total, offset, position, cards(ids), genres, letters)
 }
 
 /** The genres of every library, those with the most films and series first. */

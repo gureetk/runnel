@@ -65,7 +65,7 @@ private const val TYPING_MS = 150L
 
 /** [body] goes to what has the focus here, or had it last. */
 @Composable
-internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revision: Int, active: Boolean,
+internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revision: Int, synced: () -> Int, active: Boolean,
     body: FocusRequester, above: FocusRequester, focused: () -> Unit, options: (HomeCard) -> Unit,
     openGenre: (Genre) -> Unit, open: (HomeCard) -> Unit) {
     val c = LocalColors.current
@@ -79,20 +79,24 @@ internal fun SearchContent(home: Home, state: SearchState, browse: Browse, revis
             return@LaunchedEffect
         }
         if (state.answered != text) delay(TYPING_MS)
-        val found = browse.search(text)
-        state.failed = found == null
-        // What was found for this text stays while the server is away.
-        if (found == null) {
-            state.coming = false
-            if (state.answered != text) state.found = null
-            return@LaunchedEffect
+        untilAnswered(synced) {
+            val found = browse.search(text)
+            state.failed = found == null
+            // What was found for this text stays while the server is away.
+            if (found == null) {
+                state.coming = false
+                if (state.answered != text) state.found = null
+                return@untilAnswered false
+            }
+            // The best answers are at the top, wherever the last ones were scrolled to.
+            if (state.answered != text) state.list = LazyListState()
+            state.found = found
+            state.answered = text
+            state.coming = found.missing && state.caughtUp != text && browse.catchUp()
+            state.caughtUp = text.takeIf { found.missing }
+            // The sync that is to bring a title can be the one that says it is not coming.
+            !state.coming
         }
-        // The best answers are at the top, wherever the last ones were scrolled to.
-        if (state.answered != text) state.list = LazyListState()
-        state.found = found
-        state.answered = text
-        state.coming = found.missing && state.caughtUp != text && browse.catchUp()
-        state.caughtUp = text.takeIf { found.missing }
     }
     val cards = state.found?.cards.orEmpty()
     val genres = if (text.isEmpty()) state.genres.orEmpty() else emptyList()

@@ -116,9 +116,21 @@ fun methodsIn(dex: ByteArray): Set<String> {
 for ((build, name) in listOf("Debug" to "debug/tv-debug.apk", "Release" to "release/tv-release-unsigned.apk")) tasks.register("check${build}Apk") {
     dependsOn("assemble$build")
     val apk = layout.buildDirectory.file("outputs/apk/$name")
+    // The rules that went into the release's compile profile, under the names that shrinking gave them.
+    // What the manifest names keeps its own.
+    val profile = layout.buildDirectory.file("intermediates/combined_art_profile/release/compileReleaseArtProfile/baseline-prof.txt")
+        .takeIf { build == "Release" }
     inputs.file(apk)
     inputs.files(mpvArchive)
+    if (profile != null) inputs.file(profile)
     doLast {
+        if (profile != null) {
+            val rules = profile.get().asFile.readLines()
+            check(rules.any { Regex("[HSP]*Lca/gureet/runnel/.*").matches(it) }) { "The compile profile has no rule for the app" }
+            val bytes = ZipFile(apk.get().asFile).use { zip -> zip.getEntry("assets/dexopt/baseline.prof")?.size ?: 0 }
+            check(bytes > 0) { "Missing or empty assets/dexopt/baseline.prof" }
+            logger.lifecycle("The compile profile: ${rules.size} rules, $bytes bytes")
+        }
         val engine = ZipFile(mpvArchive.singleFile).use { zip -> zip.entries().asSequence().map { it.name }.filter { it.endsWith(".so") }.toList() }
         ZipFile(apk.get().asFile).use { zip ->
             for (abi in listOf("arm64-v8a", "armeabi-v7a")) {

@@ -48,7 +48,7 @@ internal fun PlayerRoute(flow: SignInFlow, page: Page.Player) {
     val leave = { flow.page = page.dashboard }
     LaunchedEffect(state.phase) {
         // Home finds out by itself what became of the sign-in. Until then it shows nothing of a copy that may be gone.
-        if (state.phase == PlayPhase.SIGNED_OUT) page.dashboard.home = home.copy(libraries = emptyList(), rows = HomeRows())
+        if (state.phase == PlayPhase.SIGNED_OUT) page.dashboard.empty()
         if (state.phase == PlayPhase.FINISHED || state.phase == PlayPhase.SIGNED_OUT) leave()
     }
     val runs = !state.paused && state.phase <= PlayPhase.PLAYING

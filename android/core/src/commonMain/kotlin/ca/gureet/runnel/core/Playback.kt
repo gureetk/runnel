@@ -16,6 +16,8 @@ import kotlinx.serialization.json.put
 /** What the player asks of the person's server. Each call throws [ApiError]. */
 interface PlayServer {
     suspend fun detail(id: Long): ItemDetail
+    /** Keeps what [detail] answered for the next visit. Nothing waits for that. */
+    fun keep() = Unit
     /** A file of the version that the person chose for the item on this device. */
     suspend fun chosen(id: Long): Long? = null
     /** The file's own bytes, or those of a track's file beside it. */
@@ -180,6 +182,8 @@ class Playback(
                 play(start)
             } catch (e: ApiError) {
                 fail(e)
+            } finally {
+                server.keep()
             }
         }
     }
@@ -570,7 +574,9 @@ class Playback(
 /** The server as one person's player sees it. */
 class PersonPlayServer(
     private val signIns: SignIns, private val sync: LibrarySync, private val userId: Long, private val instance: String,
-    private val warmUp: WarmUp? = null, private val fonts: Fonts? = null,
+    private val warmUp: WarmUp? = null, private val fonts: Fonts? = null, private val marks: Marks = Marks.None,
+    /** Runs what has to be finished, and is not waited for, beside the playback and after it. */
+    private val beside: (suspend () -> Unit) -> Unit,
 ) : PlayServer {
     // A refused token that could not be taken out of storage is refused all the same.
     private suspend fun <T> ask(call: suspend () -> T): T = try {
@@ -579,7 +585,21 @@ class PersonPlayServer(
         throw ApiError.SignedOut()
     }
 
-    override suspend fun detail(id: Long) = ask { sync.fetchDetail(userId, instance, id, toPlay = true) }
+    private val unkept = mutableListOf<Pair<ItemDetail, String>>()
+
+    override suspend fun detail(id: Long): ItemDetail =
+        marks.around(Marks.Step.DETAILS) { ask { sync.askDetail(userId, instance, id) } }.also { unkept += it }.first
+    override fun keep() {
+        val answers = unkept.toList()
+        unkept.clear()
+        for ((detail, body) in answers) beside {
+            try {
+                marks.around(Marks.Step.KEEP) { sync.keepDetail(userId, instance, detail, body) }
+            } catch (_: CopyStorageException) {
+                // A copy that cannot be written is no reason to play nothing.
+            }
+        }
+    }
     override suspend fun chosen(id: Long) = try {
         sync.detail(userId, instance, id)?.chosen
     } catch (_: CopyStorageException) {

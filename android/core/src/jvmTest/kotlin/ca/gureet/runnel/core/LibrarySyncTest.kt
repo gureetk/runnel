@@ -153,6 +153,91 @@ class LibrarySyncTest {
     // ---- the rules of section 5 ---------------------------------------------
 
     @Test
+    fun aSyncThatIsStoppedAsItCommitsStillCountsWhatItBrought() = runTest {
+        val directory = tempDir()
+        var onCommit: () -> Unit = {}
+        val bundled = androidx.sqlite.driver.bundled.BundledSQLiteDriver()
+        val driver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val connection = bundled.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by connection {
+                    private var items = false
+                    override fun prepare(sql: String) = connection.prepare(sql).also {
+                        if (sql.startsWith("INSERT INTO items(")) items = true
+                        // The page's own, and not that of a new file's tables.
+                        if (sql == "COMMIT" && items) onCommit()
+                    }
+                }
+            }
+        }
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> respond(json.encodeToString(request.url.parameters["since"]!!.toLong().let {
+                    if (it == 0L) page(since = 0, upto = 2, total = SyncTotal(1), libraries = listOf(library(1)), items = listOf(movie(1, seq = 2)))
+                    else page(since = it, upto = it)
+                }))
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val store = FileCopyStore(directory, driver)
+            val accounts = SignIns.open(client, Memory(), "TV", store)
+            val sync = LibrarySync(client, accounts, store)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            val before = sync.changes(1)
+            val stopped = launch { sync.sync(1) }
+            onCommit = { stopped.cancel() }
+            stopped.join()
+            assertTrue(stopped.isCancelled)
+            assertEquals(2, sync.state(1)?.seq)
+            assertTrue(sync.changes(1) > before)
+            onCommit = {}
+            assertFalse(sync.sync(1).news)
+            sync.close(1)
+        }
+    }
+
+    @Test
+    fun aSyncSaysWhetherItChangedTheCopy() = runTest {
+        val directory = tempDir()
+        var answer: (Long) -> ChangesPage = { page(since = 0, upto = 2, total = SyncTotal(1),
+            libraries = listOf(library(1), library(2, LibraryKind.SHOWS)), items = listOf(movie(1, seq = 2))) }
+        fake { request ->
+            when (request.url.encodedPath) {
+                "/api/v1/server" -> respond(serverInfo)
+                "/api/v1/auth/login" -> respond(iris)
+                "/api/v1/changes" -> respond(json.encodeToString(answer(request.url.parameters["since"]!!.toLong())))
+                else -> error("unexpected request")
+            }
+        }.use { client ->
+            val (accounts, sync) = installation(client, Memory(), directory)
+            accounts.connect(ADDRESS)
+            accounts.login("Iris", "example")
+            suspend fun news(next: (Long) -> ChangesPage): Boolean {
+                answer = next
+                val before = sync.changes(1)
+                return sync.sync(1).news.also { assertEquals(it, sync.changes(1) > before) }
+            }
+            assertTrue(news(answer))
+            assertFalse(news { page(since = it, upto = it) })
+            // The server counts on for other people, and after a restart under another epoch.
+            assertFalse(news { page(since = it, upto = it + 3, epoch = "epoch-two") })
+            assertTrue(news { page(since = it, upto = it + 1, items = listOf(movie(3, seq = it + 1))) })
+            assertTrue(news { page(since = it, upto = it + 1, state = listOf(ChangedState(3, positionMs = 5, seq = it + 1))) })
+            assertTrue(news { page(since = it, upto = it + 1, list = listOf(ChangedListing(3, 7, it + 1))) })
+            assertTrue(news { page(since = it, upto = it + 1, deleted = listOf(3)) })
+            assertTrue(news { page(since = it, upto = it, libraryIds = listOf(1)) }, "a library is withdrawn")
+            assertFalse(news { page(since = it, upto = it, libraryIds = listOf(1)) })
+            assertTrue(news { page(since = it, upto = it, libraryIds = listOf(1, 2)) }, "and given back")
+            var page = 0
+            assertTrue(news { if (page++ == 0) page(since = it, upto = it + 1, latest = it + 2, items = listOf(movie(4, seq = it + 1)))
+                else page(since = it, upto = it + 1) }, "news on a page that is not the last")
+        }
+    }
+
+    @Test
     fun aFirstSyncWalksEveryPageAndCountsWhatItApplies() = runTest {
         val directory = tempDir()
         val storage = Memory()
@@ -206,7 +291,7 @@ class LibrarySyncTest {
             )
             // The parent sent again is counted once; the count may pass the total (5).
             assertEquals(
-                listOf(SyncProgress(2, 2, false), SyncProgress(3, 2, false), SyncProgress(4, 2, false)),
+                listOf(SyncProgress(2, 2, false, more = true), SyncProgress(3, 2, false, more = true), SyncProgress(4, 2, false)),
                 progress,
             )
             val state = assertNotNull(sync.state(1, "alpha"))

@@ -11,9 +11,17 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.*
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
@@ -66,14 +74,26 @@ internal val json = Json {
 }
 
 /** One client per app. No credentials on probes, redirects or query strings. */
-class RunnelClient internal constructor(
+class RunnelClient private constructor(
     private val identity: ClientIdentity,
-    private val http: HttpClient,
+    private val http: Deferred<HttpClient>,
+    /** Where answers are decoded. A screen asks on the thread that draws it. */
+    private val decoding: CoroutineDispatcher,
 ) : AutoCloseable {
-    constructor(identity: ClientIdentity) : this(identity, HttpClient {
-        followRedirects = false
-        install(HttpTimeout) { requestTimeoutMillis = 15_000 }
-    })
+    /**
+     * Looking for an engine and putting the HTTP client together takes a moment, and the first
+     * screen does not need it. It is made on [making], and the first request waits for it.
+     */
+    constructor(identity: ClientIdentity, making: CoroutineDispatcher = Dispatchers.Default) :
+        this(identity, CoroutineScope(making).async {
+            HttpClient {
+                followRedirects = false
+                install(HttpTimeout) { requestTimeoutMillis = 15_000 }
+            }
+        }, Dispatchers.Default)
+
+    internal constructor(identity: ClientIdentity, http: HttpClient, decoding: CoroutineDispatcher = Dispatchers.Default) :
+        this(identity, CompletableDeferred(http), decoding)
 
     companion object {
         const val REVISION = 38 // internal/api/server.go through home_pick
@@ -81,7 +101,10 @@ class RunnelClient internal constructor(
 
     private val stopped = MutableStateFlow<ApiError.AppTooOld?>(null)
 
-    override fun close() = http.close()
+    @OptIn(ExperimentalCoroutinesApi::class)
+    override fun close() {
+        http.invokeOnCompletion { failure -> if (failure == null) http.getCompleted().close() }
+    }
 
     suspend fun check(address: String, advertisedId: String? = null): Server {
         val base = serverAddress(address)
@@ -166,7 +189,7 @@ class RunnelClient internal constructor(
         val ids = mutableListOf<Long>()
         var day: String? = null
         var count: Int? = null
-        for (skip in 0..7) {
+        for (skip in 0 until HOME_PICKS) {
             val answer = call<PickAnswer>(server.address, "/home/pick", token, query = {
                 parameters.append("skip", skip.toString())
             })
@@ -300,8 +323,10 @@ class RunnelClient internal constructor(
         if (feature !in info.api.features) throw ApiError.MissingCall()
     }
 
-    private class Reply(val status: Int, val text: String) {
-        inline fun <reified T> decode(): T = try {
+    private class Reply(val status: Int, val text: String)
+
+    private suspend inline fun <reified T> Reply.decode(): T = withContext(decoding) {
+        try {
             json.decodeFromString<T>(text)
         } catch (_: SerializationException) {
             throw ApiError.InvalidResponse()
@@ -323,6 +348,7 @@ class RunnelClient internal constructor(
         timeoutMs: Long? = null, into: ((ByteArray, Int) -> Unit)? = null,
         query: URLBuilder.() -> Unit = {},
     ): Reply {
+        val http = http.await()
         stopped.value?.let { throw it }
         val request: HttpRequestBuilder.() -> Unit = {
             url("$base/api/v1$path")

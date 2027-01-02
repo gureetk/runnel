@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.ReportDrawnWhen
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -287,6 +288,7 @@ private fun DashboardRoute(flow: SignInFlow, page: Page.Dashboard, prompt: (Conf
         rebuildCopy = { prompt(Confirmation.RebuildCopy(page.home.person)) },
         restoreAvatar = page.panel != null,
         revision = page.copyRevision,
+        synced = page.synced,
         loadPage = { flow.home.itemPage(page, it.card.seriesId ?: it.card.id) },
         refresh = { flow.home.refreshOnOpen(page) },
         details = remember(page) { flow.home.details(page) },
@@ -321,6 +323,8 @@ internal fun Routes(flow: SignInFlow, permission: Boolean, settings: () -> Unit)
     BackHandler(page.back != null) {
         if (page !is Page.Password || !page.busy) page.back?.let { flow.page = it }
     }
+    // Android times the start of the app to here: to Home with its rows, or to another page that the person can use.
+    ReportDrawnWhen { flow.page !is Page.Loading && flow.page !is Page.FirstSync }
     key(page) {
         if (page is Page.Player) PlayerRoute(flow, page)
         else Frame(page is Page.Watching || page is Page.Dashboard || page is Page.FirstSync || page is Page.Settings ||

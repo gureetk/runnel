@@ -20,12 +20,16 @@ data class HomeCard(
 }
 
 data class HomeRows(
+    /** At most [HOME_PICKS]. */
     val picks: List<HomeCard> = emptyList(),
     val continuing: List<HomeCard> = emptyList(),
     val nextUp: List<HomeCard> = emptyList(),
     val recent: List<HomeCard> = emptyList(),
     val listed: List<HomeCard> = emptyList(),
 )
+
+/** The large cards of Home stand side by side, with no more to scroll to (D126). */
+const val HOME_PICKS = 2
 
 /** An entry for the TV's own home screen, with a picture of 16:9 and when the person was last there. */
 data class WatchNext(val card: HomeCard, val image: CardImage?, val at: Long)

@@ -179,7 +179,7 @@ class PlayerIntegrationTest : LiveServerTest() {
         var iris = 0L
         val warmUp = WarmUp()
         val fonts = Fonts(FileFontStore(folder.resolve("fonts")), scope)
-        val person get() = PersonPlayServer(accounts, sync, iris, instance, warmUp, fonts)
+        val person get() = PersonPlayServer(accounts, sync, iris, instance, warmUp, fonts) { scope.launch { it() } }
 
         suspend fun start(library: String, kind: String, items: Int = 1) {
             server.start()

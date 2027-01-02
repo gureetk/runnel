@@ -46,7 +46,7 @@ internal fun libMpv(context: Context): TvPlayer {
         "tls-verify" to "yes", "tls-ca-file" to mpv.certificates.path,
     )
     @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
-    return TvPlayer(MpvEngine(mpv, Dispatchers.IO.limitedParallelism(1), options, mpv.drawable), mpv)
+    return TvPlayer(MpvEngine(mpv, Dispatchers.IO.limitedParallelism(1), options, mpv.drawable, TraceMarks), mpv)
 }
 
 /** The app's own font in a folder, where the player looks for the fonts of subtitles. */

@@ -61,14 +61,16 @@ internal fun Modifier.card(open: () -> Unit, options: (() -> Unit)?): Modifier {
         onLongClick = hold, onClick = open)
 }
 
+internal val POSTER = 132.dp
+
 @Composable
 internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modifier,
-    options: (() -> Unit)? = null, subtitle: String? = null, posterWidth: Dp = 132.dp, open: () -> Unit) {
+    options: (() -> Unit)? = null, subtitle: String? = null, posterWidth: Dp = POSTER, load: Boolean = true, open: () -> Unit) {
     val c = LocalColors.current
     val item = entry.card
     val hero = kind == HomeRow.Picks
     val wide = kind == HomeRow.Continuing || kind == HomeRow.Next
-    val width = when { hero -> 520.dp; wide -> 220.dp; else -> posterWidth }
+    val width = when { hero -> 425.dp; wide -> 220.dp; else -> posterWidth }
     val height = when { hero -> 180.dp; wide -> 124.dp; else -> posterWidth * 1.5f }
     val image = when {
         hero -> item.images["backdrop"]
@@ -87,7 +89,7 @@ internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modi
         .semantics(mergeDescendants = true) {}) {
         Box(Modifier.fillMaxWidth().height(height)) {
             if (image == null && !hero) NoArtwork(title, Modifier.fillMaxSize())
-            else Artwork(home, image, width, Modifier.fillMaxSize().alpha(if (entry.available) 1f else 0.4f))
+            else Artwork(home, image, width, Modifier.fillMaxSize().alpha(if (entry.available) 1f else 0.4f), load)
             if (hero) {
                 Box(Modifier.fillMaxSize().clip(ControlShape).background(
                     Brush.horizontalGradient(listOf(Color(0xe608151a), Color(0x4408151a), Color.Transparent))))
@@ -211,7 +213,7 @@ internal fun Photo(home: Home, image: CardImage?, modifier: Modifier) {
 internal fun SeeAll(modifier: Modifier, open: () -> Unit) {
     val c = LocalColors.current
     var focused by remember { mutableStateOf(false) }
-    Column(modifier.size(132.dp, 198.dp).onFocusChanged { focused = it.isFocused }.card(open, null)
+    Column(modifier.size(POSTER, 198.dp).onFocusChanged { focused = it.isFocused }.card(open, null)
         .background(c.surface3, ControlShape).then(if (focused) Modifier.border(4.dp, c.focus, ControlShape) else Modifier),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally) {

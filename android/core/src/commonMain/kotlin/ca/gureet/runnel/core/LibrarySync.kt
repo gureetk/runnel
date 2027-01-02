@@ -19,11 +19,11 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 
-/** How far a running sync has come (5): items applied against the total a first page named. */
-data class SyncProgress(val appliedItems: Int, val totalItems: Int?, val reset: Boolean)
+/** How far a running sync has come (5): items applied against the total a first page named. [more] says that another page follows. */
+data class SyncProgress(val appliedItems: Int, val totalItems: Int?, val reset: Boolean, val more: Boolean = false)
 
-/** What one finished sync did: the copy's state, and how many pages and resets it took. */
-data class SyncResult(val state: CopyState, val pages: Int, val resets: Int)
+/** What one finished sync did: the copy's state, how many pages and resets it took, and whether any of it changed the copy. */
+data class SyncResult(val state: CopyState, val pages: Int, val resets: Int, val news: Boolean = true)
 
 /** What a person's sync is doing, for a screen that watches it. */
 sealed interface SyncPhase {
@@ -63,6 +63,23 @@ class LibrarySync(
     private val running = HashMap<Long, Job>()
     private val phases = HashMap<Long, MutableStateFlow<SyncPhase>>()
     private val pendingDeletes = HashSet<Long>()
+    private val changes = HashMap<Long, Long>()
+
+    /**
+     * Counts what has changed a person's copy since the app started: what the feed brought, and other
+     * picks. Who keeps the number from before a read knows later whether to read again, whoever
+     * synced in between, and also when a sync was stopped after a page.
+     */
+    suspend fun changes(userId: Long): Long = guard.withLock { changes[userId] ?: 0L }
+
+    private suspend fun changed(userId: Long) = guard.withLock { changes[userId] = (changes[userId] ?: 0L) + 1 }
+
+    /** Makes a change of a person's copy and counts it where it is [news]. Who gives up meanwhile stops after both, since the change is there then. */
+    private suspend fun <T> counted(userId: Long, news: (T) -> Boolean, change: suspend () -> T): T {
+        val made = withContext(NonCancellable) { change().also { if (news(it)) changed(userId) } }
+        currentCoroutineContext().ensureActive()
+        return made
+    }
 
     /** What a person's sync is doing. */
     suspend fun phase(userId: Long): StateFlow<SyncPhase> = guard.withLock {
@@ -149,6 +166,7 @@ class LibrarySync(
         phase.value = SyncPhase.Syncing(SyncProgress(state.itemCount, state.totalItems, false))
         var pages = 0
         var resets = 0
+        var news = false
         suspend fun report(progress: SyncProgress) {
             phase.value = SyncPhase.Syncing(progress)
             onProgress(progress)
@@ -187,21 +205,25 @@ class LibrarySync(
                 // `reset` is the one thing in the feed that says the copy cannot carry on (5).
                 if (since == 0L || resets >= 2) throw ApiError.InvalidResponse()
                 try {
-                    copy.reset(page.instanceId)
+                    counted(userId, { true }) { copy.reset(page.instanceId) }
                 } catch (e: CopyStorageException) {
                     invalidateAfterFailedResetUnderLock(userId)
                     throw e
                 }
                 state = copy.state()
                 resets++
+                news = true
                 report(SyncProgress(0, null, reset = true))
                 continue
             }
             // A clean restart names another epoch but carries the sequence on: never a reset (5).
             if (page.upto == page.since && page.upto < page.latest) throw ApiError.InvalidResponse()
-            state = copy.applyPage(page)
-            report(SyncProgress(state.itemCount, state.totalItems, reset = false))
-            if (page.upto == page.latest) return SyncResult(state, pages, resets)
+            val applied = counted(userId, { it.news }) { copy.apply(page) }
+            state = applied.state
+            if (applied.news) news = true
+            val last = page.upto == page.latest
+            report(SyncProgress(state.itemCount, state.totalItems, reset = false, more = !last))
+            if (last) return SyncResult(state, pages, resets, news)
         }
     }
 
@@ -251,18 +273,20 @@ class LibrarySync(
 
     /**
      * Asks the server for an item's details and keeps them with the copy, for the next visit
-     * and for when the server is away. It runs beside a sync, so it takes no person lock. With
-     * [toPlay], a copy that cannot be written is no reason to have no answer.
+     * and for when the server is away. It runs beside a sync, so it takes no person lock.
      */
-    suspend fun fetchDetail(userId: Long, instance: String, id: Long, toPlay: Boolean = false): ItemDetail {
-        val (detail, body) = signIns.read(userId, instance) { server, token -> client.detail(server, token, id) }
-        try {
-            val copy = openCopy(userId)
-            withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
-        } catch (e: CopyStorageException) {
-            if (!toPlay) throw e
-        }
+    suspend fun fetchDetail(userId: Long, instance: String, id: Long): ItemDetail {
+        val (detail, body) = askDetail(userId, instance, id)
+        keepDetail(userId, instance, detail, body)
         return detail
+    }
+
+    internal suspend fun askDetail(userId: Long, instance: String, id: Long): Pair<ItemDetail, String> =
+        signIns.read(userId, instance) { server, token -> client.detail(server, token, id) }
+
+    internal suspend fun keepDetail(userId: Long, instance: String, detail: ItemDetail, body: String) {
+        val copy = openCopy(userId)
+        withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
     }
 
     suspend fun chooseVersion(userId: Long, instance: String, id: Long, fileId: Long) {
@@ -328,7 +352,7 @@ class LibrarySync(
             }
         }
 
-    /** Get the server's picks independently of drawing Home. Only commit a complete answer. */
+    /** Get the server's picks independently of drawing Home. Only commit a complete answer. Other picks count as a change. */
     suspend fun refreshPicks(userId: Long, expectedInstanceId: String) = withPersonLock(userId) {
         withContext(OwningPersonLock(userId)) {
             val ids = signIns.withToken(userId) { server, token ->
@@ -337,7 +361,7 @@ class LibrarySync(
             }
             if (!store.exists(userId)) return@withContext
             val copy = openUnderLock(userId)
-            if (copy.state().instanceId == expectedInstanceId) copy.savePicks(ids)
+            if (copy.state().instanceId == expectedInstanceId) counted(userId, { it }) { copy.savePicks(ids) }
         }
     }
 
@@ -499,6 +523,7 @@ class LibrarySync(
     private suspend fun closeAndDeleteUnderLock(userId: Long): Boolean {
         val copy = guard.withLock {
             phases[userId]?.value = SyncPhase.Idle
+            changes[userId] = (changes[userId] ?: 0L) + 1
             copies.remove(userId)
         }
         copy?.closeCopy()

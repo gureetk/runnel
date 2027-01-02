@@ -194,7 +194,12 @@ class LocalCopy(
      * Applies one page of `/changes` in one transaction. If anything in the page fails, the
      * transaction is rolled back, so `seq` and `epoch` are never ahead of the rows (5).
      */
-    suspend fun applyPage(page: ChangesPage): CopyState {
+    suspend fun applyPage(page: ChangesPage): CopyState = apply(page).state
+
+    /** [news] says whether the page changed anything that is kept, and not only how far the copy is. */
+    internal class Applied(val state: CopyState, val news: Boolean)
+
+    internal suspend fun apply(page: ChangesPage): Applied {
         if (page.reset) throw ApiError.InvalidResponse()
         validateChangesPage(page)
         return onIo {
@@ -213,8 +218,12 @@ class LocalCopy(
                 applyPrefs(page.prefs)
                 applyList(page.list)
                 applyDeleted(page.deleted)
+                val access = meta("library_ids")
                 val librariesRemoved = dropMissingLibraries(page)
-                prunePicks()
+                val picksGone = prunePicks()
+                val news = librariesRemoved || picksGone || access != meta("library_ids") || page.libraries.isNotEmpty() ||
+                    page.items.isNotEmpty() || page.state.isNotEmpty() || page.prefs.isNotEmpty() ||
+                    page.list.isNotEmpty() || page.deleted.isNotEmpty()
                 val caughtUp = page.upto == page.latest
                 val hadPersonalOrRemoval =
                     page.state.isNotEmpty() || page.list.isNotEmpty() || page.prefs.isNotEmpty() || librariesRemoved
@@ -236,7 +245,7 @@ class LocalCopy(
                 if (page.since == 0L && page.total != null) {
                     setMeta("sync_total", page.total.items.toString())
                 }
-                readState()
+                Applied(readState(), news)
             }
         }
     }
@@ -277,8 +286,8 @@ class LocalCopy(
     """).use {
         it.bindLong(1, collection.card.id)
         it.bindLong(2, collection.card.libraryId)
-        buildList { while (it.step()) homeCard(it.getLong(0))?.let(::add) }
-    }
+        buildList { while (it.step()) add(it.getLong(0)) }
+    }.let(::cardsInOrder)
 
     /** What is kept of an item's details. Null when the copy no longer has the item. */
     internal suspend fun detail(instance: String, id: Long): KeptDetail? = onIo {
@@ -333,8 +342,9 @@ class LocalCopy(
             if (it.step()) it.getText(0) else null
         } ?: return@onIo null
         val person = keptOrNull<KeptPerson>(body) ?: return@onIo null
+        val cards = homeCards(person.titles.map { it.id })
         PersonPage(person.id, person.name, person.department, person.image,
-            person.titles.mapNotNull { title -> homeCard(title.id)?.let { PersonTitle(it, title.role, title.episodes) } })
+            person.titles.mapNotNull { title -> cards[title.id]?.let { PersonTitle(it, title.role, title.episodes) } })
     }
 
     internal suspend fun savePerson(instance: String, person: KeptPerson): Unit = onIo {
@@ -349,7 +359,7 @@ class LocalCopy(
     internal suspend fun grid(instance: String, query: GridQuery, index: Int, anchor: Long?): GridPage = onIo {
         if (closed) throw CopyStorageException(CopyStorageFailure.UNAVAILABLE)
         if (meta("instance_id") != instance) GridPage()
-        else connection.grid(query, index, anchor) { homeCard(it) }
+        else connection.grid(query, index, anchor, ::cardsInOrder)
     }
 
     internal suspend fun genres(instance: String): List<Genre> = onIo {
@@ -360,28 +370,26 @@ class LocalCopy(
     internal suspend fun cards(instance: String, ids: List<Long>): List<HomeCard> {
         val asked = currentCoroutineContext()
         return onIo {
-            if (closed || meta("instance_id") != instance) emptyList() else ids.mapNotNull {
-                // The next letter of a search waits for the copy. Nobody wants the rest of this answer then.
-                asked.ensureActive()
-                homeCard(it)
-            }
+            // The next letter of a search waits for the copy. Nobody wants this answer then.
+            asked.ensureActive()
+            if (closed || meta("instance_id") != instance) emptyList() else cardsInOrder(ids)
         }
     }
 
     /** Bounded Home rows. [recentSince] is the start of the day 30 days ago, in milliseconds. */
     suspend fun homeRows(recentSince: Long): HomeRows = onIo {
-        HomeRows(
-            picks = pickIds().mapNotNull { homeCard(it) },
-            continuing = homeQuery("""
+        val rows = listOf(
+            pickIds().map { it to null },
+            homeQuery("""
                 SELECT i.id, NULL FROM item_state s JOIN items i ON i.id = s.item_id
                 WHERE s.played = 0 AND s.position_ms > 0
                 ORDER BY s.last_played_at DESC, i.id DESC LIMIT 20
             """),
-            nextUp = homeQuery("""
+            homeQuery("""
                 $NEXT_UP
                 SELECT id, NULL FROM nx ORDER BY t DESC, id DESC LIMIT 20
             """),
-            recent = homeQuery("""
+            homeQuery("""
                 WITH libs(id) AS (SELECT id FROM libraries WHERE new_on_home = 1),
                 r(id, t, n) AS (
                     SELECT id, added_at, NULL FROM items WHERE type IN ('movie', 'video')
@@ -392,12 +400,17 @@ class LocalCopy(
                 ), top(id, t, n) AS (SELECT id, t, n FROM r ORDER BY t DESC, id DESC LIMIT 20)
                 SELECT i.id, top.n FROM top JOIN items i ON i.id = top.id ORDER BY top.t DESC, i.id DESC
             """, recentSince),
-            listed = homeQuery("""
+            homeQuery("""
                 SELECT i.id, NULL FROM item_list l JOIN items i ON i.id = l.item_id
                 WHERE i.type IN ('movie', 'series', 'video')
                 ORDER BY l.listed_at DESC, i.sort_title, i.id LIMIT 20
             """),
         )
+        val cards = homeCards(rows.flatten().map { it.first })
+        val (picks, continuing, nextUp, recent, listed) = rows.map { row ->
+            row.mapNotNull { (id, new) -> cards[id]?.let { if (new == null) it else it.copy(newEpisodes = new) } }
+        }
+        HomeRows(picks = picks, continuing = continuing, nextUp = nextUp, recent = recent, listed = listed)
     }
 
     /** What the TV's own home screen shows of Continue watching and Next up: the last watched first, and a series once. */
@@ -408,25 +421,31 @@ class LocalCopy(
             SELECT item_id, last_played_at FROM item_state WHERE played = 0 AND position_ms > 0
             ORDER BY 2 DESC, 1 DESC
         """).use { rows -> buildList { while (rows.step()) add(rows.getLong(0) to nullableLong(rows, 1)) } }
-        rows.asSequence().mapNotNull { (id, at) ->
-            // The row takes films and episodes. Android asks apps to leave out everything else.
-            val card = homeCard(id)?.takeIf { it.available && (it.card.type == ItemType.MOVIE || it.card.type == ItemType.EPISODE) }
-            card?.let { WatchNext(it, it.card.wide ?: it.card.seriesId?.let { series -> homeCard(series)?.card?.images?.get("backdrop") }, at ?: 0) }
-        }.distinctBy { it.card.card.seriesId ?: it.card.card.id }.take(10).toList()
+        // The row takes films and episodes. Android asks apps to leave out everything else.
+        val shown = rows.asSequence().chunked(20).flatMap { some ->
+            val cards = homeCards(some.map { it.first })
+            some.mapNotNull { (id, at) -> cards[id]?.let { it to at } }
+        }.filter { (it) -> it.available && (it.card.type == ItemType.MOVIE || it.card.type == ItemType.EPISODE) }
+            .distinctBy { (it) -> it.card.seriesId ?: it.card.id }.take(10).toList()
+        val series = homeCards(shown.mapNotNull { (it) -> it.card.seriesId.takeIf { _ -> it.card.wide == null } })
+        shown.map { (it, at) -> WatchNext(it, it.card.wide ?: series[it.card.seriesId]?.card?.images?.get("backdrop"), at ?: 0) }
     }
 
     private val ItemCard.wide get() = if (type == ItemType.EPISODE) images["thumb"] else images["backdrop"]
 
-    /** Store only ids, never the network cards. An empty successful answer clears the row. */
-    suspend fun savePicks(ids: List<Long>) = onIo {
-        setMeta("home_picks", ids.distinct().take(8).joinToString(","))
+    /** Store only ids, never the network cards. An empty successful answer clears the row. Returns whether Home has other picks now. */
+    suspend fun savePicks(ids: List<Long>): Boolean = onIo {
+        val before = pickIds()
+        setMeta("home_picks", ids.distinct().take(HOME_PICKS).joinToString(","))
         prunePicks()
+        pickIds() != before
     }
 
     private fun pickIds(): List<Long> =
-        meta("home_picks").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.take(8)
+        meta("home_picks").orEmpty().split(',').mapNotNull { it.toLongOrNull() }.take(HOME_PICKS)
 
-    private fun prunePicks() {
+    /** Returns whether a pick went. */
+    private fun prunePicks(): Boolean {
         val ids = pickIds()
         val kept = ids.filter { id ->
             connection.prepare("SELECT 1 FROM items WHERE id = ? AND type IN ('movie', 'series')").use {
@@ -435,41 +454,45 @@ class LocalCopy(
             }
         }
         if (ids != kept) setMeta("home_picks", kept.joinToString(","))
+        return ids != kept
     }
 
-    private fun homeQuery(sql: String, since: Long? = null): List<HomeCard> =
+    /** The ids a row of Home shows, each with its new episodes where the row counts them. */
+    private fun homeQuery(sql: String, since: Long? = null): List<Pair<Long, Int?>> =
         connection.prepare(sql).use { rows ->
             if (since != null) rows.bindLong(1, since)
-            buildList {
-                while (rows.step()) homeCard(rows.getLong(0), nullableInt(rows, 1))?.let { add(it) }
-            }
+            buildList { while (rows.step()) add(rows.getLong(0) to nullableInt(rows, 1)) }
         }
 
-    private fun homeCard(id: Long, newEpisodes: Int? = null): HomeCard? {
-        val card = readItems(id).singleOrNull()?.card ?: return null
+    private fun homeCard(id: Long): HomeCard? = homeCards(listOf(id))[id]
+
+    /** The cards of all these items by id. However many they are, the copy is asked the same few times. */
+    private fun homeCards(ids: Collection<Long>): Map<Long, HomeCard> {
+        if (ids.isEmpty()) return emptyMap()
+        val cards = readItems(ids).map { it.card }
         // Seasons and episodes share their series' folder (API 2.1).
-        val rootAvailable = connection.prepare("""
-            SELECT r.available FROM items i JOIN library_roots r ON r.id = i.root_id WHERE i.id = ?
-        """).use {
-            it.bindLong(1, card.seriesId ?: card.id)
-            !it.step() || it.getLong(0) == 1L
-        }
-        var unplayed: Int? = null
-        var left: Int? = null
-        if (card.type == ItemType.SERIES) connection.prepare("""
-            SELECT COUNT(*) FILTER (WHERE s.played IS NOT 1 AND e.season > 0 AND e.episode IS NOT NULL),
-                COUNT(*) FILTER (WHERE s.played IS NOT 1), COUNT(*)
+        val away = connection.prepare("""
+            SELECT i.id FROM items i JOIN library_roots r ON r.id = i.root_id ${among("i.id", cards.map { it.seriesId ?: it.id })} AND r.available = 0
+        """).use { buildSet { while (it.step()) add(it.getLong(0)) } }
+        val states = readStates(ids).associateBy { it.itemId }
+        val listings = readListings(ids).associateBy { it.itemId }
+        val series = cards.filter { it.type == ItemType.SERIES }.map { it.id }
+        val episodes = HashMap<Long, Pair<Int, Int>>()
+        if (series.isNotEmpty()) connection.prepare("""
+            SELECT e.series_id, COUNT(*) FILTER (WHERE s.played IS NOT 1 AND e.season > 0 AND e.episode IS NOT NULL),
+                COUNT(*) FILTER (WHERE s.played IS NOT 1)
             FROM items e LEFT JOIN item_state s ON s.item_id = e.id
-            WHERE e.series_id = ? AND e.type = 'episode'
-        """).use {
-            it.bindLong(1, id)
-            it.step()
-            unplayed = it.getLong(0).toInt()
-            if (it.getLong(2) > 0) left = it.getLong(1).toInt()
+            ${among("e.series_id", series)} AND e.type = 'episode' GROUP BY e.series_id
+        """).use { while (it.step()) episodes[it.getLong(0)] = it.getLong(1).toInt() to it.getLong(2).toInt() }
+        return cards.associate { card ->
+            val counts = episodes[card.id]
+            card.id to HomeCard(card, states[card.id], listings[card.id]?.listedAt,
+                available = card.available && (card.seriesId ?: card.id) !in away,
+                unplayed = if (card.type == ItemType.SERIES) counts?.first ?: 0 else null, left = counts?.second)
         }
-        return HomeCard(card, readStates(id).singleOrNull(), readListings(id).singleOrNull()?.listedAt,
-            newEpisodes, available = card.available && rootAvailable, unplayed = unplayed, left = left)
     }
+
+    private fun cardsInOrder(ids: List<Long>): List<HomeCard> = homeCards(ids).let { cards -> ids.mapNotNull { cards[it] } }
 
     /** Closes the underlying SQLite connection off the caller's thread. */
     suspend fun closeCopy() = mutex.withLock {
@@ -596,33 +619,32 @@ class LocalCopy(
         return libraries
     }
 
-    private fun readItems(idOnly: Long? = null): List<StoredItem> {
+    // Numbers, so they go into the text. The number of values that can be bound has a limit.
+    private fun among(column: String, ids: Collection<Long>?) =
+        if (ids == null) "" else "WHERE $column IN (${ids.distinct().joinToString(",")})"
+
+    /** These items, or all of them, with one statement each for the rows, the genres and the images. */
+    private fun readItems(ids: Collection<Long>? = null): List<StoredItem> {
+        val theirs = among("item_id", ids)
+        val genresOf = HashMap<Long, MutableList<String>>()
+        connection.prepare("SELECT item_id, genre FROM item_genres $theirs ORDER BY item_id, genre").use { rows ->
+            while (rows.step()) genresOf.getOrPut(rows.getLong(0), ::ArrayList).add(rows.getText(1))
+        }
+        val imagesOf = HashMap<Long, MutableMap<String, CardImage>>()
+        connection.prepare("SELECT item_id, kind, image_key, widths, aspect, color FROM item_images $theirs ORDER BY item_id, kind").use { rows ->
+            while (rows.step()) imagesOf.getOrPut(rows.getLong(0), ::LinkedHashMap)[rows.getText(1)] = CardImage(
+                key = rows.getText(2),
+                widths = rows.getText(3).split(',').filter { it.isNotEmpty() }.map { it.toInt() },
+                aspect = nullableDouble(rows, 4),
+                color = nullableText(rows, 5),
+            )
+        }
         val items = ArrayList<StoredItem>()
-        connection.prepare(if (idOnly == null) "SELECT * FROM items ORDER BY id" else "SELECT * FROM items WHERE id = ?").use { rows ->
-            if (idOnly != null) rows.bindLong(1, idOnly)
+        connection.prepare("SELECT * FROM items ${among("id", ids)} ORDER BY id").use { rows ->
             while (rows.step()) {
                 val id = rows.getLong(0)
-                val genres = ArrayList<String>()
-                connection.prepare("SELECT genre FROM item_genres WHERE item_id = ? ORDER BY genre").use {
-                    genreRows ->
-                    genreRows.bindLong(1, id)
-                    while (genreRows.step()) genres.add(genreRows.getText(0))
-                }
-                val images = LinkedHashMap<String, CardImage>()
-                connection
-                    .prepare("SELECT kind, image_key, widths, aspect, color FROM item_images WHERE item_id = ? ORDER BY kind")
-                    .use { imageRows ->
-                        imageRows.bindLong(1, id)
-                        while (imageRows.step()) {
-                            val widths = imageRows.getText(2).split(',').filter { it.isNotEmpty() }.map { it.toInt() }
-                            images[imageRows.getText(0)] = CardImage(
-                                key = imageRows.getText(1),
-                                widths = widths,
-                                aspect = nullableDouble(imageRows, 3),
-                                color = nullableText(imageRows, 4),
-                            )
-                        }
-                    }
+                val genres = genresOf[id].orEmpty()
+                val images = imagesOf[id].orEmpty()
                 items.add(
                     StoredItem(
                         card = ItemCard(
@@ -684,13 +706,11 @@ class LocalCopy(
         return items
     }
 
-    private fun readStates(idOnly: Long? = null): List<ChangedState> {
+    private fun readStates(ids: Collection<Long>? = null): List<ChangedState> {
         val states = ArrayList<ChangedState>()
         connection
-            .prepare("SELECT item_id, position_ms, played, play_count, last_played_at, file_id, seq FROM item_state" +
-                if (idOnly == null) " ORDER BY item_id" else " WHERE item_id = ?")
+            .prepare("SELECT item_id, position_ms, played, play_count, last_played_at, file_id, seq FROM item_state ${among("item_id", ids)} ORDER BY item_id")
             .use { rows ->
-                if (idOnly != null) rows.bindLong(1, idOnly)
                 while (rows.step()) {
                     states.add(
                         ChangedState(
@@ -708,11 +728,9 @@ class LocalCopy(
         return states
     }
 
-    private fun readListings(idOnly: Long? = null): List<ChangedListing> {
+    private fun readListings(ids: Collection<Long>? = null): List<ChangedListing> {
         val listings = ArrayList<ChangedListing>()
-        connection.prepare("SELECT item_id, listed_at, seq FROM item_list" +
-            if (idOnly == null) " ORDER BY item_id" else " WHERE item_id = ?").use { rows ->
-            if (idOnly != null) rows.bindLong(1, idOnly)
+        connection.prepare("SELECT item_id, listed_at, seq FROM item_list ${among("item_id", ids)} ORDER BY item_id").use { rows ->
             while (rows.step()) {
                 listings.add(
                     ChangedListing(
@@ -1144,6 +1162,8 @@ class LocalCopy(
             "CREATE TABLE IF NOT EXISTS version_choice(item_id INTEGER PRIMARY KEY, file_id INTEGER NOT NULL)",
             "CREATE TABLE IF NOT EXISTS people(person_id INTEGER PRIMARY KEY, body TEXT NOT NULL)",
             "CREATE INDEX IF NOT EXISTS items_collection ON items(collection_id) WHERE collection_id IS NOT NULL",
+            // Home asks for each type. With the date alone SQLite reads every film of the library instead.
+            "CREATE INDEX IF NOT EXISTS items_added ON items(type, added_at)",
         )
 
         val SCHEMA = listOf(

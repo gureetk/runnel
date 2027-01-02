@@ -76,13 +76,14 @@ internal suspend fun clearArtwork(context: Context) = withContext(Dispatchers.IO
     }
 }
 
+/** [load] is false where the picture is out of view for now. Its color stands in for it. */
 @Composable
-internal fun Artwork(home: Home, image: CardImage?, width: Dp, modifier: Modifier = Modifier) {
+internal fun Artwork(home: Home, image: CardImage?, width: Dp, modifier: Modifier = Modifier, load: Boolean = true) {
     val context = LocalContext.current.applicationContext
     val pixels = with(LocalDensity.current) { width.roundToPx() }
     val url = remember(home.server.address, image, pixels) { image?.let { artworkUrl(home.server.address, it, pixels) } }
     Box(modifier.clip(ControlShape).background(artworkColor(image?.color, LocalColors.current.surface4))) {
-        if (url != null) {
+        if (url != null && load) {
             val loader = remember(context) { artworkLoader(context) }
             val request = remember(url, home.server.id, home.serverAway) {
                 ImageRequest.Builder(context).data(url)

@@ -464,7 +464,7 @@ class SyncIntegrationTest : LiveServerTest() {
                 suspend fun picks(id: Long, token: String): List<Long> {
                     sync.refreshPicks(id, instance)
                     val ids = mutableListOf<Long>()
-                    for (skip in 0..7) {
+                    for (skip in 0 until HOME_PICKS) {
                         val reply = json.decodeFromString<JsonObject>(call("GET", server.address, "home/pick?skip=$skip", 200, token = token))
                         val count = reply.getValue("count").jsonPrimitive.int
                         if (count == 0) break

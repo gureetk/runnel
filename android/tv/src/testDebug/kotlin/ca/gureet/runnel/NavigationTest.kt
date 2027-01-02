@@ -22,7 +22,11 @@ import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.crypto.KeyGenerator
+import kotlin.coroutines.CoroutineContext
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Runnable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.runBlocking
@@ -36,7 +40,7 @@ class NavigationTest : TvTest() {
     private val directory = Files.createTempDirectory("tv").toFile()
     private val key = KeyGenerator.getInstance("AES").generateKey()
     private val file = EncryptedFile(directory.resolve("accounts")) { key }
-    private val client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"))
+    private var client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"))
     private lateinit var server: HttpServer
     private var port = 0
     private lateinit var address: String
@@ -76,6 +80,12 @@ class NavigationTest : TvTest() {
         override fun stats() = CompletableDeferred(EngineStats())
         override fun stop() { calls += "stop" }
         override fun release() { calls += "release" }
+    }
+    /** What a start went through, in order: its marks, the making of the player, and what the server was asked. */
+    private val steps = CopyOnWriteArrayList<String>()
+    private val marks = object : Marks {
+        override fun begin(step: Marks.Step) = 0.also { steps += step.name }
+        override fun end(step: Marks.Step, mark: Int) { steps += "${step.name} ends" }
     }
     /** Whose entries the TV's own home screen may have. */
     @Volatile private var theirs = ""
@@ -220,7 +230,7 @@ class NavigationTest : TvTest() {
 
     private fun attach() {
         ui.activityRule.scenario.onActivity { activity ->
-            flow = activity.signInFlow(settings, makePlayer = { TvPlayer(engine) }, tvHome) { open() }
+            flow = activity.signInFlow(settings, makePlayer = { steps += "made"; TvPlayer(engine) }, tvHome, marks) { open() }
             activity.setContent { RunnelTheme(theme) { Routes(flow, true, {}) } }
         }
     }
@@ -685,6 +695,8 @@ class NavigationTest : TvTest() {
             open("Films")
             awaitRefresh(last)
             assertEquals(2, requests.get())
+            // The grid reads the copy again after the refresh has said that it is over.
+            awaitText("Paper")
             ui.onNodeWithText("Paper").assertIsDisplayed()
 
             // Opening something else while that sync runs neither cancels it nor adds another.
@@ -705,6 +717,147 @@ class NavigationTest : TvTest() {
         } finally {
             releasePage.countDown()
         }
+    }
+
+    private fun noNews(since: Long) =
+        """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+
+    private fun refresh() {
+        val before = (flow.page as Page.Dashboard).refreshedAt
+        ShadowSystemClock.advanceBy(Duration.ofMillis(1))
+        ui.runOnIdle { (flow.page as Page.Dashboard).syncAttempt++ }
+        idle { (flow.page as Page.Dashboard).refreshedAt != before }
+        ui.waitForIdle()
+    }
+
+    @Test
+    @OptIn(androidx.compose.runtime.InternalComposeTracingApi::class)
+    fun aRefreshWithNoNewsNeitherReadsHomeNorDrawsItAgain() {
+        val reads = AtomicInteger()
+        val driver = AndroidSQLiteDriver()
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val db = driver.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by db {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        // What only Home asks: which titles are new.
+                        if ("top(id, t, n)" in sql) reads.incrementAndGet()
+                        return db.prepare(sql)
+                    }
+                }
+            }
+        }
+        serverHandler = serverHandler.let { old -> { auth -> old(auth).let { (status, body) -> status to body.replace("\"epoch\"]", "\"epoch\",\"home_pick\"]") } } }
+        val picks = CopyOnWriteArrayList(listOf(101))
+        pickHandler = { 200 to """{"day":"2026-12-31","count":1,"pick":{"item":${movie(picks.single(), "Picked", 1)}}}""" }
+        val film = AtomicInteger(101)
+        val added = System.currentTimeMillis()
+        changesHandler = { query ->
+            val since = queryLong(query, "since")
+            200 to when {
+                since == 0L -> twoLibrariesPage.replace(""""added_at":1,""", """"added_at":$added,""").replace(""""added_at":2,""", """"added_at":$added,""")
+                since < film.get() - 99L -> noNews(since).replace(""""upto":$since,"latest":$since""", """"upto":${since + 1},"latest":${since + 1}""")
+                    .replace(""""items":[]""", """"items":[${movie(film.get(), "Paper", since.toInt() + 1).replace(""""added_at":1""", """"added_at":$added""")}]""")
+                else -> noNews(since)
+            }
+        }
+        seedCompletedCopies("Iris")
+        reads.set(0)
+        attach()
+        awaitHome()
+        idle { (flow.page as Page.Dashboard).refreshedAt != null }
+        // At the start, and once more for the pick that the copy did not have.
+        assertEquals(2, reads.get())
+        ui.onNodeWithText("Recently added").assertExists()
+
+        var drawn = 0
+        androidx.compose.runtime.Composer.setTracer(object : androidx.compose.runtime.CompositionTracer {
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
+                if (info.startsWith("ca.gureet.runnel.HomeTile ")) drawn++
+            }
+            override fun traceEventEnd() = Unit
+            override fun isTraceInProgress() = true
+        })
+        try {
+            refresh()
+            assertEquals("reads of Home without news", 2, reads.get())
+            assertEquals("cards drawn without news", 0, drawn)
+        } finally {
+            androidx.compose.runtime.Composer.setTracer(null)
+        }
+
+        // A title that is new has it read once.
+        film.set(102)
+        refresh()
+        assertEquals(3, reads.get())
+        ui.onNodeWithText("Paper").assertExists()
+
+        // What another sync brought meanwhile, as the one after the app was left, is read too.
+        film.set(103)
+        val other = CompletableFuture.supplyAsync { runBlocking { flow.sync.sync(1) } }
+        ui.waitUntil(15_000) { other.isDone }
+        assertTrue(other.join().news)
+        refresh()
+        assertEquals(4, reads.get())
+        ui.runOnIdle { assertTrue((flow.page as Page.Dashboard).home.rows.recent.any { it.card.id == 103L }) }
+    }
+
+    @Test
+    fun aHomeThatWasEmptiedFillsAgainAlsoWithoutNews() {
+        changesHandler = { query -> 200 to queryLong(query, "since").let { if (it == 0L) twoLibrariesPage else noNews(it) } }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as Page.Dashboard).refreshedAt != null }
+        // As when a playback ends because the sign-in could not be read, and it can be after all.
+        ui.runOnUiThread { (flow.page as Page.Dashboard).empty() }
+        ui.onNodeWithText("Films").assertDoesNotExist()
+        refresh()
+        awaitText("Films")
+        assertTrue(hasCounts(1, 1))
+    }
+
+    @Test
+    fun whatTheServerDidNotAnswerIsAskedForAgainAfterASyncWithoutNews() {
+        val answers = AtomicBoolean(false)
+        val asked = CopyOnWriteArrayList<String>()
+        detailHandler = { path, _ ->
+            asked.add(path)
+            when {
+                !answers.get() -> 503 to "{}"
+                path == "items/101" -> 200 to detail(101, 2, 1080)
+                path == "search" -> 200 to """{"items":[{"id":101}],"total":1}"""
+                else -> null
+            }
+        }
+        changesHandler = { query -> queryLong(query, "since").let { 200 to if (it == 0L) twoLibrariesPage else noNews(it) } }
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as Page.Dashboard).refreshedAt != null }
+        openFirstFilm()
+        idle { "items/101" in asked }
+        refresh()
+        ui.onNodeWithContentDescription("File details: 1080p, HEVC, SDR").assertDoesNotExist()
+        answers.set(true)
+        refresh()
+        chipRow("1080p, HEVC, SDR")
+        // It has its answer, and gets the film ready. The next sync asks for nothing.
+        idle { "files/7101/prepare" in asked }
+        asked.clear()
+        refresh()
+        assertEquals(emptyList<String>(), asked)
+
+        answers.set(false)
+        ui.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+        ui.onNodeWithText("Search").performClick()
+        ui.waitForIdle()
+        press(android.view.KeyEvent.KEYCODE_A)
+        idle { (flow.page as Page.Dashboard).place.search.failed }
+        ui.onNodeWithText("Amber").assertDoesNotExist()
+        answers.set(true)
+        refresh()
+        awaitText("Amber")
     }
 
     private fun press(code: Int, times: Int = 1) = repeat(times) {
@@ -1192,9 +1345,9 @@ class NavigationTest : TvTest() {
         ui.waitUntil(15_000) { ui.runOnIdle { (flow.page as Page.Dashboard).refreshedAt != null } }
         ui.onNodeWithText("Films").performClick()
         awaitFocus("Film 01")
-        down("Film 07", "Film 13")
+        // The read ahead on the way down is the one that fails.
         fail.set(true)
-        press(Key.DirectionDown)
+        down("Film 07", "Film 13")
         awaitText("Rebuild library copy")
         ui.onNodeWithText("This library is empty").assertDoesNotExist()
         ui.onNode(isFocused()).assertTextContains("Film 13")
@@ -2412,6 +2565,65 @@ class NavigationTest : TvTest() {
         assertEquals("beta", runBlocking { open().sync.state(1, "beta")?.instanceId })
     }
 
+    /** A client that is not ready before [ready], as on a slow stick. */
+    private fun slowClient(ready: CompletableDeferred<Unit>) {
+        client.close()
+        client = RunnelClient(ClientIdentity("runnel-androidtv", "0.1.0", "android-tv"), object : CoroutineDispatcher() {
+            override fun dispatch(context: CoroutineContext, block: Runnable) {
+                ready.invokeOnCompletion { Dispatchers.Default.dispatch(context, block) }
+            }
+        })
+    }
+
+    /** Whether Android was told that the start is over. No frame is drawn by itself in a test, and it is told after one. */
+    private fun drawn(): Boolean {
+        var told = false
+        ui.activityRule.scenario.onActivity {
+            it.window.decorView.viewTreeObserver.dispatchOnDraw()
+            told = it.fullyDrawnReporter.isFullyDrawnReported
+        }
+        return told
+    }
+
+    @Test
+    fun aSavedPersonsHomeComesBeforeTheClientIsReadyAndTheServerIsAskedAfter() {
+        val asked = AtomicInteger()
+        changesHandler = { query ->
+            asked.incrementAndGet()
+            val since = queryLong(query, "since")
+            200 to if (since == 0L) twoLibrariesPage else
+                """{"instance_id":"alpha","epoch":"epoch-one","since":$since,"upto":$since,"latest":$since,"reset":false,"items":[],"state":[],"prefs":[],"list":[],"deleted":[],"libraries":[],"library_ids":[1,2]}"""
+        }
+        seedCompletedCopies("Iris")
+        asked.set(0)
+        val ready = CompletableDeferred<Unit>()
+        slowClient(ready)
+        attach()
+        awaitHome()
+        ui.onNodeWithText("Films").assertExists()
+        ui.waitUntil(15_000) { drawn() }
+        assertEquals(0, asked.get())
+        assertTrue(ui.onAllNodesWithText("The server is away", substring = true).fetchSemanticsNodes().isEmpty())
+        ready.complete(Unit)
+        ui.waitUntil(15_000) { ui.runOnIdle { (flow.page as Page.Dashboard).refreshedAt != null } }
+        assertTrue(asked.get() > 0)
+    }
+
+    @Test
+    fun theStartIsReportedOnceAPersonCanUseThePage() {
+        val ready = CompletableDeferred<Unit>()
+        runBlocking { open().accounts.connect(address) }
+        slowClient(ready)
+        attach()
+        ui.waitForIdle()
+        // Nobody is signed in. The server's own page needs an answer first, and that needs the client.
+        assertTrue(flow.page is Page.Loading)
+        assertFalse(drawn())
+        ready.complete(Unit)
+        awaitText("Waiting for approval")
+        ui.waitUntil(15_000) { drawn() }
+    }
+
     @Test
     fun warmResumeWhenServerIsOfflineKeepsCopyBrowsableAndRecoversWhenBackOnline() {
         changesHandler = { query ->
@@ -2604,6 +2816,228 @@ class NavigationTest : TvTest() {
         val info = serverHandler
         serverHandler = { info(it).let { (status, body) -> status to body.replaceFirst("{", """{"transcode":{"video":["h264"],"depth10":[]},""") } }
         settings = TvSettings(null) { format, _, _ -> format == VideoFormat("h264", 8) }
+    }
+
+    /** Back takes the controls away first, while they are there. */
+    private fun leavePlayer() {
+        repeat(2) { if (flow.page is Page.Player) press(android.view.KeyEvent.KEYCODE_BACK) }
+        assertTrue(flow.page is Page.Dashboard)
+    }
+
+    private fun between(begin: String, end: String) = steps.toList().let { it.subList(it.lastIndexOf(begin), it.lastIndexOf(end) + 1) }
+
+    /** The film's details as [serveAmber] has them, but from where the last report was, each time noted in [steps]. */
+    private fun serveWhereItIs(heard: List<String>) {
+        val rest = settingsHandler!!
+        settingsHandler = { method, path, auth, body ->
+            if (path == "files/70/prepare") steps += "prepare"
+            rest(method, path, auth, body)?.let { (status, answer) ->
+                if (path == "items/101") steps += "asked"
+                val at = heard.lastOrNull { it != "changes" }?.substringAfter(' ') ?: "600000"
+                status to if (path == "items/101") answer.replace("\"position_ms\":600000", "\"position_ms\":$at") else answer
+            }
+        }
+    }
+
+    @Test
+    fun aStartAsksForTheDetailsOnceTheLastReportIsThere() {
+        serveAmber(CopyOnWriteArrayList())
+        serveWhereItIs(emptyList())
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null }
+        // What was got ready too long ago counts for nothing.
+        idle { "prepare" in steps }
+        ui.waitForIdle()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(11))
+        steps.clear()
+        press(ok)
+        idle { engine.load == 1 }
+        assertEquals(listOf("REPORT", "REPORT ends", "SERVER", "SERVER ends", "DETAILS", "asked", "DETAILS ends"), between("REPORT", "DETAILS ends"))
+        assertTrue(steps.lastIndexOf("VERSION ends") > steps.lastIndexOf("DETAILS ends"))
+    }
+
+    @Test
+    fun aPlaybackStartsBeforeItsDetailsAreWrittenAndAlsoWhenTheDiskIsFull() {
+        serveAmber(CopyOnWriteArrayList())
+        val write = CountDownLatch(1)
+        val writes = AtomicInteger()
+        val works = copyDriver
+        copyDriver = object : androidx.sqlite.SQLiteDriver {
+            override fun open(fileName: String): androidx.sqlite.SQLiteConnection {
+                val connection = works.open(fileName)
+                return object : androidx.sqlite.SQLiteConnection by connection {
+                    override fun prepare(sql: String): androidx.sqlite.SQLiteStatement {
+                        if (!sql.startsWith("INSERT INTO item_details")) return connection.prepare(sql)
+                        write.await(15, TimeUnit.SECONDS)
+                        writes.incrementAndGet()
+                        throw androidx.sqlite.SQLiteException("Error code: 13, message: database or disk is full")
+                    }
+                }
+            }
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { engine.load == 1 }
+        assertEquals(0, writes.get())
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+        write.countDown()
+        idle { writes.get() == 1 && "KEEP ends" in steps }
+        assertEquals(PlayPhase.PLAYING, (flow.page as Page.Player).playback!!.state.value.phase)
+    }
+
+    /** The player is made, and on its way, while the server still looks for the details. */
+    @Test
+    fun theEngineStartsBesideTheRequestForTheDetails() {
+        serveAmber(CopyOnWriteArrayList())
+        val rest = settingsHandler!!
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        settingsHandler = { method, path, auth, body ->
+            if (path == "items/101") {
+                asked.countDown()
+                answer.await(15, TimeUnit.SECONDS)
+            }
+            rest(method, path, auth, body)
+        }
+        seedCompletedCopies("Iris")
+        attach()
+        ui.runOnUiThread { flow.play(Link("alpha", 1, 101)) }
+        idle { asked.count == 0L }
+        assertEquals(1, steps.count { it == "made" })
+        assertEquals(0, engine.load)
+        answer.countDown()
+        idle { engine.load == 1 }
+        assertEquals(1, steps.count { it == "made" })
+    }
+
+    @Test
+    fun playTakesTheDetailsThatTheWarmUpHasJustFetched() {
+        serveAmber(CopyOnWriteArrayList())
+        serveWhereItIs(emptyList())
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null && "prepare" in steps }
+        ui.waitForIdle()
+        steps.clear()
+        press(ok)
+        idle { engine.load == 1 }
+        assertFalse("asked" in steps)
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
+        // They are taken once. Another try asks.
+        say { EngineEvent.Ended(it, true) }
+        awaitText("Try again")
+        press(ok)
+        idle { engine.load == 2 }
+        assertTrue("asked" in steps)
+    }
+
+    @Test
+    fun leavingAndPlayingAgainAtOnceGoesOnWhereTheVisitEnded() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        serveWhereItIs(heard)
+        val rest = settingsHandler!!
+        val hold = CountDownLatch(1)
+        settingsHandler = { method, path, auth, body ->
+            if (path == "progress" && "stopped" in body) hold.await(15, TimeUnit.SECONDS)
+            rest(method, path, auth, body)
+        }
+        startAmber()
+        say { EngineEvent.Position(it, 660_000) }
+        idle { (flow.page as Page.Player).playback!!.state.value.positionMs == 660_000L }
+        leavePlayer()
+        // The button rests in focus and the film is got ready again, while the server has not heard of the end yet.
+        awaitText("Resume")
+        steps.clear()
+        ui.mainClock.advanceTimeBy(1_000)
+        idle { "prepare" in steps }
+        press(ok)
+        ui.waitForIdle()
+        assertTrue("REPORT" in steps)
+        assertFalse("the last report is waited for", "REPORT ends" in steps)
+        hold.countDown()
+        idle { engine.load == 2 }
+        assertEquals(listOf("REPORT", "REPORT ends", "SERVER", "SERVER ends", "DETAILS", "asked", "DETAILS ends"), between("REPORT", "DETAILS ends"))
+        assertEquals("load files/70/raw at 660000", engine.calls.last())
+    }
+
+    @Test
+    fun aReportWithoutAnAnswerIsNeverTakenForOneThatIsThere() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        serveWhereItIs(heard)
+        val rest = settingsHandler!!
+        val warmed = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        settingsHandler = { method, path, auth, body ->
+            // The server takes note of the end after the warm-up has asked, and its answer does not arrive.
+            if (path == "progress" && "stopped" in body) warmed.await(15, TimeUnit.SECONDS)
+            rest(method, path, auth, body).also { if (path == "progress" && "stopped" in body) answer.await(15, TimeUnit.SECONDS) }
+        }
+        try {
+            startAmber()
+            say { EngineEvent.Position(it, 660_000) }
+            idle { (flow.page as Page.Player).playback!!.state.value.positionMs == 660_000L }
+            leavePlayer()
+            awaitText("Resume")
+            steps.clear()
+            ui.mainClock.advanceTimeBy(1_000)
+            idle { "prepare" in steps }
+            warmed.countDown()
+            idle { heard.last { it != "changes" } == "stopped 660000" }
+            steps.clear()
+            press(ok)
+            // Play gives up on the answer after three seconds, and asks.
+            idle { org.robolectric.shadows.ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS); engine.load == 2 }
+            assertTrue("asked" in steps)
+            assertEquals("load files/70/raw at 660000", engine.calls.last())
+        } finally {
+            answer.countDown()
+        }
+    }
+
+    @Test
+    fun theEngineIsLoadedAheadOfPlayAndLetGoWhenAndroidNeedsTheMemory() {
+        serveAmber(CopyOnWriteArrayList())
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { "made" in steps }
+        assertEquals("nothing plays yet", 0, engine.load)
+        // It is the one that plays.
+        press(ok)
+        idle { engine.load == 1 }
+        say { EngineEvent.Loaded(it) }
+        say { EngineEvent.Arrived(it) }
+        assertEquals(1, steps.count { it == "made" })
+        // While it plays it stays, whatever Android asks.
+        ui.runOnUiThread { flow.player.saveMemory() }
+        assertFalse("release" in engine.calls)
+        leavePlayer()
+        awaitText("Resume")
+        ui.runOnUiThread { flow.player.saveMemory() }
+        assertEquals("release", engine.calls.last())
+        // The button has had the focus for long enough. Play alone loads it again.
+        ui.mainClock.advanceTimeBy(2_000)
+        press(android.view.KeyEvent.KEYCODE_DPAD_RIGHT)
+        press(android.view.KeyEvent.KEYCODE_DPAD_LEFT)
+        ui.mainClock.advanceTimeBy(2_000)
+        ui.waitForIdle()
+        assertEquals(1, steps.count { it == "made" })
+        press(ok)
+        idle { engine.load == 2 }
+        assertEquals(2, steps.count { it == "made" })
+    }
+
+    @Test
+    fun leavingTheAppIsNoReasonToLetTheEngineGo() {
+        // In Android's order: the app is in front and memory is moderate, low, critical; it was left; it is behind, and next to go.
+        assertEquals(listOf(10, 15, 40, 60, 80), listOf(5, 10, 15, 20, 40, 60, 80).filter(::asksForMemory))
     }
 
     @Test

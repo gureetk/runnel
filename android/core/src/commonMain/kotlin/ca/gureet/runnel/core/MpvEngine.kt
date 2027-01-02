@@ -14,6 +14,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.getAndUpdate
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.doubleOrNull
 import kotlinx.serialization.json.jsonArray
@@ -50,6 +51,7 @@ class MpvEngine(
     private val options: Map<String, String> = emptyMap(),
     /** What there is to draw on, each with a number of its own, or 0. Without it mpv would play the sound alone. */
     private val screen: StateFlow<Int> = MutableStateFlow(1),
+    private val marks: Marks = Marks.None,
 ) : PlayerEngine {
     companion object {
         val OBSERVED = listOf("time-pos", "demuxer-cache-time", "paused-for-cache")
@@ -82,6 +84,13 @@ class MpvEngine(
     /** The last load that was handed to mpv. */
     @Volatile private var issued = 0
 
+    /** The load whose first frame is on its way, with its mark. */
+    private val unseen = MutableStateFlow<Pair<Int, Int>?>(null)
+    private fun seen(load: Int? = null) {
+        unseen.getAndUpdate { if (load == null || it?.first == load) null else it }
+            ?.let { (of, mark) -> if (load == null || of == load) marks.end(Marks.Step.PICTURE, mark) }
+    }
+
     private fun queue(task: suspend () -> Unit) {
         work.trySend { if (running) task() }
     }
@@ -108,9 +117,13 @@ class MpvEngine(
         override fun playbackRestarted() {
             told.clear()
             if (astray()) return
+            seen(at)
             send(EngineEvent.Arrived(at))
         }
-        override fun fileEnded(failed: Boolean) = send(EngineEvent.Ended(at, failed))
+        override fun fileEnded(failed: Boolean) {
+            seen(at)
+            send(EngineEvent.Ended(at, failed))
+        }
         override fun changed(property: String, value: Double?) {
             if (astray()) return
             when (property) {
@@ -150,7 +163,9 @@ class MpvEngine(
                 events.trySend(EngineEvent.Ended(load, failed = true))
                 return@trySend
             }
-            val current = combine(screen, wanted) { drawn, now -> if (now != load) false else if (drawn != 0) true else null }.first { it != null }
+            val current = marks.around(Marks.Step.SCREEN) {
+                combine(screen, wanted) { drawn, now -> if (now != load) false else if (drawn != 0) true else null }.first { it != null }
+            }
             if (current != true) return@trySend
             val source = file.source
             if (file.piped) {
@@ -170,6 +185,8 @@ class MpvEngine(
             mpv.set("aid", (audio as? EngineTrack.Inside)?.order?.toString() ?: if (audio == null) "no" else "auto")
             mpv.set("sid", (subtitles as? EngineTrack.Inside)?.order?.toString() ?: "no")
             issued = load
+            seen()
+            unseen.value = load to marks.begin(Marks.Step.PICTURE)
             mpv.command("loadfile", source.url, "replace", "-1", "force-media-title=$load")
             started = Triple(load, audio, subtitles)
         }
@@ -276,7 +293,7 @@ class MpvEngine(
             screen.collect { if (it != 0 && it != drawnOn && piped != 0 && piped == wanted.value) events.trySend(EngineEvent.Lost(piped)) }
         }
         scope.launch {
-            running = mpv.start(OPTIONS + options, listener)
+            running = marks.around(Marks.Step.ENGINE) { mpv.start(OPTIONS + options, listener) }
             for (task in work) try {
                 task()
             } catch (e: CancellationException) {
@@ -286,6 +303,7 @@ class MpvEngine(
                 events.trySend(EngineEvent.Ended(loads, failed = true))
             }
             watching.cancel()
+            seen()
             mpv.close()
         }
     }
