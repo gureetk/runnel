@@ -61,9 +61,11 @@ internal fun Modifier.card(open: () -> Unit, options: (() -> Unit)?): Modifier {
         onLongClick = hold, onClick = open)
 }
 
+internal val POSTER = 132.dp
+
 @Composable
 internal fun HomeTile(home: Home, entry: HomeCard, kind: HomeRow, modifier: Modifier,
-    options: (() -> Unit)? = null, subtitle: String? = null, posterWidth: Dp = 132.dp, open: () -> Unit) {
+    options: (() -> Unit)? = null, subtitle: String? = null, posterWidth: Dp = POSTER, open: () -> Unit) {
     val c = LocalColors.current
     val item = entry.card
     val hero = kind == HomeRow.Picks
@@ -211,7 +213,7 @@ internal fun Photo(home: Home, image: CardImage?, modifier: Modifier) {
 internal fun SeeAll(modifier: Modifier, open: () -> Unit) {
     val c = LocalColors.current
     var focused by remember { mutableStateOf(false) }
-    Column(modifier.size(132.dp, 198.dp).onFocusChanged { focused = it.isFocused }.card(open, null)
+    Column(modifier.size(POSTER, 198.dp).onFocusChanged { focused = it.isFocused }.card(open, null)
         .background(c.surface3, ControlShape).then(if (focused) Modifier.border(4.dp, c.focus, ControlShape) else Modifier),
         verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
         horizontalAlignment = Alignment.CenterHorizontally) {
