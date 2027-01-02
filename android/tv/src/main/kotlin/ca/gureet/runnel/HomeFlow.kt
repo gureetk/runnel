@@ -211,7 +211,7 @@ internal class HomeFlow(private val flow: SignInFlow) {
             // Never replay it on retry. A missing item also needs a feed refresh (D99).
             if (change != null && isStillActive()) {
                 try {
-                    flow.accounts.change(userId, expectedServerId, change.id, change.kind, change.value)
+                    flow.player.changing { flow.accounts.change(userId, expectedServerId, change.id, change.kind, change.value) }
                 } catch (e: ApiError.Http) {
                     if (e.status != 404) throw e
                     page.changeError = R.string.item_gone

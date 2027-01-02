@@ -81,7 +81,7 @@ private fun SignInFlow.choose(page: Page.Settings, change: (TrackPrefs) -> Track
             try {
                 askFrom(page, page.dashboard) { person, instance ->
                     val now = accounts.prefs(person.id, instance)
-                    change(now).also { if (it != now) accounts.setPrefs(person.id, instance, it) }
+                    change(now).also { if (it != now) player.changing { accounts.setPrefs(person.id, instance, it) } }
                 }?.let { page.savedPrefs = it }
             } catch (_: ApiError) {
                 toast = Toast(R.string.languages_unsaved)

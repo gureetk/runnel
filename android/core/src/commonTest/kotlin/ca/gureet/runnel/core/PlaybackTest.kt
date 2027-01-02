@@ -238,6 +238,23 @@ class PlaybackTest {
     }
 
     @Test
+    fun whatIsOnItsWayToTheServerShows() = runTest {
+        val it = Stage(this, episode(1))
+        it.start(1)
+        val before = it.reports.moves
+        it.playback.audio(japanese)
+        assertNotEquals(before, it.reports.moves, "a choice of tracks")
+        val made = it.reports.moves
+        runCurrent()
+        assertNotEquals(made, it.reports.moves, "and that it is there")
+        assertFalse(it.reports.waits("Iris"))
+        it.server.reportFailure = ApiError.NoAnswer()
+        it.close()
+        assertTrue(it.reports.waits("Iris"))
+        assertFalse(it.reports.waits("Sage"))
+    }
+
+    @Test
     fun aPickIsKeptForItsSeason() = runTest {
         val general = TrackPrefs("eng", null, "off")
         val dubbed = TrackPrefs("jpn", "fra", "on")

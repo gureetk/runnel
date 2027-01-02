@@ -65,6 +65,14 @@ class Reports(scope: CoroutineScope) {
     private val now = Channel<Unit>(Channel.CONFLATED)
     private val held = LinkedHashMap<Pair<String, Long>, Entry>()
     private val waiting = MutableStateFlow(emptyMap<String, Int>())
+    private val moved = MutableStateFlow(0)
+    /**
+     * Another number each time a report or a choice is made, and each time one has been heard or given up.
+     * What was asked of the server under the same one, while nobody [waits], is not older than any of them.
+     */
+    val moves get() = moved.value
+
+    fun waits(person: String) = (waiting.value[person] ?: 0) != 0
 
     init {
         scope.launch {
@@ -98,6 +106,8 @@ class Reports(scope: CoroutineScope) {
                 choice()
             } catch (_: ApiError) {
                 // The tracks play as chosen. Only another season, and the next visit, do not know of it.
+            } finally {
+                moved.update { it + 1 }
             }
         }
     }
@@ -122,7 +132,10 @@ class Reports(scope: CoroutineScope) {
     private suspend fun sendHeld(): Boolean =
         held.values.groupBy { it.person }.values.map { theirs -> theirs.all { deliver(it, hold = true) } }.all { it }
 
-    private fun wait(entry: Entry, more: Int) = waiting.update { it + (entry.person to (it[entry.person] ?: 0) + more) }
+    private fun wait(entry: Entry, more: Int) {
+        moved.update { it + 1 }
+        waiting.update { it + (entry.person to (it[entry.person] ?: 0) + more) }
+    }
 
     internal fun add(entry: Entry) {
         wait(entry, 1)
@@ -130,6 +143,7 @@ class Reports(scope: CoroutineScope) {
     }
 
     internal fun keep(choice: suspend () -> Unit) {
+        moved.update { it + 1 }
         choices.trySend(choice)
     }
 

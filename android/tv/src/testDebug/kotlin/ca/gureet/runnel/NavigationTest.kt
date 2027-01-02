@@ -2826,13 +2826,123 @@ class NavigationTest : TvTest() {
 
     private fun between(begin: String, end: String) = steps.toList().let { it.subList(it.lastIndexOf(begin), it.lastIndexOf(end) + 1) }
 
+    /** The film's details as [serveAmber] has them, but from where the last report was, each time noted in [steps]. */
+    private fun serveWhereItIs(heard: List<String>) {
+        val rest = settingsHandler!!
+        settingsHandler = { method, path, auth, body ->
+            if (path == "files/70/prepare") steps += "prepare"
+            rest(method, path, auth, body)?.let { (status, answer) ->
+                if (path == "items/101") steps += "asked"
+                val at = heard.lastOrNull { it != "changes" }?.substringAfter(' ') ?: "600000"
+                status to if (path == "items/101") answer.replace("\"position_ms\":600000", "\"position_ms\":$at") else answer
+            }
+        }
+    }
+
     @Test
     fun aStartAsksForTheDetailsOnceTheLastReportIsThere() {
+        serveAmber(CopyOnWriteArrayList())
+        serveWhereItIs(emptyList())
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null }
+        // What was got ready too long ago counts for nothing.
+        idle { "prepare" in steps }
+        ui.waitForIdle()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(11))
+        steps.clear()
+        press(ok)
+        idle { engine.load == 1 }
+        assertEquals(listOf("REPORT", "REPORT ends", "SERVER", "SERVER ends", "DETAILS", "asked", "DETAILS ends"), between("REPORT", "DETAILS ends"))
+        assertTrue(steps.lastIndexOf("VERSION ends") > steps.lastIndexOf("DETAILS ends"))
+    }
+
+    @Test
+    fun playTakesTheDetailsThatTheWarmUpHasJustFetched() {
+        serveAmber(CopyOnWriteArrayList())
+        serveWhereItIs(emptyList())
+        seedCompletedCopies("Iris")
+        attach()
+        awaitHome()
+        idle { (flow.page as? Page.Dashboard)?.refreshedAt != null && "prepare" in steps }
+        ui.waitForIdle()
+        steps.clear()
+        press(ok)
+        idle { engine.load == 1 }
+        assertFalse("asked" in steps)
+        assertEquals("load files/70/raw at 600000", engine.calls.last())
+        // They are taken once. Another try asks.
+        say { EngineEvent.Ended(it, true) }
+        awaitText("Try again")
+        press(ok)
+        idle { engine.load == 2 }
+        assertTrue("asked" in steps)
+    }
+
+    @Test
+    fun leavingAndPlayingAgainAtOnceGoesOnWhereTheVisitEnded() {
         val heard = CopyOnWriteArrayList<String>()
         serveAmber(heard)
+        serveWhereItIs(heard)
+        val rest = settingsHandler!!
+        val hold = CountDownLatch(1)
+        settingsHandler = { method, path, auth, body ->
+            if (path == "progress" && "stopped" in body) hold.await(15, TimeUnit.SECONDS)
+            rest(method, path, auth, body)
+        }
         startAmber()
-        assertEquals(listOf("REPORT", "REPORT ends", "SERVER", "SERVER ends", "DETAILS", "DETAILS ends"), between("REPORT", "DETAILS ends"))
-        assertTrue(steps.lastIndexOf("VERSION ends") > steps.lastIndexOf("DETAILS ends"))
+        say { EngineEvent.Position(it, 660_000) }
+        idle { (flow.page as Page.Player).playback!!.state.value.positionMs == 660_000L }
+        leavePlayer()
+        // The button rests in focus and the film is got ready again, while the server has not heard of the end yet.
+        awaitText("Resume")
+        steps.clear()
+        ui.mainClock.advanceTimeBy(1_000)
+        idle { "prepare" in steps }
+        press(ok)
+        ui.waitForIdle()
+        assertTrue("REPORT" in steps)
+        assertFalse("the last report is waited for", "REPORT ends" in steps)
+        hold.countDown()
+        idle { engine.load == 2 }
+        assertEquals(listOf("REPORT", "REPORT ends", "SERVER", "SERVER ends", "DETAILS", "asked", "DETAILS ends"), between("REPORT", "DETAILS ends"))
+        assertEquals("load files/70/raw at 660000", engine.calls.last())
+    }
+
+    @Test
+    fun aReportWithoutAnAnswerIsNeverTakenForOneThatIsThere() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        serveWhereItIs(heard)
+        val rest = settingsHandler!!
+        val warmed = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        settingsHandler = { method, path, auth, body ->
+            // The server takes note of the end after the warm-up has asked, and its answer does not arrive.
+            if (path == "progress" && "stopped" in body) warmed.await(15, TimeUnit.SECONDS)
+            rest(method, path, auth, body).also { if (path == "progress" && "stopped" in body) answer.await(15, TimeUnit.SECONDS) }
+        }
+        try {
+            startAmber()
+            say { EngineEvent.Position(it, 660_000) }
+            idle { (flow.page as Page.Player).playback!!.state.value.positionMs == 660_000L }
+            leavePlayer()
+            awaitText("Resume")
+            steps.clear()
+            ui.mainClock.advanceTimeBy(1_000)
+            idle { "prepare" in steps }
+            warmed.countDown()
+            idle { heard.last { it != "changes" } == "stopped 660000" }
+            steps.clear()
+            press(ok)
+            // Play gives up on the answer after three seconds, and asks.
+            idle { org.robolectric.shadows.ShadowLooper.idleMainLooper(500, TimeUnit.MILLISECONDS); engine.load == 2 }
+            assertTrue("asked" in steps)
+            assertEquals("load files/70/raw at 660000", engine.calls.last())
+        } finally {
+            answer.countDown()
+        }
     }
 
     @Test
