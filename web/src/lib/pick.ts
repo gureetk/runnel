@@ -1,44 +1,52 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// What the Home pick banner says and its tab-scoped skip state
-// (docs/18-web-interface.md, section 5, Home). Pure helpers are tested without
-// a browser.
-import type { Card } from './api.ts'
-import { duration } from './cards.ts'
-import { count as wordCount } from './words.ts'
+// The random picks at the top of Home (docs/18-web-interface.md, section 5,
+// Home; D127): which the page asks the server for, what it draws of the
+// answers, and the tab's own place in the order. Tested without a browser.
+import type { Card, HomePick } from './api.ts'
 
-// pickEyebrow is the line above the banner's title: "Today's pick · Film ·
-// Adventure, Drama" or "Another pick · Series · Drama", with at most two
-// genres. When skip % count is 0 it is the day's first pick.
-export function pickEyebrow(card: Pick<Card, 'type' | 'genres'>, skip: number, count: number): string {
-  const lead = count > 0 && skip % count !== 0 ? 'Another pick' : "Today's pick"
-  const kind = card.type === 'series' ? 'Series' : 'Film'
-  const genres = card.genres?.slice(0, 2).join(', ')
-  return [lead, kind, genres].filter(Boolean).join(' · ')
+// atOnce is how many picks the row shows, and how far Shuffle moves on.
+export const atOnce = 3
+
+export interface Picks {
+  day: string
+  count: number
+  // skip is the one these were asked from, which a new day puts back to 0.
+  skip: number
+  cards: Card[]
 }
 
-// pickMeta is the line under the banner's title: "2019 · 1 h 52 min · ★ 7.8"
-// for a film, "2022 · 2 seasons · ★ 8.1" for a series, omitting anything
-// missing.
-export function pickMeta(card: Pick<Card, 'type' | 'year' | 'runtime_ms' | 'counts' | 'rating'>): string {
-  const parts: string[] = []
-  if (card.year) parts.push(String(card.year))
-  if (card.type === 'series') {
-    if (card.counts?.seasons) parts.push(wordCount(card.counts.seasons, 'season', 'seasons'))
-  } else if (card.runtime_ms) {
-    parts.push(duration(card.runtime_ms))
+// askPicks asks for the picks from skip on, all at once, and draws them in
+// that order, each item once: with fewer eligible than atOnce the server goes
+// round. Answers of different days (asked across midnight), or of another day
+// than the page had, are no set to go on from, so it asks again from the day's
+// first. It gives all of them or, when any of the calls fails, null.
+export async function askPicks(ask: (skip: number) => Promise<HomePick>, skip: number, day: string): Promise<Picks | null> {
+  const from = (s: number) => Promise.all(Array.from({ length: atOnce }, (_, i) => ask(s + i)))
+  const oneDay = (all: HomePick[]) => all.every((a) => a.day === all[0].day)
+  try {
+    let all = await from(skip)
+    if (!oneDay(all) || (skip !== 0 && day !== '' && all[0].day !== day)) {
+      skip = 0
+      all = await from(0)
+      if (!oneDay(all)) return null
+    }
+    const cards = new Map<number, Card>()
+    for (const a of all) if (a.pick && !cards.has(a.pick.item.id)) cards.set(a.pick.item.id, a.pick.item)
+    return { day: all[0].day, count: all[0].count, skip, cards: [...cards.values()] }
+  } catch {
+    return null
   }
-  if (card.rating) parts.push(`★ ${card.rating.toFixed(1)}`)
-  return parts.join(' · ')
 }
 
-// pickPlayLabel is the Play button's word: "Resume" when the play target is in
-// progress, "Play" otherwise.
-export function pickPlayLabel(playPositionMS: number): 'Resume' | 'Play' {
-  return playPositionMS > 0 ? 'Resume' : 'Play'
+// pickLine is the line above a pick's title: "Film · Adventure, Drama" or
+// "Series · Drama", with at most two genres.
+export function pickLine(card: Pick<Card, 'type' | 'genres'>): string {
+  const genres = card.genres?.slice(0, 2).join(', ')
+  return [card.type === 'series' ? 'Series' : 'Film', genres].filter(Boolean).join(' · ')
 }
 
 // Tab-scoped skip state kept in memory so navigating to an item and back keeps
-// the same pick, while a reload starts at 0 and switching person clears it.
+// the same picks, while a reload starts at 0 and switching person clears it.
 let remembered: { userId: number; day: string; skip: number } | null = null
 
 export function rememberedPick(userId: number): { day: string; skip: number } {
