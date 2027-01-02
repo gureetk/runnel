@@ -46,7 +46,7 @@ export const search: Shape = [['circle', { cx: '10.5', cy: '10.5', r: '6' }], ['
 export const server: Shape = [['rect', { x: '4', y: '4', width: '16', height: '7', rx: '2' }], ['rect', { x: '4', y: '13', width: '16', height: '7', rx: '2' }], ['path', { d: 'M8 7.5h.01M8 16.5h.01' }]]
 export const settings: Shape = [['path', { d: 'M4 7h9M17 7h3M4 12h3M11 12h9M4 17h11M19 17h1' }], ['circle', { cx: '15', cy: '7', r: '2' }], ['circle', { cx: '9', cy: '12', r: '2' }], ['circle', { cx: '17', cy: '17', r: '2' }]]
 export const shows: Shape = [['rect', { x: '3', y: '5', width: '18', height: '12', rx: '2.5' }], ['path', { d: 'M8.5 20h7' }]]
-// Drawn for the Home pick banner (not from the design's files; docs/18-web-interface.md, section 3).
+// Drawn for Home's random picks (not from the design's files; docs/18-web-interface.md, section 3).
 export const shuffle: Shape = [['path', { d: 'M4 7h3.5c4.5 0 4.5 10 9 10H20M4 17h3.5c1.5 0 2.5-1.1 3.3-2.6M13.2 9.6c.8-1.5 1.8-2.6 3.3-2.6H20M17.5 4.5 20 7l-2.5 2.5M17.5 14.5 20 17l-2.5 2.5' }]]
 export const signout: Shape = [['path', { d: 'M10 4H5a1 1 0 0 0-1 1v14a1 1 0 0 0 1 1h5' }], ['path', { d: 'm15 8 4 4-4 4M19 12H9' }]]
 export const sort: Shape = [['path', { d: 'M7 5v14M4 16l3 3 3-3M17 19V5M14 8l3-3 3 3' }]]

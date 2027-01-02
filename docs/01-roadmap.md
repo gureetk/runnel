@@ -314,12 +314,12 @@ Build:
 
 ## 7c. Random pick on Home
 
-Numbered 7c so that the sections after it keep their numbers (D103). It does not hold up stage 6, and stage 6 does not include it. Web Home opens with one large banner offering each person a film or series from the libraries they can see, chosen by the server once a day, with a shuffle button to ask for another. TV Home instead has a remote-driven row of up to eight server picks, without shuffle (D108, section 8).
+Numbered 7c so that the sections after it keep their numbers (D103). It does not hold up stage 6, and stage 6 does not include it. Web Home opens with a row of up to three large cards, each offering the person a film or series from the libraries they can see, chosen by the server once a day, with one shuffle button to ask for another three (D127, which replaced the single banner of D103). TV Home instead has a remote-driven row of up to eight server picks, without shuffle (D108, section 8).
 
 Build:
 
 - Server: `GET /home/pick` (feature name `home_pick`), taking an optional `skip` parameter and sending an `ETag` carrying the day and `skip`. Chooses deterministically per person and server-local day from visible, non-gone films and series with a reachable, available file now (preferring items with a backdrop when any has one), returning the card with `play_item` and `play_position_ms`, with no new table or migration.
-- Web interface: a full-width pick banner at the top of Home in place of the hero row (with backdrop, Play/Resume, My list with Undo, and Shuffle), keeping the smaller Recently added row.
+- Web interface: a row of three large 16:9 cards at the top of Home, each with its backdrop, kind, genres and title, opening the item's page, and one Shuffle button for the row; the smaller Recently added row stays.
 
 **Exit, in a development sandbox, each as a test in the repository or a browser check:**
 
@@ -328,7 +328,7 @@ Build:
 3. Away and missing files are excluded; when any eligible item has a backdrop, only items with a backdrop are picked, otherwise all of them are.
 4. `play_item` and `play_position_ms` match the film or the series' resume episode (falling back to the first playable episode when that episode cannot be played now), independent of another person's watch state.
 5. The order is deterministic per person and day, unrelated across days or people, wraps by `skip` modulo `count`, returns `pick: null` when nothing is eligible, and answers `304` on matching `ETag`.
-6. The banner works in a real browser at desktop width and at 360 px, in Lagoon and Paper, with the keyboard alone and with reduced motion: Play/Resume, My list with Undo, Shuffle, switching person, a limited person, a watched title, and an empty state.
+6. The row works in a real browser from desktop width down to 360 px, in Lagoon and Paper, with the keyboard alone and with reduced motion: every card is 16:9 and its text can be read on white artwork; none, one, two, three and four eligible titles; Shuffle, a refresh that fails, switching person, a limited person, and a watched title.
 
 ## 7d. Track choices by season and library
 

@@ -600,6 +600,8 @@ The cards are shortened here. They are whole cards, so every card carries its `o
 
 One pick for the top of Home, chosen by the server once a day per person (D103). The TV asks for up to eight consecutive picks for its large-card row (D108). Optional parameter: `skip` (a whole number, 0 or more, default 0). Any other parameter, or a `skip` that is not a non-negative whole number, is `400`.
 
+The web asks for three consecutive picks at a time, `skip`, `skip + 1` and `skip + 2`, for the row of cards at the top of its Home, and its Shuffle adds 3 (D127). The order goes round at `count`, so a client that asks for several drops an item it has already, and since each answer is chosen on its own, it compares their `day`.
+
 ```json
 {
   "day": "2026-12-28",

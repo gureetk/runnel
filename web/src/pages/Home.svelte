@@ -1,18 +1,19 @@
 <!-- SPDX-License-Identifier: GPL-3.0-or-later -->
-<!-- Home (docs/18-web-interface.md, section 5, Home): one daily pick banner
-     chosen by the server (D103), then Continue watching, Next up, Recently
-     added, My list, and the libraries. A row with nothing in it is left out. -->
+<!-- Home (docs/18-web-interface.md, section 5, Home): up to three random picks
+     that the server chooses once a day (D103, D127), then Continue watching,
+     Next up, Recently added, My list, and the libraries. A row with nothing in
+     it is left out. -->
 <script lang="ts">
   import { tick, untrack } from 'svelte'
   import LibraryTile from '../components/LibraryTile.svelte'
   import EmptyState from '../components/EmptyState.svelte'
-  import PickBanner from '../components/PickBanner.svelte'
+  import PickRow from '../components/PickRow.svelte'
   import Card from '../components/Card.svelte'
   import Row from '../components/Row.svelte'
   import SearchField from '../components/SearchField.svelte'
-  import { api, type HomePick, type HomeRows } from '../lib/api.ts'
+  import { api, type HomeRows } from '../lib/api.ts'
   import { libraries } from '../lib/libraries.svelte.ts'
-  import { rememberPick, rememberedPick } from '../lib/pick.ts'
+  import { askPicks, atOnce, rememberPick, rememberedPick, type Picks } from '../lib/pick.ts'
   import { session } from '../lib/session.svelte.ts'
   import { here } from '../lib/location.svelte.ts'
 
@@ -20,7 +21,7 @@
   const token = $derived(session.current?.token ?? '')
 
   let home = $state<HomeRows | null>(null)
-  let pickRes = $state<HomePick | null>(null)
+  let picks = $state<Picks | null>(null)
   let loadedFor = $state(0)
   let skip = $state(0)
   let day = $state('')
@@ -32,20 +33,19 @@
   let shuffleSeq = 0
   let lastUserId = 0
 
-  // Nothing carries over when the person is switched: not the pick, not skip,
-  // not for a moment.
+  // Nothing carries over when the person is switched: not the picks, not
+  // skip, not for a moment.
   const ready = $derived(loadedFor === userId && userId !== 0)
   const activeHome = $derived(ready ? home : null)
-  const activePick = $derived(ready ? pickRes : null)
-  const activeSkip = $derived(ready ? skip : 0)
+  const activePicks = $derived(ready ? picks : null)
 
-  async function fetchPick(t: string, s: number, prevDay: string): Promise<{ res: HomePick | null; skip: number }> {
-    const res = await api.homePick(t, s).catch(() => null)
-    if (res && prevDay && res.day !== prevDay && s !== 0) {
-      const fresh = await api.homePick(t, 0).catch(() => null)
-      return { res: fresh ?? res, skip: fresh ? 0 : s }
-    }
-    return { res, skip: s }
+  const ask = (t: string, s: number, d: string) => askPicks((n) => api.homePick(t, n), s, d)
+
+  function show(u: number, p: Picks) {
+    picks = p
+    skip = p.skip
+    day = p.day
+    rememberPick(u, p.day, p.skip)
   }
 
   async function load(forPersonSwitch: boolean) {
@@ -60,18 +60,18 @@
       curSkip = saved.skip
       curDay = saved.day
       home = null
-      pickRes = null
+      picks = null
       skip = curSkip
       day = curDay
       shuffleSeq++
       shuffling = false
       announcement = ''
     }
-    const wantPick = forPersonSwitch || !shuffling
-    const pSeq = wantPick ? ++pickSeq : 0
+    const wantPicks = forPersonSwitch || !shuffling
+    const pSeq = wantPicks ? ++pickSeq : 0
     const [h, p] = await Promise.all([
       api.home(t).catch(() => null),
-      wantPick ? fetchPick(t, curSkip, curDay) : Promise.resolve(null),
+      wantPicks ? ask(t, curSkip, curDay) : Promise.resolve(null),
     ])
     if (t !== token || u !== userId) return
     const samePerson = loadedFor === u
@@ -79,43 +79,30 @@
       if (h) home = h
       else if (!samePerson) home = null
     }
-    if (p && pSeq === pickSeq) {
-      if (p.res) {
-        pickRes = p.res
-        skip = p.skip
-        day = p.res.day
-        rememberPick(u, p.res.day, p.skip)
-      } else if (!samePerson) {
-        pickRes = null
-      }
+    if (wantPicks && pSeq === pickSeq) {
+      if (p) show(u, p)
+      else if (!samePerson) picks = null
     }
-    if (!samePerson && hSeq === homeSeq && (!wantPick || pSeq === pickSeq)) {
+    if (!samePerson && hSeq === homeSeq && (!wantPicks || pSeq === pickSeq)) {
       loadedFor = u
     }
   }
 
   async function shuffle() {
-    if (!token || !userId || !activePick?.pick || activePick.count <= 1 || shuffling) return
+    if (!token || !userId || !activePicks || activePicks.count <= atOnce || shuffling) return
     const t = token
     const u = userId
-    const nextSkip = skip + 1
     const pSeq = ++pickSeq
     const sSeq = ++shuffleSeq
     shuffling = true
     try {
-      const p = await fetchPick(t, nextSkip, day)
+      const p = await ask(t, skip + atOnce, day)
       if (pSeq !== pickSeq || t !== token || u !== userId) return
-      if (p.res) {
-        pickRes = p.res
-        skip = p.skip
-        day = p.res.day
-        rememberPick(u, p.res.day, p.skip)
-        if (p.res.pick) {
-          announcement = ''
-          await tick()
-          if (pSeq === pickSeq && u === userId) announcement = p.res.pick.item.title
-        }
-      }
+      if (!p) return
+      show(u, p)
+      announcement = ''
+      await tick()
+      if (pSeq === pickSeq && u === userId) announcement = p.cards.map((c) => c.title).join(', ')
     } finally {
       if (sSeq === shuffleSeq) shuffling = false
     }
@@ -154,15 +141,8 @@
   {/if}
 {:else if ready}
   <div class="rows">
-    {#if activePick?.pick}
-      <PickBanner
-        pick={activePick.pick}
-        skip={activeSkip}
-        count={activePick.count}
-        {shuffling}
-        {announcement}
-        onshuffle={shuffle}
-      />
+    {#if activePicks?.cards.length}
+      <PickRow cards={activePicks.cards} count={activePicks.count} {shuffling} {announcement} onshuffle={shuffle} />
     {/if}
     {#if activeHome?.continue.length}
       <Row title="Continue watching" id="row-continue" all="/home/continue">
