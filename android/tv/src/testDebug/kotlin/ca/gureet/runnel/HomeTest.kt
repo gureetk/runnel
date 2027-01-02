@@ -1,15 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package ca.gureet.runnel
 
+import android.view.KeyEvent
 import androidx.compose.runtime.*
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.test.*
 import androidx.compose.ui.unit.dp
 import ca.gureet.runnel.core.*
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 /** The rows of Home, with more cards than the screen shows. */
-@OptIn(ExperimentalTestApi::class)
+@OptIn(ExperimentalTestApi::class, InternalComposeTracingApi::class)
 class HomeTest : TvTest() {
     private fun cards(name: String, first: Long, count: Int, type: ItemType = ItemType.MOVIE) = List(count) {
         val id = first + it
@@ -27,7 +31,11 @@ class HomeTest : TvTest() {
         Destination("Juniper", "http://192.0.2.10:8610", "0.4.0", "first"),
         listOf(LocalLibrary(1, "Films", LibraryKind.MOVIES, true, 200, 0, emptyList())), rows = full))
 
-    private fun start() = ui.setContent { RunnelTheme { Frame(compact = true) { HomeScreen(home, open = {}) } } }
+    private var revision by mutableIntStateOf(0)
+
+    private fun start() = ui.setContent { RunnelTheme { Frame(compact = true) {
+        HomeScreen(home, open = {}, revision = revision)
+    } } }
 
     private fun focused(title: String) = ui.onNode(isFocused()).assertTextContains(title)
 
@@ -57,5 +65,75 @@ class HomeTest : TvTest() {
         ui.onNodeWithText("Pick 1").assertDoesNotExist()
         press(Key.DirectionUp)
         ui.onNodeWithText("Home").assertIsFocused()
+    }
+
+    // Compose tells a tracer the name of each function that it runs. The app needs nothing for it.
+    private var composed = 0
+
+    @After
+    fun stopCounting() = Composer.setTracer(null)
+
+    /** How many cards are composed until the screen has settled. */
+    private fun cardsComposed(act: () -> Unit): Int {
+        ui.waitForIdle()
+        composed = 0
+        Composer.setTracer(object : CompositionTracer {
+            override fun traceEventStart(key: Int, dirty1: Int, dirty2: Int, info: String) {
+                if (info.startsWith("ca.gureet.runnel.HomeTile ")) composed++
+            }
+            override fun traceEventEnd() = Unit
+            override fun isTraceInProgress() = true
+        })
+        act()
+        ui.waitForIdle()
+        Composer.setTracer(null)
+        return composed
+    }
+
+    @Test
+    fun aPressComposesOnlyTheCardsThatItChanges() {
+        start()
+        focused("Continue 1")
+        // The first visit to a card may cost more than the later ones, and is counted too.
+        for (key in listOf(Key.DirectionRight, Key.DirectionRight, Key.DirectionLeft, Key.DirectionDown, Key.DirectionRight,
+            Key.DirectionDown, Key.DirectionUp, Key.DirectionUp, Key.DirectionUp, Key.DirectionRight, Key.DirectionUp)) {
+            val count = cardsComposed { press(key) }
+            assertTrue("$key composed $count cards", count in 1..4)
+        }
+    }
+
+    @Test
+    fun aRefreshWithTheSameRowsComposesNoCard() {
+        start()
+        press(Key.DirectionRight)
+        val count = cardsComposed {
+            ui.runOnIdle {
+                revision++
+                home = home.copy(rows = full.copy(recent = full.recent.map { it.copy(card = it.card.copy()) }))
+            }
+        }
+        assertEquals(0, count)
+        focused("Continue 2")
+    }
+
+    @Test
+    fun aCardThatGoesJustAfterItTookTheFocusGivesItToTheOneInItsPlace() {
+        start()
+        repeat(2) { press(Key.DirectionRight) }
+        focused("Continue 3")
+        // The focus moves and the card goes before the screen is composed again.
+        ui.runOnUiThread {
+            press(KeyEvent.KEYCODE_DPAD_RIGHT)
+            home = home.copy(rows = full.copy(continuing = full.continuing.filter { it.card.id != 103L }))
+        }
+        ui.waitForIdle()
+        focused("Continue 5")
+        press(Key.DirectionLeft)
+        focused("Continue 3")
+    }
+
+    private fun press(code: Int) {
+        sendKey(KeyEvent.ACTION_DOWN, code)
+        sendKey(KeyEvent.ACTION_UP, code)
     }
 }

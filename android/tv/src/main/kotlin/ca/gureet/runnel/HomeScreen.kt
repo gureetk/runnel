@@ -39,6 +39,11 @@ private data class Shelf(val kind: HomeRow, val cards: List<HomeCard>) {
     fun key(card: HomeCard) = "${kind.name}:${card.card.id}"
 }
 
+/** The row and the place in it that had the focus last. */
+private class Spot {
+    var at: Pair<HomeRow, Int>? = null
+}
+
 private const val HOME = "home"
 private const val AVATAR = "avatar"
 private const val MORE = "libraries"
@@ -93,14 +98,16 @@ internal fun HomeScreen(
     place: HomePlace = remember { HomePlace() },
 ) {
     val colors = LocalColors.current
-    var section by place::section
+    // A reference to a property is a new object each time. Kept, it is the same one to the cards that
+    // capture it, and a card that is given nothing new is not composed again.
+    var section by remember(place) { place::section }
     val libraryId = section.takeIf { it.startsWith(LIBRARY) }?.removePrefix(LIBRARY)?.toLongOrNull()
-    var more by place::more
+    var more by remember(place) { place::more }
     val pages = place.pages
     val browsing = pages.isEmpty()
-    var focused by place::focused
-    var returnTo by place::returnTo
-    var navigated by place::navigated
+    var focused by remember(place) { place::focused }
+    var returnTo by remember(place) { place::returnTo }
+    var navigated by remember(place) { place::navigated }
     val last = place.last
     val requesters = remember { mutableMapOf<String, FocusRequester>() }
     fun requester(key: String) = requesters.getOrPut(key) { FocusRequester() }
@@ -113,20 +120,22 @@ internal fun HomeScreen(
         returnTo = focused
         show(OpenPage(card.copy(card = card.card.copy(type = ItemType.SERIES))))
     }
-    val shelves = listOf(
+    val shelves = remember(home.rows) { listOf(
         Shelf(HomeRow.Picks, home.rows.picks),
         Shelf(HomeRow.Continuing, home.rows.continuing),
         Shelf(HomeRow.Next, home.rows.nextUp),
         Shelf(HomeRow.Recent, home.rows.recent),
         Shelf(HomeRow.Listed, home.rows.listed),
-    ).filter { it.cards.isNotEmpty() }
+    ).filter { it.cards.isNotEmpty() } }
     val collapsed = home.libraries.size > 6
     fun tab(id: Long) = if (collapsed) MORE else LIBRARY + id
     val selected = libraryId?.let(::tab) ?: section
     val tabs = listOf(SEARCH, HOME) + (if (collapsed) listOf(MORE) else home.libraries.map { tab(it.id) }) + LIST
     val tabKeys = tabs + AVATAR
     val banner = home.serverAway || home.copyFailure != null
-    val bannerKeys = if (banner) listOf(RETRY) + if (home.copyFailure != null) listOf(REBUILD) else emptyList() else emptyList()
+    val bannerKeys = remember(banner, home.copyFailure != null) {
+        if (banner) listOf(RETRY) + if (home.copyFailure != null) listOf(REBUILD) else emptyList() else emptyList()
+    }
     val showing = if (section == HOME) shelves else emptyList()
     // A row of Home holds at most 20. The rest of My list is a press away.
     fun overflows(shelf: Shelf) = shelf.kind == HomeRow.Listed && shelf.cards.size >= 20
@@ -135,20 +144,21 @@ internal fun HomeScreen(
     val start = showing.firstOrNull { it.kind == HomeRow.Continuing }
         ?: showing.firstOrNull { it.kind == HomeRow.Picks } ?: showing.firstOrNull()
     // A card can leave its row, as when its own menu marks it. Stay beside where it was.
-    var spot by remember(home.person.id, home.server.id) { mutableStateOf<Pair<HomeRow, Int>?>(null) }
+    // Only what is composed next reads it, so it is no state: writing it composes nothing.
+    val spot = remember(home.person.id, home.server.id) { Spot() }
     SideEffect {
         for (shelf in showing) {
             val index = shelf.cards.indexOfFirst { shelf.key(it) == focused }
-            if (index >= 0) spot = shelf.kind to index
+            if (index >= 0) spot.at = shelf.kind to index
         }
     }
-    val beside = if (focused == ALL_LISTED) showing.firstOrNull { it.kind == HomeRow.Listed }?.let { it.key(it.cards.last()) } else spot?.takeIf { focused?.startsWith("${it.first.name}:") == true }?.let { (kind, index) ->
+    val beside = if (focused == ALL_LISTED) showing.firstOrNull { it.kind == HomeRow.Listed }?.let { it.key(it.cards.last()) } else spot.at?.takeIf { focused?.startsWith("${it.first.name}:") == true }?.let { (kind, index) ->
         showing.firstOrNull { it.kind == kind }?.let { it.key(it.cards[minOf(index, it.cards.lastIndex)]) }
             ?: (showing.firstOrNull { it.kind > kind } ?: showing.lastOrNull())?.let { target(it) }
     }
     val default = if (restoreAvatar) AVATAR else start?.let { target(it) } ?: selected
     val library = home.libraries.firstOrNull { it.id == libraryId }
-    var genre by place::genre
+    var genre by remember(place) { place::genre }
     val listing = section == LIST
     val grid = place.grid(section, genre) {
         if (listing) GridQuery(listed = true, sort = LibrarySort.LISTED) else GridQuery(libraryId ?: 0L, genre = genre)
@@ -374,8 +384,6 @@ internal fun HomeScreen(
                         for ((cardIndex, entry) in shelf.cards.withIndex()) {
                             val key = shelf.key(entry)
                             androidx.compose.runtime.key(key) {
-                                val up = shelves.getOrNull(index - 1)?.let { target(it) } ?: bannerKeys.firstOrNull() ?: selected
-                                val down = shelves.getOrNull(index + 1)?.let { target(it) }
                                 val visibility = remember { BringIntoViewRequester() }
                                 // A keyed card can move during sync without another focus event.
                                 LaunchedEffect(cardIndex) {
@@ -384,8 +392,10 @@ internal fun HomeScreen(
                                 HomeTile(home, entry, shelf.kind,
                                     (if (picks) Modifier.weight(1f) else Modifier).bringIntoViewRequester(visibility).focusRequester(requester(key)).focusProperties {
                                         canFocus = true
-                                        this.up = requester(up)
-                                        this.down = down?.let { requester(it) } ?: FocusRequester.Cancel
+                                        // Where the other rows were left is read here. Reading it above would compose
+                                        // this card again each time that one of theirs takes the focus.
+                                        up = requester(shelves.getOrNull(index - 1)?.let { target(it) } ?: bannerKeys.firstOrNull() ?: selected)
+                                        down = shelves.getOrNull(index + 1)?.let { requester(target(it)) } ?: FocusRequester.Cancel
                                         left = shelf.cards.getOrNull(cardIndex - 1)?.let { requester(shelf.key(it)) }
                                             ?: FocusRequester.Cancel
                                         right = shelf.cards.getOrNull(cardIndex + 1)?.let { requester(shelf.key(it)) }
@@ -394,6 +404,7 @@ internal fun HomeScreen(
                                         if (it.isFocused) {
                                             focused = key
                                             last[shelf.kind] = key
+                                            spot.at = shelf.kind to cardIndex
                                         }
                                     },
                                     options = { actions.menu = entry },
