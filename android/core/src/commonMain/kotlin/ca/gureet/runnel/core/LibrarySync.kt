@@ -273,18 +273,20 @@ class LibrarySync(
 
     /**
      * Asks the server for an item's details and keeps them with the copy, for the next visit
-     * and for when the server is away. It runs beside a sync, so it takes no person lock. With
-     * [toPlay], a copy that cannot be written is no reason to have no answer.
+     * and for when the server is away. It runs beside a sync, so it takes no person lock.
      */
-    suspend fun fetchDetail(userId: Long, instance: String, id: Long, toPlay: Boolean = false): ItemDetail {
-        val (detail, body) = signIns.read(userId, instance) { server, token -> client.detail(server, token, id) }
-        try {
-            val copy = openCopy(userId)
-            withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
-        } catch (e: CopyStorageException) {
-            if (!toPlay) throw e
-        }
+    suspend fun fetchDetail(userId: Long, instance: String, id: Long): ItemDetail {
+        val (detail, body) = askDetail(userId, instance, id)
+        keepDetail(userId, instance, detail, body)
         return detail
+    }
+
+    internal suspend fun askDetail(userId: Long, instance: String, id: Long): Pair<ItemDetail, String> =
+        signIns.read(userId, instance) { server, token -> client.detail(server, token, id) }
+
+    internal suspend fun keepDetail(userId: Long, instance: String, detail: ItemDetail, body: String) {
+        val copy = openCopy(userId)
+        withContext(ioDispatcher) { copy.saveDetail(instance, detail, body) }
     }
 
     suspend fun chooseVersion(userId: Long, instance: String, id: Long, fileId: Long) {

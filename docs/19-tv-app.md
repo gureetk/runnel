@@ -239,6 +239,15 @@ The Android workflow runs the live two-person comparison in `SyncIntegrationTest
 - **A stream that breaks off** is asked for once more from there, as above, with the same exception: mpv cannot tell a stream that was cut from one that has ended, and a file with a subtitle long after its last picture ends early too. That is also what happens when a player was paused for so long that someone else got its place.
 - **The sidecar** of `05-playback.md`, section 9, is for stage 10, and the app does not look for one.
 
+**Timing a start.** From Android 10 on, each step of a start is a section of a system trace, in the release build too: the manifest lets a computer that is connected over `adb`, and nothing else, record the app (`profileable`). Record, start a title within the 20 seconds, and fetch the file:
+
+```
+adb shell perfetto -a ca.gureet.runnel -o /data/misc/perfetto-traces/start.perfetto-trace -t 20s sched freq gfx view am wm
+adb pull /data/misc/perfetto-traces/start.perfetto-trace
+```
+
+Open it at `ui.perfetto.dev`, which reads it in the browser, and search for `Play:`. The sections are `last report` (waiting until the server has the last visit's), `server` (reaching it, and that it is the same one), `details`, `keep details` (writing them to the copy), `chosen version` (reading it from the copy), `start libmpv`, `wait for surface`, and `file to first frame`, which includes the server's own work on a stream. Some overlap. What lies between OK and the first of them is the player's page being built.
+
 **What interrupts it.** Leaving the app pauses it. So does another app that takes the sound, and headphones that are disconnected. Another app that needs the sound for a moment gives it back, and it goes on. The screen does not sleep while it plays.
 
 **Decoding.** mpv draws the picture and the subtitles together (`vo=gpu`), with frames from the chip's own decoder where it has one. mpv goes on in software where the chip fails, or where a switch in Settings asks for it, which a weak chip may not keep up with. HDR is mapped to what an SDR picture can show, and Dolby and DTS sound is decoded on the TV, not passed on to a receiver. A file wider than 1080p gets the whole of a 4K screen.

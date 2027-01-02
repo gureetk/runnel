@@ -570,7 +570,7 @@ class Playback(
 /** The server as one person's player sees it. */
 class PersonPlayServer(
     private val signIns: SignIns, private val sync: LibrarySync, private val userId: Long, private val instance: String,
-    private val warmUp: WarmUp? = null, private val fonts: Fonts? = null,
+    private val warmUp: WarmUp? = null, private val fonts: Fonts? = null, private val marks: Marks = Marks.None,
 ) : PlayServer {
     // A refused token that could not be taken out of storage is refused all the same.
     private suspend fun <T> ask(call: suspend () -> T): T = try {
@@ -579,7 +579,15 @@ class PersonPlayServer(
         throw ApiError.SignedOut()
     }
 
-    override suspend fun detail(id: Long) = ask { sync.fetchDetail(userId, instance, id, toPlay = true) }
+    override suspend fun detail(id: Long): ItemDetail {
+        val (detail, body) = marks.around(Marks.Step.DETAILS) { ask { sync.askDetail(userId, instance, id) } }
+        try {
+            marks.around(Marks.Step.KEEP) { sync.keepDetail(userId, instance, detail, body) }
+        } catch (_: CopyStorageException) {
+            // A copy that cannot be written is no reason to play nothing.
+        }
+        return detail
+    }
     override suspend fun chosen(id: Long) = try {
         sync.detail(userId, instance, id)?.chosen
     } catch (_: CopyStorageException) {

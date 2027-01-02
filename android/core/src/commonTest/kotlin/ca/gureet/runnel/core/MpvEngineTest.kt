@@ -33,6 +33,39 @@ class MpvEngineTest {
         load(EngineFile(MediaSource(url), piped), 5_000, false, true, EngineTrack.Inside(1, null), null)
 
     @Test
+    fun theStepsOfAStartAreMarkedFromTheEngineToTheFirstFrame() = runTest {
+        val marked = mutableListOf<String>()
+        val marks = object : Marks {
+            private var count = 0
+            override fun begin(step: Marks.Step) = (++count).also { marked += "$step $it" }
+            override fun end(step: Marks.Step, mark: Int) { marked += "$step $mark ends" }
+        }
+        screen.value = 0
+        val engine = MpvEngine(mpv, UnconfinedTestDispatcher(testScheduler), screen = screen, marks = marks)
+        assertEquals(listOf("ENGINE 1", "ENGINE 1 ends"), marked)
+        engine.open("a", piped = false)
+        assertEquals("SCREEN 2", marked.last())
+        assertEquals(emptyList(), mpv.commands)
+        screen.value = 1
+        assertEquals(listOf("SCREEN 2 ends", "PICTURE 3"), marked.takeLast(2))
+        mpv.listener.fileStarted()
+        mpv.listener.fileLoaded()
+        assertEquals("PICTURE 3", marked.last())
+        mpv.listener.playbackRestarted()
+        // A seek ends the same way, and is not a start.
+        mpv.listener.playbackRestarted()
+        assertEquals("PICTURE 3 ends", marked.last())
+        assertEquals(6, marked.size)
+        // One that is given up for another, or never comes, ends too.
+        engine.open("b", piped = false)
+        engine.open("c", piped = false)
+        mpv.listener.fileStarted()
+        mpv.listener.fileEnded(failed = true)
+        assertEquals(listOf("SCREEN 4", "SCREEN 4 ends", "PICTURE 5", "SCREEN 6", "SCREEN 6 ends", "PICTURE 5 ends", "PICTURE 7", "PICTURE 7 ends"), marked.drop(6))
+        engine.release()
+    }
+
+    @Test
     fun aRefusalIsHeardAlsoWhenItCameBeforeItsTitleWasRead() = runTest {
         val engine = engine()
         val load = engine.open("a", piped = true)

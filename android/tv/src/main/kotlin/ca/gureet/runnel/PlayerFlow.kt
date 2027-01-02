@@ -9,7 +9,7 @@ import kotlinx.coroutines.*
 private val Home.reporter get() = "${server.id}/${person.id}"
 
 /** Opens the player and sees to it that nothing of a visit is lost when it ends, however it ends. */
-internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: () -> TvPlayer) {
+internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: () -> TvPlayer, private val marks: Marks) {
     private var made: TvPlayer? = null
     /** Made once and kept: loading it takes longer than opening a file. */
     val player get() = made ?: makePlayer().also { made = it }
@@ -22,7 +22,7 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
     private val warmUp = WarmUp()
     private var readying: Job? = null
 
-    private fun person(home: Home) = PersonPlayServer(flow.accounts, flow.sync, home.person.id, home.server.id, warmUp, flow.fonts)
+    private fun person(home: Home) = PersonPlayServer(flow.accounts, flow.sync, home.person.id, home.server.id, warmUp, flow.fonts, marks)
 
     /** Has the server get ready what Play would start. It makes way for what comes after it. */
     fun ready(page: Page.Dashboard, id: Long) {
@@ -55,10 +55,11 @@ internal class PlayerFlow(private val flow: SignInFlow, private val makePlayer: 
         val server = object : PlayServer by person {
             override suspend fun detail(id: Long): ItemDetail {
                 // Where the last visit ended has to be in the answer.
-                settled(home)
-                reach()
+                marks.around(Marks.Step.REPORT) { settled(home) }
+                marks.around(Marks.Step.SERVER) { reach() }
                 return person.detail(id)
             }
+            override suspend fun chosen(id: Long) = marks.around(Marks.Step.VERSION) { person.chosen(id) }
         }
         val told = PersonReports(flow.reports, home.reporter) {
             withContext(Dispatchers.Main) { reach() }

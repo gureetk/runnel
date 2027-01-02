@@ -81,6 +81,12 @@ class NavigationTest : TvTest() {
         override fun stop() { calls += "stop" }
         override fun release() { calls += "release" }
     }
+    /** What a start went through, in order: its marks, the making of the player, and what the server was asked. */
+    private val steps = CopyOnWriteArrayList<String>()
+    private val marks = object : Marks {
+        override fun begin(step: Marks.Step) = 0.also { steps += step.name }
+        override fun end(step: Marks.Step, mark: Int) { steps += "${step.name} ends" }
+    }
     /** Whose entries the TV's own home screen may have. */
     @Volatile private var theirs = ""
     /** What it was told to show. */
@@ -224,7 +230,7 @@ class NavigationTest : TvTest() {
 
     private fun attach() {
         ui.activityRule.scenario.onActivity { activity ->
-            flow = activity.signInFlow(settings, makePlayer = { TvPlayer(engine) }, tvHome) { open() }
+            flow = activity.signInFlow(settings, makePlayer = { steps += "made"; TvPlayer(engine) }, tvHome, marks) { open() }
             activity.setContent { RunnelTheme(theme) { Routes(flow, true, {}) } }
         }
     }
@@ -2810,6 +2816,17 @@ class NavigationTest : TvTest() {
         val info = serverHandler
         serverHandler = { info(it).let { (status, body) -> status to body.replaceFirst("{", """{"transcode":{"video":["h264"],"depth10":[]},""") } }
         settings = TvSettings(null) { format, _, _ -> format == VideoFormat("h264", 8) }
+    }
+
+    private fun between(begin: String, end: String) = steps.toList().let { it.subList(it.lastIndexOf(begin), it.lastIndexOf(end) + 1) }
+
+    @Test
+    fun aStartAsksForTheDetailsOnceTheLastReportIsThere() {
+        val heard = CopyOnWriteArrayList<String>()
+        serveAmber(heard)
+        startAmber()
+        assertEquals(listOf("REPORT", "REPORT ends", "SERVER", "SERVER ends", "DETAILS", "DETAILS ends"), between("REPORT", "DETAILS ends"))
+        assertTrue(steps.lastIndexOf("VERSION ends") > steps.lastIndexOf("DETAILS ends"))
     }
 
     @Test

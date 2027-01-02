@@ -14,6 +14,7 @@ internal class SignInFlow(
     val settings: TvSettings = TvSettings(),
     makePlayer: () -> TvPlayer = { error("Nothing to play with") },
     private val tvHome: TvHome = object : TvHome {},
+    marks: Marks = TraceMarks,
     private val open: suspend (Boolean) -> TvSession,
 ) : ViewModel() {
     lateinit var accounts: SignIns
@@ -34,7 +35,7 @@ internal class SignInFlow(
     var prompt by navigation::prompt
     var toast by navigation::toast
     val home = HomeFlow(this)
-    val player = PlayerFlow(this, makePlayer)
+    val player = PlayerFlow(this, makePlayer, marks)
 
     override fun onCleared() = player.release()
 

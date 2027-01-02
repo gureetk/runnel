@@ -7,6 +7,7 @@ import androidx.activity.compose.setContent
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import ca.gureet.runnel.core.Marks
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -27,6 +28,7 @@ internal fun ComponentActivity.signInFlow(
     settings: TvSettings = TvSettings(),
     makePlayer: () -> TvPlayer = { error("Nothing to play with") },
     tvHome: TvHome = object : TvHome {},
+    marks: Marks = TraceMarks,
     open: suspend (Boolean) -> TvSession,
 ): SignInFlow =
-    ViewModelProvider(this, viewModelFactory { initializer { SignInFlow(settings, makePlayer, tvHome, open) } })[SignInFlow::class.java]
+    ViewModelProvider(this, viewModelFactory { initializer { SignInFlow(settings, makePlayer, tvHome, marks, open) } })[SignInFlow::class.java]
